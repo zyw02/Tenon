@@ -25,8 +25,8 @@ def memory(pid):
     return data
 
 
-def exercise(work, count, rounds, compare, fixed=()):
-    comparing = compare or bool(fixed)
+def exercise(work, count, rounds, compare, fixed=(), adaptive=()):
+    comparing = compare or bool(fixed or adaptive)
     controls = count is None and not comparing
     count = count or 37
     artifacts = {}
@@ -55,25 +55,36 @@ def exercise(work, count, rounds, compare, fixed=()):
         for k in sizes if r % 2 == 0 else reversed(sizes):
             # Rotate and reverse the arms to keep the automatic policy
             # from always running first. CPU affinity is per child only.
-            policies = [None, *dict.fromkeys(([cpu[k]] if compare else []) + list(fixed))]
+            limits = dict.fromkeys(([cpu[k]] if compare else []) + list(fixed))
+            policies = [(None, False), *((n, False) for n in limits)]
+            policies.extend((n, True) for n in dict.fromkeys(adaptive))
             if len(policies) > 2:
                 shift = (r // 2) % len(policies)
                 policies = policies[shift:] + policies[:shift]
-            cases.extend((r, k, limit, 10) for limit in (policies[::-1] if r % 2 else policies))
+            for limit, bounded in policies[::-1] if r % 2 else policies:
+                cases.append((r, k, limit, bounded, 10, count, None))
     if controls:
         # Product override controls. These numbers are deliberately unrelated
         # to detected CPU count and are never used as defaults.
-        cases.extend([(0, 1, 3, 10), (0, len(chips), 1, 10)])
+        cases.extend([(0, 1, 3, False, 10, count, None), (0, len(chips), 1, False, 10, count, None)])
         # Short waits must still start at the CPU window even when the
         # identical plugin can pipeline longer waits before its first reply.
-        cases.extend((0, k, None, 1) for k in sizes)
-    for index, (r, size, override, delay) in enumerate(cases):
+        cases.extend((0, k, None, False, 1, count, None) for k in sizes)
+        # One CPU. A renewed trial needs explicit permission, room and a
+        # matching wait at the checkpoint. Short waits still start at one.
+        cases.extend([(0, 1, None, False, 10, 257, None),
+                      (0, 1, 257, True, 10, 259, None),
+                      (0, 1, 257, True, 10, 257, 256),
+                      (0, 1, 257, True, 1, count, None)])
+    for index, (r, size, override, bounded, delay, count, short_at) in enumerate(cases):
         allowed = set(chips[:size])
         cpus = cpu[size]
         app = Session(work / str(index))
         rows = [dict(id=name, name=name, disabled=True) for name in artifacts]
-        if delay != 10:
-            rows[1]["config"] = dict(delay_ms=delay)
+        if delay != 10 or short_at is not None:
+            rows[1]["config"] = dict(delay_ms=delay, short_at=short_at)
+        if bounded:
+            rows[1]["adaptiveAdmission"] = True
         if override is not None:
             budget = 0 if comparing else 1
             rows[1]["scheduling"] = dict(maxInFlight=override, queueCapacity=budget,
@@ -96,7 +107,7 @@ def exercise(work, count, rounds, compare, fixed=()):
                     # The sample CLI has a 5-second deadline on the parent.
                     # Count timed-out fixed controls explicitly. A partial
                     # result never counts as delivery of the parent reply.
-                    if not comparing or override is None or "deadline has elapsed" not in str(exc):
+                    if bounded or not comparing or override is None or "deadline has elapsed" not in str(exc):
                         raise
                     elapsed = (time.monotonic()-start)*1000
                     done, first, peak, running = client.send("call probe count null")["result"]
@@ -117,7 +128,9 @@ def exercise(work, count, rounds, compare, fixed=()):
                 quantiles = {f"p{k}_ms": times[(k*count + 99)//100 - 1]/1000
                              for k in (50, 95, 99, 100)}
                 done, first, peak, running = client.send("call probe count null")["result"]
-                expected = min(override or (cpus if delay == 1 else 256 * cpus), count)
+                expected = min(override or 256 * cpus, count)
+                if bounded or override is None:
+                    expected = min(expected, cpus if delay == 1 else (short_at or count))
                 assert (done, running) == (count, 0), (done, running)
                 assert 0 < first <= expected and first <= peak <= count, (first, expected, peak)
                 if controls and override is None and cpus > 1:
@@ -125,11 +138,12 @@ def exercise(work, count, rounds, compare, fixed=()):
                     # host's permits must not make a green test with peak == 1.
                     assert peak > 1, (cpus, first, peak)
                 if override is not None:
-                    assert peak <= expected, (peak, expected)
-                    if controls:
+                    assert peak <= override, (peak, override)
+                    if controls and not bounded:
                         assert peak == expected, (peak, expected)
                 print("METRIC", json.dumps(dict(round=r, cpus=cpus, maxInFlight=override,
-                    n=count, ok=done, delay_ms=delay, first=first, peak=peak, running=running,
+                    adaptiveAdmission=bounded, n=count, ok=done, delay_ms=delay,
+                    short_at=short_at, first=first, peak=peak, running=running,
                     batch_ms=round(elapsed, 3), idle_kib=idle["VmRSS"], rss_kib=after["VmRSS"],
                     hwm_kib=after["VmHWM"], threads=after["Threads"], **quantiles)), flush=True)
                 client.send("remove caller")
@@ -147,10 +161,12 @@ if __name__ == "__main__":
                         help="alternate automatic admission and a fixed window equal to effective CPUs")
     parser.add_argument("--fixed", type=int, action="append", default=[], metavar="N",
                         help="also test a fixed product limit N using the same two plugins. Repeatable.")
+    parser.add_argument("--adaptive", type=int, action="append", default=[], metavar="N",
+                        help="also test a CPU-starting window with product ceiling N. Repeatable.")
     args = parser.parse_args()
-    if any(n <= 0 or n > 2**32 - 1 for n in args.fixed):
-        parser.error("each fixed product limit must be a positive u32")
-    if (args.requests is not None and not 0 < args.requests <= 1000) or args.rounds < 1:
-        parser.error("test fixture accepts 1–1000 requests and positive rounds")
+    if any(n <= 0 or n > 2**32 - 1 for n in [*args.fixed, *args.adaptive]):
+        parser.error("each product limit must be a positive u32")
+    if (args.requests is not None and not 0 < args.requests <= 4096) or args.rounds < 1:
+        parser.error("test fixture accepts 1–4096 requests and positive rounds")
     with tempfile.TemporaryDirectory(prefix="pressure-") as temp:
-        exercise(Path(temp), args.requests, args.rounds, args.compare, args.fixed)
+        exercise(Path(temp), args.requests, args.rounds, args.compare, args.fixed, args.adaptive)

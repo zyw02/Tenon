@@ -935,6 +935,10 @@ done
 <td><code>scheduling</code></td>
 <td>可选。产品指定并发、缓冲和超时预算。未指定时，含异步服务或异步监听的 SDK 插件默认自适应调节。插件显式指定的 <code>single</code> 始终生效。详见<a href="#channels">插件并发控制</a>。</td>
 </tr>
+<tr>
+<td><code>adaptiveAdmission</code></td>
+<td>可选布尔值，默认 <code>false</code>。设为 <code>true</code> 时须同时配置 <code>scheduling</code> 和单副本范围。允许可重入的异步单实例在指定的并发上限内调节。</td>
+</tr>
 </tbody>
 </table></div>
 <p>若要让一个插件控制另一个独立动态库的启停，可为子插件设置 <code>owner</code>。以下示例授权 <code>parent</code> 管理 <code>memory</code>。</p>
@@ -9719,7 +9723,7 @@ pub fn apply(ctx: &amp;mut Ctx&lt;'_, Setup&gt;) -&gt; StartResult {
 <h3 id="channels--2-配置产品额度">2. 配置产品额度</h3>
 <p><strong>不配置产品额度也能运行。</strong> 受管宿主在插件激活时读取进程可用的 CPU 并行度，读取失败时取 1。对允许并行的异步单实例，起始名额取可用并行度和插件安全上限中的较小值。</p>
 <p>持续有请求等待时，底座根据处理过程中的等待占比尝试增加名额。每轮最多增加当前名额数，始终遵守插件安全上限。若估算的吞吐没有提高，底座回退。Linux 下还会检查宿主可用内存、当前进程常驻内存及可见的 cgroup v2 限额。余量不足或无法获取数据时，保留初始额度。全部请求结束后恢复起始值。</p>
-<p>此调节仅用于未指定产品预算的可重入异步单实例。产品有明确的并发预算时，在 <code>profile.json</code> 对应插件条目中设置 <code>scheduling</code>。宿主优先采用专用预算，其次采用产品默认预算。两者均须遵守插件声明。产品限额、队列容量和超时应根据部署条件确定。</p>
+<p>未指定产品预算时，自动调节用于可重入的异步单实例。产品有明确的并发预算时，在 <code>profile.json</code> 对应插件条目中设置 <code>scheduling</code>。宿主优先采用专用预算，其次采用产品默认预算。两者均须遵守插件声明。产品限额、队列容量和超时应根据部署条件确定。</p>
 <div class="table-wrap" tabindex="0"><table>
 <thead>
 <tr>
@@ -9751,6 +9755,25 @@ pub fn apply(ctx: &amp;mut Ctx&lt;'_, Setup&gt;) -&gt; StartResult {
 </tbody>
 </table></div>
 <p><code>queueCapacity</code> 和 <code>queueBytes</code> 必须同时为正或同时为零。零表示接收端不缓存请求。此时受管异步调用仍能在发送方等待。完整配置见<a href="#manifest">插件清单与运行配置</a>。</p>
+<h4 id="channels--在产品预算内自动调节">在产品预算内自动调节</h4>
+<p>只有 <code>scheduling</code> 时，服务使用固定额度。已知下游能承受的并发量，且调用可以独立等待时，可在提供方的宿主条目上增加 <code>adaptiveAdmission</code>。例如下面这个 <code>profile.json</code> 条目将并发上限设为 2,000。</p>
+<div class="snippet"><div class="code-head">JSON<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-json">{
+  "id": "memory",
+  "name": "memory",
+  "adaptiveAdmission": true,
+  "scheduling": {
+    "maxInFlight": 2000,
+    "queueCapacity": 0,
+    "queueBytes": 0,
+    "timeoutMs": 30000,
+    "replicas": { "min": 1, "max": 1 },
+    "scaling": "fixed"
+  }
+}
+</code></pre></div>
+<p><code>adaptiveAdmission</code> 是宿主选项，与 <code>scheduling</code> 同级。默认值为 <code>false</code>。启用时必须提供预算并使用单副本范围。可重入的异步单实例从 CPU 并行度起步，始终遵守插件声明和 <code>maxInFlight</code> 中较低的上限。串行声明仍只给一个名额。内置宿主可对 <code>ChannelLimits</code> 调用 <code>with_adaptive_admission()?</code>，再通过 <code>service_channel</code> 设置预算。更改预算后重启宿主。</p>
+<p>旧版宿主会拒绝包含 <code>adaptiveAdmission</code> 的配置，即使值为 <code>false</code>。升级时先更新宿主，再添加该字段。回滚到旧版前删除该字段，保留 <code>scheduling</code> 会恢复固定额度。</p>
+<p>例如，可用并行度为 4 时，默认冷启动最多在首答前放行 1,024 项。启用上述配置后，在途请求全部处于符合条件的同类计时等待，且时间和内存余量均充足时，底座可继续逐项放行，最多到 2,000 项。下游可能立即拒绝超额调用。应根据实测容量设置上限，给其他调用方预留空间。</p>
 <h3 id="channels--3-调用如何取得执行名额">3. 调用如何取得执行名额</h3>
 <ol>
 <li>底座确认调用权限和目标实例。存在空闲名额时立即执行。</li>

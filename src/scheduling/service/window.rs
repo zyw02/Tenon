@@ -1,4 +1,4 @@
-//! Feedback for a reentrant singleton with no explicit deployment budget.
+//! Feedback for a reentrant async singleton with a dynamic admission window.
 //! Measure handler residence and time spent inside poll. Neither waiting
 //! for admission nor executing the caller is part of a sample. No worker,
 //! timer, or service instance is created by this controller.
@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 // Sampling the same number of recent groups at every retry prevents a
 // longer backoff from biasing the reference toward rare fast responses.
 const MIN_COOLDOWN: u8 = 4;
+const FIRST_COLD_GROUPS: usize = 256;
 const MAX_LIGHT_POLL: Duration = Duration::from_micros(32);
 // An owner handoff can suspend before the handler reaches the host clock.
 // Use the stronger signal only for waves that actually registered timers.
@@ -55,6 +56,8 @@ struct Cold {
     started: Instant,
     active: Duration,
     seen: usize,
+    // May tighten on a later memory sample, never increase within a burst.
+    ceiling: usize,
 }
 
 impl Cold {
@@ -80,11 +83,21 @@ impl Cold {
             && self.active.as_nanos() <= self.delay.as_nanos() * base as u128
     }
 
-    fn target(base: usize, maximum: usize, room: u64) -> usize {
-        // Charge one additional working set per CPU-sized group.
-        let groups = room.min(255) as usize + 1;
-        base.saturating_mul(groups).min(maximum)
+    // The first sample can fund up to 256 CPU groups. At each full
+    // checkpoint recheck the entire footprint, then at most double.
+    fn target(&mut self, base: usize, width: usize, room: u64) -> usize {
+        self.ceiling = self.ceiling.min(affordable(base, room));
+        let step = if width == base { FIRST_COLD_GROUPS } else { 2 };
+        self.ceiling.min(width.saturating_mul(step))
     }
+}
+
+// One working set per additional CPU-sized group, including partial groups.
+fn affordable(base: usize, room: u64) -> usize {
+    usize::try_from(room)
+        .unwrap_or(usize::MAX)
+        .saturating_add(1)
+        .saturating_mul(base)
 }
 
 // A cooldown and a growth probe never overlap. Keep two low-width
@@ -365,12 +378,13 @@ impl Feedback {
         end: Instant,
         poll: PollProfile,
     ) -> Option<usize> {
-        if self.checking_memory {
+        // A cold renewal keeps the previous trial active while sampling
+        // memory. Its first refusal must still retract the staged credits.
+        let refusal = self.suspicious_reply(elapsed);
+        if self.checking_memory && !(self.ramp.is_some() && refusal) {
             return None;
         }
-        if self.suspicious_reply(elapsed)
-            && let Some(Trial::Growth(probe)) = self.trial.take()
-        {
+        if refusal && let Some(Trial::Growth(probe)) = self.trial.take() {
             // Even a rejection can suspend on a dynamic library round trip.
             // After the first retreat, protect ordinary retries too. A wave
             // of refusals otherwise looks like a sudden throughput gain.
@@ -560,6 +574,8 @@ impl Permit<'_> {
         key: Option<&ServiceKey>,
         mut work: impl std::future::Future<Output = T> + Unpin,
     ) -> impl std::future::Future<Output = T> {
+        let permit =
+            permit.filter(|p| matches!(p.inline.credit, crate::scheduling::Credit::Adaptive));
         let mut started = None;
         let mut active = Duration::ZERO;
         let mut longest_poll = Duration::ZERO;
@@ -569,7 +585,7 @@ impl Permit<'_> {
         let mut cold = false;
         let mut single_clock = 0;
         std::future::poll_fn(move |cx| {
-            let Some(permit) = permit.filter(|p| p.pool.policy.automatic) else {
+            let Some(permit) = permit else {
                 return std::pin::Pin::new(&mut work).poll(cx);
             };
             let key = key.copied();
@@ -735,6 +751,11 @@ impl ServicePool {
             started: end,
             active: Duration::ZERO,
             seen: 0,
+            ceiling: crate::rules::cold_ceiling(
+                self.policy.per_replica,
+                base.saturating_mul(FIRST_COLD_GROUPS),
+                self.policy.window == crate::scheduling::WindowPolicy::Bounded,
+            ),
         });
         if !cold.record(key, delay, active, end, base) {
             self.stop_cold();
@@ -743,7 +764,10 @@ impl ServicePool {
         if !full || cold.seen < width {
             return;
         }
-        if control.ramp.is_none() {
+        if control.ramp.as_ref().is_none_or(|r| r.target == width) {
+            // At the checkpoint every admitted call, including the last
+            // one, must have supplied its own matching timer observation.
+            // Neither the elapsed-time nor the cumulative poll budget resets.
             // The last qualifying wait owns this probe until it returns.
             if control.checking_memory {
                 return;
@@ -760,25 +784,35 @@ impl ServicePool {
                 return;
             };
             control.checking_memory = false;
-            if self.ramping.load(Relaxed) != Stage::Cold as u8 || control.ramp.is_some() {
+            if self.ramping.load(Relaxed) != Stage::Cold as u8 {
                 return;
             }
-            let target = Cold::target(base, self.policy.per_replica, room);
+            let cold = control.cold.as_mut().expect("active cold probe");
+            let target = cold.target(base, width, room);
             if target <= width || started.elapsed() >= delay {
-                control.memory_limited = room == 0;
+                if room == 0 {
+                    control.memory_limited = true;
+                    control.ramp = None;
+                    control.trial = None;
+                }
                 self.stop_cold();
                 return;
             }
-            control.trial = Some(Trial::Growth(Probe {
-                width: base,
-                mean,
-                confirming: false,
-                accelerated: true,
-                retry: None,
-            }));
-            control.ramp = Some(Ramp::new(target, mean, end, Some(key), Stage::Clock));
+            if let Some(ramp) = &mut control.ramp {
+                // Keep the original rollback width and count of real grants.
+                ramp.target = target;
+            } else {
+                control.trial = Some(Trial::Growth(Probe {
+                    width: base,
+                    mean,
+                    confirming: false,
+                    accelerated: true,
+                    retry: None,
+                }));
+                control.ramp = Some(Ramp::new(target, mean, end, Some(key), Stage::Clock));
+            }
         }
-        self.advance(&mut state, &mut wakes);
+        self.advance(&mut state, &mut wakes, Stage::Cold);
     }
 
     // A qualifying suspension can release one more waiter within an approved
@@ -843,11 +877,7 @@ impl ServicePool {
             };
             let target =
                 crate::rules::probe_width(base, history.width, usize::MAX, self.policy.per_replica);
-            let affordable = usize::try_from(room)
-                .unwrap_or(usize::MAX)
-                .saturating_add(1)
-                .saturating_mul(base);
-            let target = target.min(affordable);
+            let target = target.min(affordable(base, room));
             if !full || target <= width {
                 self.ramping.store(Stage::Stopped as u8, Relaxed);
                 return;
@@ -861,16 +891,21 @@ impl ServicePool {
             }));
             control.ramp = Some(Ramp::new(target, history.mean, end, key, history.stage));
         }
-        self.advance(&mut state, &mut wakes);
+        self.advance(&mut state, &mut wakes, stage);
     }
 
-    fn advance(&self, state: &mut State, wakes: &mut WakeBatch) {
+    fn advance(&self, state: &mut State, wakes: &mut WakeBatch, stage: Stage) {
         let width = state.window;
-        let Some(ramp) = state.feedback.as_mut().and_then(|f| f.ramp.as_mut()) else {
+        let Some(control) = &mut state.feedback else {
+            return;
+        };
+        let Some(ramp) = &mut control.ramp else {
             return;
         };
         let next = width.saturating_add(1).min(ramp.target);
-        if next == ramp.target {
+        if next == ramp.target
+            && !(stage == Stage::Cold && control.cold.as_ref().is_some_and(|c| next < c.ceiling))
+        {
             self.ramping.store(Stage::Stopped as u8, Relaxed);
         }
         if next > width {
@@ -966,7 +1001,7 @@ impl ServicePool {
 
     #[cfg(all(feature = "ctx", feature = "contract-metadata"))]
     pub(crate) fn transport_window(&self) -> usize {
-        if self.policy.automatic {
+        if self.policy.automatic() {
             // Let one further cohort reach admission so the controller
             // sees continuous backlog even when completions arrive in a
             // batch, including during cooldown. These are source futures,
@@ -989,7 +1024,7 @@ impl ServicePool {
 
 impl ServiceSchedule {
     pub(super) fn initial_stage(&self) -> std::sync::atomic::AtomicU8 {
-        let stage = if self.automatic && self.max_in_flight < self.per_replica {
+        let stage = if self.automatic() && self.max_in_flight < self.per_replica {
             Stage::Cold
         } else {
             Stage::Stopped
@@ -998,13 +1033,14 @@ impl ServiceSchedule {
     }
 
     pub(super) fn feedback(&self) -> Option<Box<Feedback>> {
-        self.automatic.then(Box::default)
+        self.automatic().then(Box::default)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::scheduling::WindowPolicy;
 
     const KEY: ServiceKey = ServiceKey::unnamed(crate::ServiceId {
         name: "io",
@@ -1015,7 +1051,7 @@ mod tests {
         ServicePool::new(ServiceSchedule {
             max_in_flight: 2,
             per_replica: 10,
-            automatic: true,
+            window: WindowPolicy::Automatic,
             backpressure: true,
             ..ServiceSchedule::default()
         })
@@ -1092,12 +1128,159 @@ mod tests {
     }
 
     #[test]
+    fn a_saturated_cold_checkpoint_rechecks_room_before_one_more_admission() {
+        const BASE: usize = 4;
+        const CHECKPOINT: usize = BASE * 256;
+        use WindowPolicy::{Automatic, Bounded};
+        for (window, maximum, room, expected) in [
+            (Automatic, usize::MAX, u64::MAX, CHECKPOINT),
+            (Automatic, 4097, u64::MAX, CHECKPOINT),
+            (Bounded, 4097, u64::MAX, 4097),
+            (Bounded, usize::MAX, 256, 1028),
+            (Bounded, 1025, u64::MAX, 1025),
+            (Bounded, usize::MAX, 255, 1024),
+            (Bounded, usize::MAX, 0, 1024),
+            (Bounded, 1024, u64::MAX, 1024),
+        ] {
+            let pool = ServicePool::new(ServiceSchedule {
+                max_in_flight: BASE,
+                per_replica: maximum,
+                window,
+                backpressure: true,
+                ..ServiceSchedule::default()
+            });
+            let mut live = Vec::new();
+            let delay = Duration::from_millis(200);
+            let now = Instant::now();
+            let mut checks = Vec::new();
+            for width in 1..=expected {
+                live.push(pool.try_enter().unwrap());
+                pool.try_cold(Some(KEY), delay, Duration::from_micros(1), now, || {
+                    checks.push(width);
+                    if width == BASE { u64::MAX } else { room }
+                });
+                assert_eq!(
+                    pool.load().concurrency_limit,
+                    (width + 1).clamp(BASE, expected)
+                );
+            }
+            let mut expected_checks = vec![BASE];
+            let mut width = CHECKPOINT;
+            while window == Bounded && width < maximum && width <= expected {
+                expected_checks.push(width);
+                width *= 2;
+            }
+            assert_eq!(checks, expected_checks);
+            assert!(pool.try_enter().is_err());
+            assert_eq!(pool.load().peak_running, expected);
+            drop(live);
+            assert_eq!(pool.load().concurrency_limit, BASE);
+            assert_eq!(pool.load().running, 0);
+        }
+    }
+
+    #[test]
+    fn adaptive_admission_never_exceeds_either_declared_limit() {
+        use crate::{ChannelLimits, Concurrency, QueueLimits, Scheduling};
+        use std::num::NonZeroUsize;
+        let cpu = std::thread::available_parallelism()
+            .unwrap_or(NonZeroUsize::MIN)
+            .get();
+        for (product, provider) in [(cpu + 1, cpu + 3), (cpu + 3, cpu + 2)] {
+            let limits = ChannelLimits::new(NonZeroUsize::new(product).unwrap(), QueueLimits::NONE)
+                .with_adaptive_admission()
+                .unwrap();
+            let mut schedule = Scheduling {
+                concurrency: Concurrency::Limited(NonZeroUsize::new(provider).unwrap()),
+                ..Scheduling::SINGLE
+            }
+            .resolve(Some(limits))
+            .unwrap();
+            schedule.backpressure = true;
+            assert_eq!(schedule.window, WindowPolicy::Bounded);
+            let pool = ServicePool::new(schedule);
+            let mut live = Vec::new();
+            let now = Instant::now();
+            for _ in 0..product.min(provider) {
+                live.push(pool.try_enter().unwrap());
+                pool.try_cold(
+                    Some(KEY),
+                    Duration::from_millis(200),
+                    Duration::ZERO,
+                    now,
+                    || u64::MAX,
+                );
+            }
+            assert!(pool.try_enter().is_err());
+            assert_eq!(pool.load().concurrency_limit, product.min(provider));
+            drop(live);
+            assert_eq!(pool.load().concurrency_limit, cpu);
+        }
+    }
+
+    #[test]
+    fn a_cold_recheck_cannot_override_a_cancellation_reply_or_refusal() {
+        for (interrupt, expected) in [("cancel", 256), ("reply", 256), ("refusal", 128)] {
+            let pool = ServicePool::new(ServiceSchedule {
+                max_in_flight: 1,
+                per_replica: 1024,
+                window: WindowPolicy::Bounded,
+                ..ServiceSchedule::default()
+            });
+            let mut live = Vec::new();
+            let delay = Duration::from_millis(200);
+            let now = Instant::now();
+            for width in 1..=256 {
+                live.push(pool.try_enter().unwrap());
+                pool.try_cold(Some(KEY), delay, Duration::from_micros(2), now, || {
+                    if width == 256 {
+                        // Simulate another task during the unlocked sample.
+                        match interrupt {
+                            "cancel" => drop(live.pop().unwrap()),
+                            "reply" => pool.observe(
+                                Some(KEY),
+                                delay.as_nanos(),
+                                1000,
+                                now + delay,
+                                PollProfile::Clock,
+                            ),
+                            _ => pool.observe(Some(KEY), 1000, 500, now, PollProfile::Ready),
+                        }
+                    }
+                    1024
+                });
+            }
+            assert_eq!(pool.ramping.load(Relaxed), Stage::Stopped as u8);
+            assert_eq!(pool.load().concurrency_limit, expected, "{interrupt}");
+            assert_eq!(pool.load().running, live.len());
+            if interrupt != "cancel" {
+                assert!(pool.try_enter().is_err());
+            }
+            drop(live);
+            assert_eq!(pool.load().concurrency_limit, 1);
+        }
+    }
+
+    #[test]
+    fn cold_checks_can_only_tighten_the_resource_ceiling() {
+        let mut cold = Cold {
+            key: KEY,
+            delay: Duration::from_millis(100),
+            started: Instant::now(),
+            active: Duration::ZERO,
+            seen: 0,
+            ceiling: usize::MAX,
+        };
+        assert_eq!(cold.target(4, 4, 1023), 1024);
+        assert_eq!(cold.target(4, 1024, 600), 2048);
+        assert_eq!(cold.target(4, 2048, u64::MAX), 2404);
+    }
+
+    #[test]
     fn cold_evidence_must_match_and_stay_within_cost_and_resource_limits() {
-        assert_eq!(Cold::target(4, usize::MAX, u64::MAX), 1024);
-        assert_eq!(Cold::target(4, 100, 0), 4);
-        assert_eq!(Cold::target(4, 100, 2), 12);
-        assert_eq!(Cold::target(4, 5, 999), 5);
-        assert_eq!(Cold::target(usize::MAX, usize::MAX, u64::MAX), usize::MAX);
+        assert_eq!(affordable(4, 0), 4);
+        assert_eq!(affordable(4, 2), 12);
+        assert_eq!(affordable(usize::MAX, u64::MAX), usize::MAX);
         let now = Instant::now();
         let delay = Duration::from_millis(10);
         for (key, wait, poll, age, room) in [
@@ -1285,7 +1468,7 @@ mod tests {
         let pool = ServicePool::new(ServiceSchedule {
             max_in_flight: 1,
             per_replica: 4,
-            automatic: true,
+            window: WindowPolicy::Automatic,
             backpressure: true,
             ..ServiceSchedule::default()
         });
@@ -1926,7 +2109,7 @@ mod tests {
 
         let pool = ServicePool::new(ServiceSchedule {
             per_replica: 8,
-            automatic: true,
+            window: WindowPolicy::Automatic,
             backpressure: true,
             ..ServiceSchedule::default()
         });
@@ -1970,7 +2153,7 @@ mod tests {
         let pool = ServicePool::new(ServiceSchedule {
             max_in_flight: 2,
             per_replica: 8,
-            automatic: true,
+            window: WindowPolicy::Automatic,
             ..ServiceSchedule::default()
         });
         let permit = pool.try_enter().unwrap();

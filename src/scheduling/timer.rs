@@ -123,7 +123,18 @@ struct State {
     timers: Queue,
 }
 
+#[cfg(feature = "ctx")]
+pub(crate) type WaitTimer = dyn Fn(Instant) -> crate::ServiceFuture<'static, ()> + Send + Sync;
+
+#[cfg(feature = "ctx")]
+pub(super) enum WaitAlarm {
+    Shared(Alarm),
+    Host(crate::ServiceFuture<'static, ()>),
+}
+
 struct Timers {
+    #[cfg(feature = "ctx")]
+    wait_timer: Option<Box<WaitTimer>>,
     changed: Condvar,
     state: Mutex<State>,
     epoch: Instant,
@@ -135,6 +146,8 @@ struct Timers {
 impl Default for Timers {
     fn default() -> Self {
         Self {
+            #[cfg(feature = "ctx")]
+            wait_timer: None,
             changed: Condvar::new(),
             state: Mutex::default(),
             epoch: Instant::now(),
@@ -152,6 +165,54 @@ pub(super) struct Alarm {
 }
 
 impl Clock {
+    #[cfg(feature = "ctx")]
+    pub(crate) fn with_wait_timer(wait_timer: Option<Box<WaitTimer>>) -> Self {
+        Self(Arc::new(Timers {
+            wait_timer,
+            ..Timers::default()
+        }))
+    }
+
+    // Only the wake source is replaceable. The enclosing wait owns
+    // cancellation, the absolute deadline and all scheduling evidence.
+    #[cfg(feature = "ctx")]
+    pub(super) fn poll_wait(
+        &self,
+        alarm: &mut Option<WaitAlarm>,
+        at: Instant,
+        is_limit: bool,
+        moved: bool,
+        cx: &mut std::task::Context<'_>,
+    ) -> Result<Poll<()>, ScheduleError> {
+        if alarm.is_none()
+            && !is_limit
+            && let Some(make) = &self.0.wait_timer
+        {
+            *alarm = Some(WaitAlarm::Host(make(at)));
+        }
+        match alarm {
+            Some(WaitAlarm::Shared(ticket)) => {
+                if moved {
+                    *ticket = self.arm(at, cx.waker().clone())?;
+                }
+                return Ok(Poll::Pending);
+            }
+            Some(WaitAlarm::Host(timer)) => {
+                if timer.as_mut().poll(cx).is_pending() {
+                    return Ok(Poll::Pending);
+                }
+                if Instant::now() >= at {
+                    return Ok(Poll::Ready(()));
+                }
+                // Never poll a finished future twice or loop on early
+                // readiness. Let the shared clock cover the remainder.
+            }
+            None => {}
+        }
+        *alarm = Some(WaitAlarm::Shared(self.arm(at, cx.waker().clone())?));
+        Ok(Poll::Pending)
+    }
+
     pub(super) fn arm(&self, deadline: Instant, waker: Waker) -> Result<Alarm, ScheduleError> {
         let mut s = self.0.state.lock().expect("deadline clock");
         s.next = s
