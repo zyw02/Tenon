@@ -314,8 +314,12 @@ paths = ["host/*", "sdk/*", "examples/*", "docs/ctx-sdk/*", "tools/check_dylib.p
 # ToA with the mirror worker denied on ToB. Expected failure criteria: mounting
 # either skill component on ToB or routing an unauthorized service must fail
 # closed with `permission_denied` (web-skill-filesystem, web-tool-skill).
+# With live workers and a granted signal, an owner may abort from a short
+# cancellation RPC. The Node "owner abort notifications" test rejects an
+# inherited parent or deadline. The DSH web-fetch-http cancellation test
+# requires WEB_ABORTED and a real disconnect for native and split providers.
 [contract.adapter]
-requirements = [4, 5, 7, 9]
+requirements = [1, 2, 4, 5, 7, 9]
 paths = ["adapter/*", "verification/adapter-env/*"]
 
 [contract.documentation]
