@@ -205,3 +205,41 @@ test('mock provider resolves configured inputModalities and records model lookup
     rmSync(directory, { recursive: true, force: true });
   }
 });
+
+test('mock provider prompt rules select per-turn calls and final text', async () => {
+  let registration;
+  const ctx = {
+    llm: {
+      registerAdapter(providers, adapter) {
+        registration = { providers, adapter };
+      },
+    },
+  };
+  await apply(ctx, {
+    dshRoot,
+    script: {
+      rules: [
+        { when: 'load alpha', calls: [{ name: 'skill', arguments: { name: 'alpha-skill' } }], finalText: 'alpha done' },
+        { when: 'plain catalog', calls: [], finalText: 'catalog done' },
+      ],
+      finalText: 'fallback done',
+    },
+  });
+  const user = text => ({ role: 'user', content: [{ type: 'text', text }], source: { kind: 'user' } });
+  const messages = [user('load alpha now')];
+  const first = await collect(registration.adapter.stream({ messages, signal: new AbortController().signal }));
+  assert.equal(first.find(chunk => chunk.type === 'block-end').block.name, 'skill');
+  messages.push(
+    { role: 'tool', content: [{ type: 'text', text: 'body' }] },
+    { role: 'user', content: [{ type: 'text', text: '<available_skills>' }], source: { kind: 'skill-catalog' } },
+  );
+  const afterTool = await collect(registration.adapter.stream({ messages, signal: new AbortController().signal }));
+  assert.equal(afterTool.find(chunk => chunk.type === 'text-delta').text, 'alpha done');
+  messages.push(user('plain catalog please'));
+  const second = await collect(registration.adapter.stream({ messages, signal: new AbortController().signal }));
+  assert.equal(second.find(chunk => chunk.type === 'text-delta').text, 'catalog done');
+  await assert.rejects(apply({ llm: { registerAdapter() {} } }, {
+    dshRoot,
+    script: { rules: [{ when: '', calls: [] }] },
+  }), /rules/);
+});

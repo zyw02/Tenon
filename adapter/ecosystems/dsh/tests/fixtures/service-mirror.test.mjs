@@ -27,6 +27,7 @@ const FS_DESCRIPTOR = {
     { name: 'stat', sync: false },
     { name: 'readText', sync: false },
     { name: 'processPath', sync: true },
+    { name: 'listDir', sync: false },
     { name: 'lstat', sync: false },
   ],
 };
@@ -56,6 +57,7 @@ const FS_EVENTS_DESCRIPTOR = {
   version: 1,
   methods: [
     { name: 'observed', sync: true },
+    { name: 'subscribeObserved', sync: true },
     { name: 'writeIntent', sync: false },
     { name: 'editIntent', sync: false },
     { name: 'deleteIntent', sync: false },
@@ -211,6 +213,16 @@ async function withEpoch(epoch, operation) {
     else process.env.AIOS_INTEROP_EPOCH = previous;
   }
 }
+
+const SKILLS_PROVIDER_DESCRIPTOR = {
+  service: 'dsh.skills.provider',
+  version: 1,
+  methods: [{ name: 'registerProvider', sync: true }],
+};
+const SKILLS_DESCRIPTOR = {
+  service: 'dsh.skills', version: 1,
+  methods: [{ name: 'list', sync: false }, { name: 'get', sync: false }, { name: 'snapshot', sync: false }],
+};
 
 async function fixture(t, { beforeReport } = {}) {
   const host = await TestHost.create();
@@ -1357,4 +1369,213 @@ test('PR03 tools.lookup is separate from tools.register and returns non-callable
   assert.deepEqual(endpointReferenceStats(mirror.endpoint), baselineA);
   assert.deepEqual((await peerRpc('peer:stats')).references, baselinePeer.references);
   assert.equal((await hostRpc('grantTotal')).value, baselineGrants);
+});
+
+test('skill provider mirror preserves sync factory/disposer/invalidate and async list/get', { timeout: 20_000, concurrency: false }, async t => {
+  const hostWorker = new Worker(new URL('../../../../interop/node/test/host-worker.mjs', import.meta.url));
+  const hostOptions = await new Promise((resolve, reject) => {
+    hostWorker.once('message', message => resolve({ a: message.optionsA, b: message.optionsB }));
+    hostWorker.once('error', reject);
+  });
+  let nextId = 1;
+  const pending = new Map();
+  hostWorker.on('message', message => {
+    const entry = pending.get(message?.id);
+    if (entry) { pending.delete(message.id); entry(message); }
+  });
+  const hostRpc = (op, body = {}) => new Promise(resolve => {
+    const id = nextId++;
+    pending.set(id, resolve);
+    hostWorker.postMessage({ id, op, ...body });
+  });
+
+  const peer = new Worker(new URL('./skill-provider-peer.mjs', import.meta.url), {
+    workerData: { options: hostOptions.b, epoch: 22, dshRoot: DSH_ROOT },
+  });
+  await new Promise((resolve, reject) => {
+    peer.once('message', message => message?.type === 'ready' ? resolve() : reject(new Error(String(message))));
+    peer.once('error', reject);
+  });
+  let peerId = 1;
+  const peerPending = new Map();
+  peer.on('message', message => {
+    const entry = peerPending.get(message?.id);
+    if (!entry) return;
+    peerPending.delete(message.id);
+    if (message.error) entry.reject(new Error(message.error.message));
+    else entry.resolve(message.value);
+  });
+  const peerRpc = (op, body = {}) => new Promise((resolve, reject) => {
+    const id = peerId++;
+    peerPending.set(id, { resolve, reject });
+    peer.postMessage({ id, op, ...body });
+  });
+
+  const ctxA = new Context();
+  const handlersA = new Map([['adapter.dsh.sync.report', () => ({ accepted: true })]]);
+  await hostRpc('provide', { service: 'dsh.skills.provider', worker: 'b' });
+  await hostRpc('provide', { service: 'adapter.dsh.sync', worker: 'a' });
+  const mirrorA = await withEpoch(11, () => createServiceMirror({
+    ctx: ctxA,
+    handlers: handlersA,
+    connection: hostOptions.a,
+    dshRoot: DSH_ROOT,
+  }));
+  t.after(async () => {
+    await mirrorA.close().catch(() => {});
+    await peerRpc('close').catch(() => {});
+    peer.terminate();
+    await hostRpc('close').catch(() => {});
+    await hostWorker.terminate();
+  });
+
+  const bDescription = await peerRpc('describe');
+  assert.deepEqual(bDescription.nativeSnapshot, [SKILLS_DESCRIPTOR, SKILLS_PROVIDER_DESCRIPTOR]);
+  await mirrorA.replace({ services: [SKILLS_PROVIDER_DESCRIPTOR] });
+  assert.deepEqual(mirrorA.nativeSnapshot(), []);
+
+  let factoryControl;
+  let providerDisposed = false;
+  let getReturnsUndefined = false;
+  const providerSignals = [];
+  class OriginalProvider {
+    name = 'filesystem-test';
+    async list(options) {
+      options?.signal?.throwIfAborted();
+      if (options?.signal) providerSignals.push(options.signal);
+      return [{
+        name: 'alpha-skill',
+        description: 'from A description',
+        invocation: { modelInvocable: true, userInvocable: true },
+        source: 'project-dsh',
+        provider: 'filesystem-test',
+        rank: 100,
+        locator: { path: '/tmp/SKILL.md', directory: '/tmp' },
+        path: '/tmp/SKILL.md',
+      }];
+    }
+    async get(candidate, options) {
+      if (options?.signal) providerSignals.push(options.signal);
+      if (getReturnsUndefined) return undefined;
+      return {
+        name: candidate.name,
+        description: candidate.description,
+        invocation: { modelInvocable: true, userInvocable: true },
+        source: candidate.source,
+        provider: candidate.provider,
+        content: 'body-from-A',
+        path: '/tmp/SKILL.md',
+      };
+    }
+  }
+  const remoteSkills = ctxA.reflect.get('skills');
+  assert.equal(typeof remoteSkills.registerProvider, 'function');
+  assert.equal(remoteSkills.list, undefined, 'provider list must not be exposed on A proxy');
+  assert.equal(remoteSkills.get, undefined, 'provider get must not be exposed on A proxy');
+  assert.equal(remoteSkills.snapshot, undefined, 'snapshot must not be exposed on A proxy');
+
+  const disposeRegistration = remoteSkills.registerProvider(control => {
+    factoryControl = control;
+    control.signal.addEventListener('abort', () => { providerDisposed = true; }, { once: true });
+    return new OriginalProvider();
+  });
+  assert.equal(typeof disposeRegistration, 'function');
+  assert.equal(factoryControl.signal.aborted, false);
+  assert.equal(mirrorA.describe().callerRegistrations, 1);
+
+  // Real B SkillRegistry collects through remote provider.list and loads via get.
+  const snapshot = await peerRpc('snapshot', { cwd: '/tmp' });
+  assert.equal(snapshot.complete, true);
+  assert.equal(snapshot.skills.length, 1);
+  assert.equal(snapshot.skills[0].name, 'alpha-skill');
+  assert.equal(snapshot.skills[0].provider, 'filesystem-test');
+  const loaded = await peerRpc('get', { name: 'alpha-skill', cwd: '/tmp' });
+  assert.equal(loaded.content, 'body-from-A');
+  assert.equal(loaded.provider, 'filesystem-test');
+
+  // Top-level undefined from provider.get must reach native SkillRegistry.get
+  // as undefined (not null -> validateDefinition TypeError).
+  getReturnsUndefined = true;
+  const missingDefinition = await peerRpc('get', { name: 'alpha-skill', cwd: '/tmp' });
+  assert.equal(missingDefinition, undefined);
+  getReturnsUndefined = false;
+
+  // Repeated list/get handle calls with fresh signals and opaque scope handles
+  // release per-call signals, controllers and Agent-like handles on both sides.
+  const warmA = mirrorA.describe().references;
+  const warmPeer = await peerRpc('describe');
+  const warmB = warmPeer.mirror.references;
+  for (let index = 0; index < 6; index += 1) {
+    const scopedSnapshot = await peerRpc('snapshot', { cwd: '/tmp', withRefs: true });
+    assert.equal(scopedSnapshot.complete, true);
+    assert.equal(scopedSnapshot.skills.length, 1);
+    const scopedGet = await peerRpc('get', { name: 'alpha-skill', cwd: '/tmp', withRefs: true });
+    assert.equal(scopedGet.content, 'body-from-A');
+    getReturnsUndefined = true;
+    assert.equal(await peerRpc('get', { name: 'alpha-skill', cwd: '/tmp', withRefs: true }), undefined);
+    getReturnsUndefined = false;
+  }
+  await delay(100);
+  assert.equal(factoryControl.signal.aborted, false, 'long-lived control.signal must survive list/get cleanup');
+  const afterA = mirrorA.describe().references;
+  const afterPeer = await peerRpc('describe');
+  const afterB = afterPeer.mirror.references;
+  assert.deepEqual(afterA, warmA, `A handle method references must return to baseline: ${JSON.stringify(afterA)} vs ${JSON.stringify(warmA)}`);
+  assert.deepEqual(afterB, warmB, `B handle method references must return to baseline: ${JSON.stringify(afterB)} vs ${JSON.stringify(warmB)}`);
+  assert.ok(providerSignals.length >= 18);
+  assert.ok(providerSignals.every(signal => signal.aborted), 'per-call derived provider signals must be cleaned up');
+
+  const invalidated = factoryControl.invalidate();
+  assert.equal(invalidated?.then, undefined, 'control.invalidate must stay synchronous');
+
+  // A caller-fiber registration disposer releases B's native effect and aborts lifecycle.
+  disposeRegistration();
+  await delay(50);
+  const afterDispose = await peerRpc('describe');
+  assert.equal(afterDispose.mirror.nativeRegistrations, 0);
+  assert.equal(mirrorA.describe().callerRegistrations, 0);
+  await delay(50);
+  assert.equal(factoryControl.signal.aborted, true, 'native control.signal must abort across references');
+  assert.equal(providerDisposed, true);
+  const empty = await peerRpc('snapshot', { cwd: '/tmp' });
+  assert.deepEqual(empty, { skills: [], complete: true });
+});
+
+test('dsh.fs.events.subscribeObserved uses native sync subscription, sync disposer and exact descriptor', TEST_OPTIONS, async t => {
+  const { ctx, handlers, mirror, controller } = await fixture(t);
+  await controller('mount')({ cwd: process.cwd() });
+  await assert.rejects(
+    () => mirror.replace({ services: [{ ...FS_EVENTS_DESCRIPTOR, methods: FS_EVENTS_DESCRIPTOR.methods.filter(method => method.name !== 'subscribeObserved') }] }),
+    /unsupported service descriptor/,
+  );
+
+  let observed = 0;
+  const listener = () => { observed += 1; };
+  assert.throws(
+    () => handlers.get('dsh.fs.events.subscribeObserved')({ args: [null] }, { version: '1', sync: true }),
+    error => error?.code === 'invalid_request',
+  );
+  assert.throws(
+    () => handlers.get('dsh.fs.events.subscribeObserved')({ args: [listener] }, { version: '1', sync: false }),
+    error => error?.code === 'invalid_request',
+  );
+
+  const wire = handlers.get('dsh.fs.events.subscribeObserved')(
+    { args: [listener] },
+    { version: '1', sync: true },
+  );
+  assert.equal(wire.$aiosRef.kind, 'callback');
+  assert.equal(wire.$aiosRef.sync, true);
+  const codec = createValueCodec(mirror.endpoint);
+  const dispose = codec.decode(wire);
+  assert.equal(typeof dispose, 'function');
+  ctx.emit('fs/observed', { displayPath: '/tmp/skill.md' }, { kind: 'present' }, { name: 'edit' });
+  assert.equal(observed, 1);
+  assert.equal(mirror.describe().nativeRegistrations, 1);
+  const disposed = dispose();
+  assert.equal(disposed?.then, undefined, 'native observed disposer must be synchronous');
+  await disposed;
+  assert.equal(mirror.describe().nativeRegistrations, 0);
+  ctx.emit('fs/observed', { displayPath: '/tmp/skill.md' }, { kind: 'present' }, { name: 'edit' });
+  assert.equal(observed, 1);
 });

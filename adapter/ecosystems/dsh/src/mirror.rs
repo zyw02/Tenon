@@ -24,16 +24,17 @@ use unified_adapter_interop::{
 
 use crate::{
     contracts::{
-        AGENT_PRE_STEP_CONTRACT, ATTACHMENTS_CONTRACT, ContractDescriptor, DshAgentPreStepService,
-        DshAttachmentsService, DshFsBytesService, DshFsEventsService, DshFsMutationsService,
-        DshFsService, DshFsStreamService, DshLlmService, DshScheduleService,
-        DshSessionProjectionsService, DshSystemPromptService, DshTerminalsService,
-        DshToolRootService, DshToolsLookupService, DshToolsService, DshWebService,
-        DshWorkingDirectoryService, FS_BYTES_CONTRACT, FS_CONTRACT, FS_EVENTS_CONTRACT,
-        FS_MUTATIONS_CONTRACT, FS_STREAM_CONTRACT, LLM_CONTRACT, SCHEDULE_CONTRACT,
-        SESSION_PROJECTIONS_CONTRACT, SYSTEM_PROMPT_CONTRACT, TERMINALS_CONTRACT, TOOLS_CONTRACT,
-        TOOLS_LOOKUP_CONTRACT, TOOLS_ROOT_CONTRACT, WEB_CONTRACT, WORKING_DIRECTORY_CONTRACT,
-        WireContractDescriptor,
+        AGENT_PRE_STEP_CONTRACT, AGENTS_CONTRACT, ATTACHMENTS_CONTRACT, ContractDescriptor,
+        DshAgentPreStepService, DshAgentsService, DshAttachmentsService, DshFsBytesService,
+        DshFsEventsService, DshFsMutationsService, DshFsService, DshFsStreamService, DshLlmService,
+        DshScheduleService, DshSessionProjectionsService, DshSkillsProviderService,
+        DshSkillsService, DshSystemPromptService, DshTerminalsService, DshToolRootService,
+        DshToolsLookupService, DshToolsService, DshWebService, DshWorkingDirectoryService,
+        FS_BYTES_CONTRACT, FS_CONTRACT, FS_EVENTS_CONTRACT, FS_MUTATIONS_CONTRACT,
+        FS_STREAM_CONTRACT, LLM_CONTRACT, SCHEDULE_CONTRACT, SESSION_PROJECTIONS_CONTRACT,
+        SKILLS_CONTRACT, SKILLS_PROVIDER_CONTRACT, SYSTEM_PROMPT_CONTRACT, TERMINALS_CONTRACT,
+        TOOLS_CONTRACT, TOOLS_LOOKUP_CONTRACT, TOOLS_ROOT_CONTRACT, WEB_CONTRACT,
+        WORKING_DIRECTORY_CONTRACT, WireContractDescriptor,
     },
     standin::Standin,
 };
@@ -109,13 +110,16 @@ pub enum MirrorService {
     Web,
     SessionProjections,
     AgentPreStep,
+    SkillsProvider,
+    Agents,
+    Skills,
     FsBytes,
     Attachments,
     Llm,
 }
 
 impl MirrorService {
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 20] = [
         Self::Fs,
         Self::FsMutations,
         Self::FsEvents,
@@ -130,6 +134,9 @@ impl MirrorService {
         Self::Web,
         Self::SessionProjections,
         Self::AgentPreStep,
+        Self::SkillsProvider,
+        Self::Agents,
+        Self::Skills,
         Self::FsBytes,
         Self::Attachments,
         Self::Llm,
@@ -151,6 +158,9 @@ impl MirrorService {
             Self::Web => &WEB_CONTRACT,
             Self::SessionProjections => &SESSION_PROJECTIONS_CONTRACT,
             Self::AgentPreStep => &AGENT_PRE_STEP_CONTRACT,
+            Self::SkillsProvider => &SKILLS_PROVIDER_CONTRACT,
+            Self::Agents => &AGENTS_CONTRACT,
+            Self::Skills => &SKILLS_CONTRACT,
             Self::FsBytes => &FS_BYTES_CONTRACT,
             Self::Attachments => &ATTACHMENTS_CONTRACT,
             Self::Llm => &LLM_CONTRACT,
@@ -173,6 +183,9 @@ impl MirrorService {
             "dsh.web" => Self::Web,
             "dsh.sessionProjections" => Self::SessionProjections,
             "dsh.agent.preStep" => Self::AgentPreStep,
+            "dsh.skills.provider" => Self::SkillsProvider,
+            "dsh.agents" => Self::Agents,
+            "dsh.skills" => Self::Skills,
             "dsh.fs.bytes" => Self::FsBytes,
             "dsh.attachments" => Self::Attachments,
             "dsh.llm" => Self::Llm,
@@ -264,6 +277,16 @@ impl MirrorRoute {
             (MirrorDirection::ToB, MirrorService::AgentPreStep) => {
                 "adapter.dsh.mirror.to-b.agent-pre-step"
             }
+            (MirrorDirection::ToA, MirrorService::SkillsProvider) => {
+                "adapter.dsh.mirror.to-a.skills-provider"
+            }
+            (MirrorDirection::ToB, MirrorService::SkillsProvider) => {
+                "adapter.dsh.mirror.to-b.skills-provider"
+            }
+            (MirrorDirection::ToA, MirrorService::Agents) => "adapter.dsh.mirror.to-a.agents",
+            (MirrorDirection::ToB, MirrorService::Agents) => "adapter.dsh.mirror.to-b.agents",
+            (MirrorDirection::ToA, MirrorService::Skills) => "adapter.dsh.mirror.to-a.skills",
+            (MirrorDirection::ToB, MirrorService::Skills) => "adapter.dsh.mirror.to-b.skills",
         }
     }
 }
@@ -327,6 +350,27 @@ impl MirrorState {
 struct ReconcilePlan {
     additions: Vec<MirrorRoute>,
     removals: Vec<MirrorRoute>,
+}
+
+fn desired_snapshot(
+    state: &MirrorState,
+    direction: MirrorDirection,
+    allowed: &BTreeSet<MirrorRoute>,
+) -> BTreeMap<MirrorService, ContractDescriptor> {
+    state
+        .native(direction.source())
+        .iter()
+        .filter(|(service, _)| {
+            state.desired(
+                MirrorRoute {
+                    direction,
+                    service: **service,
+                },
+                allowed,
+            )
+        })
+        .map(|(service, descriptor)| (*service, *descriptor))
+        .collect()
 }
 
 fn plan(state: &MirrorState, allowed: &BTreeSet<MirrorRoute>) -> ReconcilePlan {
@@ -444,6 +488,9 @@ pub fn register_proxy_components(
                 MirrorService::Web => register!(DshWebService),
                 MirrorService::SessionProjections => register!(DshSessionProjectionsService),
                 MirrorService::AgentPreStep => register!(DshAgentPreStepService),
+                MirrorService::SkillsProvider => register!(DshSkillsProviderService),
+                MirrorService::Agents => register!(DshAgentsService),
+                MirrorService::Skills => register!(DshSkillsService),
                 MirrorService::FsBytes => register!(DshFsBytesService),
                 MirrorService::Attachments => register!(DshAttachmentsService),
                 MirrorService::Llm => register!(DshLlmService),
@@ -563,20 +610,7 @@ impl ServiceMirror {
         allowed: &BTreeSet<MirrorRoute>,
     ) -> BTreeMap<MirrorService, ContractDescriptor> {
         let state = self.state.lock().expect("mirror state poisoned");
-        state
-            .native(direction.source())
-            .iter()
-            .filter(|(service, _)| {
-                state.desired(
-                    MirrorRoute {
-                        direction,
-                        service: **service,
-                    },
-                    allowed,
-                )
-            })
-            .map(|(service, descriptor)| (*service, *descriptor))
-            .collect()
+        desired_snapshot(&state, direction, allowed)
     }
 
     async fn push(&self, direction: MirrorDirection) -> InteropResult<()> {
@@ -874,6 +908,7 @@ impl ContractInvoker for ServiceMirror {
 mod tests {
     use super::*;
     use crate::contracts::DshFsService;
+    use crate::host::SplitComponent;
     use std::path::{Path, PathBuf};
 
     #[test]
@@ -950,6 +985,57 @@ mod tests {
         assert_eq!(plan(&state, &all_routes()).removals, vec![route]);
         // The same rule applies when the removal commit fails.
         assert_eq!(plan(&state, &all_routes()).removals, vec![route]);
+    }
+
+    #[test]
+    fn unauthorized_native_advertisements_are_never_selected_or_pushed() {
+        let mut state = MirrorState::default();
+        state.native_b.insert(MirrorService::Fs, FS_CONTRACT);
+        state
+            .native_b
+            .insert(MirrorService::SkillsProvider, SKILLS_PROVIDER_CONTRACT);
+        let to_a_fs = MirrorRoute {
+            direction: MirrorDirection::ToA,
+            service: MirrorService::Fs,
+        };
+        // Even a stale selected route outside the allowlist is removed, not
+        // pushed while removal is pending.
+        let stale_forbidden = MirrorRoute {
+            direction: MirrorDirection::ToA,
+            service: MirrorService::SkillsProvider,
+        };
+        state.selected.insert(stale_forbidden);
+        let allowed = BTreeSet::from([to_a_fs]);
+
+        let snapshot = desired_snapshot(&state, MirrorDirection::ToA, &allowed);
+        assert_eq!(
+            snapshot.keys().copied().collect::<Vec<_>>(),
+            [MirrorService::Fs]
+        );
+        let reconcile = plan(&state, &allowed);
+        assert_eq!(reconcile.additions, vec![to_a_fs]);
+        assert_eq!(reconcile.removals, vec![stale_forbidden]);
+
+        let tool_fs_allowed: BTreeSet<MirrorRoute> =
+            crate::host::allowed_mirror_routes(SplitComponent::ToolFs)
+                .into_iter()
+                .map(|(direction, service)| MirrorRoute { direction, service })
+                .collect();
+        assert!(
+            !tool_fs_allowed
+                .iter()
+                .any(|route| route.service == MirrorService::SkillsProvider)
+        );
+        assert!(
+            !desired_snapshot(&state, MirrorDirection::ToA, &tool_fs_allowed)
+                .contains_key(&MirrorService::SkillsProvider)
+        );
+        assert!(
+            plan(&state, &tool_fs_allowed)
+                .additions
+                .iter()
+                .all(|route| route.service != MirrorService::SkillsProvider)
+        );
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

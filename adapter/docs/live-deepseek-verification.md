@@ -19,8 +19,8 @@ fixtures, source control, or this report.
 The original seven ignored tests below were explicitly executed and passed.
 Seven subsequent Web cases were also explicitly executed and passed on
 `feat/unified-plugin-adapter-20261227`, bringing the executed total to fourteen.
-Three additional PR04 cases in the table are carried as opt-in tests but were
-not rerun during this PR extraction and are not included in that count.
+Five additional PR04/PR05 cases in the table are carried as opt-in tests but
+were not rerun during this PR extraction and are not included in that count.
 
 | Test | Native evidence | Adapted evidence and restart |
 |---|---|---|
@@ -41,6 +41,8 @@ not rerun during this PR extraction and are not included in that count.
 | `real_deepseek_web_native_and_split_schedule_crud` | Official Web profile, standard preset, and the four original Schedule tools | Native/split/restarted create→view→title edit→view→delete→not-found sequence, exact results and service counts checked. The offline 34-step matrix additionally covers new targets, filters, pagination, pause/resume, conflicts and declared input errors. |
 | `real_deepseek_web_native_and_split_fetch` | Official Web profile, standard preset, native tool-web, and a local HTTP endpoint | A runs only original web-fetch-http; B's native WebRuntime selects the mirrored provider. Real status/marker/final response checked, then repeated after B restart without duplicate provider registration. |
 | `real_deepseek_web_native_and_split_todo` | Official Web profile, standard preset, and native Session Projection infrastructure | A runs only original tool-todo; real `todo_write` counts, trimmed items, projection, and final response checked. B restart requires fresh projection/tool registration without duplicates. |
+| `real_deepseek_web_native_split_and_restarted_skill_filesystem` | Official Web profile, standard preset, native SkillRegistry and tool-skill | Opt-in case carried by PR05; not rerun in this PR extraction. A runs only original skill-filesystem. Real Skill load/body/final response checked, then repeated after B restart with the same provider config and no duplicate registration. |
+| `real_deepseek_web_native_split_and_restarted_tool_skill` | Official Web profile, standard preset, native SkillRegistry and preStep waterfalls | Opt-in case carried by PR05; not rerun in this PR extraction. A runs only original tool-skill. Real skill call/body/final response checked, then repeated after B restart with canonical Agent identity and fresh continuation references. |
 
 Commands are listed in `adapter/README.md`. They remain `#[ignore]` by default
 so ordinary offline tests never require a credential or external network.
@@ -84,19 +86,21 @@ mock model.
 
 ## Web follow-up regression
 
-The Web and PR04 filesystem slices passed the complete adapter default Rust
-workspace run, all 98 Node tests (including Schedule reference authorization,
-preserve-undefined, scoped release policy, per-method sync, projection
-lifecycle retry, callback signal cancellation, fetch transport failure
-classification, fs mutation/event seams, cancellable stream sessions,
-attachments/LLM image services and mock model metadata), Clippy with warnings
-denied, formatting, and the focused offline native/split/in-flight/restart
-integrations. Earlier live Web cases passed independently with no mock model;
-the three PR04 opt-in live cases in the table were not rerun during this PR
-extraction. The exact comparison seam and the test-only native Agent driver
-are documented in [Web profile verification](web-profile-verification.md).
-These results do not change the historical scope of the earlier 60-test/7-live
-baseline recorded above.
+The Web, PR04 filesystem and PR05 Skill slices passed the complete adapter
+default Rust workspace run, the full Node fixture suite (including Schedule
+reference authorization, preserve-undefined, scoped release policy, per-method
+sync, projection lifecycle retry, callback signal cancellation, fetch transport
+failure classification, fs mutation/event seams, cancellable stream sessions,
+attachments/LLM image services, mock model metadata, the Skill provider
+registration/disposer/invalidate lifecycle, subscribeObserved bridging, and
+mock model prompt rules), Clippy with warnings denied, formatting, and the
+focused offline native/split/in-flight/restart integrations. Earlier live Web
+cases passed independently with no mock model; the carried PR04/PR05 opt-in
+live cases in the table were not rerun during this PR extraction. The exact
+comparison seam and the test-only native Agent driver are documented in
+[Web profile verification](web-profile-verification.md). These results do not
+change the historical scope of the earlier 60-test/7-live baseline recorded
+above.
 
 ## Boundary
 
