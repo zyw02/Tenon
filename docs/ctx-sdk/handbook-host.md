@@ -126,6 +126,10 @@ async unsafe fn open_host(directory: &Path) -> Result<Host> {
 
 **条件换版。** 对管理中的宿主调用 `host.inspect(id)?` 查询安装与当前版本，`let plan = host.plan(name)?;` 生成计划。核对 `plan.current` 和 `plan.candidate` 后调用 `host.load_if(name, &plan.token).await?`。可通过 `downcast_ref` 区分 `plugin_host::StalePlan` 和 `plugin_host::PublishedLoadError`。管理权限保留在宿主侧。见[预检并按条件换版](handbook-runtime.md#预检并按条件换版)。
 
+需要跟踪回收和释放时使用 `host.load_with_receipt(name)`、`host.load_if_with_receipt(name, token)` 或 `host.remove_with_receipt(id)`。等待完成后，成功值为 `(LoadResult, UpdateReceipt)` 或 `(u64, UpdateReceipt)`。按 `UpdateStage` 分别检查 `publication`、`retirement` 和 `release`。原来的三个方法仍返回原类型。
+
+失败时用 `downcast_ref::<plugin_host::PublishedLoadError>()` 判断是否已发布。`RejectedUpdate` 表示本次请求未发布。两者的 `details` 都可按[热更新回执和重试](handbook-runtime.md#热更新回执和重试)读取，`source()` 保留最初的错误。过期计划和需要重启的配置仍分别返回 `StalePlan` 和 `RestartRequired`。只有拿到宿主回执才能确认提交结果，取消等待后用 `host.inspect(id)?` 和 `host.observed_revision()` 分别核对选择和当前作用域修订号。
+
 **换版要求。** 逐次等待装载、移除和停机操作完成。新版本初始化失败时，原版本继续提供服务。若新版本已经发布，旧版本清理报错，先通过 `host.diagnostics()` 核对当前选择和隔离记录，再决定如何恢复。不要强制卸载仍有调用或任务的动态库。
 
 ## 内置 Rust 插件
