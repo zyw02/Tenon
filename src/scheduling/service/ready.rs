@@ -16,7 +16,7 @@ pub(super) enum Ready {
 
 impl Ready {
     pub(super) fn new(policy: ServiceSchedule) -> Self {
-        if policy.automatic {
+        if policy.automatic() {
             return Self::Central;
         }
         let n = policy.replicas;

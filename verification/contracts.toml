@@ -78,6 +78,21 @@ suites = ["ctx", "inline_events", "extension_contract"]
 # check live finite waits, cold saturation, cancellation during memory checks,
 # waker migration and limited retries after an apparent refusal. The dynamic
 # backpressure fixture checks short waits, eligible waits and explicit budgets.
+# Row::channel -> ChannelLimits::with_adaptive_admission -> Scheduling::resolve
+# caps a singleton at both declarations and starts it at most at CPU width.
+# Reject missing budgets, replica ranges or spending the ceiling on startup.
+# Permit::run -> try_cold may renew a saturated 256C checkpoint only under
+# this bounded policy, with a fresh timer vote. cold_ceiling keeps the
+# original default bound. AsyncAdmission scales the listener checkpoint to 2C.
+# Reject renewal without a vote, above twice the width or above any prior
+# memory ceiling. Rust tests interrupt the unlocked check with cancellation,
+# a normal reply and a fast refusal. Only the last must retract staged slots.
+# Waiting::poll owns cancellation and deadline precedence for either driver.
+# The host factory must wake the latest task and release on drop. Scope tests
+# reject early completion, stale wakers, re-polling a completed timer, feedback
+# on fixed credits or losing the single adaptive vote on task migration.
+# The synchronous-wake test must see Busy on both release and cancellation
+# while the next fixed credit is reserved, even when its waker re-enters.
 # An unusable clock history can re-enter the existing cold state after drain.
 # Window tests require a complete wave, bounded timer delays and no veto.
 # Delayed polls can count only toward a fresh cold start. Their frequency
@@ -103,12 +118,16 @@ suites = ["ctx", "inline_events", "extension_contract"]
 # final admission check must still reject withdrawal during a queued call.
 requirements = [1, 4, 5, 6, 9, 11]
 paths = ["src/scheduling*", "src/task.rs", "src/quota.rs", "src/channel.rs", "src/service*",
+         "src/runtime.rs", "host/src/runtime.rs", "host/src/runtime/profile.rs",
+         "sdk/interop/tests/backpressure.py",
+         "sdk/interop/tests/pressure_provider.rs",
          "tests/scheduling.rs", "tests/replica_routing.rs", "tests/task_scope.rs",
          "tests/local_channel.rs", "tests/joint_scheduling.rs", "verification/concurrency/theory/*.smt2"]
 models = ["AsyncAdmission", "Scheduling", "TaskScope", "ReplicaRouting", "JointAdmission",
           "Continuation", "LocalChannel", "CapacityWaits", "SerialWaits", "CreditHandoff",
           "RequestChannel", "SenderBackpressure", "AsyncCallback", "CallbackQueue"]
-proofs = ["exceed one feedback round", "misread a binding provider quota as spare capacity",
+proofs = ["renew a cold trial without a product ceiling",
+          "exceed one feedback round", "misread a binding provider quota as spare capacity",
           "ignore the host channel ceiling", "ignore unclassified handlers",
           "route to draining replica", "widen a plugin with no async work",
           "expand without memory headroom", "round the last stripe above its budget",

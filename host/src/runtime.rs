@@ -116,8 +116,8 @@ impl ProfileAssembly {
         let mut active = BTreeMap::new();
         for (id, entry) in &profile.rows {
             let id = profile.slot(id)?;
-            if let Some(value) = &entry.scheduling {
-                channels.push((id, plugin_sdk::policy::product(value)?));
+            if let Some(limits) = entry.channel()? {
+                channels.push((id, limits));
             }
             if entry.disabled {
                 continue;
@@ -250,22 +250,39 @@ pub struct Host {
 }
 /// A single read of the startup Profile, before any library is mapped.
 /// Embedders can choose an appropriate executor without rereading a changed file.
-pub struct HostStartup(Option<(PluginSource, Profile)>);
+pub struct HostStartup {
+    source: Option<(PluginSource, Profile)>,
+    tokio_wait_timer: bool,
+}
 
 impl HostStartup {
     pub fn read(source: Option<PluginSource>) -> Result<Self> {
-        let Some(source) = source else {
-            return Ok(Self(None));
+        let source = match source {
+            Some(source) => {
+                let profile = Profile::read(&source.directory, &source.profile)?;
+                Some((source, profile))
+            }
+            None => None,
         };
-        let profile = Profile::read(&source.directory, &source.profile)?;
-        Ok(Self(Some((source, profile))))
+        Ok(Self {
+            source,
+            tokio_wait_timer: false,
+        })
+    }
+
+    /// Drive finite context sleeps on the Tokio runtime used by `start`.
+    /// Keep its time driver running through shutdown. The default shared
+    /// kernel timer remains responsible for enforcing request deadlines.
+    pub fn with_tokio_wait_timer(mut self) -> Self {
+        self.tokio_wait_timer = true;
+        self
     }
 
     /// Synchronous cross-process calls and events need an independent I/O worker.
     pub fn uses_bridge(&self) -> bool {
         #[cfg(feature = "bridge")]
         {
-            self.0
+            self.source
                 .as_ref()
                 .is_some_and(|(_, profile)| profile.bridge.is_some())
         }
@@ -349,8 +366,16 @@ impl Host {
         builder.async_task_executor(|job| {
             tokio::spawn(job);
         });
+        if startup.tokio_wait_timer {
+            let handle = tokio::runtime::Handle::current();
+            builder.wait_timer(move |at| {
+                // A plugin may first poll outside the host runtime.
+                let _entered = handle.enter();
+                tokio::time::sleep_until(at.into())
+            });
+        }
         // Empty startup never reads a profile or searches the working directory.
-        let Some((source, profile)) = startup.0 else {
+        let Some((source, profile)) = startup.source else {
             return Ok(Self::new(
                 Engine::Local(builder.build()),
                 loader,
@@ -761,6 +786,54 @@ mod retirement_tests {
         fn wake(self: Arc<Self>) {
             self.0.store(true, Ordering::Release);
         }
+    }
+
+    #[tokio::test]
+    async fn tokio_context_timer_keeps_call_ownership_and_drains_on_drop() -> Result<()> {
+        use std::time::Instant;
+        let mut runtime = HostStartup::read(None)?
+            .with_tokio_wait_timer()
+            .start()
+            .await?;
+        let mut batch = PluginBatch::new();
+        host::register(
+            &mut batch,
+            plugin_sdk::Manifest::new("clock").provide::<DiscoveryService>(0),
+            |ctx| ctx.provide::<DiscoveryService>(StaticDiscovery),
+        )?;
+        batch.install_async(&runtime.kernel).await?;
+        runtime
+            .kernel
+            .set_target_async("default", Target::from_ids(&["clock"]))
+            .await?;
+        {
+            let port = runtime
+                .kernel
+                .service::<DiscoveryService>("default")
+                .expect("activated clock service");
+            let at = Instant::now() + Duration::from_millis(5);
+            let call =
+                port.call_async(|_, ctx| Box::pin(async move { ctx.wait_until(at, None).await }));
+            tokio::time::timeout(Duration::from_secs(2), call).await???;
+            assert!(Instant::now() >= at);
+
+            let mut pending = Box::pin(port.call_async(|_, ctx| {
+                Box::pin(async move {
+                    ctx.wait_until(Instant::now() + Duration::from_secs(60), None)
+                        .await
+                })
+            }));
+            assert!(
+                pending
+                    .as_mut()
+                    .poll(&mut Context::from_waker(Waker::noop()))
+                    .is_pending()
+            );
+            assert_eq!(port.load()?.unwrap().running, 1);
+            drop(pending);
+            assert_eq!(port.load()?.unwrap().running, 0);
+        }
+        runtime.shutdown().await
     }
 
     #[tokio::test]
