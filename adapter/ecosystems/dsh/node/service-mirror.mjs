@@ -2423,7 +2423,9 @@ export async function createServiceMirror({
             result = method === 'observed'
               ? Reflect.apply(nativeEmit, nativeEventsService, ['fs/observed', args[0], args[1], args[2]])
               : method === 'subscribeObserved'
-                ? ctx.on('fs/observed', args[0])
+                ? ctx.on('fs/observed', args[0],
+                  args[1] === undefined || args[1] === null
+                    ? undefined : preStepSubscribeOptions(args[1]))
                 : runFsIntent(method, args, codec);
           } else if (address === 'dsh.agent.preStep.subscribe') {
             const options = preStepSubscribeOptions(args[1]);
