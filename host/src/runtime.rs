@@ -63,6 +63,7 @@ pub struct ProfileAssembly {
     scope: String,
     loader: DylibLoader,
     contracts: Contracts,
+    budgets: BTreeMap<&'static str, profile::Budget>,
     registered: BTreeMap<&'static str, Enrollment>,
     active: BTreeMap<&'static str, Selected>,
 }
@@ -112,11 +113,15 @@ impl ProfileAssembly {
         let directory = &source.directory;
         let mut batch = PluginBatch::new();
         let mut channels = Vec::new();
+        let mut budgets = BTreeMap::new();
         let mut registered = BTreeMap::new();
         let mut active = BTreeMap::new();
         for (id, entry) in &profile.rows {
             let id = profile.slot(id)?;
-            if let Some(limits) = entry.channel()? {
+            // Disabled providers also reserve their budget for later loads.
+            let (budget, channel) = entry.budget()?;
+            if let Some(limits) = channel {
+                budgets.insert(id, budget);
                 channels.push((id, limits));
             }
             if entry.disabled {
@@ -168,6 +173,7 @@ impl ProfileAssembly {
             scope: scope.into(),
             loader,
             contracts,
+            budgets,
             registered,
             active,
         })
@@ -245,6 +251,7 @@ pub struct Host {
     // Discard all outstanding previews on either publication path.
     plan_nonce: Option<[u8; 32]>,
     observed_cleanup_failure: AtomicU64,
+    budgets: BTreeMap<&'static str, profile::Budget>,
     registered: BTreeMap<&'static str, Enrollment>,
     active: BTreeMap<&'static str, Selected>,
 }
@@ -318,6 +325,7 @@ impl Host {
             stopped: false,
             plan_nonce: None,
             observed_cleanup_failure: AtomicU64::new(0),
+            budgets: BTreeMap::new(),
             registered: BTreeMap::new(),
             active: BTreeMap::new(),
         }
@@ -406,6 +414,7 @@ impl Host {
             source,
             loader,
             contracts,
+            budgets,
             registered,
             active: next,
             ..
@@ -417,6 +426,7 @@ impl Host {
             Some(source),
             profile.execution,
         );
+        runtime.budgets = budgets;
         runtime.registered = registered;
         if !next.is_empty() {
             runtime.commit(next, false).await?;

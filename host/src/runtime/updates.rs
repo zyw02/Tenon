@@ -11,7 +11,13 @@ use ring::{
     rand::{SecureRandom, SystemRandom},
 };
 use serde::Serialize;
-use std::{fmt, fs, io::Read, os::unix::fs::OpenOptionsExt, path::Path};
+use serde_json::Value;
+use std::{
+    fmt, fs,
+    io::{ErrorKind, Read},
+    os::unix::fs::OpenOptionsExt,
+    path::Path,
+};
 
 /// A build name alone is mutable. Retain the admitted digest with the selection.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -68,6 +74,35 @@ impl fmt::Display for StalePlan {
 }
 impl std::error::Error for StalePlan {}
 
+#[derive(Serialize)]
+pub(super) struct PolicyStatus<'a> {
+    id: &'a str,
+    admitted: bool,
+    active: profile::Budget,
+    requested: profile::Budget,
+    active_execution: Option<profile::Execution>,
+    requested_execution: Option<profile::Execution>,
+    changed: Vec<&'static str>,
+    #[serde(skip)]
+    bridge_changed: bool,
+    restart_required: bool,
+}
+
+/// A running host cannot change settings fixed by its builder. Recover by
+/// restoring the previous profile or restarting with the reviewed settings.
+#[derive(Debug)]
+pub struct RestartRequired {
+    pub details: Value,
+    pub(super) reason: String,
+}
+
+impl fmt::Display for RestartRequired {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "restart_required: {}", self.reason)
+    }
+}
+impl std::error::Error for RestartRequired {}
+
 /// The target changed before retirement reported an error. Do not replay.
 #[derive(Debug)]
 pub struct PublishedLoadError(pub(crate) Box<dyn std::error::Error + Send + Sync>);
@@ -114,6 +149,14 @@ impl Host {
     /// Enumerate local approvals for a slot. The selected version is captured
     /// at publication and does not follow later overwrites of an on-disk name.
     pub fn inspect(&self, id: &str) -> Result<Inspection> {
+        self.inspect_with_policy(id)
+            .map(|(inspection, _)| inspection)
+    }
+
+    /// Read approvals and the budget comparison under one installation lock.
+    /// The second value is the `policy` object from `kernel inspect`. It
+    /// contains no plugin config or bridge credentials.
+    pub fn inspect_with_policy(&self, id: &str) -> Result<(Inspection, Value)> {
         let _read = self.read_installation()?;
         let source = self
             .source
@@ -124,7 +167,7 @@ impl Host {
         // Keep the same visibility as remove(), without admitting a new ID.
         let current = self.active.get(id).map(|s| s.version.clone());
         if current.is_none() {
-            profile.slot(id)?;
+            profile.check_admission(id)?;
         }
         let startup = profile
             .rows
@@ -150,12 +193,85 @@ impl Host {
             }
         }
         versions.sort_by(|a, b| a.name.cmp(&b.name));
-        Ok(Inspection {
-            id: id.into(),
-            current,
-            startup,
-            versions,
+        let policy = serde_json::to_value(self.policy_status(id, &profile)?)?;
+        Ok((
+            Inspection {
+                id: id.into(),
+                current,
+                startup,
+                versions,
+            },
+            policy,
+        ))
+    }
+
+    pub(super) fn policy_status<'a>(
+        &self,
+        id: &'a str,
+        profile: &Profile,
+    ) -> Result<PolicyStatus<'a>> {
+        let active = self.budgets.get(id).copied().unwrap_or_default();
+        let requested = profile
+            .rows
+            .get(id)
+            .map(Row::budget)
+            .transpose()?
+            .map(|(budget, _)| budget)
+            .unwrap_or_default();
+        let mut changed = active.changes(&requested);
+        let execution_changed = self.execution != profile.execution;
+        if execution_changed {
+            changed.push("execution");
+        }
+        #[cfg(feature = "bridge")]
+        let bridge_changed = match (&self.kernel, &profile.bridge) {
+            (Engine::Network(runtime), Some(spec)) => spec != &runtime.grants.spec,
+            (Engine::Local(_), None) => false,
+            _ => true,
+        };
+        #[cfg(not(feature = "bridge"))]
+        let bridge_changed = false;
+        if bridge_changed {
+            changed.push("bridge");
+        }
+        let restart = !super::rules::compatible_profile(
+            active == requested,
+            !execution_changed,
+            !bridge_changed,
+        );
+        Ok(PolicyStatus {
+            id,
+            active,
+            requested,
+            active_execution: self.execution,
+            requested_execution: profile.execution,
+            admitted: profile.rows.contains_key(id),
+            changed,
+            bridge_changed,
+            restart_required: restart,
         })
+    }
+
+    fn check_policy(&self, id: &str, profile: &Profile) -> Result<()> {
+        let policy = self.policy_status(id, profile)?;
+        if policy.restart_required {
+            let reason = if policy.active_execution != policy.requested_execution {
+                "execution budget changed"
+            } else if policy.bridge_changed {
+                "bridge configuration changed"
+            } else {
+                "scheduling budget changed"
+            };
+            return Err(RestartRequired {
+                reason: format!(
+                    "{id} {reason} ({}), restart the host",
+                    policy.changed.join(", ")
+                ),
+                details: serde_json::to_value(policy)?,
+            }
+            .into());
+        }
+        Ok(())
     }
 
     /// Read only local metadata and verify the image bytes. No plugin code runs.
@@ -263,8 +379,14 @@ impl Host {
             .source
             .as_ref()
             .ok_or("no plugin directory configured")?;
-        let bytes = profile::approval_bytes(&source.directory, name)?;
-        let approval: Approved = serde_json::from_slice(&bytes)?;
+        let bytes = match profile::approval_bytes(&source.directory, name) {
+            // Every issued plan had a readable approval. Its removal invalidates
+            // the preview. Preserve other I/O errors for the operator.
+            Err(e) if expected.is_some() && e.kind() == ErrorKind::NotFound => {
+                return Err(StalePlan.into());
+            }
+            bytes => bytes?,
+        };
         let mut hash = self.plan_nonce.map(|nonce| {
             let mut hash = digest::Context::new(&digest::SHA256);
             hash.update(&nonce);
@@ -278,7 +400,9 @@ impl Host {
         };
         track(name.as_bytes());
         track(&bytes);
-        let mut profile = Profile::read_tracked(&source.directory, &source.profile, track)?;
+        // A token covers bytes, even if a later edit cannot be decoded.
+        // Report a stale preview before diagnosing the replacement inputs.
+        let profile = Profile::read_tracked(&source.directory, &source.profile, track);
         let token = hash.map(|hash| hex(&hash.finish()));
         if !super::rules::admit_plan(
             expected.is_some(),
@@ -287,6 +411,8 @@ impl Host {
         ) {
             return Err(StalePlan.into());
         }
+        let mut profile = profile?;
+        let approval: Approved = profile::decode(&bytes, "approval")?;
         if expected.is_some() {
             // A no-op or a suspended slot may not reach the loader immediately.
             check_digest(
@@ -294,16 +420,10 @@ impl Host {
                 &approval.digest,
             )?;
         }
-        if self.execution != profile.execution {
-            return Err("execution budget changed, restart the host".into());
-        }
-        #[cfg(feature = "bridge")]
-        match (&self.kernel, &profile.bridge) {
-            (Engine::Network(runtime), Some(spec)) if spec == &runtime.grants.spec => (),
-            (Engine::Local(_), None) => (),
-            _ => return Err("bridge configuration changed; restart the host".into()),
-        }
-        let id = profile.slot(&approval.description.name)?;
+        let id = approval.description.name.as_str();
+        profile.check_admission(id)?;
+        self.check_policy(id, &profile)?;
+        let id = profile::slot(id)?;
         let row = profile.rows.remove(id).expect("validated slot");
         let image = approval.artifact(&source.directory, name, row.config.as_ref())?;
         let discover = row.grants(&approval);

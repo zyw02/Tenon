@@ -111,11 +111,14 @@ async unsafe fn open_host(directory: &Path) -> Result<Host> {
 | 宿主库接口 | 用途 |
 |---|---|
 | `host.status()` | 查看已选插件 ID、当前映射数和累计解除映射数。已选插件可能仍在等待依赖。 |
+| `host.inspect_with_policy(id)?` | 同一次读取返回 `(Inspection, policy)`。`policy` 是与 [CLI 预算诊断](handbook-runtime.md#确认运行中的预算)一致的 JSON 对象。仅需版本时可继续调用 `host.inspect(id)?`。 |
 | `host.services()` | 查询已就绪的增量服务及其方法签名。 |
 | `host.call(key, method, input).await` | 从受信任的宿主入口调用增量服务。插件间调用仍使用各自的 ctx。 |
 | `host.load(name).await` | 按制品名称装入或替换已批准的插件。重复装入相同制品和配置不会重复启动。 |
 | `host.remove(id).await` | 按插件 ID 撤下插件，重新计算依赖关系。 |
 | `host.shutdown().await` | 撤下全部选项并等待受管资源回收。停机后重新使用需创建新的宿主。 |
+
+当 `host.plan(name)` 或 `host.load(name).await` 因启动预算不一致而失败时，使用 `error.downcast_ref::<plugin_host::RestartRequired>()` 取得 `details`。其中的 `changed` 列出变化的设置。配置文件已更新时，带旧令牌的 `load_if` 先返回 `StalePlan`。
 
 **构建要求。** 宿主与插件必须使用配套的 ABI 库、工具链和标准库。独立 Cargo 工程的依赖与链接结果可能不同。先按[独立构建流程](handbook-runtime.md#不同单位独立构建)准备 SDK。嵌入应用时，应使用与目标 SDK 相同的依赖锁文件、路径映射和动态链接参数。
 

@@ -278,6 +278,29 @@ echo-v1/
 
 更改授权或已绑定的契约集合时，先撤回调用方，再重新加载。升级 SDK 时，先用 `kernel sdk-id` 比较兼容标识，再用目标宿主的 `kernel check` 核验原包。详见[本次变更需要编译什么](#本次变更需要编译什么)。
 
+### 确认运行中的预算
+
+`kernel profile NAME --file FILE` 校验并保存下次启动使用的配置。标准宿主在启动时按插件 ID 安装服务预算。`disabled: true` 只跳过自动加载，该 ID 的预算仍会保留到进程结束。运行中更换制品或先 `remove` 再 `load` 都沿用这份预算。
+
+例如，在运行中的 `basic` 配置里把 `echo` 的 `maxInFlight` 从 16 调到 2。导入后先查看差异。以下命令假设插件 ID 和构建名均为 `echo`，`jq` 只用于选取输出字段。
+
+```sh
+kernel profile basic --file basic.json >/dev/null
+kernel inspect echo --profile basic --json | jq '.result.policy'
+kernel plan echo --profile basic --json
+```
+
+此时 `active.scheduling.maxInFlight` 为 16，`requested.scheduling.maxInFlight` 为 2，`changed` 为 `["scheduling.maxInFlight"]`。`plan` 和普通 `load` 以非零状态退出，`error.code` 为 `restart_required`，`error.details` 与相同配置下的 `inspect` 结果中的 `policy` 一致。当前选择和既有调用保持原样。恢复旧预算后可重新预检。要应用新预算，请安排宿主重启，再次查看 `policy`，确认 `active` 符合预期、`changed` 为空且 `restart_required` 为 `false`。
+
+| `policy` 字段 | 含义 |
+|---|---|
+| `id`、`admitted` | 插件 ID 和当前配置是否仍允许手动加载。撤销准入后仍能查询并移除已选插件。 |
+| `active`、`requested` | 启动时和当前配置中的提供方预算。`scheduling: null` 表示未指定专用预算，实际并发还受插件声明和调节窗口约束。 |
+| `active_execution`、`requested_execution` | 启动时和当前配置中的宿主任务池预算。`null` 表示未配置。 |
+| `changed`、`restart_required` | 变化字段和应用这些变化是否需要重启。新增或删除整份预算记为 `scheduling`。任务池和桥接配置影响所有插件，分别记为 `execution` 和 `bridge`。诊断只标明桥接是否变化，不回显凭据或业务 `config`。 |
+
+省略 `adaptiveAdmission` 与显式 `false` 等价。副本上下限相同的 `adaptive` 和 `fixed` 统一显示为 `fixed`。其他插件单独改变服务预算，不影响当前 ID 的新预检。`load --if-plan` 先检查整份批准记录和配置文件是否与预检时一致，输入有变会返回 `stale_plan`，即使修改仅涉及其他插件或等价写法也要重新预检。
+
 ### 配置宿主级任务预算和跨节点服务
 
 已有数组格式保持有效。若插件需要在 `ctx.task_scope()` 上提交有限的阻塞工作，部署者可以用对象配置开启底座的共享任务池。此配置也适用于单机。以下参数最多允许两个并行阻塞任务，等待队列同时受 12 项和 256 KiB 申报载荷上限约束。
@@ -579,6 +602,7 @@ TOKEN=$(printf '%s\n' "$PLAN" | jq -er --arg a "$APPROVED_A" --arg b "$APPROVED_
 | `error.code` | 处理方式 |
 |---|---|
 | `compiler_error` | 根据诊断修改源码。前一次成功生成的包保持原样。 |
+| `restart_required` | 若 `error.details.changed` 列出启动设置，按[运行中的预算](#确认运行中的预算)核对差异。该次加载未发布。 |
 | `stale_plan` | 本次没有提交。重新查看当前版本和候选，确认后再提交。 |
 | `published_with_error` | 条件换版已发布，后续处理报错。用 `inspect` 和 `status` 核对选择及回收情况。 |
 | `outcome_unknown` | 请求已开始发送但未取得可靠回执。先查证结果，避免直接重发。 |

@@ -3,6 +3,9 @@
 use super::*;
 use serde_json::json;
 
+#[path = "policy.rs"]
+mod policy;
+
 fn response(cmd: &mut Command, args: &[&str], success: bool) -> Value {
     let out = cmd.args(args).arg("--json").output().unwrap();
     let err = String::from_utf8_lossy(&out.stderr);
@@ -419,4 +422,132 @@ fn guarded_load_distinguishes_startup_rejection_from_failed_retirement() {
             .contains("restart_required")
     );
     assert!(!host.0.wait().unwrap().success());
+}
+
+// Exercise the same installed SDK and local operator channel as a deployment.
+struct LocalPlugin(Workspace);
+impl LocalPlugin {
+    fn new(label: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("local {label} {}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        Self(Workspace(dir))
+    }
+
+    fn path(&self) -> &Path {
+        &self.0.0
+    }
+
+    fn run(&self, args: &[&str], ok: bool) -> Value {
+        let mut cli = args.to_vec();
+        if args[0] != "build" {
+            cli.extend(["--plugins", self.path().to_str().unwrap()]);
+        }
+        response(prepared_kernel().current_dir(self.path()), &cli, ok)
+            [if ok { "result" } else { "error" }]
+        .clone()
+    }
+    fn profile(&self, rows: Value) {
+        fs::write(self.path().join("startup"), rows.to_string()).unwrap();
+        self.run(&["profile", "default", "--file", "startup"], true);
+    }
+    fn install(&self, name: &str, src: &str) {
+        fs::write(self.path().join("example.rs"), src).unwrap();
+        let built = self.run(&["build", name, "--src", "example.rs"], true);
+        let hash = built["sha256"].as_str().unwrap();
+        self.run(&["install", name, "--sha256", hash, "--no-clobber"], true);
+    }
+    fn serve(&self) -> Resident {
+        start_with(prepared_kernel(), self.path(), "default")
+    }
+    fn stop(&self, mut host: Resident, ok: bool) {
+        self.run(&["stop"], ok);
+        assert_eq!(host.0.wait().unwrap().success(), ok);
+    }
+}
+
+const GREETING: &str = include_str!("../../src/cli/scaffold/greeting.rs");
+
+#[test]
+#[ignore = "requires PLUGIN_SDK_HOME from kernel prepare and rustc on PATH"]
+fn load_cannot_acknowledge_an_unapplied_provider_budget() {
+    let app = LocalPlugin::new("budget");
+    let base = json!({"id":"greeting","name":"a","disabled":true,
+        "scheduling":{"maxInFlight":16,"queueCapacity":0,"queueBytes":0,"timeoutMs":30000,
+                      "replicas":{"min":1,"max":1},"scaling":"fixed"}});
+    app.profile(json!([base]));
+    app.install("a", GREETING);
+    let host = app.serve();
+    app.run(&["load", "a"], true);
+    let run = |args: &[&str]| app.run(args, true);
+    let prior = run(&["plan", "a"]);
+    let mut changed = base.clone();
+    changed["scheduling"]["maxInFlight"] = json!(2);
+    changed["config"] = json!({"prefix":"must stay private"});
+    app.profile(json!([changed]));
+    let stale = app.run(
+        &["load", "a", "--if-plan", prior["token"].as_str().unwrap()],
+        false,
+    );
+    assert_eq!(stale["code"], "stale_plan");
+    let inspect = run(&["inspect", "greeting"]);
+    for cmd in ["plan", "load"] {
+        let err = app.run(&[cmd, "a"], false);
+        assert_eq!(err["code"], "restart_required");
+        let info = &err["details"];
+        assert_eq!(info["id"], "greeting");
+        assert_eq!(info["active"]["scheduling"]["maxInFlight"], 16);
+        assert_eq!(info["requested"]["scheduling"]["maxInFlight"], 2);
+        assert_eq!(info["changed"], json!(["scheduling.maxInFlight"]));
+        assert_eq!(info, &inspect["policy"]);
+        assert!(!err.to_string().contains("must stay private"));
+    }
+    assert_eq!(
+        run(&["call", "greeting", "greet", r#""Ada""#])["result"],
+        "Hello, Ada!"
+    );
+    run(&["remove", "greeting"]);
+    assert_eq!(app.run(&["load", "a"], false)["code"], "restart_required");
+    let mut adaptive = base.clone();
+    adaptive["adaptiveAdmission"] = json!(true);
+    app.profile(json!([adaptive]));
+    assert_eq!(
+        app.run(&["plan", "a"], false)["details"]["changed"],
+        json!(["adaptiveAdmission"])
+    );
+    let mut removed = base.clone();
+    removed.as_object_mut().unwrap().remove("scheduling");
+    app.profile(json!([removed]));
+    assert_eq!(app.run(&["load", "a"], false)["code"], "restart_required");
+    let mut equivalent = base.clone();
+    equivalent["adaptiveAdmission"] = json!(false);
+    equivalent["scheduling"]["scaling"] = json!("adaptive");
+    // Another slot's next-start budget does not block this slot's updates.
+    app.profile(
+        json!([equivalent, {"id":"other","name":"other","disabled":true,
+                                    "scheduling":base["scheduling"]}]),
+    );
+    run(&["load", "a"]);
+    assert_eq!(run(&["plan", "a"])["action"], "unchanged");
+    app.profile(json!([changed]));
+    app.stop(host, true);
+    let host = app.serve();
+    run(&["load", "a"]);
+    let applied = run(&["inspect", "greeting"]);
+    assert_eq!(applied["policy"]["restart_required"], false);
+    assert_eq!(applied["policy"]["active"]["scheduling"]["maxInFlight"], 2);
+    assert_eq!(
+        run(&["call", "greeting", "greet", r#""Ada""#])["result"],
+        "must stay private, Ada!"
+    );
+    app.stop(host, true);
+
+    // An unconfigured builder cannot accept a new override either.
+    app.profile(json!([removed]));
+    let host = app.serve();
+    app.profile(json!([base]));
+    assert_eq!(
+        app.run(&["load", "a"], false)["details"]["changed"],
+        json!(["scheduling"])
+    );
+    app.stop(host, true);
 }

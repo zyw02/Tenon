@@ -44,7 +44,7 @@ Run
   serve                                  run in the foreground with local control
   console                                run with commands on stdin
   status | services | manifest NAME      inspect the running process
-  inspect ID                             selected image and installed versions for a slot
+  inspect ID                             selected image, startup policy and installed versions
   plan NAME                              preview a local approved image without starting it
   load NAME [--if-plan TOKEN]            select a version, optionally matching a prior plan
   remove ID                              withdraw a plugin
@@ -242,9 +242,13 @@ pub(crate) fn run() -> Result<()> {
                         "command_failed"
                     }
                 });
+                let mut error = json!({"code":code,"message":e.to_string()});
+                if let Some(details) = control::error_details(e.as_ref()) {
+                    error["details"] = details.clone();
+                }
                 process::send(
                     json!({"command":command, "ok":false, "diagnostics":diagnostics,
-                    "error":{"code":code,"message":e.to_string()}}),
+                    "error":error}),
                 )?;
                 Err(e)
             }
