@@ -31,6 +31,14 @@ cargo test --locked --manifest-path verification/native-composition/Cargo.toml -
 
 [动态库检查](../tools/check_dylib.py)使用临时运行目录。它执行公开示例，验证独立编译、增量契约、服务与监听器替换、加载失败回退、依赖恢复、宿主单独更新和实际卸载。还会启用[嵌入式动态库测试](../host/tests/embedding.rs)，该测试在普通 Cargo 运行中因需要配套制品而跳过。
 
+用两个独立源码目录验证交付时，在两个目录分别执行 `cargo fetch --locked` 和 `python3 sdk/interop/lab.py prepare --minimal`。设置 `PLUGIN_SDK_HOME` 指向集成方本机的测试 SDK，然后执行以下命令。`AUTHOR_ROOT` 与 `AUTHOR_SDK` 分别指向另一份源码和从该源码构建的 SDK。
+
+```sh
+python3 -B sdk/interop/tests/delivery.py --author-root "$AUTHOR_ROOT" --author-sdk "$AUTHOR_SDK"
+```
+
+该测试只在临时目录中安装两个经审核的示例版本。安装端清空 `PATH`，验证没有 Rust 工具链时仍能核对标识和安装。检查项包括两文件交付、错误清单与错误制品拒绝、原服务可用性、热替换、回退和卸载。
+
 [跨包测试](native-composition/tests/product_profiles.rs)覆盖配置、服务切换与资源回收。对 Git 来源进行独立检查时，运行 `python3 verification/check_git_consumer.py "file://$PWD" "$(git rev-parse HEAD)"`，该命令读取已提交的源码。
 
 ## 可组合性与可靠性

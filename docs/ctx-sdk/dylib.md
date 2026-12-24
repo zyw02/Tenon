@@ -40,7 +40,7 @@ pub trait Report {
 - `#[service]` 生成类型化的服务标识与调用代理。通过 `CatalogService` 声明依赖，导入 `CatalogExt` 后可用 `ctx.catalog()` 调用。
 - 动态库服务使用可序列化的异步接口，构建时自动生成编解码代码。此处显式标注 `wire`，同一份声明也可用于内置构建。需要调用其他服务时，可在方法签名中接收本次调用的 `&Ctx<'_, Call>`。自定义数据通过 `plugin_sdk::serde` 派生序列化接口，参照同文件的 `ReviewRequest`。
 - 新服务和已有服务都使用 `provide`、`inject`、`optional` 和 SDK 生成的类型化访问器。调用方在必需服务就绪后激活，服务撤回后进入等待，恢复时重新激活。
-- 动态库与宿主使用同一构建的 SDK。已登记的服务键继续按精确契约匹配。若要并行试用不兼容的接口，为新接口分配新的服务键。仅替换同一契约的实现时，调用方可以沿用。
+- 动态库与宿主使用[兼容标识一致的 SDK](handbook-runtime.md#不同单位独立构建)，双方可以分别构建。已登记的服务键继续按精确契约匹配。若要并行试用不兼容的接口，为新接口分配新的服务键。仅替换同一契约的实现时，调用方可以沿用。
 
 <a id="sdk-13-entry"></a>
 
@@ -171,7 +171,7 @@ python3 sdk/interop/lab.py build demo-guard --src demo-guard.rs
 python3 sdk/interop/lab.py approve demo-guard --sha256 "$APPROVED_SHA256"
 ~~~
 
-`build` 生成同名的 `.so`、`.plugin.json` 和 `.decl.json`。两个 JSON 来自 `#[plugin]` 声明。`approve` 校验摘要和声明，`load` 通过制品名选择版本，`remove` 通过插件 ID 撤回实例。
+`build` 在 `dist/demo-guard/` 生成 `demo-guard.so` 和 `plugin.json`。两端均可在本机从源码准备 SDK，执行 `python3 sdk/interop/lab.py sdk-id` 比对兼容标识。`approve` 校验摘要、兼容信息和插件声明，`load` 通过制品名选择版本，`remove` 通过插件 ID 撤回实例。
 
 新增服务或监听插件时，在当前 profile 中登记插件条目，按[制品审批步骤](plugin-tutorial.md#4-profile-配置与制品审批)批准制品，再向运行中的宿主提交 `load 制品名`。兼容换版时沿用插件 ID，为不同版本指定独立的制品名，便于回退。完整示例见[运行时装配与换版](plugin-tutorial.md#5-运行时装配与换版)。
 

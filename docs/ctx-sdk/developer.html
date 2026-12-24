@@ -285,7 +285,7 @@ async fn main() -&gt; Result&lt;()&gt; {
     Ok(())
 }
 </code></pre></div>
-<p><strong>独立交付。</strong> 使用已准备好的宿主构建环境，对同一个 <code>echo.rs</code> 执行 <code>lab.py build</code>。编译器会一并编译它引用的 <code>api.rs</code>。无需把测试宿主或 Tokio 加入插件入口。按<a href="#handbook-runtime--已运行的插件如何调用新服务">在线装入步骤</a>操作可得到同样的 <code>hello</code>。</p>
+<p><strong>独立交付。</strong> 在开发机上<a href="#handbook-runtime--不同单位独立构建">准备配套 SDK</a>，对同一个 <code>echo.rs</code> 执行 <code>lab.py build</code>。编译器会一并编译它引用的 <code>api.rs</code>。将生成的动态库和 <code>plugin.json</code> 一起交付，按<a href="#handbook-runtime--已运行的插件如何调用新服务">在线装入步骤</a>操作可得到同样的 <code>hello</code>。</p>
 <p>多个内置插件共用强类型接口时，应引用同一份已编译的契约类型。相同源码分别在两个 Rust 模块中定义的类型具有不同的类型标识。独立动态库通过契约描述和数据编解码完成调用，无须跨库共享 Rust 对象。</p>
 <h3 id="handbook-plugins--3-从另一个插件调用服务">3. 从另一个插件调用服务</h3>
 <p>调用 <code>example.echo</code> 时，已知契约的插件可以直接写 <code>ctx.echo().send(text).await?</code>。服务名来自请求或配置时，使用 <code>ctx.get(name)?</code> 查找服务。两种写法都受当前插件的作用域和权限约束。</p>
@@ -503,14 +503,15 @@ pub fn apply(ctx: &amp;mut Ctx&lt;'_, Setup&gt;) -&gt; StartResult {
 <p>以下步骤使用底座进程 <code>plugin-host</code> 的交互控制台。Shell 命令均在源码根目录执行。<code>status</code>、<code>load</code>、<code>remove</code> 等命令在宿主控制台中执行。空底座与常驻模式的启动方式见<a href="#handbook-host--底座进程入口">底座进程入口</a>。</p>
 <h3 id="handbook-runtime--5-构建插件">5. 构建插件</h3>
 <h4 id="handbook-runtime--准备构建环境">准备构建环境</h4>
-<p>插件与宿主必须使用相同的目标平台和配套的 Rust 工具链。示例宿主运行于 GNU/Linux，进程内的动态库加载器需要读取 <code>/proc</code>，并依赖系统允许从 <code>memfd</code> 加载动态库。构建插件需要 Rust 1.98.1、系统链接器和 Python 3.9 或更高版本。</p>
-<p><code>PLUGIN_SDK_HOME</code> 指定运行目录。构建、安装和启动插件时应使用同一目录。首次使用源码包时，执行下列命令构建宿主、SDK 和示例契约。</p>
+<p>插件和底座可以在不同机器上从源码独立构建。双方使用同一版 SDK 源码、依赖锁文件、Rust 1.98.1 和相同的目标平台，系统链接器及运行库须兼容。各自选择源码目录、Cargo 缓存和输出目录，无需容器或共享文件系统。</p>
+<p>构建工具需要 Python 3.9 或更高版本。构建插件时优先使用 Rust 工具链自带的 <code>rust-objcopy</code>，缺少时使用 <code>llvm-objcopy</code> 或 GNU <code>objcopy</code>。GNU/Linux 宿主需要读取 <code>/proc</code>，并允许从 <code>memfd</code> 加载动态库。<code>PLUGIN_SDK_HOME</code> 只指定本机使用的 SDK 和运行目录。下面的 <code>basic</code> 示例使用完整构建。</p>
 <div class="snippet"><div class="code-head">SH<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-sh">export PLUGIN_SDK_HOME=target/dylib-lab
 cargo fetch --locked
 python3 sdk/interop/lab.py prepare
+python3 sdk/interop/lab.py sdk-id
 </code></pre></div>
-<h4 id="handbook-runtime--编译插件">编译插件</h4>
-<p>宿主、SDK 和插件须使用匹配的 ABI。<strong>同一套运行环境中新增契约和服务时，无需再次执行 <code>prepare</code>。</strong></p>
+<h4 id="handbook-runtime--不同单位独立构建">不同单位独立构建</h4>
+<p>双方首次准备环境时按用途选择同一条构建命令。<code>prepare</code> 会初始化运行目录和默认 profile。已部署的底座只需查询现有 SDK 标识，<strong>新增插件、契约或服务时无需重新执行 <code>prepare</code></strong>。</p>
 <div class="table-wrap" tabindex="0"><table>
 <thead>
 <tr>
@@ -532,8 +533,36 @@ python3 sdk/interop/lab.py prepare
 </tr>
 </tbody>
 </table></div>
-<p>两种构建同时使用时，请分别设置 <code>PLUGIN_SDK_HOME</code> 目录，确保构建、安装与启动使用同一套宿主和 SDK。</p>
-<p><code>build</code> 仅编译指定插件一次，输出一个动态库和两份声明文件。构建端在独立进程读取本次编译生成的契约元数据，不调用 <code>apply</code>。仅对可信源码执行构建。<code>approve</code> 校验元数据和制品摘要，运行中的宿主在装载前独立核验制品。<code>build</code> 的第一个参数指定构建名称，<code>--src</code> 指定包含 <code>apply</code> 的入口文件，<code>--dist</code> 指定输出目录。</p>
+<p>各自在本机执行 <code>python3 sdk/interop/lab.py sdk-id</code>。工具会核对本机库文件并输出兼容标识。标识相同即可继续交付，插件的服务契约、授权及系统依赖仍需在目标机核验。两种构建模式共存时，用不同的 <code>PLUGIN_SDK_HOME</code> 分开存放。</p>
+<div class="table-wrap" tabindex="0"><table>
+<thead>
+<tr>
+<th>环节</th>
+<th>插件开发机</th>
+<th>底座所在机器</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>准备</td>
+<td>获取相同源码，运行 <code>cargo fetch --locked</code> 和所选的 <code>prepare</code> 命令</td>
+<td>首次部署时按相同方式准备，已有环境直接查询 <code>sdk-id</code></td>
+</tr>
+<tr>
+<td>交付</td>
+<td>运行 <code>build</code>，交付对应版本的整个目录</td>
+<td>将目录放在本机接收目录，核对审核记录中的动态库摘要</td>
+</tr>
+<tr>
+<td>装配</td>
+<td>无需访问目标机的配置和审批记录</td>
+<td>在 profile 中登记插件，执行 <code>approve</code>，再在运行中的控制台执行 <code>load</code></td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>标识不同如何排查。</strong> 比对两端运行目录中 <code>compiler.json</code> 的编译器、共享标准库、ABI、SDK 和示例契约摘要。先确认源码版本、目标平台、构建模式和依赖锁文件，再核对链接器与系统库。构建工具会统一 SDK 记录的本地路径，并在链接 ABI 库时排除编译器写入的版本注释。最终仍逐项核对库文件的完整摘要。不要通过编辑清单或复制批准记录强行安装。若系统工具链存在差异，可在与目标底座配套的 SDK 上只编译该插件。</p>
+<h4 id="handbook-runtime--编译插件">编译插件</h4>
+<p><code>build</code> 只编译目标插件。第一个参数指定构建名称，<code>--src</code> 指定包含 <code>apply</code> 的入口文件，<code>--dist</code> 指定输出根目录。工具在独立进程中加载本次构建的动态库并读取声明，不调用 <code>apply</code>。只构建可信源码。</p>
 <p><strong>仅构建 provider</strong>：将 <code>api.rs</code> 和 <code>echo.rs</code> 放在 <code>sdk/interop/basic/</code> 下，执行以下命令。编译器根据 <code>echo.rs</code> 中的 <code>mod api;</code> 自动引入 <code>api.rs</code>。</p>
 <div class="snippet"><div class="code-head">SH<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-sh">python3 sdk/interop/lab.py build echo-v1 \
   --src sdk/interop/basic/echo.rs --dist target/basic
@@ -545,7 +574,11 @@ python3 sdk/interop/lab.py prepare
 done
 </code></pre></div>
 <h4 id="handbook-runtime--交付构建文件">交付构建文件</h4>
-<p>每次构建生成三个文件，交付时应保留同一次构建的全部文件。以 <code>echo-v1</code> 为例，输出目录 <code>target/basic/</code> 中包含：</p>
+<p><strong>每个版本交付一个目录，内含两个文件。</strong> 例如，开发机将 <code>target/basic/echo-v1/</code> 整个目录交给集成方。不同版本使用不同的构建名称，清单互不覆盖。</p>
+<div class="snippet"><div class="code-head">TEXT<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-text">echo-v1/
+├── echo-v1.so
+└── plugin.json
+</code></pre></div>
 <div class="table-wrap" tabindex="0"><table>
 <thead>
 <tr>
@@ -559,15 +592,12 @@ done
 <td>动态库，包含编译后的插件实现。</td>
 </tr>
 <tr>
-<td><code>echo-v1.plugin.json</code></td>
-<td>插件清单，列出插件提供和使用的接口。</td>
-</tr>
-<tr>
-<td><code>echo-v1.decl.json</code></td>
-<td>包含插件声明，以及用于检查兼容性的 SDK 和共享契约标识。</td>
+<td><code>plugin.json</code></td>
+<td>由插件声明自动生成。公开字段列出服务、依赖、事件及 Hook。<code>dylib</code> 字段保存动态库摘要、兼容信息与装载所需的接口签名。</td>
 </tr>
 </tbody>
 </table></div>
+<p>插件作者只在源码中声明一次。构建工具将<a href="#manifest--13-动态库交付清单">清单摘要</a>写入动态库，安装时检查两者是否配套。请保留原文件，勿在构建后修改清单或剥离动态库中的节。目标机自行维护 <code>profile.json</code> 和安装批准记录。两者均不随插件交付。</p>
 <h3 id="handbook-runtime--6-配置并安装插件">6. 配置并安装插件</h3>
 <h4 id="handbook-runtime--配置启动项">配置启动项</h4>
 <p>示例宿主使用一个 <code>profile.json</code> 文件保存一组插件的启动配置，这组配置称为 profile。以下 <code>basic</code> 配置指定宿主启动时加载 <code>echo</code> 和 <code>caller</code>，并允许在运行期间手动加载 <code>listener</code>。</p>
@@ -628,13 +658,17 @@ done
 </code></pre></div>
 <p>宿主先登记子插件的服务和依赖。父插件通过 <code>ctx.child("memory")</code> 获取管理句柄，在调用期间请求挂载。父插件停用后，子插件不会自动转成根插件。管理授权与服务访问权限分别校验。需要读取记忆服务时，父插件还应声明可选依赖或获得 <code>discover</code> 授权。</p>
 <h4 id="handbook-runtime--校验并安装插件">校验并安装插件</h4>
-<p>先将 <code>profile.json</code> 复制到运行目录，再对每个构建版本执行 <code>approve</code>。该命令检查插件 ID 是否列入当前 profile，核对动态库的 SHA-256 摘要，并检查插件清单、接口声明、SDK 和共享契约。检查通过后，工具将文件安装到运行目录。安装操作不会启动插件。</p>
+<p>在目标机上，<code>--dist</code> 指向包含各版本目录的接收目录。例如收到 <code>inbox/echo-v1/plugin.json</code> 和 <code>inbox/echo-v1/echo-v1.so</code> 后，将 <code>echo</code> 登记到 <code>basic</code> profile，并用独立审核记录中的 SHA-256 执行安装。</p>
+<div class="snippet"><div class="code-head">SH<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-sh">python3 sdk/interop/lab.py --profile basic approve echo-v1 \
+  --dist inbox --sha256 "$APPROVED_SHA256"
+</code></pre></div>
+<p><code>approve</code> 核对动态库与清单的摘要、SDK 兼容信息及插件 ID 授权，由本机宿主根据声明重新生成公开字段并逐项核对。通过后才安装并生成本机批准记录。安装期间不运行交付的插件。目标机已有配套运行目录时，查询标识和安装插件只需 Python 与本机宿主，无需 Rust 工具链。已启动的控制台可执行 <code>load echo-v1</code>，新启动的宿主按 profile 选择插件。</p>
 <p>以下命令适用于已审阅并在本地构建的示例。若只安装 <code>echo</code>，请在配置文件中仅保留 <code>echo</code> 条目，并将循环中的 <code>echo caller listener</code> 改为 <code>echo</code>。</p>
 <div class="snippet"><div class="code-head">SH<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-sh">profile="$PLUGIN_SDK_HOME/plugins/profiles/basic"
 mkdir -p "$profile"
 cp sdk/interop/profiles/basic/profile.json "$profile/profile.json"
 for name in echo caller listener; do
-  digest=$(sha256sum "target/basic/$name-v1.so") || break
+  digest=$(sha256sum "target/basic/$name-v1/$name-v1.so") || break
   python3 sdk/interop/lab.py --profile basic approve "$name-v1" \
     --dist target/basic --sha256 "${digest%% *}" || break
 done
@@ -760,7 +794,7 @@ done
 </tbody>
 </table></div>
 <h4 id="handbook-runtime--只更新宿主程序">只更新宿主程序</h4>
-<p>更新插件实现时，继续使用 <code>build</code>、<code>approve</code> 和控制台的 <code>load</code>。只有宿主程序本身需要更新时，才执行以下命令。请使用原来的源码路径、工具链和构建目录，按下表确认环境变量。旧的独立宿主构建在此步骤需要 Python 3.11 或更高版本。</p>
+<p>仅当宿主程序本身需要更新时执行 <code>rebuild-host</code>。工具按已安装 SDK 的构建规则生成候选程序，保留现有插件和配置。常规插件换版只需 <code>build</code>、<code>approve</code> 和 <code>load</code>。</p>
 <div class="table-wrap" tabindex="0"><table>
 <thead>
 <tr>
@@ -778,14 +812,14 @@ done
 <tr>
 <td><code>PLUGIN_SDK_TARGET</code></td>
 <td><code>target/dylib-build</code></td>
-<td>指向当初执行 <code>prepare</code> 时使用的 Cargo 构建目录。如曾自定义路径，重建时沿用原值。</td>
+<td>指定本机的 Cargo 构建缓存，可与插件开发机不同。</td>
 </tr>
 </tbody>
 </table></div>
 <div class="snippet"><div class="code-head">SH<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-sh">python3 sdk/interop/lab.py rebuild-host
 </code></pre></div>
 <p>该命令核对已安装 SDK 的编译器、制品摘要和本次构建的 ABI 库、共享标准库。校验通过后只替换磁盘上的 <code>plugin-host</code>。运行中的宿主仍使用原程序，需按正常流程停机再启动。校验失败时保留原程序，不会自动修改审批记录。</p>
-<p>Rust 动态符号可能受构建路径和依赖版本影响。若 ABI 不匹配，应在新的运行目录执行 <code>prepare</code> 并重新构建、审核插件。不要将不同构建的 <code>.so</code> 和批准记录直接混用。</p>
+<p>如确需升级底层 ABI，应在独立运行目录执行 <code>prepare</code> 并重新构建、审核插件。保留原环境以便回退。</p>
 <h4 id="handbook-runtime--新插件如何调用后装入的服务">新插件如何调用后装入的服务</h4>
 <p>宿主可以在没有业务插件和业务契约的情况下启动。以自定义的 <code>memory</code> 服务为例，先装入提供方 <code>memory</code>，再开发调用方 <code>reader</code>。两者只需共享 <code>memory_api.rs</code> 中的接口定义，宿主和其他插件无需引用或重新编译。</p>
 <p><code>reader</code> 导入 <code>MemoryService</code> 和 <code>MemoryExt</code>，在 <code>#[plugin]</code> 中声明 <code>inject(MemoryService)</code>，即可在服务方法中写 <code>ctx.memory().search(query).await?</code>。<code>memory()</code> 由契约宏在编译 <code>reader</code> 时生成。撤下 <code>memory</code> 后，宿主暂停 <code>reader</code>，服务恢复时自动重新启用它。</p>
@@ -885,7 +919,7 @@ pub fn apply(ctx: &amp;mut Ctx&lt;'_, Setup&gt;) -&gt; StartResult {
 cargo fetch --locked
 python3 sdk/interop/lab.py prepare --minimal
 python3 sdk/interop/lab.py build browser-v1 --src sdk/interop/basic/browser.rs --dist target/discovery
-digest=$(sha256sum target/discovery/browser-v1.so)
+digest=$(sha256sum target/discovery/browser-v1/browser-v1.so)
 python3 sdk/interop/lab.py --profile discovery approve browser-v1 --dist target/discovery --sha256 "${digest%% *}"
 python3 sdk/interop/lab.py --profile discovery console
 </code></pre></div>
@@ -899,7 +933,7 @@ python3 sdk/interop/lab.py --profile discovery console
 <p><strong>第二步，在另一终端新增服务。</strong> 从同一源码根目录执行。<code>echo.rs</code> 中的 <code>mod api;</code> 会将服务契约编入新插件，无需更改宿主或 <code>browser</code>。</p>
 <div class="snippet"><div class="code-head">SH<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-sh">export PLUGIN_SDK_HOME="$PWD/target/dylib-discovery"
 python3 sdk/interop/lab.py build echo-v1 --src sdk/interop/basic/echo.rs --dist target/discovery
-digest=$(sha256sum target/discovery/echo-v1.so)
+digest=$(sha256sum target/discovery/echo-v1/echo-v1.so)
 python3 sdk/interop/lab.py --profile discovery approve echo-v1 --dist target/discovery --sha256 "${digest%% *}"
 </code></pre></div>
 <p><strong>第三步，回到原控制台逐行执行。</strong></p>
@@ -996,7 +1030,7 @@ impl Browser for BrowserImpl {
 <p>将 <code>sdk/interop/basic/echo.rs</code> 复制为同目录下的 <code>echo_v2.rs</code>，把 <code>Ok(text)</code> 改为 <code>Ok(text.to_uppercase())</code>。保持控制台运行，在另一终端进入 SDK 根目录，设置相同的 <code>PLUGIN_SDK_HOME</code>，然后构建并安装新版本：</p>
 <div class="snippet"><div class="code-head">SH<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-sh">python3 sdk/interop/lab.py build echo-v2 \
   --src sdk/interop/basic/echo_v2.rs --dist target/basic
-digest=$(sha256sum target/basic/echo-v2.so)
+digest=$(sha256sum target/basic/echo-v2/echo-v2.so)
 python3 sdk/interop/lab.py --profile basic approve echo-v2 \
   --dist target/basic --sha256 "${digest%% *}"
 </code></pre></div>
@@ -1193,7 +1227,7 @@ async unsafe fn open_host(directory: &amp;Path) -&gt; Result&lt;Host&gt; {
 </tr>
 </tbody>
 </table></div>
-<p><strong>构建要求。</strong> 宿主与插件必须使用配套的 ABI 库、工具链和标准库。独立 Cargo 工程的依赖与链接结果可能不同。运行前应核对应用实际链接的 <code>libplugin_abi.so</code> 与插件构建目录中该文件的 SHA-256。仅凭 Rust 版本或源码版本相同无法确认兼容性。宿主控制接口只应向受信任的管理端开放。</p>
+<p><strong>构建要求。</strong> 宿主与插件必须使用配套的 ABI 库、工具链和标准库。独立 Cargo 工程的依赖与链接结果可能不同。先按<a href="#handbook-runtime--不同单位独立构建">独立构建流程</a>准备 SDK。嵌入应用时，应复用 <code>lab.py</code> 中的 <code>host_environment</code> 构建参数，并核对应用实际链接的 <code>libplugin_abi.so</code> 与插件 SDK 中该文件的 SHA-256。宿主控制接口只应向受信任的管理端开放。</p>
 <p><strong>换版要求。</strong> 逐次等待装载、移除和停机操作完成。新版本初始化失败时，原版本继续提供服务。若新版本已经发布，旧版本清理报错，先通过 <code>host.diagnostics()</code> 核对当前选择和隔离记录，再决定如何恢复。不要强制卸载仍有调用或任务的动态库。</p>
 <h3 id="handbook-host--内置-rust-插件">内置 Rust 插件</h3>
 <p>内置插件的注册与启动分为两个阶段。构建内核前，宿主通过 <code>register</code> 注册每个插件的声明 <code>Manifest</code> 和入口函数 <code>apply</code>。构建内核后，宿主通过 <code>prepare</code> 指定作用域和要启用的插件 ID，再调用 <code>commit</code> 使配置生效。未选用的插件不会随宿主启动。</p>
@@ -7286,7 +7320,7 @@ let decision = ctx.bail::&lt;Check&gt;(&amp;text)?;
 </ul>
 </article>
 <article id="dylib-api" aria-labelledby="dylib-api-title"><p class="eyebrow">SDK 接口</p><h2 id="dylib-api-title">动态库构建与接口边界</h2>
-<p>Rust 插件统一使用 <code>plugin-sdk</code>。<code>lab.py build</code> 选择动态库构建模式，生成可独立装载的 <code>.so</code>。底层 ABI 由构建工具和装载器管理。作者沿用 <code>#[plugin]</code>、<code>#[service]</code>、<code>#[event]</code> 和 <code>ctx</code>，无需声明另一个 SDK 依赖。需要同时支持<a href="#release-api">内置构建</a>时，采用下列可移植接口。</p>
+<p>Rust 插件统一使用 <code>plugin-sdk</code>。<code>lab.py build</code> 生成一个交付目录，包含 <code>.so</code> 和 <code>plugin.json</code>。底层 ABI 由构建工具和装载器管理。作者沿用 <code>#[plugin]</code>、<code>#[service]</code>、<code>#[event]</code> 和 <code>ctx</code>，无需声明另一个 SDK 依赖。需要同时支持<a href="#release-api">内置构建</a>时，采用下列可移植接口。</p>
 <div class="table-wrap" tabindex="0"><table>
 <thead>
 <tr>
@@ -8594,7 +8628,7 @@ node sdk/cordis/examples/burst.mjs "${CARGO_TARGET_DIR:-target}/debug/examples/c
 <tr>
 <td>package</td>
 <td>必填非空字符串</td>
-<td>Rust 构建取 Cargo 包名。外部插件保留原插件包名</td>
+<td>独立动态库取 <code>build</code> 指定的构建名。内置构建可用 Cargo 包名。外部插件保留原插件包名</td>
 </tr>
 <tr>
 <td>entry</td>
@@ -8651,9 +8685,40 @@ node sdk/cordis/examples/burst.mjs "${CARGO_TARGET_DIR:-target}/debug/examples/c
 <td>可选对象</td>
 <td>声明处理对象的并发能力、可复制性和执行环境。缺省规则见第 3 节</td>
 </tr>
+<tr>
+<td>dylib</td>
+<td>动态库交付时必填</td>
+<td>仅由 <code>build</code> 写入交付清单。其他插件沿用原有字段</td>
+</tr>
 </tbody>
 </table></div>
-<p>插件包的 <code>version</code> 使用三段数字。构建工具遇到不符合格式的版本时应报错，不得直接截断原包版本。动态库的工具链、目标平台、共享 SDK 标识及制品摘要随构建与发布记录交付。清单通过校验不能替代二进制兼容检查。</p>
+<p>插件包的 <code>version</code> 使用三段数字。构建工具遇到不符合格式的版本时应报错，不得直接截断原包版本。</p>
+<h4 id="manifest--13-动态库交付清单">1.3 动态库交付清单</h4>
+<p>交付目录为 <code>&lt;构建名&gt;/</code>，包含 <code>&lt;构建名&gt;.so</code> 和一份 <code>plugin.json</code>。插件作者只需维护源码中的声明。运行配置和授权由目标机管理。</p>
+<div class="table-wrap" tabindex="0"><table>
+<thead>
+<tr>
+<th>字段</th>
+<th>生成与校验规则</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>dylib.sha256</code></td>
+<td>对应最终交付的动态库。安装时同时核对动态库内容和独立审核记录中的摘要。</td>
+</tr>
+<tr>
+<td><code>dylib.compatibility</code></td>
+<td>包含目标平台 <code>target</code>、编译器 <code>rustc</code>，以及共享标准库 <code>std</code>、ABI 库 <code>abi</code>、SDK <code>sdk</code> 和示例契约库 <code>contract</code> 的摘要。未引入示例契约时 <code>contract</code> 为 <code>null</code>。</td>
+</tr>
+<tr>
+<td><code>dylib.description</code></td>
+<td>保留服务方法签名、依赖、事件和 Hook 等原始声明。目标机据此解析接口，核对清单的公开字段。</td>
+</tr>
+</tbody>
+</table></div>
+<p>构建工具先将清单内容的摘要写入动态库的 <code>.plugin.manifest</code> 节，再计算最终动态库的 SHA-256 并填入 <code>dylib.sha256</code>。清单摘要覆盖除 <code>dylib.sha256</code> 外的所有字段。更改方法签名、版本或声明后应重新构建。</p>
+<p>安装工具在装载前核对清单与动态库的对应关系，通过后生成本地批准记录。宿主对外查询的插件清单仅返回公开字段。<code>dylib</code> 不进入业务调用的 ctx 信封。</p>
 <h3 id="manifest--2-从-rust-声明生成清单">2. 从 Rust 声明生成清单</h3>
 <h4 id="manifest--21-生成结果">2.1 生成结果</h4>
 <p>示例插件 <code>text-index</code> 提供 <code>text.index</code> 服务。它调用 <code>text.normalize</code>，成功后发布 <code>text/indexed</code> 事件。SDK 根据这些声明生成以下清单：</p>

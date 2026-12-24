@@ -23,6 +23,7 @@ Rust 插件统一使用 `plugin-sdk`。本例将目录服务和报告插件以�
 export PLUGIN_SDK_HOME=target/dylib-lab
 cargo +1.98.1 fetch --locked --manifest-path host/Cargo.toml
 python3 sdk/interop/lab.py prepare
+python3 sdk/interop/lab.py sdk-id
 ```
 
 `prepare` 构建宿主、SDK、共享契约和示例制品。重建会备份现有运行目录并初始化默认 profile；运行中的产品配置不要写入构建输出。若 SDK 已附带 `runtime/`，跳过构建，将 `PLUGIN_SDK_HOME` 指向 SDK 根目录下的 `runtime/`。
@@ -72,7 +73,9 @@ python3 sdk/interop/lab.py build tutorial-directory-v1 \
   --dist target/tutorial-dist
 ```
 
-构建生成 `tutorial-directory-v1.so`、`tutorial-directory-v1.plugin.json` 和 `tutorial-directory-v1.decl.json`。两个 JSON 文件由插件声明生成，修改声明后需重新构建。**插件 ID** `directory` 在源码中声明，用于依赖管理和 `remove`；**制品名** `tutorial-directory-v1` 用于版本选择、审批和 `load`。兼容的新版可以保持 ID 不变，使用新的制品名。
+交付 `target/tutorial-dist/tutorial-directory-v1/` 整个目录，其中只有 `tutorial-directory-v1.so` 和 `plugin.json`。清单由构建工具根据插件声明生成。**插件 ID** `directory` 在源码中声明，用于依赖管理和 `remove`。**制品名** `tutorial-directory-v1` 用于版本选择、审批和 `load`。兼容的新版保持 ID 不变，使用新的制品名。
+
+在不同机器上联调时，双方按[独立构建步骤](handbook-runtime.md#不同单位独立构建)准备 SDK 并比对 `sdk-id`。本例依赖示例契约，两端均使用完整的 `prepare`。
 
 ## 4. profile 配置与制品审批
 
@@ -97,7 +100,7 @@ cp sdk/interop/tutorial/profile.json "$PLUGIN_SDK_HOME/plugins/profiles/tutorial
 
 ```sh
 # 以下摘要用于已审阅的本地示例。外部交付须从独立可信的审核记录取得摘要。
-APPROVED_SHA256=$(sha256sum target/tutorial-dist/tutorial-directory-v1.so | awk '{print $1}')
+APPROVED_SHA256=$(sha256sum target/tutorial-dist/tutorial-directory-v1/tutorial-directory-v1.so | awk '{print $1}')
 python3 sdk/interop/lab.py --profile tutorial approve tutorial-directory-v1 \
   --dist target/tutorial-dist --sha256 "$APPROVED_SHA256"
 ```
@@ -128,7 +131,7 @@ python3 sdk/interop/lab.py --profile tutorial console
 for name in reporter labels preview; do
   python3 sdk/interop/lab.py build "$name-v1" --src "sdk/interop/tutorial/$name.rs" \
     --dist target/tutorial-dist || break
-  digest=$(sha256sum "target/tutorial-dist/$name-v1.so") || break
+  digest=$(sha256sum "target/tutorial-dist/$name-v1/$name-v1.so") || break
   python3 sdk/interop/lab.py --profile tutorial approve "$name-v1" \
     --dist target/tutorial-dist --sha256 "${digest%% *}" || break
 done

@@ -2,7 +2,7 @@
 
 底座进程的入口为 [host/src/main.rs](../../host/src/main.rs)。`lab.py` 调用构建工具并启动同一个 `plugin-host`。常驻运行用 `serve`，交互联调用 `console`。详见[底座进程入口](../../docs/ctx-sdk/handbook-host.md#底座进程入口)。
 
-**开发入口**　所有 Rust 插件都使用 `plugin-sdk`。`lab.py build` 从普通的 `#[plugin]` 入口构建动态库，自动生成契约声明和清单。插件运行不依赖网关、Node.js 或消息中间件。参见[编写插件](../../docs/ctx-sdk/handbook-plugins.md)和[动态库接口范围](../../docs/ctx-sdk/dylib-api.md)。
+**开发入口**　所有 Rust 插件都使用 `plugin-sdk`。`lab.py build` 从普通的 `#[plugin]` 入口构建动态库，自动生成一份 `plugin.json`。插件运行不依赖网关、Node.js 或消息中间件。参见[编写插件](../../docs/ctx-sdk/handbook-plugins.md)和[动态库接口范围](../../docs/ctx-sdk/dylib-api.md)。
 
 **构建要求**　宿主、SDK 和插件须使用匹配的目标平台、Rust 工具链和 ABI。运行 `check` 需要完整示例，开发自有插件可用 `prepare --minimal` 跳过示例契约和示例插件。
 
@@ -16,7 +16,7 @@
 
 底座进程和宿主库使用同一套 profile、装配与卸载逻辑。应用可直接依赖 `host/`，在现有 Tokio 运行时中调用 `plugin_host::Host`。见[嵌入宿主](../../docs/ctx-sdk/handbook-host.md#在应用中嵌入宿主)。
 
-常规插件换版只需构建、审核并装入对应的插件。需要单独更新宿主程序时，在原构建环境执行 `python3 sdk/interop/lab.py rebuild-host`。仅当 SDK、ABI 和标准库校验通过时才替换可执行文件。环境变量和重启要求见[更新宿主](../../docs/ctx-sdk/handbook-runtime.md#只更新宿主程序)。
+常规插件换版只需构建、审核并装入对应的插件。需要单独更新宿主程序时，指定待更新的 `PLUGIN_SDK_HOME` 并执行 `python3 sdk/interop/lab.py rebuild-host`。仅当 SDK、ABI 和标准库校验通过时才替换可执行文件。环境变量和重启要求见[更新宿主](../../docs/ctx-sdk/handbook-runtime.md#只更新宿主程序)。
 
 在仓库根目录执行 `cargo fetch --locked` 和 `python3 tools/check_dylib.py`，可在临时运行目录中回归独立宿主、应用嵌入、在线替换与失败回退。
 
@@ -128,11 +128,13 @@ python3 sdk/interop/lab.py build unit-guard
 python3 sdk/interop/lab.py build directory-r3 --src sdk/interop/unit-b2/src/lib.rs
 ~~~
 
-构建结果存放在 dist 下。将同名的 .so、.plugin.json 和 .decl.json 交给集成方。插件声明只写一次。构建工具生成 plugin.json 0.2 和装载校验所需的 .decl.json。后者额外记录 Rust 契约形状和配套 SDK 的摘要，不进入 ctx 消息信封。
+各单位可以在不同源码目录、Cargo 缓存和输出目录下[独立构建](../../docs/ctx-sdk/handbook-runtime.md#不同单位独立构建)。使用同一版源码、目标平台、工具链和构建模式，运行 `python3 sdk/interop/lab.py sdk-id` 核对兼容标识。
+
+将 `dist/directory-r3/` 目录交给集成方。目录中只有 `directory-r3.so` 和 `plugin.json`。构建工具从插件声明生成清单，`dylib` 字段记录摘要、兼容信息和 Rust 接口声明。这些信息仅用于交付与安装，不进入 ctx 消息信封。
 
 ### 产品集成方
 
-先核对来源、编译环境和制品。将三份文件放入 dist 目录，通过受信的评审记录取得批准的 SHA-256。将以下命令中的变量替换为已批准的值。
+将收到的 `directory-r3/` 目录放入 `dist/`，通过受信的评审记录取得动态库的 SHA-256，并将下列命令中的变量替换为已批准的值。
 
 ~~~sh
 python3 sdk/interop/lab.py approve directory-r3 --sha256 "$APPROVED_SHA256"
@@ -228,7 +230,7 @@ node sdk/interop/tests/cordis.mjs
 
 第一条在宿主运行期间分别编译新版目录插件、新提供方和新版审批插件。逐次核对双向调用、审批结果、真实执行次数、异常回退、换版、撤销和库映射。它在临时目录中操作，不会改动随包的准入名单。第二条在 Node.js 上运行随包 Cordis 4.2.1 原版实现，对照同一组服务调用、依赖变化、事件计数和 Hook 结果。Node.js 仅用于对照测试。
 
-**独立制品接入验证**　运行 `python3 native/dylib/verification/late_listener.py`。脚本在临时目录单独构建[第五个插件](../../native/dylib/verification/late_listener.rs)。集成方只接收 .so、.plugin.json 和 .decl.json。验证未批准的 ID 无法接入，获准后仅能使用自身权限，撤下后保留原四个插件实例。此检查需要 Rust 1.98.1。同一份监听插件源码也可用普通 SDK 检查。
+**独立制品接入验证**　运行 `python3 native/dylib/verification/late_listener.py`。脚本在临时目录单独构建[第五个插件](../../native/dylib/verification/late_listener.rs)。集成方只接收 `outside.so` 和 `plugin.json`。验证未批准的 ID 无法接入，获准后仅能使用自身权限，撤下后保留原四个插件实例。此检查需要 Rust 1.98.1。同一份监听插件源码也可用普通 SDK 检查。
 
 ~~~sh
 cargo +1.98.1 check --locked --offline --manifest-path sdk/interop/unit-guard/Cargo.toml --test late_listener

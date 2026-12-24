@@ -173,6 +173,8 @@ cargo run --locked
 
 [两个入门示例](examples/README.md)复用同一份服务插件源码。第一个检查服务注册、调用和撤回，第二个在标准宿主中验证动态库热替换和依赖恢复。
 
+开发机与目标机可在各自目录中独立构建 SDK，运行 `python3 sdk/interop/lab.py sdk-id` 比对兼容标识。每个版本的交付目录只含一个 .so 和 plugin.json。详见[独立构建和安装](docs/ctx-sdk/handbook-runtime.md#不同单位独立构建)。
+
 ~~~sh
 cargo test --locked -p greeting-plugin
 cargo fetch --locked

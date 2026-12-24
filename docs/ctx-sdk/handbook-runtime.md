@@ -6,28 +6,39 @@
 
 ### 准备构建环境
 
-插件与宿主必须使用相同的目标平台和配套的 Rust 工具链。示例宿主运行于 GNU/Linux，进程内的动态库加载器需要读取 `/proc`，并依赖系统允许从 `memfd` 加载动态库。构建插件需要 Rust 1.98.1、系统链接器和 Python 3.9 或更高版本。
+插件和底座可以在不同机器上从源码独立构建。双方使用同一版 SDK 源码、依赖锁文件、Rust 1.98.1 和相同的目标平台，系统链接器及运行库须兼容。各自选择源码目录、Cargo 缓存和输出目录，无需容器或共享文件系统。
 
-`PLUGIN_SDK_HOME` 指定运行目录。构建、安装和启动插件时应使用同一目录。首次使用源码包时，执行下列命令构建宿主、SDK 和示例契约。
+构建工具需要 Python 3.9 或更高版本。构建插件时优先使用 Rust 工具链自带的 `rust-objcopy`，缺少时使用 `llvm-objcopy` 或 GNU `objcopy`。GNU/Linux 宿主需要读取 `/proc`，并允许从 `memfd` 加载动态库。`PLUGIN_SDK_HOME` 只指定本机使用的 SDK 和运行目录。下面的 `basic` 示例使用完整构建。
 
 ```sh
 export PLUGIN_SDK_HOME=target/dylib-lab
 cargo fetch --locked
 python3 sdk/interop/lab.py prepare
+python3 sdk/interop/lab.py sdk-id
 ```
 
-### 编译插件
+### 不同单位独立构建
 
-宿主、SDK 和插件须使用匹配的 ABI。**同一套运行环境中新增契约和服务时，无需再次执行 `prepare`。**
+双方首次准备环境时按用途选择同一条构建命令。`prepare` 会初始化运行目录和默认 profile。已部署的底座只需查询现有 SDK 标识，**新增插件、契约或服务时无需重新执行 `prepare`**。
 
 | 开发目标 | 首次构建命令 | 包含内容 |
 |---|---|---|
 | 运行 `basic` 示例或 `check` 命令 | `python3 sdk/interop/lab.py prepare` | 宿主、SDK、示例契约库和示例插件。`basic` 中的 `caller` 使用示例库中的 `Flow` 契约。 |
 | 开发自有插件 | `python3 sdk/interop/lab.py prepare --minimal` | 宿主和 SDK。业务契约随插件交付。 |
 
-两种构建同时使用时，请分别设置 `PLUGIN_SDK_HOME` 目录，确保构建、安装与启动使用同一套宿主和 SDK。
+各自在本机执行 `python3 sdk/interop/lab.py sdk-id`。工具会核对本机库文件并输出兼容标识。标识相同即可继续交付，插件的服务契约、授权及系统依赖仍需在目标机核验。两种构建模式共存时，用不同的 `PLUGIN_SDK_HOME` 分开存放。
 
-`build` 仅编译指定插件一次，输出一个动态库和两份声明文件。构建端在独立进程读取本次编译生成的契约元数据，不调用 `apply`。仅对可信源码执行构建。`approve` 校验元数据和制品摘要，运行中的宿主在装载前独立核验制品。`build` 的第一个参数指定构建名称，`--src` 指定包含 `apply` 的入口文件，`--dist` 指定输出目录。
+| 环节 | 插件开发机 | 底座所在机器 |
+|---|---|---|
+| 准备 | 获取相同源码，运行 `cargo fetch --locked` 和所选的 `prepare` 命令 | 首次部署时按相同方式准备，已有环境直接查询 `sdk-id` |
+| 交付 | 运行 `build`，交付对应版本的整个目录 | 将目录放在本机接收目录，核对审核记录中的动态库摘要 |
+| 装配 | 无需访问目标机的配置和审批记录 | 在 profile 中登记插件，执行 `approve`，再在运行中的控制台执行 `load` |
+
+**标识不同如何排查。** 比对两端运行目录中 `compiler.json` 的编译器、共享标准库、ABI、SDK 和示例契约摘要。先确认源码版本、目标平台、构建模式和依赖锁文件，再核对链接器与系统库。构建工具会统一 SDK 记录的本地路径，并在链接 ABI 库时排除编译器写入的版本注释。最终仍逐项核对库文件的完整摘要。不要通过编辑清单或复制批准记录强行安装。若系统工具链存在差异，可在与目标底座配套的 SDK 上只编译该插件。
+
+### 编译插件
+
+`build` 只编译目标插件。第一个参数指定构建名称，`--src` 指定包含 `apply` 的入口文件，`--dist` 指定输出根目录。工具在独立进程中加载本次构建的动态库并读取声明，不调用 `apply`。只构建可信源码。
 
 **仅构建 provider**：将 `api.rs` 和 `echo.rs` 放在 `sdk/interop/basic/` 下，执行以下命令。编译器根据 `echo.rs` 中的 `mod api;` 自动引入 `api.rs`。
 
@@ -47,13 +58,20 @@ done
 
 ### 交付构建文件
 
-每次构建生成三个文件，交付时应保留同一次构建的全部文件。以 `echo-v1` 为例，输出目录 `target/basic/` 中包含：
+**每个版本交付一个目录，内含两个文件。** 例如，开发机将 `target/basic/echo-v1/` 整个目录交给集成方。不同版本使用不同的构建名称，清单互不覆盖。
+
+```text
+echo-v1/
+├── echo-v1.so
+└── plugin.json
+```
 
 | 文件 | 用途 |
 |---|---|
 | `echo-v1.so` | 动态库，包含编译后的插件实现。 |
-| `echo-v1.plugin.json` | 插件清单，列出插件提供和使用的接口。 |
-| `echo-v1.decl.json` | 包含插件声明，以及用于检查兼容性的 SDK 和共享契约标识。 |
+| `plugin.json` | 由插件声明自动生成。公开字段列出服务、依赖、事件及 Hook。`dylib` 字段保存动态库摘要、兼容信息与装载所需的接口签名。 |
+
+插件作者只在源码中声明一次。构建工具将[清单摘要](manifest.md#13-动态库交付清单)写入动态库，安装时检查两者是否配套。请保留原文件，勿在构建后修改清单或剥离动态库中的节。目标机自行维护 `profile.json` 和安装批准记录。两者均不随插件交付。
 
 ## 6. 配置并安装插件
 
@@ -89,7 +107,14 @@ done
 
 ### 校验并安装插件
 
-先将 `profile.json` 复制到运行目录，再对每个构建版本执行 `approve`。该命令检查插件 ID 是否列入当前 profile，核对动态库的 SHA-256 摘要，并检查插件清单、接口声明、SDK 和共享契约。检查通过后，工具将文件安装到运行目录。安装操作不会启动插件。
+在目标机上，`--dist` 指向包含各版本目录的接收目录。例如收到 `inbox/echo-v1/plugin.json` 和 `inbox/echo-v1/echo-v1.so` 后，将 `echo` 登记到 `basic` profile，并用独立审核记录中的 SHA-256 执行安装。
+
+```sh
+python3 sdk/interop/lab.py --profile basic approve echo-v1 \
+  --dist inbox --sha256 "$APPROVED_SHA256"
+```
+
+`approve` 核对动态库与清单的摘要、SDK 兼容信息及插件 ID 授权，由本机宿主根据声明重新生成公开字段并逐项核对。通过后才安装并生成本机批准记录。安装期间不运行交付的插件。目标机已有配套运行目录时，查询标识和安装插件只需 Python 与本机宿主，无需 Rust 工具链。已启动的控制台可执行 `load echo-v1`，新启动的宿主按 profile 选择插件。
 
 以下命令适用于已审阅并在本地构建的示例。若只安装 `echo`，请在配置文件中仅保留 `echo` 条目，并将循环中的 `echo caller listener` 改为 `echo`。
 
@@ -98,7 +123,7 @@ profile="$PLUGIN_SDK_HOME/plugins/profiles/basic"
 mkdir -p "$profile"
 cp sdk/interop/profiles/basic/profile.json "$profile/profile.json"
 for name in echo caller listener; do
-  digest=$(sha256sum "target/basic/$name-v1.so") || break
+  digest=$(sha256sum "target/basic/$name-v1/$name-v1.so") || break
   python3 sdk/interop/lab.py --profile basic approve "$name-v1" \
     --dist target/basic --sha256 "${digest%% *}" || break
 done
@@ -158,12 +183,12 @@ python3 sdk/interop/lab.py --profile basic console
 
 ### 只更新宿主程序
 
-更新插件实现时，继续使用 `build`、`approve` 和控制台的 `load`。只有宿主程序本身需要更新时，才执行以下命令。请使用原来的源码路径、工具链和构建目录，按下表确认环境变量。旧的独立宿主构建在此步骤需要 Python 3.11 或更高版本。
+仅当宿主程序本身需要更新时执行 `rebuild-host`。工具按已安装 SDK 的构建规则生成候选程序，保留现有插件和配置。常规插件换版只需 `build`、`approve` 和 `load`。
 
 | 变量 | 默认路径 | 作用 |
 |---|---|---|
 | `PLUGIN_SDK_HOME` | `target/dylib-lab` | 指向已有的受信任运行目录，包含宿主、SDK、插件与审批记录。 |
-| `PLUGIN_SDK_TARGET` | `target/dylib-build` | 指向当初执行 `prepare` 时使用的 Cargo 构建目录。如曾自定义路径，重建时沿用原值。 |
+| `PLUGIN_SDK_TARGET` | `target/dylib-build` | 指定本机的 Cargo 构建缓存，可与插件开发机不同。 |
 
 ```sh
 python3 sdk/interop/lab.py rebuild-host
@@ -171,7 +196,7 @@ python3 sdk/interop/lab.py rebuild-host
 
 该命令核对已安装 SDK 的编译器、制品摘要和本次构建的 ABI 库、共享标准库。校验通过后只替换磁盘上的 `plugin-host`。运行中的宿主仍使用原程序，需按正常流程停机再启动。校验失败时保留原程序，不会自动修改审批记录。
 
-Rust 动态符号可能受构建路径和依赖版本影响。若 ABI 不匹配，应在新的运行目录执行 `prepare` 并重新构建、审核插件。不要将不同构建的 `.so` 和批准记录直接混用。
+如确需升级底层 ABI，应在独立运行目录执行 `prepare` 并重新构建、审核插件。保留原环境以便回退。
 
 ### 新插件如何调用后装入的服务
 
@@ -216,7 +241,7 @@ export PLUGIN_SDK_HOME="$PWD/target/dylib-discovery"
 cargo fetch --locked
 python3 sdk/interop/lab.py prepare --minimal
 python3 sdk/interop/lab.py build browser-v1 --src sdk/interop/basic/browser.rs --dist target/discovery
-digest=$(sha256sum target/discovery/browser-v1.so)
+digest=$(sha256sum target/discovery/browser-v1/browser-v1.so)
 python3 sdk/interop/lab.py --profile discovery approve browser-v1 --dist target/discovery --sha256 "${digest%% *}"
 python3 sdk/interop/lab.py --profile discovery console
 ```
@@ -232,7 +257,7 @@ python3 sdk/interop/lab.py --profile discovery console
 ```sh
 export PLUGIN_SDK_HOME="$PWD/target/dylib-discovery"
 python3 sdk/interop/lab.py build echo-v1 --src sdk/interop/basic/echo.rs --dist target/discovery
-digest=$(sha256sum target/discovery/echo-v1.so)
+digest=$(sha256sum target/discovery/echo-v1/echo-v1.so)
 python3 sdk/interop/lab.py --profile discovery approve echo-v1 --dist target/discovery --sha256 "${digest%% *}"
 ```
 
@@ -271,7 +296,7 @@ python3 sdk/interop/lab.py --profile discovery approve echo-v1 --dist target/dis
 ```sh
 python3 sdk/interop/lab.py build echo-v2 \
   --src sdk/interop/basic/echo_v2.rs --dist target/basic
-digest=$(sha256sum target/basic/echo-v2.so)
+digest=$(sha256sum target/basic/echo-v2/echo-v2.so)
 python3 sdk/interop/lab.py --profile basic approve echo-v2 \
   --dist target/basic --sha256 "${digest%% *}"
 ```

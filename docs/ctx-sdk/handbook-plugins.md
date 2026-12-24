@@ -135,7 +135,7 @@ cargo +1.98.1 run --locked --manifest-path sdk/interop/basic/Cargo.toml --exampl
 
 [builtin.rs](../../sdk/interop/basic/builtin.rs)
 
-**独立交付。** 使用已准备好的宿主构建环境，对同一个 `echo.rs` 执行 `lab.py build`。编译器会一并编译它引用的 `api.rs`。无需把测试宿主或 Tokio 加入插件入口。按[在线装入步骤](handbook-runtime.md#已运行的插件如何调用新服务)操作可得到同样的 `hello`。
+**独立交付。** 在开发机上[准备配套 SDK](handbook-runtime.md#不同单位独立构建)，对同一个 `echo.rs` 执行 `lab.py build`。编译器会一并编译它引用的 `api.rs`。将生成的动态库和 `plugin.json` 一起交付，按[在线装入步骤](handbook-runtime.md#已运行的插件如何调用新服务)操作可得到同样的 `hello`。
 
 多个内置插件共用强类型接口时，应引用同一份已编译的契约类型。相同源码分别在两个 Rust 模块中定义的类型具有不同的类型标识。独立动态库通过契约描述和数据编解码完成调用，无须跨库共享 Rust 对象。
 

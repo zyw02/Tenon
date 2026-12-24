@@ -1,6 +1,5 @@
 """Exercise the typed host library with real, independently built Rust images."""
 import json
-import os
 from pathlib import Path
 import shutil
 import subprocess as sp
@@ -17,12 +16,11 @@ def exercise(work):
     lab.require(sdk["contract"] is None, "run lab.py prepare --minimal first")
     # An application must use its own matching build of the ABI. Never load a
     # plugin on the strength of the toolchain version or source ID alone.
-    env = dict(lab.TOOLS, RUSTFLAGS="-Cprefer-dynamic", CARGO_TARGET_DIR=str(lab.CARGO))
-    env.pop("CARGO_ENCODED_RUSTFLAGS", None)
-    output = sp.check_output([
-        "cargo", "test", "--locked", "--offline", "--release", "--no-run", "--message-format=json",
-        "-p", "plugin-host", "--test", "embedding",
-    ], cwd=lab.ROOT, env=env, text=True)
+    with lab.host_environment(lab.CARGO, portable=sdk.get("pathMapping") == 1) as env:
+        output = sp.check_output([
+            "cargo", "test", "--locked", "--offline", "--release", "--no-run", "--message-format=json",
+            "-p", "plugin-host", "--test", "embedding",
+        ], cwd=lab.ROOT, env=env, text=True)
     artifacts = [json.loads(line) for line in output.splitlines()]
     abi, = [Path(f) for row in artifacts for f in row.get("filenames", [])
             if Path(f).name == lab.ABI.name]

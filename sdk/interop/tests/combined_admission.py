@@ -29,7 +29,7 @@ def run(root):
         path = root / (shape + ".rs")
         path.write_text(variant)
         provider = lab.build(shape, path, dist)
-        meta = lab.read(dist / (shape + ".plugin.json"))
+        meta = lab.package_manifest(dist, shape)
         policy = "single" if shape == "single" else "unlimited"
         lab.require(meta["scheduling"]["concurrency"] == policy, meta)
         lab.require(bool(meta.get("provide")) == (shape != "callbacks"), meta)

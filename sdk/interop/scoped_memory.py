@@ -47,10 +47,9 @@ class Session:
         return row
 
     def install(self, name, source, *, shared=True, config=None, discover=None):
-        dist = self.root / "build" / name
+        dist = self.root / "build"
         digest = lab.build(name, source, dist)
-        spec = lab.read(dist / (name + ".decl.json"))["description"]
-        identifier = spec["name"]
+        identifier = lab.package_manifest(dist, name)["id"]
         row = dict(id=identifier, name=name, disabled=True)
         if config is not None:
             row["config"] = config

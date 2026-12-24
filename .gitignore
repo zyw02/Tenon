@@ -14,8 +14,9 @@
 /sdk/interop/*/target/
 /sdk/interop/**/__pycache__/
 /dist/*.so
-/dist/*.decl.json
-/dist/*.plugin.json
+/dist/*.json
+/dist/*/*.so
+/dist/*/plugin.json
 /verification/concurrency/cordis-sdk/node_modules/
 /sdk/cordis/node_modules/
 /tools/__pycache__/

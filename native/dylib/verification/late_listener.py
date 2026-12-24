@@ -68,12 +68,14 @@ def run(folder):
             require(len(original["mapped"]) == 4, original)
             require(command("action 13")["result"] == "denied/v1", "missing original hook")
             tool(author, "build", "outside", "--src", plugin, "--dist", dist)
-            require({p.name for p in dist.iterdir()} == {
-                "outside.so", "outside.plugin.json", "outside.decl.json"}, list(dist.iterdir()))
+            package = dist / "outside"
+            require(list(dist.iterdir()) == [package], list(dist.iterdir()))
+            require({p.name for p in package.iterdir()} == {
+                "outside.so", "plugin.json"}, list(package.iterdir()))
             plugin.unlink()
             # This exact in-tree test source was reviewed locally. Production
             # approvals require the expected digest from the release authority.
-            digest = hashlib.sha256((dist / "outside.so").read_bytes()).hexdigest()
+            digest = hashlib.sha256((package / "outside.so").read_bytes()).hexdigest()
             args = ("approve", "outside", "--dist", dist, "--sha256", digest)
             require("unknown slot" in tool(runtime, *args, expect_error=True), "unknown ID accepted")
             profile_path = active / "profiles/lab/profile.json"

@@ -187,8 +187,10 @@ pub async fn apply(ctx:&mut Ctx<'_,Setup>)->StartResult {
     for body in forms:
         source.write_text(body)
         run("build","probe","--src",source,"--dist",images)
-        docs.append((lab.read(images / "probe.decl.json")["description"],lab.read(images / "probe.plugin.json")))
-        sha = hashlib.sha256((images / "probe.so").read_bytes()).hexdigest()
+        doc = lab.read(images / "probe/plugin.json")
+        sha = hashlib.sha256((images / "probe/probe.so").read_bytes()).hexdigest()
+        assert doc["dylib"].pop("sha256") == sha
+        docs.append(doc)
         run("--profile","probe","approve","probe","--dist",images,"--sha256",sha,"--shared")
         result = subprocess.run([sys.executable,launcher,"--profile","probe","console"],cwd=folder,
              input="load probe\ncall probe read null\nremove probe\nstop\n",text=True,env=env,

@@ -37,7 +37,7 @@ def verify(tmp: Path, repeat: int, cordis: bool) -> None:
 
     env["PLUGIN_SDK_HOME"] = str(tmp / "minimal")
     driver("prepare", "--minimal")
-    for name in ("host_entry", "host_upgrade", "embedded_host", "discovery"):
+    for name in ("host_entry", "host_upgrade", "embedded_host", "delivery", "discovery"):
         check(name)
     for example in ("late_memory.py", "scoped_memory.py"):
         run(sys.executable, "-B", LAB / example)

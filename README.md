@@ -25,7 +25,7 @@ cargo run --locked
 | [编写服务插件](examples/greeting-plugin/README.md) | `cargo test --locked -p greeting-plugin` | 声明契约、注册服务、发起调用和撤回服务 |
 | [动态装配与热替换](examples/dynamic-assembly/README.md) | `cargo fetch --locked` 后执行 `python3 -B examples/dynamic-assembly/run.py` | 在同一个宿主中装入依赖，切换服务实现，撤下并恢复插件 |
 
-使用自己的插件时，按[构建与安装](docs/ctx-sdk/handbook-runtime.md)准备配套 SDK、审核制品并配置 profile。动态库运行在宿主进程内，只能加载满足[信任与 ABI 要求](native/dylib/README.md)的插件。
+[独立交付插件](docs/ctx-sdk/handbook-runtime.md#不同单位独立构建)时，开发机与目标机可从同一版本的源码分别构建 SDK，用 `python3 sdk/interop/lab.py sdk-id` 比对兼容标识。每个版本只交付 `<构建名>.so` 和 `plugin.json`。目标机按 profile 审核安装。动态库运行在宿主进程内，只能加载满足[信任与 ABI 要求](native/dylib/README.md)的插件。
 
 ## 运行方式
 

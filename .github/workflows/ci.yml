@@ -207,6 +207,22 @@ jobs:
           done
           RUSTFLAGS="-Cprefer-dynamic" CARGO_TARGET_DIR="$PWD/target/dylib-build" \
             cargo +1.98.1 clippy --release --locked --manifest-path host/Cargo.toml --all-targets --all-features -- -D warnings
+      - name: Load a plugin built independently from a different source and output directory
+        run: |
+          export PLUGIN_SDK_HOME="$RUNNER_TEMP/integrator"
+          python3 -B sdk/interop/lab.py prepare --minimal
+          author="$RUNNER_TEMP/independent team"
+          mkdir -p "$author"
+          git archive HEAD | tar -x -C "$author"
+          # Use a second system compiler when the runner already has it.
+          if command -v gcc-12 >/dev/null; then
+            mkdir -p "$RUNNER_TEMP/author-bin"
+            ln -s "$(command -v gcc-12)" "$RUNNER_TEMP/author-bin/cc"
+            export PATH="$RUNNER_TEMP/author-bin:$PATH"
+          fi
+          PLUGIN_SDK_HOME="$author/runtime-team" PLUGIN_SDK_TARGET="$RUNNER_TEMP/other-target" \
+            python3 -B "$author/sdk/interop/lab.py" prepare --minimal
+          python3 -B sdk/interop/tests/delivery.py --author-root "$author" --author-sdk "$author/runtime-team"
 
   model:
     runs-on: ubuntu-latest

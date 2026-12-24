@@ -64,6 +64,33 @@ test("reject contradictory metadata and unrecognized formats", () => {
   assert.throws(() => read({...plain, manifestVersion:"unknown"}), /unsupported/);
 });
 
+test("one manifest carries Rust build information without changing the public service shape", () => {
+  const digest = "a".repeat(64);
+  const dylib = {
+    sha256: digest,
+    compatibility: {
+      target: "x86_64-unknown-linux-gnu", rustc: "rustc 1.98.1",
+      std: digest, abi: digest, sdk: digest, contract: null,
+    },
+    description: {
+      name: plain.id, inject: [], optional: [],
+      provide: plain.contracts.provide.map(({key, version, methods}) => ({
+        key, version,
+        methods: Object.fromEntries(methods.map(method => [method, 1])),
+        signatures: Object.fromEntries(methods.map(method => [method, "String -> Result<String>"])),
+      })),
+    },
+  };
+  const {dylib: build, ...publicFields} = read({...plain, dylib});
+  assert.deepEqual(publicFields, read(plain));
+  assert.deepEqual(build, dylib);
+  for (const invalid of [
+    {...dylib, sha256:"short"}, {...dylib, shared:true},
+    {...dylib, description:{...dylib.description, grants:["*"]}},
+    {...dylib, compatibility:{...dylib.compatibility, abi:null}},
+  ]) assert.throws(() => read({...plain, dylib:invalid}), /invalid_configuration/);
+});
+
 test("queue fields and optional policy name belong to the product", () => {
   const valid = ajv.getSchema(policy.$id + "#/$defs/product");
   const product = load("examples/product-scheduling.json");

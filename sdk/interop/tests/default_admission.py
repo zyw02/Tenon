@@ -40,7 +40,7 @@ def run(root):
         src = root / (name + ".rs")
         src.write_text(template.replace(attribute, declaration))
         providers[name] = lab.build(name, src, dist)
-        manifest = lab.read(dist / (name + ".plugin.json"))
+        manifest = lab.package_manifest(dist, name)
         settings = manifest.get("scheduling")
         limit = {"single": "single", "limited": {"limited": 2}}.get(name, "unlimited")
         lab.require(settings == dict(execution="async", replication="singleton",

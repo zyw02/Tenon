@@ -136,9 +136,83 @@
     },
     "scheduling": {
       "$ref": "urn:aios:s3:scheduling:0.1#/$defs/plugin"
+    },
+    "dylib": {
+      "description": "Rust 动态库交付时由 build 自动生成。批准记录仅在目标机本地生成。",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sha256", "compatibility", "description"],
+      "properties": {
+        "sha256": { "$ref": "#/$defs/sha256" },
+        "compatibility": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["target", "rustc", "std", "abi", "sdk", "contract"],
+          "properties": {
+            "target": { "$ref": "#/$defs/key" },
+            "rustc": { "$ref": "#/$defs/key" },
+            "std": { "$ref": "#/$defs/sha256" },
+            "abi": { "$ref": "#/$defs/sha256" },
+            "sdk": { "$ref": "#/$defs/sha256" },
+            "contract": { "oneOf": [{"type": "null"}, {"$ref": "#/$defs/sha256"}] }
+          }
+        },
+        "description": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["name", "provide", "inject", "optional"],
+          "properties": {
+            "name": { "$ref": "#/$defs/identifier" },
+            "provide": { "$ref": "#/$defs/nativeServices" },
+            "inject": { "$ref": "#/$defs/nativeServices" },
+            "optional": { "$ref": "#/$defs/nativeServices" },
+            "groups": { "type": "array", "items": { "$ref": "#/$defs/key" } },
+            "emits": { "$ref": "#/$defs/nativeEvents" },
+            "observes": { "$ref": "#/$defs/nativeEvents" },
+            "hooks": { "$ref": "#/$defs/nativeEvents" },
+            "scheduling": { "$ref": "urn:aios:s3:scheduling:0.1#/$defs/plugin" }
+          }
+        }
+      }
     }
   },
   "$defs": {
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "nativeServices": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["key", "version", "methods", "signatures"],
+        "properties": {
+          "key": { "$ref": "#/$defs/key" },
+          "version": { "$ref": "#/$defs/version" },
+          "methods": {
+            "type": "object",
+            "additionalProperties": { "type": "integer", "minimum": 0, "maximum": 255 }
+          },
+          "signatures": { "type": "object", "additionalProperties": { "$ref": "#/$defs/key" } }
+        }
+      }
+    },
+    "nativeEvents": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["topic", "version", "mode", "signature"],
+        "properties": {
+          "topic": { "$ref": "#/$defs/key" },
+          "version": { "$ref": "#/$defs/version" },
+          "mode": { "$ref": "#/$defs/key" },
+          "signature": { "$ref": "#/$defs/key" },
+          "phase": { "$ref": "#/$defs/key" }
+        }
+      }
+    },
     "identifier": {
       "type": "string",
       "pattern": "^[a-zA-Z][a-zA-Z0-9._-]{0,127}$"

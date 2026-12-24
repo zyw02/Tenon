@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """Build reviewed Rust service, event and Hook dylibs for one process, offline."""
 import argparse
+from contextlib import contextmanager
 import hashlib
 import json
+import mmap
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import subprocess as sp
 import sys
@@ -33,38 +36,98 @@ def require(ok, message):
         raise RuntimeError(str(message))
 
 def sha(path):
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 def write_json(path, data):
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 def read(path):
-    return json.loads(path.read_text(encoding="utf-8"))
+    def unique_fields(pairs):
+        fields = dict(pairs)
+        require(len(pairs) == len(fields), f"duplicate JSON field in {path}")
+        return fields
+    return json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique_fields)
 
 def safe_name(name):
-    require(re.fullmatch("[a-zA-Z][a-zA-Z0-9_-]{0,79}", name), "invalid artifact name")
+    require(isinstance(name, str) and re.fullmatch("[a-zA-Z][a-zA-Z0-9_-]{0,79}", name), "invalid artifact name")
     return name
 
-def rustc(*args, compiling_sdk=False):
+def compiler_dir(option):
+    return Path(sp.check_output(["rustc", "--print", option], cwd=ROOT, env=TOOLS, text=True).strip())
+
+def path_flags(target):
+    # Remap paths in rustc metadata as well as code. Nested roots (e.g.
+    # target/ inside a checkout) must win. rustc uses the last match.
+    cargo_home = ROOT / (TOOLS.get("CARGO_HOME") or Path.home() / ".cargo")
+    sysroot = compiler_dir("sysroot")
+    roots = [(ROOT, "kernel"), (target, "build"), (cargo_home, "cargo"), (sysroot, "toolchain")]
+    paths = {p: label for path, label in roots for p in (path, path.resolve())}
+    return [f"--remap-path-prefix={p}=/rust/{paths[p]}" for p in sorted(paths, key=lambda p: len(p.parts))]
+
+def rustc(*args, compiling_sdk=False, remap=()):
     # Only the SDK itself links the private ABI. Plugin sources receive
     # exactly the same crate name as a Cargo dependency on the public SDK.
     deps = ["--extern", f"plugin_abi={ABI}" if compiling_sdk else f"plugin_sdk={SDK}"]
     sp.run(["rustc", *FLAGS, "-L", "dependency=" + str(HOME), "-L", "dependency=" + str(HOME / "metadata"),
-            *deps, *args], check=True, cwd=ROOT, env=TOOLS)
+            *deps, *args, *remap], check=True, cwd=ROOT, env=TOOLS)
 
 def toolchain():
     return sp.check_output(["rustc", "-vV"], cwd=ROOT, env=TOOLS, text=True)
 
-def compile_host(manifest, target, minimal):
+@contextmanager
+def host_environment(target, portable=True):
+    # A separate Cargo cache avoids reusing unremapped objects from earlier
+    # builds. Local paths in RUSTFLAGS would themselves change crate IDs and
+    # the ABI build script's fingerprint. Pass them only to rustc instead.
+    if portable:
+        target = target / "portable-v1"
     env = dict(TOOLS, RUSTFLAGS="-Cprefer-dynamic", CARGO_TARGET_DIR=str(target))
     env.pop("CARGO_ENCODED_RUSTFLAGS", None)
+    if not portable:
+        yield env
+        return
+    target.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=target) as td:
+        wrapper = Path(td) / "rustc-wrapper"
+        prior = env.get("RUSTC_WRAPPER")
+        command = (shlex.quote(prior) + " ") if prior else ""
+        # GCC startup objects can contain a distribution-specific version
+        # string. Exclude only .comment at link time, before the linker emits
+        # the build ID. All code, Rust metadata and runtime checks stay intact.
+        script = Path(td) / "abi.ld"
+        script.write_text("SECTIONS { /DISCARD/ : { *(.comment) } } INSERT AFTER .text;\n")
+        link = shlex.join(["-Clink-arg=-T", f"-Clink-arg={script}"])
+        wrapper.write_text(
+            '#!/bin/sh\n'
+            'if [ "$CARGO_CRATE_NAME" = plugin_abi ]; then\n'
+            f'    set -- "$@" {link}\n'
+            'fi\n'
+            f'exec {command}"$@" {shlex.join(path_flags(target))}\n', encoding='utf-8')
+        wrapper.chmod(0o700)
+        env.update(RUSTC_WRAPPER=str(wrapper), CARGO_INCREMENTAL="0")
+        yield env
+
+def compile_host(manifest, target, minimal, portable=True):
     options = [] if minimal else ["--features", "examples"]
-    sp.run(["cargo", "build", "--release", "--locked", "--offline", *options,
-            "--manifest-path", manifest], cwd=ROOT, env=env, check=True)
-    return target / "release"
+    with host_environment(target, portable) as env:
+        sp.run(["cargo", "build", "--release", "--locked", "--offline", *options,
+                "--manifest-path", manifest], cwd=ROOT, env=env, check=True)
+        return Path(env["CARGO_TARGET_DIR"]) / "release"
+
+def stdlib(directory):
+    files = list(directory.glob("libstd-*.so"))
+    require(len(files) == 1, f"expected one Rust shared standard library in {directory}")
+    return files[0]
+
+def compiler_std():
+    return stdlib(compiler_dir("target-libdir"))
 
 def prepare(minimal=False):
-    """Compile the resident host and contract library once for all teams."""
+    """Compile the host and a relocatable SDK from the locked workspace."""
     require(HOME != BUNDLED, "set PLUGIN_SDK_HOME to a new build directory to rebuild the supplied runtime")
     HOME.mkdir(parents=True, exist_ok=True)
     built = compile_host(ROOT / "host/Cargo.toml", CARGO, minimal)
@@ -72,36 +135,55 @@ def prepare(minimal=False):
     metadata.mkdir(exist_ok=True)
     for src, dst in [(built / "plugin-host", PROGRAM), (built / "deps" / ABI.name, ABI)]:
         shutil.copy2(src, dst)
-    std = Path(sp.check_output(["rustc", "--print", "target-libdir"], env=TOOLS, text=True).strip())
-    files = list(std.glob("libstd-*.so"))
-    require(len(files) == 1, "one Rust shared standard library is required")
-    shutil.copy2(files[0], HOME)
+    std = compiler_std()
+    shutil.copy2(std, HOME)
     for pattern in ["libplugin_macros-*.so", "libserde_derive-*.so", "libtokio_macros-*.so",
                     "libbytes-*.rmeta", "libserde*.rmeta", "libtokio-*.rmeta", "libpin_project_lite-*.rmeta",
                     "libitoa-*.rmeta", "libzmij-*.rmeta", "libmemchr-*.rmeta",
                     "libmio-*.rmeta", "libsignal_hook_registry-*.rmeta", "liblibc-*.rmeta", "liberrno-*.rmeta"]:
         for src in (built / "deps").glob(pattern):
             shutil.copy2(src, metadata)
+    flags = path_flags(built.parent)
     rustc("--crate-name", "plugin_sdk", "--cfg", "plugin_image", "--crate-type", "rlib",
-          HERE.parent / "src/lib.rs", "-o", SDK, compiling_sdk=True)
+          HERE.parent / "src/lib.rs", "-o", SDK, compiling_sdk=True, remap=flags)
     if not minimal:
         rustc("--crate-name", "plugin_contracts", "--crate-type", "rlib",
-              HERE / "contracts/src/lib.rs", "-o", CONTRACT)
-    write_json(HOME / "compiler.json", {"rustc": toolchain(), "hostBuild": "workspace", "abi": sha(ABI),
+              HERE / "contracts/src/lib.rs", "-o", CONTRACT, remap=flags)
+    write_json(HOME / "compiler.json", {"rustc": toolchain(), "hostBuild": "workspace",
+               "pathMapping": 1, "std": sha(std), "abi": sha(ABI),
                "sdk": sha(SDK), "contract": None if minimal else sha(CONTRACT)})
     IMAGES.mkdir(exist_ok=True)
     shutil.copytree(HERE / "profiles", IMAGES / "profiles")
 
-def check_sdk():
+def check_sdk(*, building=True):
     require((HOME / "compiler.json").is_file(), "prepare the host and SDK with python3 sdk/interop/lab.py prepare or use the supplied runtime")
     spec = read(HOME / "compiler.json")
-    require(spec["rustc"] == toolchain(), "use the exact Rust toolchain selected by this SDK")
+    if building:
+        require(spec["rustc"] == toolchain(), "use the exact Rust toolchain selected by this SDK")
+    std = stdlib(HOME)
+    digest = sha(std)
+    require(spec.setdefault("std", digest) == digest, "installed Rust shared standard library changed")
+    if building:
+        local = compiler_std()
+        require(local.name == std.name and sha(local) == digest, "compiler standard library mismatch")
     require(ABI.is_file() and SDK.is_file() and spec.get("abi") == sha(ABI)
             and spec.get("sdk") == sha(SDK),
             "SDK build mismatch; prepare a matching runtime once before building plugins")
     if spec["contract"] is not None:
         require(spec["contract"] == sha(CONTRACT), "sample contracts do not match the build")
     return spec
+
+def compatibility(spec):
+    compiler = spec["rustc"].splitlines()
+    target, = [line.removeprefix("host: ") for line in compiler if line.startswith("host: ")]
+    return dict(target=target, rustc=compiler[0], std=spec["std"], abi=spec["abi"],
+                sdk=spec["sdk"], contract=spec["contract"])
+
+def canonical(data):
+    return json.dumps(data, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+
+def sdk_id(spec):
+    return hashlib.sha256(canonical(compatibility(spec))).hexdigest()
 
 def rebuild_host():
     """Replace only the executable. Never migrate approvals across ABI builds."""
@@ -119,17 +201,15 @@ def rebuild_host():
             manifest = isolated_host(stage)
         else:
             manifest = ROOT / "host/Cargo.toml"
-        # Build scripts can embed OUT_DIR in Rust metadata. Retain the
-        # installed kit's original target path for either manifest layout.
-        built = compile_host(manifest, CARGO, minimal)
+        # Reproduce the installed build recipe. Never silently switch an
+        # existing deployment to a newly generated ABI.
+        require(spec.get("pathMapping") in (None, 1), "unknown SDK path mapping")
+        built = compile_host(manifest, CARGO, minimal, portable=spec.get("pathMapping") == 1)
         # Rust symbol names can change even when the SDK source ID matches.
         # Never overwrite the installed host unless the actual ABI matches.
         require(sha(built / "deps" / ABI.name) == spec["abi"],
-                "ABI library changed; keep the original checkout path, toolchain and build settings "
+                "ABI library changed; use the matching SDK release, toolchain and build settings "
                 "or prepare a separate SDK and rebuild the plugins")
-        libdir = Path(sp.check_output(["rustc", "--print", "target-libdir"], env=TOOLS, text=True).strip())
-        std, = libdir.glob("libstd-*.so")
-        require(sha(std) == sha(HOME / std.name), "Rust shared standard library changed")
         candidate = stage / PROGRAM.name
         shutil.copy2(built / PROGRAM.name, candidate)
         sp.run([candidate, "--help"], env=ENV, check=True, stdout=sp.DEVNULL, timeout=15)
@@ -171,30 +251,95 @@ def write_profile(directory, rows, name="lab"):
 def set_admission(directory, ids):
     write_profile(directory, [dict(id=name, name=name, disabled=True) for name in sorted(ids)])
 
+def package_files(folder, name):
+    package = folder / safe_name(name)
+    require(not package.is_symlink(), "plugin package directory cannot be a symlink")
+    return package / (name + ".so"), package / "plugin.json"
+
+def package_manifest(folder, name):
+    image, path = package_files(folder, name)
+    for file in (image, path):
+        require(file.is_file() and not file.is_symlink(), f"expected a regular file: {file}")
+    manifest = read(path)
+    require(isinstance(manifest, dict) and manifest.get("package") == name,
+            f"plugin.json package must match {name}")
+    return manifest
+
+# A single, independently approved SHA-256 covers both the code and all
+# declaration fields. The public projection alone omits Rust type signatures.
+# Exclude only the final library digest itself to avoid a circular reference.
+MANIFEST_TAG = b"\x00plugin.manifest.sha256.v1\x00"
+
+def manifest_record(public, native):
+    fields = {k: v for k, v in native.items() if k != "sha256"}
+    return MANIFEST_TAG + hashlib.sha256(canonical(dict(public, dylib=fields))).digest()
+
+def bind_manifest(image, record):
+    # Use the pinned toolchain's objcopy where available. The new section
+    # has no SHF_ALLOC flag, adds no resident data and needs no entry point.
+    tool = compiler_dir("target-libdir").parent / "bin/rust-objcopy"
+    env = TOOLS.copy()
+    if tool.is_file():
+        lib = str(compiler_dir("sysroot") / "lib")
+        env["LD_LIBRARY_PATH"] = os.pathsep.join(filter(None, [lib, env.get("LD_LIBRARY_PATH")]))
+    else:
+        tool = shutil.which("llvm-objcopy") or shutil.which("objcopy")
+        require(tool, "building a Rust plugin requires rust-objcopy or binutils objcopy")
+    note = image.parent / "manifest.digest"
+    note.write_bytes(record)
+    bound = image.parent / "image.with-manifest"
+    sp.run([tool, "--add-section", f".plugin.manifest={note}", image, bound], env=env, check=True)
+    bound.replace(image)
+    return image_digest(image, record)
+
+def image_digest(image, record):
+    # The reviewed byte stream must contain exactly one binding. No ELF
+    # parser, Rust toolchain or dynamic loading is required on the installer.
+    require(image.stat().st_size >= len(record), "plugin.json binding mismatch")
+    with image.open("rb") as stream, mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data:
+        pos = data.find(MANIFEST_TAG)
+        require(pos >= 0 and data[pos:pos + len(record)] == record
+                and data.find(MANIFEST_TAG, pos + 1) < 0, "plugin.json binding mismatch")
+        return hashlib.sha256(data).hexdigest()
+
 def approve(folder, name, digest, shared, destination, profile="lab"):
     """An operator supplies a digest from a trusted review, never from the new image itself."""
-    safe_name(name)
-    source = folder / (name + ".so")
+    source, _ = package_files(folder, name)
+    public = package_manifest(folder, name)
+    native = public.pop("dylib", None)
+    require(isinstance(native, dict) and set(native) == {"description", "compatibility", "sha256"},
+            "missing or invalid plugin.json dylib metadata")
     require(re.fullmatch("[0-9a-f]{64}", digest) and sha(source) == digest, "unapproved artifact digest")
-    spec = read(folder / (name + ".decl.json"))
-    require(spec.get("abi") == sha(ABI) and spec.get("sdk") == sha(SDK)
-            and (spec["contract"] is None or CONTRACT.is_file() and spec["contract"] == sha(CONTRACT)),
-            "incompatible SDK or contract")
-    require(spec["description"]["name"] in allowed_plugins(destination, profile), "unknown slot")
-    manifest = public_manifest(name, spec["description"])
-    require(read(folder / (name + ".plugin.json")) == manifest, "plugin.json does not match the declaration")
+    require(native["sha256"] == digest, "plugin.json does not match the approved .so")
+    expected = compatibility(check_sdk(building=False))
+    submitted = native["compatibility"]
+    require(isinstance(submitted, dict) and submitted.keys() == expected.keys(),
+            "invalid plugin.json compatibility fields")
+    # A plugin built without the optional sample contracts does not depend on them.
+    if submitted["contract"] is None:
+        expected["contract"] = None
+    for field, value in expected.items():
+        require(submitted[field] == value, f"incompatible SDK or contract: {field} mismatch")
+    desc = native["description"]
+    require(isinstance(desc, dict) and desc.get("name") == public.get("id") and
+            isinstance(desc.get("name"), str), "invalid plugin.json description")
+    require(desc["name"] in allowed_plugins(destination, profile), "unknown slot")
     with tempfile.TemporaryDirectory(dir=destination) as td:
         tmp = Path(td)
         image = tmp / (name + ".so")
         shutil.copyfile(source, image)
-        require(sha(image) == digest, "file changed while copying")
+        require(image_digest(image, manifest_record(public, native)) == digest, "file changed while copying")
+        # Only ask the trusted host to interpret the bound declaration. It never
+        # loads the submitted library while generating the public projection.
+        manifest = public_manifest(name, desc)
+        require(canonical(public) == canonical(manifest), "plugin.json does not match the declaration")
         record = tmp / (name + ".approved.json")
-        public = tmp / (name + ".plugin.json")
-        write_json(public, manifest)
-        write_json(record, {"digest":digest, "shared":shared, "description":spec["description"]})
+        catalog = tmp / (name + ".plugin.json")
+        write_json(catalog, manifest)
+        write_json(record, {"digest":digest, "shared":shared, "description":desc})
         # The loader checks the digest of its sealed bytes again before dlopen.
         image.replace(destination / image.name)
-        public.replace(destination / public.name)
+        catalog.replace(destination / catalog.name)
         record.replace(destination / record.name)
 
 def describe_local_image(image):
@@ -213,23 +358,28 @@ lib.aios_describe_v1(writer(lambda p, n: sys.stdout.buffer.write(c.string_at(p, 
                                      env=ENV, timeout=10))
 
 def build(name, src, destination):
-    safe_name(name)
+    output, metadata = package_files(destination, name)
     spec = check_sdk()
     src = src.resolve(strict=True)
     destination.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=destination) as td:
         tmp = Path(td)
         common = ["--extern", f"plugin_contracts={CONTRACT}"] if spec["contract"] else []
-        image = tmp / (name + ".so")
+        image = tmp / output.name
         rustc(*common, "--crate-type", "dylib", "--crate-name", name.replace("-", "_"), src, "-o", image)
         desc = describe_local_image(image)
-        digest = sha(image)
-        write_json(tmp / (name + ".decl.json"),
-                   {"abi":spec["abi"], "sdk":spec["sdk"],
-                    "contract":spec["contract"], "description":desc})
-        write_json(tmp / (name + ".plugin.json"), public_manifest(name, desc))
-        for suffix in (".so", ".decl.json", ".plugin.json"):
-            (tmp / (name + suffix)).replace(destination / (name + suffix))
+        manifest = public_manifest(name, desc)
+        native = dict(compatibility=compatibility(spec), description=desc)
+        digest = bind_manifest(image, manifest_record(manifest, native))
+        native["sha256"] = digest
+        manifest["dylib"] = native
+        write_json(tmp / metadata.name, manifest)
+        output.parent.mkdir(exist_ok=True)
+        require(all(p in (output, metadata) and p.is_file() and not p.is_symlink()
+                    for p in output.parent.iterdir()),
+                f"refusing to mix unrelated files into {output.parent}")
+        image.replace(output)
+        (tmp / metadata.name).replace(metadata)
     return digest
 
 def fixtures():
@@ -546,7 +696,8 @@ def main():
     sub.add_parser("rebuild-host", help="rebuild just the executable when the installed SDK and ABI still match")
     sub.add_parser("console", help="start the interactive host")
     sub.add_parser("serve", help="start the resident host, optionally with --profile NAME")
-    package = sub.add_parser("build", help="produce a dylib and two generated descriptors for one team")
+    sub.add_parser("sdk-id", help="print the installed SDK compatibility ID for comparison between machines")
+    package = sub.add_parser("build", help="write NAME/NAME.so and NAME/plugin.json under --dist")
     package.add_argument("name")
     package.add_argument("--src", type=Path)
     package.add_argument("--dist", type=Path, default=ROOT / "dist")
@@ -556,6 +707,9 @@ def main():
     add.add_argument("--sha256", required=True)
     add.add_argument("--shared", action="store_true", help="additional review for shared worker execution")
     args = p.parse_args()
+    if args.action == "sdk-id":
+        print(sdk_id(check_sdk(building=False)))
+        return
     if args.action == "rebuild-host":
         rebuild_host()
         return
@@ -586,6 +740,7 @@ def main():
                 print(f"previous runtime: {old / 'runtime'}")
             staged.rename(HOME)
         print(f"runtime: {HOME}")
+        print(f"SDK ID: {sdk_id(check_sdk(building=False))}")
     if args.action == "check":
         require(args.repeat > 0, "repeat must be positive")
         require(CONTRACT.is_file(), "check uses sample plugins; use a separate PLUGIN_SDK_HOME with a full prepare")
@@ -603,7 +758,8 @@ def main():
         name = safe_name(args.name)
         src = args.src or HERE / name / "src/lib.rs"
         digest = build(name, src, args.dist.resolve())
-        print(f"{args.dist / name}.so  SHA-256 {digest}")
+        image, manifest = package_files(args.dist, name)
+        print(f"{image}  SHA-256 {digest}\n{manifest}")
     elif args.action == "approve":
         approve(args.dist.resolve(), args.name, args.sha256, args.shared, IMAGES, args.profile)
         print("Approved locally. In the running host use: load " + args.name)
