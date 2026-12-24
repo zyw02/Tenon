@@ -16,7 +16,6 @@ import tempfile
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
-sys.path.insert(0, str(HERE.parent))
 import lab
 
 
@@ -41,7 +40,7 @@ def public_names():
                 if Path(p["manifest_path"]) == ROOT / "host/Cargo.toml"]
     assert any("lib" in t["kind"] for t in package["targets"]), package["targets"]
     binaries = [(t["name"], Path(t["src_path"])) for t in package["targets"] if "bin" in t["kind"]]
-    assert binaries == [("plugin-host", ROOT / "host/src/main.rs")], binaries
+    assert binaries == [("kernel", ROOT / "host/src/main.rs")], binaries
     tree = subprocess.check_output([
         "cargo", "tree", "--offline", "--locked", "--edges", "normal",
         "--prefix", "none", "-p", "plugin-host", "--manifest-path", ROOT / "host/Cargo.toml",
@@ -56,7 +55,7 @@ def public_names():
             "--edges", "normal,build,dev", "--prefix", "none", "--manifest-path", ROOT / manifest,
         ], text=True)
         assert not any(line.split()[0] == "aios-agent" for line in graph.splitlines() if line.strip()), manifest
-    print("One plugin-host binary. Host and loader are independent of the Agent even with all features.")
+    print("One kernel binary. Host and loader are independent of the Agent even with all features.")
 
     # Keep the dependency graph and author examples independent of the
     # product. The examples can reference each other only through contracts.
@@ -154,8 +153,7 @@ def image(folder):
     # Move both launcher and SDK. A separate consumer only sees plugin_sdk.
     runtime = folder / "another-project-name"
     shutil.copytree(lab.HOME, runtime)
-    launcher = folder / "build.py"
-    shutil.copy(lab.HERE / "lab.py", launcher)
+    launcher = runtime / "kernel"
     # Independently compiled imports must not rely on Cargo's workspace.
     source = folder / "probe.rs"
     text = '''use plugin_sdk::prelude::*;
@@ -175,7 +173,7 @@ pub async fn apply(ctx:&mut Ctx<'_,Setup>)->StartResult {
     images = folder / "outputs"
     env = dict(os.environ, PLUGIN_SDK_HOME=str(runtime))
     def run(*args):
-        proc = subprocess.run([sys.executable, launcher, *args], cwd=folder, env=env,
+        proc = subprocess.run([launcher, *args], cwd=folder, env=env,
                               timeout=90, capture_output=True, text=True)
         assert proc.returncode == 0, (args, proc.stderr)
         return proc
@@ -191,8 +189,8 @@ pub async fn apply(ctx:&mut Ctx<'_,Setup>)->StartResult {
         sha = hashlib.sha256((images / "probe/probe.so").read_bytes()).hexdigest()
         assert doc["dylib"].pop("sha256") == sha
         docs.append(doc)
-        run("--profile","probe","approve","probe","--dist",images,"--sha256",sha,"--shared")
-        result = subprocess.run([sys.executable,launcher,"--profile","probe","console"],cwd=folder,
+        run("install","probe","--profile","probe","--dist",images,"--sha256",sha,"--shared")
+        result = subprocess.run([launcher,"console","--profile","probe"],cwd=folder,
              input="load probe\ncall probe read null\nremove probe\nstop\n",text=True,env=env,
              check=True,timeout=30,capture_output=True)
         messages=[json.loads(r) for r in result.stdout.splitlines()]

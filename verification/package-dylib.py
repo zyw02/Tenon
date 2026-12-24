@@ -25,7 +25,7 @@ def assemble(destination: Path, runtime: Path) -> None:
         profile = runtime / "plugins/profiles/lab/cordis.json"
     if not profile.is_file():
         profile = runtime / "plugins/allowed-plugins.json"
-    deps = [runtime / "plugin-host", runtime / "libplugin_abi.so", runtime / "libplugin_sdk.rlib",
+    deps = [runtime / "kernel", runtime / "libplugin_abi.so", runtime / "libplugin_sdk.rlib",
             runtime / "libplugin_contracts.rlib", runtime / "compiler.json",
             profile]
     std, = runtime.glob("libstd-*.so")
@@ -61,7 +61,8 @@ def assemble(destination: Path, runtime: Path) -> None:
     env = os.environ.copy()
     for k in ("PLUGIN_SDK_HOME", "PLUGIN_SDK_TARGET", "AIOS_LAB_HOME", "AIOS_LAB_CARGO_TARGET", "NODE_PATH"):
         env.pop(k, None)
-    subprocess.run(["python3","sdk/interop/lab.py","check"], cwd=destination, env=env, check=True)
+    env["PLUGIN_SDK_HOME"] = str(out)
+    subprocess.run(["python3", "-B", ROOT / "sdk/interop/tests/lab.py"], cwd=destination, env=env, check=True)
     subprocess.run(["node","sdk/interop/tests/cordis.mjs"], cwd=destination, env=env, check=True)
     SDK["checksums"](destination)
 

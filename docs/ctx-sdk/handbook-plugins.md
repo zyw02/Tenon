@@ -13,9 +13,9 @@ Cargo 依赖名为 `plugin-sdk`，源码中的导入名为 `plugin_sdk`。两者
 | 事件 | `#[event(...)]` 定义主题和派发方式，`emits`、`observes` 声明方向，`ctx.emit` 发布，`ctx.on` 订阅 |
 | Hook | 使用同一 `#[event(...)]` 声明裁决或包裹行为，`hooks` 或 `hook_phase` 声明参与的环节，通过 `ctx.on` 登记回调 |
 
-**选择构建模式。** 独立交付时使用 `lab.py build` 构建动态库。服务方法采用异步接口，跨库参数和返回值须支持序列化。内置构建通过 Cargo 引用 `sdk`。使用按名发现或跨进程契约时启用 `wire`。两种构建均支持异步初始化、局部挂载、服务更新、事件与 Hook。各阶段可用的方法见[动态库接口](dylib-api.md)。
+**选择构建模式。** 独立交付时使用 `kernel build` 构建动态库。服务方法采用异步接口，跨库参数和返回值须支持序列化。内置构建通过 Cargo 引用 `sdk`。使用按名发现或跨进程契约时启用 `wire`。两种构建均支持异步初始化、局部挂载、服务更新、事件与 Hook。各阶段可用的方法见[动态库接口](dylib-api.md)。
 
-**固定导入路径。** 插件和契约只引用 `plugin_sdk`。构建脚本通过 `PLUGIN_SDK_HOME` 指定配套运行目录。使用 Cargo 工作区时，可在根目录统一指定 SDK 路径，各插件继承同一依赖。产品更名或目录调整时，只需由集成方修改路径。
+**固定导入路径。** 插件和契约只引用 `plugin_sdk`。命令行默认使用可执行文件所在的运行目录。使用 Cargo 工作区时，可在根目录统一指定 SDK 路径，各插件继承同一依赖。产品更名或目录调整时，只需由集成方修改路径。
 
 ```toml
 # 工作区根目录的 Cargo.toml
@@ -33,19 +33,9 @@ plugin-sdk.workspace = true
 
 ## 运行随附示例
 
-完整源码的 `examples/` 目录提供两个相互衔接的示例。使用 64 位 GNU/Linux、Rust 1.98.1 和 Python 3.9 或更高版本。在源码根目录执行
+在 64 位 GNU/Linux 上安装 Rust 1.98.1 和系统链接器。在源码根目录运行 `cargo test --locked -p greeting-plugin`，验证[服务插件](../../examples/greeting-plugin/README.md)的注册、调用和撤回。插件入口为 `apply`。
 
-```sh
-cargo test --locked -p greeting-plugin
-cargo fetch --locked
-python3 -B examples/dynamic-assembly/run.py
-```
-
-[编写服务插件](../../examples/greeting-plugin/README.md)展示一份最小契约、插件入口和调用测试。宿主调用 `src/lib.rs` 中的 `apply`，插件无需提供程序入口。
-
-[动态装配](../../examples/dynamic-assembly/README.md)使用同一份插件源码构建动态库。调用方先等待 `greeting` 服务，提供方装入后返回 `Hello, Ada!`。换版后返回 `你好，Ada！`，调用方的实例编号保持不变。撤下提供方会暂停调用方，重新装入后恢复。
-
-若要逐条操作，运行 `python3 -B examples/dynamic-assembly/run.py --interactive`，依次输入下列控制台命令。
+[动态装配示例](../../examples/dynamic-assembly/README.md)用同一份源码构建动态库。按示例依次执行 `kernel profile`、`kernel build` 和 `kernel install`，随后在 `kernel console --profile demo` 中输入下列命令。先装入调用方 `welcome`，再加载 `greeting-v1`，调用返回 `Hello, Ada!`。换为 `greeting-v2` 后返回 `你好，Ada！`，调用方实例保持不变。
 
 [commands.txt](../../examples/dynamic-assembly/commands.txt)
 
@@ -135,7 +125,7 @@ cargo +1.98.1 run --locked --manifest-path sdk/interop/basic/Cargo.toml --exampl
 
 [builtin.rs](../../sdk/interop/basic/builtin.rs)
 
-**独立交付。** 在开发机上[准备配套 SDK](handbook-runtime.md#不同单位独立构建)，对同一个 `echo.rs` 执行 `lab.py build`。编译器会一并编译它引用的 `api.rs`。将生成的动态库和 `plugin.json` 一起交付，按[在线装入步骤](handbook-runtime.md#已运行的插件如何调用新服务)操作可得到同样的 `hello`。
+**独立交付。** 在开发机上[准备配套 SDK](handbook-runtime.md#不同单位独立构建)，对同一个 `echo.rs` 执行 `kernel build`。编译器会一并编译它引用的 `api.rs`。将生成的动态库和 `plugin.json` 一起交付，按[在线装入步骤](handbook-runtime.md#已运行的插件如何调用新服务)操作可得到同样的 `hello`。
 
 多个内置插件共用强类型接口时，应引用同一份已编译的契约类型。相同源码分别在两个 Rust 模块中定义的类型具有不同的类型标识。独立动态库通过契约描述和数据编解码完成调用，无须跨库共享 Rust 对象。
 

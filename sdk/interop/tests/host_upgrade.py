@@ -3,11 +3,9 @@ import os
 from pathlib import Path
 import shutil
 import subprocess as sp
-import sys
 import tempfile
 
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE.parent))
 import lab
 
 
@@ -18,15 +16,15 @@ def snapshot(home):
 def exercise(home):
     lab.check_sdk()
     shutil.copytree(lab.HOME, home)
-    program = home / "plugin-host"
-    cli = [sys.executable, "-B", lab.HERE / "lab.py"]
+    program = home / "kernel"
+    cli = [lab.PROGRAM]
     env = dict(os.environ, PLUGIN_SDK_HOME=str(home))
     # Without a marker a matching executable could mask a no-op update.
     program.write_bytes(b"replace this inactive test executable")
     before = snapshot(home)
     sp.run([*cli, "rebuild-host"], env=env, check=True)
     after = snapshot(home)
-    lab.require(before.pop(Path("plugin-host")) != after.pop(Path("plugin-host")), "host not updated")
+    lab.require(before.pop(Path("kernel")) != after.pop(Path("kernel")), "host not updated")
     lab.require(before == after, "host rebuild modified SDK, plugins or approvals")
     sp.run([program, "--help"], env=dict(lab.ENV, LD_LIBRARY_PATH=str(home)), check=True, timeout=10)
 

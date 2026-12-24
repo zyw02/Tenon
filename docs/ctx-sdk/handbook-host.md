@@ -5,7 +5,7 @@
 | 目标 | 使用入口 | 谁负责启动 |
 |---|---|---|
 | 开发 Rust 插件 | `plugin-sdk`，实现 `apply` | 宿主装入插件并调用入口 |
-| 独立运行底座 | `plugin-host` 可执行程序 | 操作系统或进程管理器 |
+| 独立运行底座 | `kernel` 可执行程序 | 操作系统或进程管理器 |
 | 在现有应用内装配动态库 | `plugin_host::Host` | 应用提供 Tokio 运行时并负责停机 |
 | 仅嵌入内核 | `aios-kernel` | 应用自行注册组件和提交装配目标 |
 
@@ -39,25 +39,34 @@ cargo run --locked
 
 ### 使用 profile 启动
 
-**加载独立编译的插件时，请使用配套运行目录中的程序和动态库。** `cargo run` 默认生成的调试版本不能与另一套发布构建的插件混用。常驻和交互模式使用同一个 `plugin-host`。指定同一份 profile 时，两种模式使用相同的作用域和插件配置。
-
-以下命令使用 `basic` 示例。先按[构建与安装](handbook-runtime.md#5-构建插件)执行完整的 `prepare`，构建并批准三个示例插件。`basic` 中的 `caller` 依赖示例契约库。开发自有插件时可执行 `prepare --minimal`，使用自己的 profile。
-
-| 启动方式 | 行为 |
-|---|---|
-| `python3 sdk/interop/lab.py --profile basic serve` | 按 `basic` 装配并常驻，等待停止信号。 |
-| `python3 sdk/interop/lab.py --profile basic console` | 按 `basic` 装配并接受 `load`、`remove`、`call` 等命令。输入 `stop` 或关闭标准输入即可退出。 |
-
-启动时只加载 profile 中已启用且通过校验的插件。`basic` 默认启用 `echo` 和 `caller`，预留 `listener` 供在线装载。缺少启动所需的制品或配置时，进程返回错误。插件被选中后，仍需满足依赖条件才能提供服务。
-
-也可以直接启动已构建的宿主。以下命令使用默认构建目录，`--serve` 后指定受信任的插件目录，`--profile` 指定该目录下的 `profiles/basic/profile.json`。
+从源码根目录执行 `cargo fetch --locked` 和 `cargo run --locked --bin kernel -- prepare`。将生成的运行目录加入当前终端的 PATH。下列命令使用默认的空 profile。
 
 ```sh
-home="${PLUGIN_SDK_HOME:-$PWD/target/dylib-lab}"
-LD_LIBRARY_PATH="$home" "$home/plugin-host" --serve "$home/plugins" --profile basic
+export PATH="$PWD/target/kernel:$PATH"
+kernel serve
 ```
 
-`lab.py serve` 和 `lab.py console` 直接启动 Rust 宿主。宿主在进程内加载动态库，运行时无需 Python 进程转发请求。
+`serve` 前台常驻。在另一个终端进入同一源码根目录，执行以下命令。管理命令通过本机 Unix 域套接字发给已启动的进程。两端须使用同一操作系统用户、同一插件目录及同一 profile。每个组合只允许一个常驻管理入口。命令不会自动启动第二个底座。
+
+```sh
+export PATH="$PWD/target/kernel:$PATH"
+kernel status
+kernel services
+kernel stop
+```
+
+若要使用自己的组合，先用 `kernel profile app --file profile.json` 导入配置，再按[构建与安装](handbook-runtime.md#5-构建插件)安装获准版本。启动与管理命令都需指定 `--profile app`。
+
+| 操作 | 命令 |
+|---|---|
+| 显示配置 | `kernel profile app` |
+| 前台常驻 | `kernel serve --profile app` |
+| 查询运行状态 | `kernel status --profile app` |
+| 在线加载或替换 | `kernel load NAME --profile app` |
+| 撤下指定插件 | `kernel remove ID --profile app` |
+| 退出并等待回收 | `kernel stop --profile app` |
+
+也可以单独启动 `kernel console --profile app`。命令直接写入控制台，例如 `status`、`load NAME`、`remove ID` 和 `stop`，关闭标准输入即可停机。控制台与常驻模式共用同一个程序和装配逻辑。只有 `serve` 打开本机管理通道。
 
 ## 在应用中嵌入宿主
 
@@ -104,7 +113,7 @@ async unsafe fn open_host(directory: &Path) -> Result<Host> {
 | `host.remove(id).await` | 按插件 ID 撤下插件，重新计算依赖关系。 |
 | `host.shutdown().await` | 撤下全部选项并等待受管资源回收。停机后重新使用需创建新的宿主。 |
 
-**构建要求。** 宿主与插件必须使用配套的 ABI 库、工具链和标准库。独立 Cargo 工程的依赖与链接结果可能不同。先按[独立构建流程](handbook-runtime.md#不同单位独立构建)准备 SDK。嵌入应用时，应复用 `lab.py` 中的 `host_environment` 构建参数，并核对应用实际链接的 `libplugin_abi.so` 与插件 SDK 中该文件的 SHA-256。宿主控制接口只应向受信任的管理端开放。
+**构建要求。** 宿主与插件必须使用配套的 ABI 库、工具链和标准库。独立 Cargo 工程的依赖与链接结果可能不同。先按[独立构建流程](handbook-runtime.md#不同单位独立构建)准备 SDK。嵌入应用时，应使用与目标 SDK 相同的依赖锁文件、路径映射和动态链接参数，并核对应用实际链接的 `libplugin_abi.so` 与插件 SDK 中该文件的 SHA-256。宿主控制接口只应向受信任的管理端开放。
 
 **换版要求。** 逐次等待装载、移除和停机操作完成。新版本初始化失败时，原版本继续提供服务。若新版本已经发布，旧版本清理报错，先通过 `host.diagnostics()` 核对当前选择和隔离记录，再决定如何恢复。不要强制卸载仍有调用或任务的动态库。
 
@@ -196,7 +205,7 @@ host::register(&mut builder, manifest, browser::apply)?;
 
 ### 启动两个 Python 工作进程
 
-此示例需要包含 `bridge` 模块的源码包和 Python 3.11 或更高版本。运行前，请确认 `bridge/examples/assembly.json` 中的 `driver.program` 指向可用的 Python 解释器。
+这是可选的跨语言示例，需要 `bridge` 源码包。示例插件用 Python 编写，仅运行这两个插件时需要 Python 3.11 或更高版本。运行前，请确认 `bridge/examples/assembly.json` 中的 `driver.program` 指向可用的 Python 解释器。
 
 ```sh
 cargo +1.98.1 run --locked --manifest-path bridge/Cargo.toml \

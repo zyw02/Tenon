@@ -1,12 +1,10 @@
 """The profile chooses the replica count. One plugin image and source are used."""
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import json
 
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE.parent))
 import lab
 from scoped_memory import Session
 

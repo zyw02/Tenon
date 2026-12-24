@@ -8,7 +8,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[3]
 DEFAULT = ROOT / "runtime"
-HOME = Path(os.getenv("PLUGIN_SDK_HOME") or os.getenv("AIOS_LAB_HOME") or (DEFAULT if DEFAULT.is_dir() else ROOT / "target/dylib-lab")).resolve()
+HOME = Path(os.getenv("PLUGIN_SDK_HOME") or os.getenv("AIOS_LAB_HOME") or (DEFAULT if DEFAULT.is_dir() else ROOT / "target/kernel")).resolve()
 COMMANDS = ("load unit-a", "load unit-a", "load unit-b", "render 42", "source",
             "load unit-b2", "render 42", "load rejected", "render 42",
             "remove directory", "load unit-b", "load unit-flow", "load unit-guard",
@@ -25,13 +25,13 @@ with tempfile.TemporaryDirectory() as folder:
     trace = Path(folder) / "process.trace"
     out = subprocess.run(
         ["strace", "-qq", "-f", "-e", "trace=process", "-E", f"LD_LIBRARY_PATH={HOME}",
-         "-o", str(trace), "./plugin-host", "./plugins"],
+         "-o", str(trace), "./kernel", "./plugins"],
         cwd=HOME, input="\n".join(COMMANDS) + "\n", text=True, check=True,
         stdout=subprocess.PIPE, timeout=30,
     )
     lines = trace.read_text().splitlines()
     calls = [line for line in lines if re.match(r"^\s*\d+\s+(execve(at)?|v?fork|clone3?)\(", line)]
-    check(calls and 'execve("./plugin-host"' in calls[0], calls)
+    check(calls and 'execve("./kernel"' in calls[0], calls)
     for line in calls[1:]:
         check(re.match(r"^\s*\d+\s+clone3?\(", line) and "CLONE_THREAD" in line, line)
     check(len(calls) > 1, "expected worker thread creation")

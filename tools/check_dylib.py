@@ -20,27 +20,27 @@ def verify(tmp: Path, repeat: int, cordis: bool) -> None:
         print("+", *args, flush=True)
         subprocess.run(args, cwd=ROOT, env=env, check=True)
 
-    def driver(*args):
-        run(sys.executable, "-B", LAB / "lab.py", *args)
+    def prepare(*args):
+        run("cargo", "run", "--bin", "kernel", "--locked", "--offline", "--", "prepare", *args)
 
     def check(name, *args):
         run(sys.executable, "-B", LAB / "tests" / (name + ".py"), *args)
 
-    # The public demo has its own temporary runtime and uses the real console.
-    run(sys.executable, "-B", "examples/dynamic-assembly/run.py")
-    driver("prepare")
-    driver("check", "--late-build", "--repeat", str(repeat))
+    prepare("--examples")
+    check("lab", "--fixtures", "--late-build", "--repeat", str(repeat))
     check("discovery")
     run(sys.executable, "-B", "native/dylib/verification/late_listener.py")
     if cordis:
         run(node, LAB / "tests/cordis.mjs")
 
     env["PLUGIN_SDK_HOME"] = str(tmp / "minimal")
-    driver("prepare", "--minimal")
+    prepare()
+    check("dynamic_assembly")
+    check("commands")
     for name in ("host_entry", "host_upgrade", "embedded_host", "delivery", "discovery"):
         check(name)
-    for example in ("late_memory.py", "scoped_memory.py"):
-        run(sys.executable, "-B", LAB / example)
+    for example in ("late_memory", "scoped_memory"):
+        check(example)
     for name in ("scopes", "late_init", "optional_init", "public_hooks", "async_features",
                  "provision", "groups", "addons", "children", "replicas", "default_admission",
                  "combined_admission", "backpressure"):
@@ -57,5 +57,5 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.repeat < 1:
         parser.error("--repeat must be positive")
-    with tempfile.TemporaryDirectory(prefix="plugin-host-check-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="kernel-check-") as tmp:
         verify(Path(tmp), args.repeat, args.cordis)

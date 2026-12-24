@@ -2,7 +2,7 @@
 
 ## 更新范围
 
-`plugin-host` 运行在单个进程中。它调用 [Rust 动态库加载器](../native/dylib/README.md) 管理每个已加载插件的实例和代码映射。加载器按插件声明处理服务、事件和 Hook。工具、模型、会话等业务接口由提供方与调用方约定。
+`kernel` 运行在单个进程中。它调用 [Rust 动态库加载器](../native/dylib/README.md) 管理每个已加载插件的实例和代码映射。加载器按插件声明处理服务、事件和 Hook。工具、模型、会话等业务接口由提供方与调用方约定。
 
 Rust 插件应使用与宿主配套的工具链、SDK 和 ABI 构建。仅有 `.so` 后缀不能证明兼容。原生插件与宿主共享进程，只应装载已审核并获授权的制品。需要进程隔离时可使用[跨进程装配](../bridge/README.md)。
 
@@ -24,10 +24,11 @@ Rust 插件应使用与宿主配套的工具链、SDK 和 ABI 构建。仅有 `.
 ```sh
 export PLUGIN_SDK_HOME="$(mktemp -d)"
 cargo +1.98.1 fetch --locked --manifest-path host/Cargo.toml
-python3 sdk/interop/lab.py prepare --minimal
+cargo run --locked --bin kernel -- prepare
+python3 sdk/interop/tests/commands.py
 python3 sdk/interop/tests/host_entry.py
 python3 sdk/interop/tests/discovery.py
-python3 sdk/interop/late_memory.py
+python3 sdk/interop/tests/late_memory.py
 python3 sdk/interop/tests/public_hooks.py
 ```
 

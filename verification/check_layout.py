@@ -62,10 +62,10 @@ def main() -> None:
                 (target["name"], str(Path(target["src_path"]).relative_to(ROOT)))
                 for target in p["targets"] if "bin" in target["kind"]
             ]
-            expected = [("plugin-host", ENTRY)] if p["id"] == host["id"] else []
+            expected = [("kernel", ENTRY)] if p["id"] == host["id"] else []
             if binaries != expected:
                 raise SystemExit(f"{manifest}: expected {expected}, found {binaries}")
-    print(f"Workspace: {', '.join(sorted(packages))}. Only binary: plugin-host ({ENTRY}).")
+    print(f"Workspace: {', '.join(sorted(packages))}. Only binary: kernel ({ENTRY}).")
 
 
 if __name__ == "__main__":

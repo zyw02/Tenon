@@ -87,7 +87,7 @@ class Session:
 
 def run(root):
     lab.require(lab.check_sdk()["contract"] is None and not lab.CONTRACT.exists(),
-                "prepare the host with lab.py prepare --minimal")
+                "prepare the host with kernel prepare")
     with Session(root) as app:
         app.install("reader", lab.HERE / "basic/scoped_reader.rs")
         app.send("load reader")

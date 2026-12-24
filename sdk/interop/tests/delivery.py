@@ -5,10 +5,8 @@ import os
 from pathlib import Path
 import shutil
 import subprocess as sp
-import sys
 import tempfile
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import lab
 from scoped_memory import Session
 
@@ -62,9 +60,9 @@ def rejection_checks(app, inbox, name, digest):
 
 
 def run(work, author, sdk):
-    cli = [sys.executable, "-B", author / "sdk/interop/lab.py"]
+    cli = [sdk / "kernel"]
     env = dict(os.environ, PLUGIN_SDK_HOME=str(sdk))
-    local_id = lab.sdk_id(lab.check_sdk())
+    local_id = lab.cli("sdk-id")
     other_id = sp.check_output([*cli, "sdk-id"], env=env, cwd=author, text=True).strip()
     lab.require(local_id == other_id, f"different SDK IDs: {local_id} / {other_id}")
     inbox = work / "received"
@@ -81,7 +79,7 @@ def run(work, author, sdk):
             if file.is_file():
                 (app.root / file.name).symlink_to(file)
         deploy = {"PLUGIN_SDK_HOME": str(app.root), "PATH": "", "LANG": "C.UTF-8"}
-        target = [sys.executable, "-B", lab.HERE / "lab.py"]
+        target = [app.root / "kernel"]
         installed_id = sp.check_output([*target, "sdk-id"], cwd=app.root, env=deploy, text=True)
         lab.require(installed_id.strip() == local_id, "target reported a different SDK ID")
         client = None
@@ -103,7 +101,7 @@ def run(work, author, sdk):
                 rejection_checks(app, inbox, name, digest)
                 lab.require(app.send('call welcome render "Ada"')["result"] == "Hello, Ada!",
                             "bad package disrupted the running provider")
-            sp.run([*target, "--profile", app.profile, "approve", name, "--dist", inbox,
+            sp.run([*target, "install", name, "--profile", app.profile, "--dist", inbox,
                     "--sha256", digest], cwd=app.root, env=deploy, check=True, timeout=30)
             row = app.send("load " + name)
             if client:

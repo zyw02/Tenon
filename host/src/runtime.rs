@@ -94,13 +94,27 @@ impl Host {
         activation.await
     }
 
-    async fn initialize(source: Option<PluginSource>) -> Result<Self> {
+    fn initial_contracts() -> Result<Contracts> {
         let contracts = Contracts::new();
         #[cfg(feature = "examples")]
         let contracts = control::with_example_contracts(contracts)?;
-        let contracts = contracts
+        Ok(contracts
             .with_incremental_services()
-            .with_incremental_events();
+            .with_incremental_events())
+    }
+
+    /// Project a declaration into the same manifest used by a running host.
+    /// This path never maps a library or calls a plugin.
+    pub fn package_manifest(package: &str, declaration: Value) -> Result<Value> {
+        let description: Description = serde_json::from_value(declaration)?;
+        let id = profile::slot(&description.name)?;
+        Self::initial_contracts()?
+            .resolve(id, description)?
+            .plugin_json(package, "0.1.0")
+    }
+
+    async fn initialize(source: Option<PluginSource>) -> Result<Self> {
+        let contracts = Self::initial_contracts()?;
         let loader =
             DylibLoader::new(64 * 1024 * 1024, 4, LIMIT)?.with_shared_runtime(1.try_into()?);
         let mut builder = host::builder();

@@ -1,22 +1,21 @@
 //! CLI options, the process-local executor, signals and standard output.
-use crate::console;
+use crate::{console, control};
 use plugin_host::{Host, HostStatus, PluginSource, Result};
 use serde_json::{Value, json};
 use std::{ffi::OsString, io::Write};
 use tokio::signal::unix::{SignalKind, signal};
 
-const USAGE: &str = "plugin-host [--serve [PLUGIN_DIR [--profile NAME]]]\n\
-                     plugin-host --console PLUGIN_DIR [--profile NAME]";
+const USAGE: &str = concat!("see ", env!("CARGO_BIN_NAME"), " --help");
 
 enum Mode {
     Serve(Option<PluginSource>),
     Console(PluginSource),
+    Managed(PluginSource, control::Endpoint),
 }
 
-fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Option<Mode>> {
+fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Mode> {
     let first = args.next();
     let (interactive, directory) = match first.as_ref().and_then(|arg| arg.to_str()) {
-        Some("--help" | "-h") if args.next().is_none() => return Ok(None),
         Some("--serve") => (false, args.next()),
         Some("--console") => (true, args.next()),
         Some(flag) if flag.starts_with('-') => return Err(USAGE.into()),
@@ -27,7 +26,7 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Option<Mode>> {
         if interactive {
             return Err(USAGE.into());
         }
-        return Ok(Some(Mode::Serve(None)));
+        return Ok(Mode::Serve(None));
     };
     if directory.is_empty() || directory.to_string_lossy().starts_with('-') {
         return Err(USAGE.into());
@@ -47,18 +46,29 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Option<Mode>> {
     // the trusted-code contract documented for the CLI. Never accept a path
     // supplied by a remote caller or an untrusted guest.
     let source = unsafe { PluginSource::trusted(directory, &profile)? };
-    Ok(Some(if interactive {
+    Ok(if interactive {
         Mode::Console(source)
     } else {
         Mode::Serve(Some(source))
-    }))
+    })
 }
 
 pub(crate) fn run() -> Result<()> {
-    let Some(mode) = parse(std::env::args_os().skip(1))? else {
-        println!("{USAGE}");
-        return Ok(());
-    };
+    execute(parse(std::env::args_os().skip(1))?)
+}
+
+pub(crate) fn start(directory: &std::path::Path, profile: &str, interactive: bool) -> Result<()> {
+    // SAFETY: both commands use the trusted installation and reviewed approvals
+    // selected locally by the operator. The control client cannot set a path.
+    let source = unsafe { PluginSource::trusted(directory, profile)? };
+    execute(if interactive {
+        Mode::Console(source)
+    } else {
+        Mode::Managed(source, control::Endpoint::bind(directory, profile)?)
+    })
+}
+
+fn execute(mode: Mode) -> Result<()> {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?
@@ -88,9 +98,10 @@ async fn serve(mode: Mode) -> Result<()> {
             _ = terminate.recv() => {},
         }
     };
-    let (source, interactive) = match mode {
-        Mode::Serve(source) => (source, false),
-        Mode::Console(source) => (Some(source), true),
+    let (source, interactive, mut endpoint) = match mode {
+        Mode::Serve(source) => (source, false, None),
+        Mode::Console(source) => (Some(source), true, None),
+        Mode::Managed(source, endpoint) => (Some(source), false, Some(endpoint)),
     };
     let mut host = Host::start(source).await?;
     let outcome = if interactive {
@@ -98,13 +109,21 @@ async fn serve(mode: Mode) -> Result<()> {
     } else {
         // No stdin reader in supervised operation, even with redirected stdin.
         let ready = send(summary("started", host.status()));
-        if ready.is_ok() {
-            stop.await;
+        match (ready, endpoint.as_mut()) {
+            (Err(e), _) => Err(e),
+            (Ok(()), Some(endpoint)) => endpoint.serve(&mut host, stop).await,
+            (Ok(()), None) => {
+                stop.await;
+                Ok(())
+            }
         }
-        ready
     };
     // Errors on the control channel must still withdraw all managed plugins.
-    host.shutdown().await?;
+    let shutdown = host.shutdown().await;
+    if let Some(endpoint) = endpoint {
+        endpoint.finish(&shutdown, summary("stopped", host.status()))?;
+    }
+    shutdown?;
     outcome?;
     if interactive {
         send(host.diagnostics()?)

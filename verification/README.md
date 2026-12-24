@@ -19,7 +19,7 @@ cargo run --locked --example assembly_order -- --check
 
 ## 动态库与应用嵌入
 
-使用 64 位 GNU/Linux、Python 3.11 或更高版本。宿主需要 procfs 和从密封 memfd 加载共享库的能力。
+底座在 64 位 GNU/Linux 上运行，需要 procfs 和从密封 memfd 加载共享库的能力。仓库的集成测试驱动使用 Python 3.11 或更高版本。源码包的插件开发、构建、安装和运行只使用 Rust 命令行。
 
 ```sh
 cargo fetch --locked
@@ -29,9 +29,9 @@ cargo test --locked --manifest-path native/Cargo.toml --workspace --all-targets
 cargo test --locked --manifest-path verification/native-composition/Cargo.toml --workspace --all-features
 ```
 
-[动态库检查](../tools/check_dylib.py)使用临时运行目录。它执行公开示例，验证独立编译、增量契约、服务与监听器替换、加载失败回退、依赖恢复、宿主单独更新和实际卸载。还会启用[嵌入式动态库测试](../host/tests/embedding.rs)，该测试在普通 Cargo 运行中因需要配套制品而跳过。
+[动态库检查](../tools/check_dylib.py)使用临时运行目录。[本机控制测试](../sdk/interop/tests/commands.py)在目标端清空 PATH，验证 `kernel` 可独立导入配置、校验和安装插件。在线调用、换版和撤下均由同一个常驻进程处理。动态库检查还会运行公开示例，验证独立编译、增量契约、服务与监听器替换、加载失败回退、依赖恢复、宿主单独更新和实际卸载。还会启用[嵌入式动态库测试](../host/tests/embedding.rs)，该测试在普通 Cargo 运行中因需要配套制品而跳过。
 
-用两个独立源码目录验证交付时，在两个目录分别执行 `cargo fetch --locked` 和 `python3 sdk/interop/lab.py prepare --minimal`。设置 `PLUGIN_SDK_HOME` 指向集成方本机的测试 SDK，然后执行以下命令。`AUTHOR_ROOT` 与 `AUTHOR_SDK` 分别指向另一份源码和从该源码构建的 SDK。
+用两个独立源码目录验证交付时，在两个目录分别执行 `cargo fetch --locked` 和 `cargo run --locked --bin kernel -- prepare`。设置 `PLUGIN_SDK_HOME` 指向集成方本机的测试 SDK，然后执行以下命令。`AUTHOR_ROOT` 与 `AUTHOR_SDK` 分别指向另一份源码和从该源码构建的 SDK。
 
 ```sh
 python3 -B sdk/interop/tests/delivery.py --author-root "$AUTHOR_ROOT" --author-sdk "$AUTHOR_SDK"

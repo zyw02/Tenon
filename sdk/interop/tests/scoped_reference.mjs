@@ -55,7 +55,7 @@ assert.deepEqual([parents, started, stopped], [1, 2, 2])
 assert.equal(ctx.get('reader'), undefined)
 assert.equal(await ctx.get('memory').search('project'), 'AIOS')
 await withdraw()
-const log = execFileSync('python3', ['-B', resolve(here, '../scoped_memory.py')], {
+const log = execFileSync('python3', ['-B', resolve(here, 'scoped_memory.py')], {
   encoding: 'utf8', timeout: 120000,
 })
 const rows = [...log.matchAll(/^reader (\d+) \| (.+)$/gm)]

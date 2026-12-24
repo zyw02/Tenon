@@ -16,7 +16,7 @@ def fingerprint(path):
 
 def run(root):
     lab.require(lab.check_sdk()["contract"] is None and not lab.CONTRACT.exists(),
-                "prepare this test host with lab.py prepare --minimal")
+                "prepare this test host with kernel prepare")
     plugins = root / "plugins"
     profile = "empty"
     rows = []

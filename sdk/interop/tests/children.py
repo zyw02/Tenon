@@ -1,10 +1,8 @@
 """Test late child grants with an empty host, both image execution paths."""
 from pathlib import Path
-import sys
 import tempfile
 
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE.parent))
 import lab
 from scoped_memory import Session
 

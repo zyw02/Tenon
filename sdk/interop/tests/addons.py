@@ -1,12 +1,10 @@
 """One contract, owner and direct dispatch, private metadata, revocable aliases and alarms."""
 import json
 from pathlib import Path
-import sys
 import tempfile
 import time
 
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE.parent))
 import lab
 from scoped_memory import Session
 

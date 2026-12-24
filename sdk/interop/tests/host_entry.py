@@ -1,14 +1,12 @@
-"""Exercise both modes of the same host. Run after lab.py prepare --minimal."""
+"""Exercise both modes of the same host. Run after kernel prepare."""
 import json
 import os
 from pathlib import Path
 import select
 import signal
 import subprocess as sp
-import sys
 import tempfile
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import lab
 
 
@@ -57,7 +55,7 @@ def exercise(root):
     lab.write_profile(root, [{"id": "bad", "name": "missing"}], "default")
     resident(start(cwd=root), signal.SIGTERM, 0)
     resident(start("--serve", cwd=root), signal.SIGINT, 0)
-    resident(sp.Popen([sys.executable, "-B", lab.HERE/"lab.py", "serve"],
+    resident(sp.Popen([lab.PROGRAM, "serve"],
                       stdin=sp.DEVNULL, stdout=sp.PIPE, stderr=sp.PIPE, text=True, cwd=root,
                       env=dict(os.environ, PLUGIN_SDK_HOME=str(lab.HOME))), signal.SIGTERM, 0)
     rows = [{"id": "echo", "name": "echo-v1"},

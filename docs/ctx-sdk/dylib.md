@@ -153,7 +153,7 @@ pub fn apply(ctx: &mut Ctx<'_, Setup>) -> StartResult {
 
 ## 4　构建、交付和装配
 
-按照[构建与装配步骤](plugin-tutorial.md)准备配套宿主、SDK 和示例共享契约。在 SDK 根目录运行 `python3 sdk/interop/lab.py console`。
+按[示例运行步骤](../../sdk/interop/README.md)准备示例契约并安装 `unit-a` 和 `unit-b`，然后运行 `kernel console --profile lab`。
 
 在控制台执行下面四行。先装入报告插件时，它会等待目录依赖。装入目录插件后，再触发一次服务调用。
 
@@ -167,11 +167,11 @@ stop
 `render 42` 返回 `Report/item-42`。构建第 3 节的 Hook 插件时，使用该制品经独立审核的 SHA-256 作为 `APPROVED_SHA256`：
 
 ~~~sh
-python3 sdk/interop/lab.py build demo-guard --src demo-guard.rs
-python3 sdk/interop/lab.py approve demo-guard --sha256 "$APPROVED_SHA256"
+kernel build demo-guard --src demo-guard.rs
+kernel install demo-guard --profile lab --sha256 "$APPROVED_SHA256"
 ~~~
 
-`build` 在 `dist/demo-guard/` 生成 `demo-guard.so` 和 `plugin.json`。两端均可在本机从源码准备 SDK，执行 `python3 sdk/interop/lab.py sdk-id` 比对兼容标识。`approve` 校验摘要、兼容信息和插件声明，`load` 通过制品名选择版本，`remove` 通过插件 ID 撤回实例。
+`build` 在 `dist/demo-guard/` 生成 `demo-guard.so` 和 `plugin.json`。两端均可在本机从源码准备 SDK，执行 `kernel sdk-id` 比对兼容标识。`install` 校验摘要、兼容信息和插件声明，`load` 通过制品名选择版本，`remove` 通过插件 ID 撤回实例。
 
 新增服务或监听插件时，在当前 profile 中登记插件条目，按[制品审批步骤](plugin-tutorial.md#4-profile-配置与制品审批)批准制品，再向运行中的宿主提交 `load 制品名`。兼容换版时沿用插件 ID，为不同版本指定独立的制品名，便于回退。完整示例见[运行时装配与换版](plugin-tutorial.md#5-运行时装配与换版)。
 
@@ -181,7 +181,7 @@ python3 sdk/interop/lab.py approve demo-guard --sha256 "$APPROVED_SHA256"
 
 示例宿主从运行目录的 `plugins/profiles/<名称>/profile.json` 读取配置。启动时，宿主将所有启用项作为一个目标提交，内核按依赖顺序装配。
 
-`prepare` 复制[默认 lab profile](../../sdk/interop/profiles/lab/profile.json)，示例插件默认等待控制台手动选用。若要建立自动启动的 `demo` profile，在相邻目录 `profiles/demo/profile.json` 写入以下内容。
+`prepare` 会复制示例配置 [lab](../../sdk/interop/profiles/lab/profile.json)，默认运行配置 `default` 为空。要建立自动启动的 `demo` 配置，先在同一插件目录安装示例插件，再将以下内容保存为 `demo.json`。
 
 ~~~json
 [
@@ -192,7 +192,8 @@ python3 sdk/interop/lab.py approve demo-guard --sha256 "$APPROVED_SHA256"
 ~~~
 
 ~~~sh
-python3 sdk/interop/lab.py --profile demo console
+kernel profile demo --file demo.json
+kernel console --profile demo
 ~~~
 
 在控制台输入 `render 42`，预期得到 `Report/demo-42`。宿主启动时会装入目录与报告插件，审批插件可以在需要时手动启用。
@@ -205,7 +206,7 @@ python3 sdk/interop/lab.py --profile demo console
 | `disabled` | 启动时是否禁用，缺省为 `false` |
 | `scheduling` | 单个插件的宿主预算，见下一节 |
 
-批准新制品时选用同一 profile，例如 `lab.py --profile demo approve ...`。控制台的 `load` 和 `remove` 可在线启停或换版，修改 profile 的启动选项和并发预算后重启即可应用。
+批准新制品时选用同一 profile，例如 `kernel install NAME --profile demo --sha256 HASH`。控制台的 `load` 和 `remove` 可在线启停或换版，修改 profile 的启动选项和并发预算后重启即可应用。
 
 <a id="sdk-13-scheduling"></a>
 
