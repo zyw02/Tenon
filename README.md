@@ -2,6 +2,15 @@
 
 AIOS 的纯 Rust 组件运行时。它支持运行中登记组件、解析依赖、装配、替换和撤回服务，并向订阅者报告已经生效的装配变更。各版 AIOS 使用同一套接口选择各自需要的组件。
 
+## 获取源码
+
+[Tenon/kernel](https://git.xiling.dev/Tenon/kernel) 是私有仓库。请使用有读取权限的 Gitea 账号配置 Git 凭据。
+
+```sh
+git clone https://git.xiling.dev/Tenon/kernel.git
+cd kernel
+```
+
 ## 启动底座
 
 底座进程 `plugin-host` 的入口是 [host/src/main.rs](host/src/main.rs)。在 GNU/Linux 上，从仓库根目录启动空底座。
@@ -11,6 +20,13 @@ cargo +1.98.1 run --locked --manifest-path host/Cargo.toml
 ```
 
 进程在前台常驻，按 Ctrl+C 退出。无参数启动时不读取插件目录，不需要模型、网关或 Agent Loop。使用 profile 装配动态库和在线管理插件的方法见[底座进程入口](docs/ctx-sdk/handbook-host.md#底座进程入口)。
+
+`cargo run` 会设置动态库搜索路径。若直接运行本机调试构建的 `plugin-host`，请同时指定配套的 `libplugin_abi.so` 和 Rust 标准库所在目录。
+
+```sh
+bin="${CARGO_TARGET_DIR:-host/target}/debug"
+LD_LIBRARY_PATH="$bin:$(rustc +1.98.1 --print target-libdir)" "$bin/plugin-host"
+```
 
 | 源码 | 职责 |
 |---|---|
@@ -48,7 +64,7 @@ cargo +1.98.1 run --locked --manifest-path host/Cargo.toml
 
 ## GitHub Actions 验证
 
-[查看 Rust CI](https://github.com/zyw02/aios-kernel/actions/workflows/ci.yml)
+[查看仓库中的 Rust CI 配置](.github/workflows/ci.yml)
 
 CI 在 Linux x64 和 arm64 上配置了格式检查、Clippy、Rust 测试、两个原生配置的运行验证和动态库装卸测试。两份示例使用同一份 Rust 内核和服务接口，启动时传入类型化配置。完整示例额外编入一个服务实现并在线切换。独立的 CI 任务运行 `sh verification/prove.sh --mutations` 和 `sh verification/check.sh --mutations`，检查源码与协议证明、反例和 TLA+ 模型。`python3 verification/runtime_mutations.py` 在临时副本中分别破坏十一项能力，指定的运行时测试必须检出相应错误。Linux x64 还执行 Agent 装配、工作进程热更新和 `sh bridge/verification/check.sh --dsh` 的双进程验证。
 
@@ -60,14 +76,23 @@ SDK 单独执行默认配置、完整配置及外部消费方测试。Linux x64 
 
 ## 在独立 Rust 项目中使用
 
-在宿主或工作区的 `Cargo.toml` 固定要使用的内核提交，并为应用提交 `Cargo.lock`。宿主、组件和共用的服务接口包使用同一份内核依赖。下列示例固定的是早期版本。使用本文新增的目标装配接口时，应选择已包含该接口的版本。
+通过 Git 引用私有仓库时，可设置 `CARGO_NET_GIT_FETCH_WITH_CLI=true`，让 Cargo 使用已配置的 Git 凭据。下列示例固定到同一份代码，应用项目应提交 `Cargo.lock`。
+
+**插件开发**　使用 `plugin-sdk` 编译和测试插件。需要交付动态库时，按[插件构建与安装](docs/ctx-sdk/handbook-runtime.md#5-构建插件)使用配套的宿主与 SDK。
 
 ```toml
 [dependencies]
-aios-kernel = { git = "https://github.com/zyw02/aios-kernel.git", rev = "d20b31917d7492ef70ee4f877a0339a78bbe5bac" }
+plugin-sdk = { git = "https://git.xiling.dev/Tenon/kernel.git", rev = "7bd72a23ab5e664b866028353be75f2b3e9a0c8a", features = ["wire"] }
 ```
 
-宿主用 `KernelBuilder` 创建内核，用 `ComponentBatch` 注册 Rust 组件，再按作用域提交装配目标。可参考[宿主、服务接口包及两个组件包](verification/native-composition)。GitHub CI 对发布到仓库的提交另建临时消费者工作区，从 Git 拉取该提交，验证锁文件只解析到同一个内核，然后运行跨包切换和回收测试。
+**嵌入底座**　自定义宿主直接使用内核时，在 `Cargo.toml` 中指定 `aios-kernel`。
+
+```toml
+[dependencies]
+aios-kernel = { git = "https://git.xiling.dev/Tenon/kernel.git", rev = "7bd72a23ab5e664b866028353be75f2b3e9a0c8a" }
+```
+
+宿主用 `KernelBuilder` 创建内核，用 `ComponentBatch` 注册 Rust 组件，再按作用域提交装配目标。可参考[宿主、服务接口包及两个组件包](verification/native-composition)。[独立项目验证脚本](verification/check_git_consumer.py)从 Git 拉取指定提交，核对锁文件中的内核版本，并测试跨包切换与资源回收。
 
 ## 在 Linux 设备复测
 
