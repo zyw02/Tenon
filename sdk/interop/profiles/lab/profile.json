@@ -1,0 +1,6 @@
+[
+  { "id": "directory", "name": "unit-b", "disabled": true },
+  { "id": "reports", "name": "unit-a", "disabled": true },
+  { "id": "flow", "name": "unit-flow", "disabled": true },
+  { "id": "guard", "name": "unit-guard", "disabled": true }
+]

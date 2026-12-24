@@ -1,0 +1,179 @@
+{
+  "host": "wasm",
+  "engine_scope": "global",
+  "rounds": 1024,
+  "width": 8,
+  "empty": {
+    "pss_kib": 1382,
+    "threads": 1,
+    "children": 0,
+    "fds": 3
+  },
+  "samples": [
+    {
+      "round": 1,
+      "active": {
+        "pss_kib": 3344,
+        "threads": 1,
+        "children": 0,
+        "fds": 3
+      },
+      "idle": {
+        "pss_kib": 3352,
+        "threads": 1,
+        "children": 0,
+        "fds": 3
+      }
+    },
+    {
+      "round": 2,
+      "active": {
+        "pss_kib": 3504,
+        "threads": 1,
+        "children": 0,
+        "fds": 3
+      },
+      "idle": {
+        "pss_kib": 3504,
+        "threads": 1,
+        "children": 0,
+        "fds": 3
+      }
+    },
+    {
+      "round": 4,
+      "active": {
+        "pss_kib": 3504,
+        "threads": 1,
+        "children": 0,
+        "fds": 3
+      },
+      "idle": {
+        "pss_kib": 3504,
+        "threads": 1,
+        "children": 0,
+        "fds": 3
+      }
+    },
+    {
+      "round": 8,
+      "active": {
+        "pss_kib": 3524,
+        "threads": 1,
+        "children": 0,
+        "fds": 3
+      },
+      "idle": {
+        "pss_kib": 3524,
+        "threads": 1,
+        "children": 0,
+        "fds": 3
+      }
+    },
+    {
+      "round": 16,
+      "active": {
+        "pss_kib": 3604,
+        "threads": 1,
+        "children": 0,
+        "fds": 3
+      },
+      "idle": {
+        "pss_kib": 3604,
+        "threads": 1,
+        "children": 0,
+        "fds": 3
+      }
+    },
+    {
+      "round": 32,
+      "active": {
+        "pss_kib": 3676,
+        "threads": 1,
+        "children": 0,
+        "fds": 3
+      },
+      "idle": {
+        "pss_kib": 3676,
+        "threads": 1,
+        "children": 0,
+        "fds": 3
+      }
+    },
+    {
+      "round": 64,
+      "active": {
+        "pss_kib": 3928,
+        "threads": 1,
+        "children": 0,
+        "fds": 3
+      },
+      "idle": {
+        "pss_kib": 3928,
+        "threads": 1,
+        "children": 0,
+        "fds": 3
+      }
+    },
+    {
+      "round": 128,
+      "active": {
+        "pss_kib": 4268,
+        "threads": 1,
+        "children": 0,
+        "fds": 3
+      },
+      "idle": {
+        "pss_kib": 4268,
+        "threads": 1,
+        "children": 0,
+        "fds": 3
+      }
+    },
+    {
+      "round": 256,
+      "active": {
+        "pss_kib": 5100,
+        "threads": 1,
+        "children": 0,
+        "fds": 3
+      },
+      "idle": {
+        "pss_kib": 5100,
+        "threads": 1,
+        "children": 0,
+        "fds": 3
+      }
+    },
+    {
+      "round": 512,
+      "active": {
+        "pss_kib": 6684,
+        "threads": 1,
+        "children": 0,
+        "fds": 3
+      },
+      "idle": {
+        "pss_kib": 6684,
+        "threads": 1,
+        "children": 0,
+        "fds": 3
+      }
+    },
+    {
+      "round": 1024,
+      "active": {
+        "pss_kib": 9812,
+        "threads": 1,
+        "children": 0,
+        "fds": 3
+      },
+      "idle": {
+        "pss_kib": 9812,
+        "threads": 1,
+        "children": 0,
+        "fds": 3
+      }
+    }
+  ]
+}

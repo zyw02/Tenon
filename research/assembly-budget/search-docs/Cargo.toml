@@ -1,0 +1,42 @@
+[package]
+name = "aios-doc-search-check"
+version = "0.1.0"
+edition = "2024"
+publish = false
+autobins = false
+
+[workspace]
+resolver = "3"
+
+[features]
+driver = ["dep:aios-agent", "dep:aios-kernel", "dep:plugin-dylib-host", "dep:ring"]
+
+[dependencies]
+aios-kernel = { path = "../../..", optional = true }
+aios-agent = { path = "../../../agent", optional = true }
+plugin-dylib-host = { path = "../../../native/dylib", features = ["agent"], optional = true }
+serde_json = "1"
+ring = { version = "0.17", optional = true }
+
+[profile.release]
+strip = "symbols"
+codegen-units = 16
+
+[[bin]]
+name = "doc-search-check"
+path = "src/check.rs"
+required-features = ["driver"]
+
+[[bin]]
+name = "doc-search-worker"
+path = "src/worker.rs"
+
+[[bin]]
+name = "doc-stack"
+path = "stack/host.rs"
+required-features = ["driver"]
+
+[[bin]]
+name = "tool-suite"
+path = "stack/suite/host.rs"
+required-features = ["driver"]

@@ -9,9 +9,12 @@ use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
 
 use crate::availability::{Availability, AvailabilityBasis};
+mod composition;
+mod reaper;
 use crate::component_batch::{Factory, FactoryRegistration, FactoryStart};
 use crate::configuration::{Configuration, Configurations};
 use crate::exclusive::{ExclusiveLease, ExclusiveResources};
+use crate::inline_event::{EmitError, Listeners, Snapshot};
 use crate::message::{
     EventInterest, EventWaits, MessageLimits, Messages, WaitRegistration, WakeBatch,
 };
@@ -31,8 +34,13 @@ use crate::{
     ServiceHandle, ServiceKey, StaleRegistry, StartContext, StartResult, Suspension, TaskContext,
     UnregisterError,
 };
+use composition::Managed;
+pub(crate) use composition::ParentView;
+pub(crate) use composition::Recovery;
+pub use composition::{Target, TargetReport};
 
 struct ResolvedSelection {
+    managed: Option<Managed>,
     plan: Plan,
     configurations: Arc<Configurations>,
     catalog: Arc<Catalog>,
@@ -47,6 +55,7 @@ impl ResolvedSelection {
         let (plan, suspended) = self.plan.resolve_available(usable);
         (
             Self {
+                managed: self.managed,
                 plan,
                 configurations: self.configurations,
                 catalog: self.catalog,
@@ -87,6 +96,10 @@ fn poll_synchronous<T>(operation: impl Future<Output = T>) -> T {
 #[derive(Default)]
 pub struct KernelBuilder {
     components: ComponentBatch,
+    #[cfg(feature = "scheduling")]
+    channels: crate::scheduling::Channels,
+    #[cfg(feature = "scheduling")]
+    blocking: Option<crate::BlockingLimits>,
     default_scope_limits: ScopeLimits,
     kernel_call_limit: Option<NonZeroUsize>,
     kernel_task_limit: Option<NonZeroUsize>,
@@ -97,6 +110,72 @@ pub struct KernelBuilder {
 }
 
 impl KernelBuilder {
+    /// Read registered declarations without starting a plugin. Used by
+    /// optional host adapters to prepare typed proxy factories.
+    #[cfg(feature = "contract-metadata")]
+    pub fn manifests(&self) -> impl ExactSizeIterator<Item = &Manifest> {
+        self.components.catalog.manifests()
+    }
+    /// Explicitly authorize a plugin to look up a service without requiring
+    /// the plugin to declare an activation dependency in its own manifest.
+    #[cfg(feature = "ctx")]
+    pub fn allow_lookup<S: Service>(&mut self, consumer: &str) -> Result<&mut Self, AssemblyError> {
+        Arc::make_mut(&mut self.components.catalog).grant_lookup::<S>(consumer)?;
+        Ok(self)
+    }
+    /// Enable the same mandatory admission path for subsequently added
+    /// batches, including legacy factories in a mixed SDK host.
+    #[cfg(feature = "scheduling")]
+    pub fn require_service_channels(&mut self) -> &mut Self {
+        self.channels.require_channel = true;
+        self
+    }
+
+    /// SDK registration uses the same factory table at startup and on a live
+    /// host. Do not expose any mutable catalog of a running kernel.
+    #[cfg(feature = "scheduling")]
+    #[doc(hidden)]
+    pub fn service_components(&mut self) -> &mut ComponentBatch {
+        self.require_service_channels();
+        &mut self.components
+    }
+
+    /// Require a channel for every service and inline listener, including
+    /// future registrations. Typed providers with any async service or
+    /// listener share one adaptive budget. Unknown and sync-only providers
+    /// keep one slot unless explicitly configured. Async senders
+    /// wait even with no message buffer.
+    /// This does not override a declared schedule or a host's tighter budget.
+    #[cfg(feature = "scheduling")]
+    pub fn with_service_channels() -> Self {
+        let mut builder = Self::new();
+        builder.channels.require_channel = true;
+        builder
+    }
+
+    /// Choose how asynchronous calls react to a full service channel.
+    /// Managed SDK hosts wait by default. Disable only when the caller
+    /// explicitly needs an immediate Busy/QueueFull result. Synchronous
+    /// calls never block an executor thread waiting for a permit.
+    #[cfg(feature = "scheduling")]
+    pub fn service_backpressure(&mut self, enabled: bool) -> &mut Self {
+        self.channels.backpressure = Some(enabled);
+        self
+    }
+
+    /// Supply an adapter's existing declaration for a registered component
+    /// that has no native schedule. A host budget alone cannot imply reentrancy.
+    /// This changes only this registration, never a later reuse of the same id.
+    #[cfg(feature = "scheduling")]
+    pub fn declare_service_schedule(
+        &mut self,
+        provider: &str,
+        schedule: crate::ServiceSchedule,
+    ) -> Result<&mut Self, crate::ScheduleError> {
+        Arc::make_mut(&mut self.components.catalog).declare_schedule(provider, schedule)?;
+        Ok(self)
+    }
+
     pub fn new() -> Self {
         Self::default()
     }
@@ -248,29 +327,95 @@ impl KernelBuilder {
         self
     }
 
+    /// Apply a bounded request channel to every provider without a more specific host rule.
+    /// The provider need not submit jobs, manage a queue or change its registration.
+    #[cfg(feature = "scheduling")]
+    pub fn default_service_channel(&mut self, limits: crate::ChannelLimits) -> &mut Self {
+        self.channels.default = Some(limits);
+        self
+    }
+
+    /// Select a product budget by provider id, shared by all exports of each activation.
+    #[cfg(feature = "scheduling")]
+    pub fn service_channel(
+        &mut self,
+        provider: &'static str,
+        limits: crate::ChannelLimits,
+    ) -> &mut Self {
+        self.channels.providers.insert(provider, limits);
+        self
+    }
+
+    /// Bind the existing handlers of a fixed, stateless or singleton provider
+    /// to local execution lanes. Reuse the same lanes across providers that
+    /// compete for the same downstream capacity. No thread is created here.
+    #[cfg(feature = "joint-scheduling")]
+    pub fn service_lanes(
+        &mut self,
+        provider: &'static str,
+        lanes: &crate::ExecutionLanes,
+        assignment: &[usize],
+    ) -> Result<&mut Self, crate::ScheduleError> {
+        self.channels.place(provider, lanes, assignment)?;
+        Ok(self)
+    }
+
+    /// Enable a kernel-wide, lazy pool for finite ctx.spawn_blocking jobs.
+    #[cfg(feature = "scheduling")]
+    pub fn blocking_pool(&mut self, limits: crate::BlockingLimits) -> &mut Self {
+        self.blocking = Some(limits);
+        self
+    }
+
     pub fn build(self) -> Kernel {
+        #[cfg(feature = "scheduling")]
+        let clock = crate::scheduling::Clock::default();
+        let task_quota = self.kernel_task_limit.map(Quota::new);
         Kernel {
-            components: RwLock::new(Arc::new(self.components)),
-            identity: Arc::new(()),
-            exclusive: ExclusiveResources::default(),
-            instance_quota: self.kernel_instance_limit.map(Quota::new),
-            scope_limit: self.scope_limit.map_or(256, NonZeroUsize::get),
-            preparation_limit: self.preparation_limit.map_or(32, NonZeroUsize::get),
-            state: Arc::new(Mutex::new(State {
-                default_scope_limits: self.default_scope_limits,
-                task_quota: self.kernel_task_limit.map(Quota::new),
-                async_task_executor: self.async_task_executor,
-                call_quota: self.kernel_call_limit.map(Quota::new),
-                scopes: BTreeMap::new(),
-                preparing: 0,
-                events_changed: Arc::new(Condvar::new()),
-            })),
+            core: Arc::new_cyclic(|core| Runtime {
+                #[cfg(feature = "scheduling")]
+                channels: self.channels,
+                #[cfg(feature = "scheduling")]
+                clock: clock.clone(),
+                #[cfg(feature = "scheduling")]
+                waits: std::sync::OnceLock::new(),
+                components: RwLock::new(Arc::new(self.components)),
+                identity: Arc::new(()),
+                exclusive: ExclusiveResources::default(),
+                instance_quota: self.kernel_instance_limit.map(Quota::new),
+                scope_limit: self.scope_limit.map_or(256, NonZeroUsize::get),
+                preparation_limit: self.preparation_limit.map_or(32, NonZeroUsize::get),
+                state: Arc::new(Mutex::new(State {
+                    runtime: core.clone(),
+                    #[cfg(feature = "scheduling")]
+                    blocking: self.blocking.map(|policy| {
+                        crate::scheduling::BlockingPool::new(policy, clock, task_quota.clone())
+                    }),
+                    default_scope_limits: self.default_scope_limits,
+                    task_quota,
+                    async_task_executor: self.async_task_executor,
+                    call_quota: self.kernel_call_limit.map(Quota::new),
+                    scopes: BTreeMap::new(),
+                    preparing: 0,
+                    events_changed: Arc::new(Condvar::new()),
+                })),
+            }),
         }
     }
 }
 
 /// A native component runtime with an independent committed assembly per scope.
 pub struct Kernel {
+    core: Arc<Runtime>,
+}
+
+struct Runtime {
+    #[cfg(feature = "scheduling")]
+    channels: crate::scheduling::Channels,
+    #[cfg(feature = "scheduling")]
+    clock: crate::scheduling::Clock,
+    #[cfg(feature = "scheduling")]
+    waits: std::sync::OnceLock<crate::scheduling::WaitGraph>,
     components: RwLock<Arc<ComponentBatch>>,
     identity: Arc<()>,
     exclusive: ExclusiveResources,
@@ -281,6 +426,9 @@ pub struct Kernel {
 }
 
 pub(crate) struct State {
+    #[cfg(feature = "scheduling")]
+    blocking: Option<Arc<crate::scheduling::BlockingPool>>,
+    runtime: Weak<Runtime>,
     scopes: BTreeMap<String, Scope>,
     default_scope_limits: ScopeLimits,
     task_quota: Option<Arc<Quota>>,
@@ -291,6 +439,36 @@ pub(crate) struct State {
 }
 
 impl State {
+    #[cfg(feature = "ctx")]
+    pub(crate) fn current_owner(&self, owner: &TaskOwner) -> Option<&Arc<Generation>> {
+        self.scopes.get(owner.scope.as_ref())?.generation_for(owner)
+    }
+
+    #[cfg(feature = "ctx")]
+    pub(crate) fn fiber_frame(
+        &self,
+        owner: &TaskOwner,
+        fiber: &crate::Fiber,
+    ) -> Option<crate::service::scoped::Frame> {
+        self.current_owner(owner)?
+            .resources
+            .lock()
+            .expect("assembly resources")
+            .as_ref()?
+            .fiber_frame(fiber)
+    }
+
+    #[cfg(feature = "ctx")]
+    pub(crate) fn current_offer(
+        &self,
+        owner: &TaskOwner,
+        token: &Arc<crate::service::scoped::RegistrationKey>,
+    ) -> Option<(crate::service::scoped::Offer, u64)> {
+        let generation = self.current_owner(owner)?;
+        let resources = generation.resources.lock().expect("assembly resources");
+        let offer = resources.as_ref()?.offers.as_ref()?.get(&token.key)?;
+        Arc::ptr_eq(&offer.token, token).then(|| (offer.clone(), generation.revision))
+    }
     fn scope_or_insert(&mut self, name: &str, limit: usize) -> Result<&mut Scope, PrepareError> {
         let full = self.scopes.len() == limit;
         let scope = match self.scopes.entry(name.to_owned()) {
@@ -299,6 +477,8 @@ impl State {
                 self.default_scope_limits,
                 self.task_quota.clone(),
                 self.async_task_executor.clone(),
+                #[cfg(feature = "scheduling")]
+                self.blocking.as_ref().map(Arc::downgrade),
                 false,
             )),
             std::collections::btree_map::Entry::Vacant(_) => {
@@ -308,26 +488,73 @@ impl State {
         Ok(scope)
     }
 
+    #[cfg(feature = "scheduling")]
+    pub(crate) fn exhausted(&self, scope: &str, error: &CallError) -> Option<Arc<Quota>> {
+        match error {
+            CallError::ScopeCallLimit(_) => self.scopes.get(scope)?.call_quota.clone(),
+            CallError::KernelCallLimit(_) => self.call_quota.clone(),
+            _ => None,
+        }
+    }
+
+    // The checked binding and admission refer to exactly the same view.
+    // Keep this strong reference through the call, avoiding a second
+    // registry lookup and a second Weak::upgrade on every invocation.
     pub(crate) fn admit(
         &self,
         scope: &str,
         service: ServiceKey,
         expected: &Weak<Binding>,
-    ) -> Result<Admission, CallError> {
+        grant: Option<&Weak<()>>,
+    ) -> Result<(Admission, Arc<Binding>), CallError> {
         let scope = self.scopes.get(scope).ok_or(CallError::Retired)?;
+        let (generation, binding) = Self::authorized(scope, service, expected, grant)?;
+        let admission = generation.admit(
+            binding.component(),
+            scope.call_quota.as_ref(),
+            self.call_quota.as_ref(),
+        )?;
+        Ok((admission, binding))
+    }
+
+    #[cfg(feature = "scheduling")]
+    pub(crate) fn recheck(
+        &self,
+        scope: &str,
+        service: ServiceKey,
+        expected: &Weak<Binding>,
+        grant: Option<&Weak<()>>,
+    ) -> Result<(), CallError> {
+        let scope = self.scopes.get(scope).ok_or(CallError::Retired)?;
+        let (generation, binding) = Self::authorized(scope, service, expected, grant)?;
+        generation.check_effect_registration(binding.component())
+    }
+
+    fn authorized<'a>(
+        scope: &'a Scope,
+        service: ServiceKey,
+        expected: &Weak<Binding>,
+        grant: Option<&Weak<()>>,
+    ) -> Result<(&'a Arc<Generation>, Arc<Binding>), CallError> {
         let generation = scope.active.as_ref().ok_or(CallError::Retired)?;
+        let current = generation.plan.inherited(service);
         let binding = generation
             .bindings
             .services
             .get(&service)
-            .filter(|binding| binding.ptr_eq(expected))
+            .filter(|binding| {
+                crate::rules::handle_authorized(
+                    binding.ptr_eq(expected),
+                    grant.is_some(),
+                    current.is_some(),
+                    grant.zip(current).is_some_and(|(issued, now)| {
+                        std::ptr::eq(issued.as_ptr(), Arc::as_ptr(&now.grant))
+                    }),
+                )
+            })
             .and_then(Weak::upgrade)
             .ok_or(CallError::Retired)?;
-        generation.admit(
-            binding.component(),
-            scope.call_quota.as_ref(),
-            self.call_quota.as_ref(),
-        )
+        Ok((generation, binding))
     }
 
     pub(crate) fn admit_task(&self, owner: &TaskOwner) -> Result<Admission, CallError> {
@@ -352,6 +579,26 @@ impl State {
         Ok(scope)
     }
 
+    pub(crate) fn begin_emit(&self, events: &ComponentEvents) -> Result<Admission, EmitError> {
+        // One view lookup and one admission under State. A second access
+        // check would take the same gate lock twice for every notification.
+        let id = events.owner.id.component;
+        let scope = self
+            .scopes
+            .get(events.owner.scope.as_ref())
+            .ok_or(MessageError::Inactive(id))?;
+        let generation = scope
+            .generation_for(&events.owner)
+            .ok_or(MessageError::Inactive(id))?;
+        generation
+            .admit(id, scope.call_quota.as_ref(), self.call_quota.as_ref())
+            .map_err(|error| match error {
+                CallError::Withdrawn(_) => MessageError::Withdrawn(id).into(),
+                CallError::Retired => MessageError::Inactive(id).into(),
+                other => other.into(),
+            })
+    }
+
     pub(crate) fn event_scope_mut(
         &mut self,
         events: &ComponentEvents,
@@ -374,18 +621,52 @@ impl State {
         owner: &Arc<TaskOwner>,
         failure: TaskFailure,
         wakes: &mut WakeBatch,
-    ) {
+    ) -> Option<Recovery> {
+        let mut recovery = None;
         if let Some(scope) = self.scopes.get_mut(name)
             && scope.withdraw_failed_instance(name, owner, failure, wakes)
         {
+            recovery = scope.recover_after_failure(
+                name,
+                owner.id.component,
+                &self.runtime,
+                &self.async_task_executor,
+            );
             scope.event_waits.wake_revision(wakes);
+            self.wake_stale_children(wakes);
             self.events_changed.notify_all();
+        }
+        self.propagate_withdrawals(wakes);
+        recovery
+    }
+
+    // A normal switch keeps old calls valid. Only a fault closes the same
+    // required dependency edges in descendant snapshots, including retired ones.
+    fn propagate_withdrawals(&self, wakes: &mut WakeBatch) {
+        let mut descendants: Vec<_> = self
+            .scopes
+            .values()
+            .flat_map(|scope| {
+                scope
+                    .active
+                    .iter()
+                    .chain(scope.retired.iter().map(|r| &r.generation))
+            })
+            .filter(|generation| generation.bindings.parent.is_some())
+            .collect();
+        descendants.sort_by_key(|generation| generation.depth());
+        for generation in descendants {
+            generation.withdraw_missing_imports(wakes);
         }
     }
 }
 
 pub(crate) struct Scope {
     identity: Arc<()>,
+    epoch: Arc<()>,
+    managed_failure: Option<String>,
+    capacity_wait: Option<composition::CapacityWait>,
+    last_reclamation_failure: Option<Arc<RetiredAssembly>>,
     phase: ScopePhase,
     limits: ScopeLimits,
     explicitly_opened: bool,
@@ -398,6 +679,7 @@ pub(crate) struct Scope {
     preparing: usize,
     preparations_issued: u64,
     preparing_components: BTreeMap<&'static str, usize>,
+    catalog_watches: BTreeMap<u64, BTreeSet<String>>,
     startup_waiters: Vec<StartupWaiter>,
     task_pool: Arc<TaskPool>,
     call_quota: Option<Arc<Quota>>,
@@ -411,10 +693,15 @@ impl Scope {
         limits: ScopeLimits,
         kernel_task_quota: Option<Arc<Quota>>,
         async_task_executor: Option<Arc<AsyncTaskExecutor>>,
+        #[cfg(feature = "scheduling")] blocking: Option<Weak<crate::scheduling::BlockingPool>>,
         explicitly_opened: bool,
     ) -> Self {
         Self {
             identity: Arc::new(()),
+            epoch: Arc::new(()),
+            managed_failure: None,
+            capacity_wait: None,
+            last_reclamation_failure: None,
             phase: ScopePhase::Open,
             limits,
             explicitly_opened,
@@ -427,11 +714,14 @@ impl Scope {
             preparing: 0,
             preparations_issued: 0,
             preparing_components: BTreeMap::new(),
+            catalog_watches: BTreeMap::new(),
             startup_waiters: Vec::new(),
             task_pool: Arc::new(TaskPool::new(
                 limits.background_tasks.get(),
                 kernel_task_quota,
                 async_task_executor,
+                #[cfg(feature = "scheduling")]
+                blocking,
             )),
             call_quota: limits.concurrent_calls.map(Quota::new),
             instance_quota: Quota::new(limits.component_instances.unwrap_or(NonZeroUsize::MAX)),
@@ -453,22 +743,35 @@ impl Scope {
 
     fn check_preparation(
         &self,
-        name: &str,
+        permit: &PreparationPermit,
         base_revision: u64,
         availability: &AvailabilityBasis,
     ) -> Result<(), PrepareError> {
-        self.check_open(name)?;
-        if let Some(id) = self.availability.changed_component(availability) {
-            return Err(PrepareError::AvailabilityChanged(id));
-        }
+        use crate::rules::ActivationFault;
+        self.check_open(&permit.scope)?;
+        let changed = self.availability.changed_component(availability);
         let current = self.revision();
-        if current != base_revision {
-            return Err(PrepareError::Stale {
+        match crate::rules::activation_fault(
+            permit
+                .ancestors
+                .iter()
+                .all(|epoch| epoch.strong_count() != 0),
+            permit.catalog_current(self),
+            changed.is_some(),
+            base_revision,
+            current,
+        ) {
+            None => Ok(()),
+            Some(ActivationFault::Parent) => Err(PrepareError::ParentChanged),
+            Some(ActivationFault::Catalog) => Err(PrepareError::TargetChanged),
+            Some(ActivationFault::Availability) => Err(PrepareError::AvailabilityChanged(
+                changed.expect("changed activation input"),
+            )),
+            Some(ActivationFault::Revision) => Err(PrepareError::Stale {
                 expected: base_revision,
                 current,
-            });
+            }),
         }
-        Ok(())
     }
 
     fn ready_to_purge(&self) -> bool {
@@ -520,6 +823,8 @@ impl Scope {
     fn close(&mut self, wakes: &mut WakeBatch) -> ScopeClosure {
         if self.phase == ScopePhase::Open {
             self.phase = ScopePhase::Closing;
+            self.capacity_wait = None;
+            self.epoch = Arc::new(());
             self.wake_startups(wakes);
             if let Some(active) = self.active.take() {
                 self.retired.push(Retirement::new(active, None, wakes));
@@ -537,10 +842,11 @@ impl Scope {
         availability: AvailabilityBasis,
         permit: PreparationPermit,
     ) -> Preparation {
-        let mut resources = Resources::new(
-            selection.plan.startup_order().to_vec(),
-            selection.plan.routes.clone(),
-        );
+        let mut resources =
+            Resources::new(selection.plan.startup_order().to_vec(), &selection.plan);
+        if let Some(parent) = selection.managed.as_ref().and_then(|m| m.parent.as_ref()) {
+            resources.inherit(parent, &selection.plan);
+        }
         if let Some(previous) = &self.active {
             let activity = previous.gate.state.lock().expect("call gate");
             let previous_resources = previous.resources.lock().expect("assembly resources");
@@ -605,10 +911,11 @@ impl Scope {
 
     fn generation_for(&self, owner: &TaskOwner) -> Option<&Arc<Generation>> {
         self.active.as_ref().filter(|generation| {
-            generation
-                .owners
-                .get(owner.id.component)
-                .is_some_and(|active| std::ptr::eq(active.as_ref(), owner))
+            generation.parents_current()
+                && generation
+                    .owners
+                    .get(owner.id.component)
+                    .is_some_and(|active| std::ptr::eq(active.as_ref(), owner))
         })
     }
 
@@ -635,6 +942,9 @@ impl Scope {
 
     fn status(&self) -> ScopeStatus {
         let components = self.active.as_ref().map_or_else(Vec::new, |generation| {
+            if !generation.parents_current() {
+                return Vec::new();
+            }
             let activity = generation.gate.state.lock().expect("call gate");
             generation
                 .plan
@@ -651,11 +961,12 @@ impl Scope {
     }
 
     fn usage(&self) -> ScopeUsage {
+        let (managed_tasks, _queued_tasks) = self.task_pool.counts();
         let in_flight_calls = self
             .active
             .iter()
             .chain(self.retired.iter().map(|retirement| &retirement.generation))
-            .map(|generation| generation.gate.state.lock().expect("call gate").calls)
+            .map(|generation| generation.gate.state.lock().expect("call gate").count.calls)
             .fold(0usize, usize::saturating_add);
         ScopeUsage {
             phase: self.phase,
@@ -663,7 +974,9 @@ impl Scope {
             preparations: self.preparing,
             retirements: self.retired.len(),
             in_flight_calls,
-            managed_tasks: self.task_pool.in_use(),
+            managed_tasks,
+            #[cfg(feature = "scheduling")]
+            queued_tasks: _queued_tasks,
             component_instances: self.instance_quota.in_use(),
             lifecycle_events: self.events.len(),
             topic_messages: self.messages.retained_messages(),
@@ -686,13 +999,16 @@ impl Scope {
                     .startup_order()
                     .iter()
                     .map(|&component| {
-                        let state = if activity.withdrawn.contains(component) {
+                        let state = if !generation.parents_current()
+                            || activity.withdrawn.contains(component)
+                        {
                             ComponentState::Withdrawn
                         } else {
                             ComponentState::Active
                         };
                         ComponentInstance {
                             component,
+                            owner: generation.plan.owner(component),
                             activation_revision: generation.owners[component].id.revision,
                             state,
                         }
@@ -702,8 +1018,14 @@ impl Scope {
                     .plan
                     .bindings()
                     .map(|binding| RegisteredService {
+                        origin: generation
+                            .plan
+                            .inherited_from(binding.key())
+                            .unwrap_or_else(|| &generation.owners[binding.provider].context)
+                            .clone(),
                         binding: binding.clone(),
-                        available: !activity.withdrawn.contains(binding.provider),
+                        available: generation.parents_current()
+                            && !activity.withdrawn.contains(binding.provider),
                     })
                     .collect();
                 (components, services)
@@ -724,6 +1046,7 @@ impl Scope {
     }
 
     fn record(&mut self, event: CommitEvent, wakes: &mut WakeBatch) {
+        self.epoch = Arc::new(());
         if self.events.len() == self.limits.lifecycle_history.get() {
             self.events.pop_front();
         }
@@ -760,11 +1083,13 @@ impl Scope {
     }
 
     fn unavailable(&self, plan: &Plan) -> Option<&'static str> {
-        let available = self.availability.usable()?;
-        plan.startup_order()
-            .iter()
-            .copied()
-            .find(|id| !available.contains(id))
+        let available = self.availability.usable();
+        if available.is_none() && !self.availability.has_faults() {
+            return None;
+        }
+        plan.startup_order().iter().copied().find(|id| {
+            self.availability.revoked(id) || available.is_some_and(|set| !set.contains(id))
+        })
     }
 
     fn observe(
@@ -778,7 +1103,7 @@ impl Scope {
             let mut activity = generation.gate.state.lock().expect("call gate");
             let withdrawn = generation.new_withdrawals(|id| available.contains(id), &activity);
             if !withdrawn.is_empty() {
-                self.revision().checked_add(1)?;
+                crate::rules::successor(self.revision())?;
                 generation.withdraw(&mut activity, &withdrawn, wakes);
             }
             withdrawn
@@ -834,7 +1159,7 @@ impl Scope {
         if withdrawn.is_empty() {
             return false;
         }
-        let Some(revision) = self.revision().checked_add(1) else {
+        let Some(revision) = crate::rules::successor(self.revision()) else {
             self.close(wakes);
             return true;
         };
@@ -852,36 +1177,109 @@ impl Scope {
 }
 
 impl Kernel {
+    /// Combined finite-job load. Use execution_load for the breakdown.
+    #[cfg(feature = "scheduling")]
+    pub fn blocking_load(&self) -> Option<crate::Load> {
+        Some(self.execution_load()?.total)
+    }
+
+    #[cfg(feature = "scheduling")]
+    pub fn execution_load(&self) -> Option<crate::ExecutionLoad> {
+        Some(self.execution_resources()?.load)
+    }
+
+    /// Atomic breakdown of finite async and blocking queue charges.
+    /// Does not change service limits or grant an execution permit.
+    #[cfg(feature = "scheduling")]
+    pub fn execution_resources(&self) -> Option<crate::ExecutionResources> {
+        let pool = self
+            .core
+            .state
+            .lock()
+            .expect("kernel state")
+            .blocking
+            .clone()?;
+        Some(pool.snapshot())
+    }
+
     /// Read a stable snapshot of the component declarations currently registered.
     pub fn catalog(&self) -> Arc<Catalog> {
-        self.components
+        self.core
+            .components
             .read()
             .expect("component registry")
             .catalog
             .clone()
     }
 
+    /// Whether a late registration inherits mandatory service admission.
+    /// This policy is immutable after the builder is consumed.
+    #[cfg(feature = "scheduling")]
+    pub fn requires_service_channels(&self) -> bool {
+        self.core.channels.require_channel
+    }
+
     /// Publish all declarations and factories in one update. Previously
     /// registered component IDs and contracts retain their original meaning.
     pub fn register_components(&self, added: ComponentBatch) -> Result<(), AssemblyError> {
+        poll_synchronous(self.install_components(added, false))
+    }
+
+    /// Publish factories and allow waiting targets to run asynchronous startup.
+    pub async fn register_components_async(
+        &self,
+        added: ComponentBatch,
+    ) -> Result<(), AssemblyError> {
+        self.install_components(added, true).await
+    }
+
+    async fn install_components(
+        &self,
+        added: ComponentBatch,
+        allow_async: bool,
+    ) -> Result<(), AssemblyError> {
         if added.factories.is_empty() {
             return Ok(());
         }
-        let mut components = self.components.write().expect("component registry");
-        let merged = components.merged(&added)?;
-        *components = Arc::new(merged);
+        let changed = added.factories.keys().copied().collect();
+        {
+            let mut wakes = WakeBatch::default();
+            let mut state = self.core.state.lock().expect("kernel state");
+            let mut components = self.core.components.write().expect("component registry");
+            let merged = components.merged(&added)?;
+            *components = Arc::new(merged);
+            state.invalidate_catalog(&changed, &mut wakes);
+        }
+        self.registered_targets(&changed, allow_async).await;
         Ok(())
     }
 
     /// Remove a batch after all scopes release its components. Canonical
     /// interface and topic types remain valid for existing readers.
     pub fn unregister_components(&self, selected: &[&str]) -> Result<(), UnregisterError> {
+        poll_synchronous(self.remove_components(selected, false))
+    }
+
+    /// Remove registrations and refresh any waiting asynchronous targets.
+    pub async fn unregister_components_async(
+        &self,
+        selected: &[&str],
+    ) -> Result<(), UnregisterError> {
+        self.remove_components(selected, true).await
+    }
+
+    async fn remove_components(
+        &self,
+        selected: &[&str],
+        allow_async: bool,
+    ) -> Result<(), UnregisterError> {
         if selected.is_empty() {
             return Ok(());
         }
-        let previous = {
-            let mut state = self.state.lock().expect("kernel state");
-            let mut components = self.components.write().expect("component registry");
+        let (previous, removed) = {
+            let mut wakes = WakeBatch::default();
+            let mut state = self.core.state.lock().expect("kernel state");
+            let mut components = self.core.components.write().expect("component registry");
             let removed: BTreeSet<_> = selected
                 .iter()
                 .map(|&id| {
@@ -906,15 +1304,21 @@ impl Kernel {
                 // Outstanding complete reports may describe the removed registration.
                 scope.observations_applied = scope.observations_issued;
             }
-            std::mem::replace(&mut *components, replacement)
+            state.invalidate_catalog(&removed, &mut wakes);
+            (std::mem::replace(&mut *components, replacement), removed)
         };
         drop(previous);
+        self.registered_targets(&removed, allow_async).await;
         Ok(())
     }
 
     fn registered_components(&self) -> Arc<ComponentBatch> {
         // Retain metadata for preparation without holding the registry lock across callbacks.
-        self.components.read().expect("component registry").clone()
+        self.core
+            .components
+            .read()
+            .expect("component registry")
+            .clone()
     }
 
     pub fn plan(&self, selected: &[&str]) -> Result<Plan, AssemblyError> {
@@ -923,7 +1327,8 @@ impl Kernel {
 
     /// The required Rust configuration type, reported as a diagnostic name.
     pub fn configuration_type(&self, component: &str) -> Option<&'static str> {
-        self.components
+        self.core
+            .components
             .read()
             .expect("component registry")
             .factories
@@ -934,13 +1339,13 @@ impl Kernel {
 
     /// Inspect a failed resource cleanup before repairing the resource.
     pub fn exclusive_resource_failure(&self, resource: &str) -> Option<ExclusiveResourceFailure> {
-        self.exclusive.failure(resource)
+        self.core.exclusive.failure(resource)
     }
 
     /// Allow the resource to be claimed again after confirming external cleanup.
     /// An old observation cannot clear a different failure or a live reservation.
     pub fn release_failed_resource(&self, failure: ExclusiveResourceFailure) -> bool {
-        self.exclusive.release_failed(failure)
+        self.core.exclusive.release_failed(failure)
     }
 
     /// Reserve an observation sequence before dispatching an availability check.
@@ -949,7 +1354,7 @@ impl Kernel {
         &self,
         snapshot: &RegistrySnapshot,
     ) -> Result<AvailabilityObservation, AvailabilityError> {
-        let mut state = self.state.lock().expect("kernel state");
+        let mut state = self.core.state.lock().expect("kernel state");
         let scope = state
             .scopes
             .get_mut(&snapshot.scope)
@@ -967,23 +1372,51 @@ impl Kernel {
         })
     }
 
-    /// Apply a complete availability report without preparing any components.
-    /// A late task cannot overwrite a newer accepted report. A withdrawn
-    /// instance needs a separate successful assembly to serve again.
+    /// Apply a complete availability report. A scope with a Target automatically
+    /// recomputes its runnable subset and updates its descendants.
     pub fn report_availability(
         &self,
         observation: AvailabilityObservation,
         available: &[&str],
     ) -> Result<ScopeStatus, AvailabilityError> {
+        let status = self.record_observation(&observation, available)?;
+        if let Some(status) = status {
+            return Ok(status);
+        }
+        poll_synchronous(self.refresh_report(&observation.scope, &observation.incarnation, false))
+    }
+
+    /// Drive asynchronous factories after recording the same immediate fault withdrawal.
+    pub async fn report_availability_async(
+        &self,
+        observation: AvailabilityObservation,
+        available: &[&str],
+    ) -> Result<ScopeStatus, AvailabilityError> {
+        if let Some(status) = self.record_observation(&observation, available)? {
+            return Ok(status);
+        }
+        self.refresh_report(&observation.scope, &observation.incarnation, true)
+            .await
+    }
+
+    fn record_observation(
+        &self,
+        observation: &AvailabilityObservation,
+        available: &[&str],
+    ) -> Result<Option<ScopeStatus>, AvailabilityError> {
         let mut wakes = WakeBatch::default();
-        let mut state = self.state.lock().expect("kernel state");
+        let mut state = self.core.state.lock().expect("kernel state");
         let scope = state
             .scopes
             .get_mut(&observation.scope)
-            .filter(|scope| scope.matches_observed_scope(&observation.incarnation))
             .ok_or(AvailabilityError::StaleScope)?;
-        if observation.sequence <= scope.observations_applied {
-            return Err(AvailabilityError::StaleObservation);
+        let current = scope.matches_observed_scope(&observation.incarnation);
+        if !crate::rules::accept_report(current, observation.sequence, scope.observations_applied) {
+            return Err(if current {
+                AvailabilityError::StaleObservation
+            } else {
+                AvailabilityError::StaleScope
+            });
         }
         let catalog = self.catalog();
         let available = Self::available_components(&catalog, available);
@@ -991,11 +1424,18 @@ impl Kernel {
             .observe(&observation.scope, available, &catalog, &mut wakes)
             .ok_or(AvailabilityError::RevisionExhausted)?;
         scope.observations_applied = observation.sequence;
-        let status = scope.status();
+        let status = scope
+            .active
+            .as_ref()
+            .and_then(|g| g.managed.as_ref())
+            .is_none()
+            .then(|| scope.status());
         if changed {
             scope.event_waits.wake_revision(&mut wakes);
+            state.wake_stale_children(&mut wakes);
             state.events_changed.notify_all();
         }
+        state.propagate_withdrawals(&mut wakes);
         Ok(status)
     }
 
@@ -1011,12 +1451,21 @@ impl Kernel {
         components: &ComponentBatch,
         selected: &[ComponentSelection<'_>],
     ) -> Result<ResolvedSelection, PrepareError> {
+        Self::resolve_in(components, selected, None)
+    }
+
+    fn resolve_in(
+        components: &ComponentBatch,
+        selected: &[ComponentSelection<'_>],
+        inherited: Option<&crate::assembly::InheritedServices>,
+    ) -> Result<ResolvedSelection, PrepareError> {
         let plan = components
             .catalog
-            .plan_selection(
+            .plan_in(
                 selected
                     .iter()
                     .map(|choice| (choice.id, Some(&choice.routes))),
+                inherited,
             )
             .map_err(PrepareError::Plan)?;
         let mut configurations = Configurations::new();
@@ -1044,6 +1493,7 @@ impl Kernel {
             factories.insert(id, factory.clone());
         }
         Ok(ResolvedSelection {
+            managed: None,
             plan,
             configurations: Arc::new(configurations),
             catalog: components.catalog.clone(),
@@ -1053,7 +1503,7 @@ impl Kernel {
 
     // Called with the state lock held, so removal cannot race a successful check.
     fn check_registration(&self, selection: &ResolvedSelection) -> Result<(), PrepareError> {
-        let components = self.components.read().expect("component registry");
+        let components = self.core.components.read().expect("component registry");
         for (&id, factory) in &selection.factories {
             if !components
                 .factories
@@ -1139,8 +1589,16 @@ impl Kernel {
         selected: &[ComponentSelection<'_>],
     ) -> Result<AssemblyPreview, PrepareError> {
         let selection = Self::resolve_selection(&self.registered_components(), selected)?;
+        self.preview_selection_at(snapshot, selection)
+    }
+
+    fn preview_selection_at(
+        &self,
+        snapshot: &RegistrySnapshot,
+        selection: ResolvedSelection,
+    ) -> Result<AssemblyPreview, PrepareError> {
         let (availability, changes, capacity) = {
-            let state = self.state.lock().expect("kernel state");
+            let state = self.core.state.lock().expect("kernel state");
             let scope = state
                 .scopes
                 .get(&snapshot.scope)
@@ -1162,11 +1620,12 @@ impl Kernel {
                 capacity,
             )
         };
-        let exclusive_conflicts = self.exclusive.conflicts(
+        let exclusive_conflicts = self.core.exclusive.conflicts(
             &selection.catalog,
             changes.iter().filter_map(ComponentChange::new_instance),
         );
         Ok(AssemblyPreview {
+            target: selection.managed.map(|m| m.target),
             scope: snapshot.scope.clone(),
             base_revision: snapshot.revision,
             incarnation: snapshot.incarnation.clone(),
@@ -1195,13 +1654,13 @@ impl Kernel {
     /// current usage again.
     pub fn refresh_preview(&self, preview: &mut AssemblyPreview) -> Result<(), PrepareError> {
         let (capacity, catalog) = {
-            let state = self.state.lock().expect("kernel state");
+            let state = self.core.state.lock().expect("kernel state");
             let registered = self.registered_components();
             let scope = Self::check_preview(&state, preview, &registered)?;
             let capacity = self.assembly_capacity(&state, scope, preview.capacity.new_instances);
             (capacity, registered.catalog.clone())
         };
-        preview.exclusive_conflicts = self.exclusive.conflicts(
+        preview.exclusive_conflicts = self.core.exclusive.conflicts(
             &catalog,
             preview
                 .changes
@@ -1224,17 +1683,21 @@ impl Kernel {
                 in_use: scope.instance_quota.in_use(),
                 limit: scope.limits.component_instances.map(NonZeroUsize::get),
             },
-            kernel_instances: self.instance_quota.as_ref().map(|quota| CapacityUsage {
-                in_use: quota.in_use(),
-                limit: Some(quota.limit()),
-            }),
+            kernel_instances: self
+                .core
+                .instance_quota
+                .as_ref()
+                .map(|quota| CapacityUsage {
+                    in_use: quota.in_use(),
+                    limit: Some(quota.limit()),
+                }),
             scope_preparations: CapacityUsage {
                 in_use: scope.preparing,
                 limit: Some(scope.limits.preparations.get()),
             },
             kernel_preparations: CapacityUsage {
                 in_use: state.preparing,
-                limit: Some(self.preparation_limit),
+                limit: Some(self.core.preparation_limit),
             },
             scope_retirements: scope.active.as_ref().map(|_| CapacityUsage {
                 in_use: scope.retired.len(),
@@ -1287,10 +1750,15 @@ impl Kernel {
         &self,
         preview: AssemblyPreview,
     ) -> Result<(String, ResolvedSelection, Preparation), PrepareError> {
+        if preview.target.is_some() {
+            return Err(PrepareError::InvalidTarget(
+                "use commit_target_preview to preserve the approved child grants".into(),
+            ));
+        }
         let name;
         let selection;
         let preparation = {
-            let mut state = self.state.lock().expect("kernel state");
+            let mut state = self.core.state.lock().expect("kernel state");
             let registered = self.registered_components();
             Self::check_preview(&state, &preview, &registered)?;
             let AssemblyPreview {
@@ -1307,6 +1775,7 @@ impl Kernel {
                 .map(|&id| (id, registered.factories[id].clone()))
                 .collect();
             selection = ResolvedSelection {
+                managed: None,
                 plan,
                 configurations,
                 catalog: registered.catalog.clone(),
@@ -1361,7 +1830,7 @@ impl Kernel {
     ) -> Result<(ResolvedSelection, Preparation), PrepareError> {
         let selection = Self::resolve_selection(&self.registered_components(), selected)?;
         let preparation = {
-            let mut state = self.state.lock().expect("kernel state");
+            let mut state = self.core.state.lock().expect("kernel state");
             if let Some(snapshot) = snapshot
                 && !state
                     .scopes
@@ -1385,6 +1854,13 @@ impl Kernel {
         self.check_registration(selection)?;
         if let Some(scope) = state.scopes.get(name) {
             scope.check_open(name)?;
+            if selection.managed.is_none()
+                && scope.active.as_ref().is_some_and(|g| g.managed.is_some())
+            {
+                return Err(PrepareError::InvalidTarget(
+                    "use set_target for a managed scope".into(),
+                ));
+            }
             if let Some(id) = scope.unavailable(&selection.plan) {
                 return Err(PrepareError::Unavailable(id));
             }
@@ -1396,10 +1872,10 @@ impl Kernel {
                 });
             }
         }
-        if state.preparing == self.preparation_limit {
-            return Err(PrepareError::PreparationLimit(self.preparation_limit));
+        if state.preparing == self.core.preparation_limit {
+            return Err(PrepareError::PreparationLimit(self.core.preparation_limit));
         }
-        let scope = state.scope_or_insert(name, self.scope_limit)?;
+        let scope = state.scope_or_insert(name, self.core.scope_limit)?;
         scope.preparations_issued = scope
             .preparations_issued
             .checked_add(1)
@@ -1409,8 +1885,29 @@ impl Kernel {
         for &id in &components {
             *scope.preparing_components.entry(id).or_default() += 1;
         }
+        let mut ancestors = Vec::new();
+        let mut parent = selection.managed.as_ref().and_then(|m| m.parent.as_ref());
+        let parent_scope = parent.map(|p| {
+            (
+                p.generation.scope.clone(),
+                Arc::downgrade(&p.generation.task_pool),
+            )
+        });
+        while let Some(view) = parent {
+            ancestors.push(view.epoch.clone());
+            parent = view.generation.bindings.parent.as_ref();
+        }
+        if let Some(managed) = &selection.managed {
+            scope
+                .catalog_watches
+                .insert(scope.preparations_issued, managed.catalog_keys());
+        }
         let permit = PreparationPermit {
-            state: Arc::downgrade(&self.state),
+            managed: selection.managed.is_some(),
+            published: false,
+            parent_scope,
+            ancestors,
+            state: Arc::downgrade(&self.core.state),
             scope: name.to_owned(),
             serial: scope.preparations_issued,
             components,
@@ -1521,7 +2018,17 @@ impl Kernel {
         let target = Self::resolve_selection(&registered, configured);
         let mut wakes = WakeBatch::default();
         let (target, suspended, preparation) = {
-            let mut state = self.state.lock().expect("kernel state");
+            let mut state = self.core.state.lock().expect("kernel state");
+            if state
+                .scopes
+                .get(scope)
+                .and_then(|s| s.active.as_ref())
+                .is_some_and(|g| g.managed.is_some())
+            {
+                return Err(ReconcileError::Prepare(PrepareError::InvalidTarget(
+                    "use set_target or report_availability for a managed scope".into(),
+                )));
+            }
             let target = match target {
                 Err(error)
                     if matches!(&availability, ReconcileAvailability::Report { .. })
@@ -1535,7 +2042,7 @@ impl Kernel {
                 ReconcileAvailability::Report { available, .. } => {
                     let signal = state.events_changed.clone();
                     let current_scope = state
-                        .scope_or_insert(scope, self.scope_limit)
+                        .scope_or_insert(scope, self.core.scope_limit)
                         .map_err(ReconcileError::Prepare)?;
                     let catalog = self.catalog();
                     let usable = Self::available_components(&catalog, available);
@@ -1625,14 +2132,13 @@ impl Kernel {
         allow_async: bool,
     ) -> Result<Prepared, PrepareError> {
         let ResolvedSelection {
+            managed,
             plan,
             configurations,
             catalog,
             factories,
         } = selection;
-        let revision = preparation
-            .base_revision
-            .checked_add(1)
+        let revision = crate::rules::successor(preparation.base_revision)
             .ok_or(PrepareError::RevisionExhausted)?;
         let event_scope: Arc<str> = Arc::from(scope);
         preparation.check_current(cancellation.as_ref())?;
@@ -1653,6 +2159,7 @@ impl Kernel {
                 requested,
             })?;
         let global = self
+            .core
             .instance_quota
             .as_ref()
             .map(|quota| {
@@ -1672,24 +2179,66 @@ impl Kernel {
             .copied()
             .filter(|&id| !preparation.resources.contains(id));
         let mut leases = self
+            .core
             .exclusive
             .reserve(&event_scope, &catalog, new_instances)?;
         let mut tasks = PendingTasks::default();
+        #[cfg(feature = "ctx")]
+        let mut restricted: Option<(Plan, Vec<Suspension>)> = None;
         for &id in plan.startup_order() {
+            #[cfg(feature = "ctx")]
+            if restricted
+                .as_ref()
+                .is_some_and(|(revised, _)| revised.dependencies(id).is_none())
+            {
+                continue;
+            }
             if preparation.resources.contains(id) {
                 continue;
             }
-            preparation.continue_starting(&mut tasks, cancellation.as_ref())?;
-            let manifest = Arc::new(catalog.manifest(id).expect("registered component").clone());
+            preparation
+                .continue_starting(&mut tasks, cancellation.as_ref(), allow_async)
+                .await?;
+            let manifest = catalog.manifest(id).expect("registered component").clone();
+            #[cfg(feature = "scheduling")]
+            let manifest = match self.core.channels.bind(manifest) {
+                Ok(m) => m,
+                Err(error) => {
+                    drop(tasks);
+                    return Err(PrepareError::Component {
+                        id,
+                        reason: error.to_string(),
+                        cleanup: preparation.resources.rollback(allow_async).await,
+                    });
+                }
+            };
+            let manifest = Arc::new(manifest);
             let events = ComponentEvents {
                 owner: Arc::new(TaskOwner::new(
                     manifest.clone(),
                     revision,
                     preparation.permit.serial,
-                    Arc::downgrade(&self.state),
+                    Arc::downgrade(&self.core.state),
                     event_scope.clone(),
+                    #[cfg(feature = "scheduling")]
+                    self.core.clock.clone(),
+                    #[cfg(feature = "scheduling")]
+                    &self.core.waits,
                 )),
             };
+            #[cfg(feature = "joint-scheduling")]
+            if let Err(error) = self
+                .core
+                .channels
+                .attach(id, events.owner.services.as_ref())
+            {
+                drop(tasks);
+                return Err(PrepareError::Component {
+                    id,
+                    reason: error.to_string(),
+                    cleanup: preparation.resources.rollback(allow_async).await,
+                });
+            }
             let start = &factories[id].start;
             let configuration = configurations.get(id);
             let mut lease = leases.remove(id);
@@ -1737,38 +2286,85 @@ impl Kernel {
                 };
                 result.and_then(|()| starting.check_exports())
             };
+            #[cfg(feature = "ctx")]
+            if result.is_ok()
+                && let Some(slots) = &preparation.resources.offers
+                && slots.values().any(|s| s.owner() == id && !s.ready)
+            {
+                restricted = plan.restrict_services(slots.values());
+            }
             match result {
                 Ok(()) => {}
                 Err(StartupFailure::Interrupted(cause)) => {
-                    return Err(preparation.interrupt(&mut tasks, *cause));
+                    return Err(preparation.interrupt(&mut tasks, *cause, allow_async).await);
                 }
                 Err(StartupFailure::Component(reason)) => {
                     if cancellation
                         .as_ref()
                         .is_some_and(PreparationAttempt::is_cancelled)
                     {
-                        return Err(preparation.interrupt(&mut tasks, PrepareError::Cancelled));
+                        return Err(preparation
+                            .interrupt(&mut tasks, PrepareError::Cancelled, allow_async)
+                            .await);
                     }
                     drop(tasks);
                     return Err(PrepareError::Component {
                         id,
                         reason,
-                        cleanup: preparation.resources.finish(),
+                        cleanup: preparation.resources.rollback(allow_async).await,
                     });
                 }
             }
         }
 
-        preparation.continue_starting(&mut tasks, cancellation.as_ref())?;
+        preparation
+            .continue_starting(&mut tasks, cancellation.as_ref(), allow_async)
+            .await?;
+        #[cfg(feature = "ctx")]
+        let (plan, managed) = if let Some((revised, suspended)) = restricted {
+            let mut managed = managed;
+            if let Some(target) = &mut managed {
+                target.report.suspended.extend(suspended);
+            }
+            preparation.resources.restrict(&revised);
+            (revised, managed)
+        } else {
+            (plan, managed)
+        };
+        #[cfg(feature = "ctx")]
+        if let Err((id, reason)) = preparation
+            .resources
+            .start_fibers(
+                &preparation.task_pool,
+                &mut tasks,
+                &FiberStartup {
+                    cancellation: cancellation.as_ref(),
+                    allow_async,
+                    permit: &preparation.permit,
+                    base_revision: preparation.base_revision,
+                    availability: &preparation.availability,
+                },
+            )
+            .await
+        {
+            drop(tasks);
+            return Err(PrepareError::Component {
+                id,
+                reason,
+                cleanup: preparation.resources.rollback(allow_async).await,
+            });
+        }
         if let Err((id, error)) = tasks.park(&preparation.resources, &plan) {
             drop(tasks);
             return Err(PrepareError::Component {
                 id,
                 reason: error.to_string(),
-                cleanup: preparation.resources.finish(),
+                cleanup: preparation.resources.rollback(allow_async).await,
             });
         }
-        preparation.continue_starting(&mut tasks, cancellation.as_ref())?;
+        preparation
+            .continue_starting(&mut tasks, cancellation.as_ref(), allow_async)
+            .await?;
         let Preparation {
             base_revision,
             availability,
@@ -1777,23 +2373,33 @@ impl Kernel {
             permit,
             ..
         } = preparation;
+        let owners = resources.owners();
+        let imports = crate::service::ImportIndex::new(&owners, &resources.bindings);
         Ok(Prepared {
-            owner: Arc::downgrade(&self.identity),
+            owner: Arc::downgrade(&self.core.identity),
             base_revision,
             availability,
             tasks,
             generation: Arc::new(Generation {
-                state: Arc::downgrade(&self.state),
+                listener_index: Default::default(),
+                #[cfg(feature = "ctx")]
+                has_provisions: resources.offers.is_some(),
+                #[cfg(feature = "scheduling")]
+                job_pins: Mutex::default(),
+                managed,
+                child_leases: Arc::new(()),
+                state: Arc::downgrade(&self.core.state),
                 scope: scope.to_owned(),
                 revision,
                 plan,
                 bindings: resources.bindings.clone(),
-                owners: resources.owners(),
+                imports,
+                owners,
                 resources: Mutex::new(Some(resources)),
                 task_pool,
                 gate: Gate::default(),
             }),
-            _permit: permit,
+            permit,
             cancellation,
         })
     }
@@ -1814,7 +2420,7 @@ impl Kernel {
         if !prepared
             .owner
             .upgrade()
-            .is_some_and(|candidate| Arc::ptr_eq(&self.identity, &candidate))
+            .is_some_and(|candidate| Arc::ptr_eq(&self.core.identity, &candidate))
         {
             return Err(CommitError::ForeignKernel);
         }
@@ -1826,36 +2432,50 @@ impl Kernel {
             return Err(prepared.discard_cancelled());
         }
         let mut wakes = WakeBatch::default();
-        let mut state = self.state.lock().expect("kernel state");
+        let mut state = self.core.state.lock().expect("kernel state");
         let scope_state = state
             .scopes
             .get_mut(&generation.scope)
             .expect("reserved scope");
-        if scope_state.phase != ScopePhase::Open {
-            return Err(CommitError::ScopeClosing(generation.scope.clone()));
-        }
+        use crate::rules::PublicationFault;
         let current = scope_state.revision();
-        if current != prepared.base_revision {
-            return Err(CommitError::Stale {
-                expected: prepared.base_revision,
-                current,
-            });
-        }
-        if let Some(id) = scope_state.unavailable(&generation.plan) {
-            return Err(CommitError::Unavailable(id));
-        }
-        if let Some(id) = scope_state
+        let unavailable = scope_state.unavailable(&generation.plan);
+        let changed = scope_state
             .availability
-            .changed_component(&prepared.availability)
-        {
-            return Err(CommitError::AvailabilityChanged(id));
-        }
-        if scope_state.active.is_some() {
-            let pending = scope_state.retired.len();
-            let limit = scope_state.limits.retired_assemblies.get();
-            if pending >= limit {
-                return Err(CommitError::RetirementBacklog { pending, limit });
-            }
+            .changed_component(&prepared.availability);
+        let pending = scope_state.retired.len();
+        let limit = scope_state.limits.retired_assemblies.get();
+        if let Some(fault) = crate::rules::publication_fault(crate::rules::Publication {
+            open: scope_state.phase == ScopePhase::Open,
+            parents: generation.parents_current(),
+            catalog: prepared.permit.catalog_current(scope_state),
+            base: prepared.base_revision,
+            current,
+            unavailable: unavailable.is_some(),
+            changed: changed.is_some(),
+            room: scope_state.active.is_none() || pending < limit,
+        }) {
+            return Err(match fault {
+                PublicationFault::Closed => CommitError::ScopeClosing(generation.scope.clone()),
+                PublicationFault::Ancestor => CommitError::ParentChanged,
+                PublicationFault::Catalog => {
+                    drop(state);
+                    CommitError::TargetChanged {
+                        cleanup: prepared.discard_private(),
+                    }
+                }
+                PublicationFault::Stale => CommitError::Stale {
+                    expected: prepared.base_revision,
+                    current,
+                },
+                PublicationFault::Unavailable => {
+                    CommitError::Unavailable(unavailable.expect("unavailable component"))
+                }
+                PublicationFault::AvailabilityChanged => {
+                    CommitError::AvailabilityChanged(changed.expect("changed component"))
+                }
+                PublicationFault::Capacity => CommitError::RetirementBacklog { pending, limit },
+            });
         }
         if prepared
             .cancellation
@@ -1868,6 +2488,24 @@ impl Kernel {
         let scope = generation.scope.clone();
         let revision = generation.revision;
         let components = generation.plan.startup_order().to_vec();
+        scope_state.availability.release_removed(|id| {
+            generation
+                .managed
+                .as_ref()
+                .is_some_and(|m| m.target.contains_component(id))
+        });
+        scope_state.managed_failure = None;
+        scope_state.capacity_wait = None;
+        #[cfg(feature = "ctx")]
+        let transitions = {
+            let mut slot = generation.resources.lock().expect("assembly resources");
+            let resources = slot.as_mut().expect("committing prepared generation");
+            #[cfg(feature = "scheduling")]
+            for branch in resources.fibers.task_branches() {
+                branch.publish(revision)
+            }
+            resources.fibers.publish()
+        };
         if let Some(previous) = scope_state.active.replace(generation.clone()) {
             scope_state
                 .retired
@@ -1883,15 +2521,21 @@ impl Kernel {
             &mut wakes,
         );
         scope_state.event_waits.wake_revision(&mut wakes);
+        state.wake_stale_children(&mut wakes);
         state.events_changed.notify_all();
         drop(state);
+        prepared.permit.published = true;
+        drop(prepared.permit);
+        #[cfg(feature = "ctx")]
+        drop(transitions);
         prepared.tasks.activate();
         drop(wakes);
         Ok(revision)
     }
 
     pub fn status(&self, scope: &str) -> ScopeStatus {
-        self.state
+        self.core
+            .state
             .lock()
             .expect("kernel state")
             .scopes
@@ -1902,7 +2546,8 @@ impl Kernel {
     /// Inspect a committed scope or an explicitly opened scope. An explicitly
     /// opened scope without a commit has revision zero and an empty registry.
     pub fn registry(&self, scope: &str) -> Option<RegistrySnapshot> {
-        self.state
+        self.core
+            .state
             .lock()
             .expect("kernel state")
             .scopes
@@ -1910,21 +2555,72 @@ impl Kernel {
             .registry(scope)
     }
 
+    /// Active subscriber owners at one checked revision. Reporting a name
+    /// conveys no callback, service handle, or authority to run the listener.
+    #[cfg(all(feature = "contract-metadata", feature = "ctx", feature = "scheduling"))]
+    pub fn listener_components_at(
+        &self,
+        snapshot: &RegistrySnapshot,
+        topic: crate::TopicId,
+    ) -> Result<Vec<&'static str>, crate::StaleRegistry> {
+        self.watch_listener_components_at(snapshot, topic, None)
+    }
+
+    /// The scope owner can supply one stable wake target per listener.
+    /// A once handler or manual disposal invalidates its advertisement even
+    /// without a registry commit. The first waker is retained for its lifetime.
+    #[cfg(all(feature = "contract-metadata", feature = "ctx", feature = "scheduling"))]
+    pub fn watch_listener_components_at(
+        &self,
+        snapshot: &RegistrySnapshot,
+        topic: crate::TopicId,
+        withdrawn: Option<&std::task::Waker>,
+    ) -> Result<Vec<&'static str>, crate::StaleRegistry> {
+        let state = self.core.state.lock().expect("kernel state");
+        let scope = state
+            .scopes
+            .get(snapshot.scope())
+            .filter(|s| s.matches_registry(snapshot))
+            .ok_or(crate::StaleRegistry)?;
+        let Some(current) = scope.active.as_ref() else {
+            return Ok(Vec::new());
+        };
+        if !current.parents_current() {
+            return Ok(Vec::new());
+        }
+        let activity = current.gate.state.lock().expect("call gate");
+        Ok(current
+            .listeners(topic)
+            .filter(|entry| {
+                !activity.withdrawn.contains(entry.component)
+                    && entry.slot.upgrade().is_some_and(|slot| {
+                        if let Some(w) = withdrawn {
+                            slot.watch(w);
+                        }
+                        slot.available()
+                    })
+            })
+            .map(|entry| entry.component)
+            .collect())
+    }
+
     /// Open an empty scope with a product-specific resource policy. It occupies
     /// a scope slot until closed and collected, even before the first commit.
     /// Opening an existing name cannot replace its policy.
     pub fn open_scope(&self, name: &str, limits: ScopeLimits) -> Result<(), OpenScopeError> {
-        let mut state = self.state.lock().expect("kernel state");
+        let mut state = self.core.state.lock().expect("kernel state");
         if state.scopes.contains_key(name) {
             return Err(OpenScopeError::NameInUse(name.to_owned()));
         }
-        if state.scopes.len() == self.scope_limit {
-            return Err(OpenScopeError::ScopeLimit(self.scope_limit));
+        if state.scopes.len() == self.core.scope_limit {
+            return Err(OpenScopeError::ScopeLimit(self.core.scope_limit));
         }
         let scope = Scope::new(
             limits,
             state.task_quota.clone(),
             state.async_task_executor.clone(),
+            #[cfg(feature = "scheduling")]
+            state.blocking.as_ref().map(Arc::downgrade),
             true,
         );
         state.scopes.insert(name.to_owned(), scope);
@@ -1934,7 +2630,8 @@ impl Kernel {
     /// Inspect the limits of a scope, including empty and closing scopes.
     pub fn scope_limits(&self, name: &str) -> Option<ScopeLimits> {
         Some(
-            self.state
+            self.core
+                .state
                 .lock()
                 .expect("kernel state")
                 .scopes
@@ -1947,7 +2644,8 @@ impl Kernel {
     /// calling any component. Calls and tasks can finish during the read.
     /// Returns `None` if the name does not currently have a scope.
     pub fn scope_usage(&self, name: &str) -> Option<ScopeUsage> {
-        self.state
+        self.core
+            .state
             .lock()
             .expect("kernel state")
             .scopes
@@ -1959,12 +2657,8 @@ impl Kernel {
     /// `collect_scope_retired` to finish reclamation and free the scope's slot.
     pub fn close_scope(&self, name: &str) -> ScopeClosure {
         let mut wakes = WakeBatch::default();
-        let mut state = self.state.lock().expect("kernel state");
-        let Some(scope) = state.scopes.get_mut(name) else {
-            return ScopeClosure::Closed;
-        };
-        let report = scope.close(&mut wakes);
-        scope.event_waits.wake_all(&mut wakes);
+        let mut state = self.core.state.lock().expect("kernel state");
+        let report = state.close_tree(name, &mut wakes);
         state.events_changed.notify_all();
         report
     }
@@ -1976,14 +2670,13 @@ impl Kernel {
         snapshot: &RegistrySnapshot,
     ) -> Result<ScopeClosure, StaleRegistry> {
         let mut wakes = WakeBatch::default();
-        let mut state = self.state.lock().expect("kernel state");
-        let scope = state
+        let mut state = self.core.state.lock().expect("kernel state");
+        state
             .scopes
-            .get_mut(&snapshot.scope)
+            .get(&snapshot.scope)
             .filter(|scope| scope.matches_registry(snapshot))
             .ok_or(StaleRegistry)?;
-        let report = scope.close(&mut wakes);
-        scope.event_waits.wake_all(&mut wakes);
+        let report = state.close_tree(&snapshot.scope, &mut wakes);
         state.events_changed.notify_all();
         Ok(report)
     }
@@ -1991,7 +2684,7 @@ impl Kernel {
     /// Start from the current scope status and observe later revisions.
     /// Use [Self::subscribe_registry] to start from the full registry instead.
     pub fn subscribe(&self, scope: &str) -> (ScopeStatus, EventCursor) {
-        let state = self.state.lock().expect("kernel state");
+        let state = self.core.state.lock().expect("kernel state");
         let current = state.scopes.get(scope);
         let status = current.map_or_else(ScopeStatus::default, Scope::status);
         let incarnation = current
@@ -2008,7 +2701,7 @@ impl Kernel {
     /// `None` if the scope has no registry yet or is closing. If history
     /// expires, call this again to get a fresh registry and matching cursor.
     pub fn subscribe_registry(&self, scope: &str) -> Option<(RegistrySnapshot, EventCursor)> {
-        let state = self.state.lock().expect("kernel state");
+        let state = self.core.state.lock().expect("kernel state");
         let current = state
             .scopes
             .get(scope)
@@ -2026,7 +2719,7 @@ impl Kernel {
         incarnation: Option<Weak<()>>,
     ) -> EventCursor {
         EventCursor {
-            owner: Arc::downgrade(&self.identity),
+            owner: Arc::downgrade(&self.core.identity),
             scope: scope.to_owned(),
             incarnation,
             revision,
@@ -2036,7 +2729,7 @@ impl Kernel {
     /// Read pending commit notifications without running subscriber code in the kernel.
     pub fn poll_events(&self, cursor: &mut EventCursor) -> Result<EventBatch, EventError> {
         self.check_event_cursor(cursor)?;
-        let state = self.state.lock().expect("kernel state");
+        let state = self.core.state.lock().expect("kernel state");
         let Some(scope) = state.scopes.get(&cursor.scope) else {
             return if cursor.incarnation.is_some() {
                 Err(EventError::ScopeClosed)
@@ -2062,11 +2755,11 @@ impl Kernel {
         let name = &cursor.scope;
         let incarnation = &mut cursor.incarnation;
         let revision = &mut cursor.revision;
-        let mut registration = WaitRegistration::new(Arc::downgrade(&self.state), name);
+        let mut registration = WaitRegistration::new(Arc::downgrade(&self.core.state), name);
         poll_fn(|context| {
             // The executor's waker may run code when cloned or dropped.
             let mut waker = Some(context.waker().clone());
-            let mut state = self.state.lock().expect("kernel state");
+            let mut state = self.core.state.lock().expect("kernel state");
             let scope = state.scopes.get_mut(name).ok_or_else(|| {
                 if incarnation.is_some() {
                     EventWaitError::from(EventError::ScopeClosed)
@@ -2094,7 +2787,7 @@ impl Kernel {
     }
 
     fn check_event_cursor(&self, cursor: &EventCursor) -> Result<(), EventError> {
-        if !cursor.owner.ptr_eq(&Arc::downgrade(&self.identity)) {
+        if !cursor.owner.ptr_eq(&Arc::downgrade(&self.core.identity)) {
             return Err(EventError::ForeignKernel);
         }
         Ok(())
@@ -2114,7 +2807,7 @@ impl Kernel {
     }
 
     fn service_key<S: Service>(&self, scope: &str, key: ServiceKey) -> Option<ServiceHandle<S>> {
-        let state = self.state.lock().expect("kernel state");
+        let state = self.core.state.lock().expect("kernel state");
         let generation = state.scopes.get(scope)?.active.as_ref()?;
         self.service_handle::<S>(scope, generation, key)
     }
@@ -2142,7 +2835,7 @@ impl Kernel {
         snapshot: &RegistrySnapshot,
         key: ServiceKey,
     ) -> Result<Option<ServiceHandle<S>>, StaleRegistry> {
-        let state = self.state.lock().expect("kernel state");
+        let state = self.core.state.lock().expect("kernel state");
         let scope = state
             .scopes
             .get(&snapshot.scope)
@@ -2162,27 +2855,44 @@ impl Kernel {
     ) -> Option<ServiceHandle<S>> {
         let expected = generation.bindings.services.get(&key)?;
         let binding = expected.upgrade()?;
-        (binding.matches::<S>(key) && generation.provider_available(binding.component()).is_ok())
-            .then(|| ServiceHandle {
-                state: Arc::downgrade(&self.state),
-                scope: scope.to_owned(),
-                key,
-                expected: expected.clone(),
-                marker: std::marker::PhantomData,
-            })
+        (generation.parents_current()
+            && binding.matches::<S>(key)
+            && generation.provider_available(binding.component()).is_ok())
+        .then(|| ServiceHandle {
+            #[cfg(feature = "scheduling")]
+            pool: binding.pool().map(Arc::downgrade),
+            #[cfg(feature = "scheduling")]
+            clock: self.core.clock.clone(),
+            state: Arc::downgrade(&self.core.state),
+            scope: scope.to_owned(),
+            key,
+            expected: expected.clone(),
+            grant: generation
+                .plan
+                .inherited(key)
+                .map(|item| Arc::downgrade(&item.grant)),
+            marker: std::marker::PhantomData,
+        })
     }
 
     /// Wait up to `budget` for retired calls to drain, then run ready cleanups.
-    /// The budget applies to waiting for calls and tasks. Instances still held
+    /// The budget covers calls, tasks and other collectors. Instances still held
     /// by another view remain pending. Synchronous cleanup runs to completion.
     pub fn collect_retired(&self, budget: Duration) -> ReapReport {
-        self.collect_retirements(budget, |_, _| true)
+        crate::context::wait_cleanup(self.collect_retirements(budget, |_, _| true))
+    }
+
+    /// Poll ready retirements on the calling executor. If the caller stops
+    /// waiting, automatic scopes resume the same cleanup. For manual, reviewed
+    /// or closing scopes the next explicit collector resumes it.
+    pub async fn collect_retired_async(&self) -> ReapReport {
+        self.collect_retirements(Duration::ZERO, |_, _| true).await
     }
 
     /// Reclaim retired assemblies and a pending closure in one scope.
     /// The report only covers the scope incarnation found at entry. Returns
     /// `None` if the name had no scope at entry.
-    /// The budget applies to waiting for calls and tasks in this scope.
+    /// The budget covers calls, tasks and other collectors in this scope.
     /// Synchronous cleanup runs to completion.
     pub fn collect_scope_retired(&self, name: &str, budget: Duration) -> Option<ReapReport> {
         self.collect_scope_retired_matching(name, None, budget)
@@ -2214,7 +2924,7 @@ impl Kernel {
     ) -> Result<(), RetirementWaitError> {
         let name = &snapshot.scope;
         let through_revision = {
-            let state = self.state.lock().expect("kernel state");
+            let state = self.core.state.lock().expect("kernel state");
             state
                 .scopes
                 .get(name)
@@ -2227,10 +2937,10 @@ impl Kernel {
         let Some(through_revision) = through_revision else {
             return Ok(());
         };
-        let mut registration = WaitRegistration::new(Arc::downgrade(&self.state), name);
+        let mut registration = WaitRegistration::new(Arc::downgrade(&self.core.state), name);
         poll_fn(|cx| {
             let mut waker = Some(cx.waker().clone());
-            let mut state = self.state.lock().expect("kernel state");
+            let mut state = self.core.state.lock().expect("kernel state");
             let scope = state.scopes.get_mut(name);
             let Some(scope) =
                 scope.filter(|scope| scope.matches_incarnation(&snapshot.incarnation))
@@ -2269,24 +2979,27 @@ impl Kernel {
         budget: Duration,
     ) -> Option<ReapReport> {
         let identity = {
-            let state = self.state.lock().expect("kernel state");
+            let state = self.core.state.lock().expect("kernel state");
             let scope = state.scopes.get(name)?;
             if expected.is_some_and(|identity| !scope.matches_incarnation(identity)) {
                 return None;
             }
             Arc::downgrade(&scope.identity)
         };
-        Some(self.collect_retirements(budget, |candidate, scope| {
-            candidate == name && scope.matches_incarnation(&identity)
-        }))
+        Some(crate::context::wait_cleanup(
+            self.collect_retirements(budget, |candidate, scope| {
+                candidate == name && scope.matches_incarnation(&identity)
+            }),
+        ))
     }
 
-    fn collect_retirements(
+    async fn collect_retirements(
         &self,
         budget: Duration,
         includes: impl Fn(&str, &Scope) -> bool,
     ) -> ReapReport {
-        let retired: Vec<_> = self
+        let mut retired: Vec<_> = self
+            .core
             .state
             .lock()
             .expect("kernel state")
@@ -2297,36 +3010,34 @@ impl Kernel {
             .collect();
         let start = Instant::now();
         let mut cleaned = Vec::new();
-        for retired in &retired {
+        // Release children's snapshot leases before evaluating their ancestors.
+        retired.sort_by_key(|r| std::cmp::Reverse(r.generation.depth()));
+        retired.reverse();
+        let mut batch = reaper::ReapBatch {
+            kernel: self,
+            remaining: retired,
+        };
+        while let Some(retired) = batch.remaining.last() {
             let generation = &retired.generation;
-            if generation
-                .gate
-                .wait_for_idle(budget.saturating_sub(start.elapsed()))
-                && generation
-                    .task_pool
-                    .wait_for_idle(&retired.owners, budget.saturating_sub(start.elapsed()))
-                && let Some(failures) = generation.finish(&retired.owners)
+            let idle = if budget.is_zero() {
+                retired.work_is_idle()
+            } else {
+                generation
+                    .gate
+                    .wait_for_idle(budget.saturating_sub(start.elapsed()))
+                    && generation
+                        .task_pool
+                        .wait_for_idle(&retired.owners, budget.saturating_sub(start.elapsed()))
+            };
+            if idle
+                && let Some(failures) = retired.finish(budget.saturating_sub(start.elapsed())).await
             {
-                let (task_failures, omitted_task_failures) =
-                    generation.task_pool.take_failures(&retired.owners);
-                cleaned.push(RetiredAssembly {
-                    scope: generation.scope.clone(),
-                    revision: generation.revision,
-                    failures,
-                    task_failures,
-                    omitted_task_failures,
-                });
-                let mut state = self.state.lock().expect("kernel state");
-                let scope = state
-                    .scopes
-                    .get_mut(&generation.scope)
-                    .expect("retiring scope");
-                scope
-                    .retired
-                    .retain(|candidate| !Arc::ptr_eq(&candidate.generation, generation));
+                cleaned.push(self.complete_retirement(retired, failures));
             }
+            batch.remaining.pop();
         }
         let pending_retirements: Vec<_> = self
+            .core
             .state
             .lock()
             .expect("kernel state")
@@ -2340,7 +3051,7 @@ impl Kernel {
                 PendingRetirement {
                     scope: generation.scope.clone(),
                     revision: generation.revision,
-                    active_calls: activity.calls,
+                    active_calls: activity.count.calls,
                     tasks: generation.task_pool.pending(&retired.owners),
                     retained_components: generation.retained(&retired.owners),
                 }
@@ -2356,6 +3067,7 @@ impl Kernel {
 
     fn purge_closed_scopes(&self, includes: impl Fn(&str, &Scope) -> bool) -> Vec<ClosedScope> {
         let ready: Vec<_> = self
+            .core
             .state
             .lock()
             .expect("kernel state")
@@ -2367,7 +3079,7 @@ impl Kernel {
         let mut closed = Vec::new();
         for (scope, identity) in ready {
             let messages = {
-                let mut state = self.state.lock().expect("kernel state");
+                let mut state = self.core.state.lock().expect("kernel state");
                 let Some(entry) = state.scopes.get_mut(&scope).filter(|entry| {
                     entry.ready_to_purge() && Arc::ptr_eq(&entry.identity, &identity)
                 }) else {
@@ -2378,6 +3090,7 @@ impl Kernel {
             };
             let message_drop_failures = messages.purge();
             let removed = self
+                .core
                 .state
                 .lock()
                 .expect("kernel state")
@@ -2393,7 +3106,7 @@ impl Kernel {
     }
 }
 
-impl Drop for Kernel {
+impl Drop for Runtime {
     fn drop(&mut self) {
         let mut wakes = WakeBatch::default();
         let mut state = self.state.lock().expect("kernel state");
@@ -2420,12 +3133,18 @@ pub struct Prepared {
     tasks: PendingTasks,
     generation: Arc<Generation>,
     // Drop the private resources before returning the capacity reservation.
-    _permit: PreparationPermit,
+    permit: PreparationPermit,
     cancellation: Option<PreparationAttempt>,
 }
 
 impl Prepared {
     fn discard_cancelled(&mut self) -> CommitError {
+        CommitError::Cancelled {
+            cleanup: self.discard_private(),
+        }
+    }
+
+    fn discard_private(&mut self) -> Vec<CleanupFailure> {
         drop(std::mem::take(&mut self.tasks));
         let mut resources = self
             .generation
@@ -2434,9 +3153,7 @@ impl Prepared {
             .expect("assembly resources")
             .take()
             .expect("private resources");
-        CommitError::Cancelled {
-            cleanup: resources.finish(),
-        }
+        resources.finish()
     }
 }
 
@@ -2448,6 +3165,7 @@ impl Prepared {
 #[derive(Clone)]
 #[must_use = "inspect the changes or use the preview to prepare the selection"]
 pub struct AssemblyPreview {
+    target: Option<Arc<Target>>,
     scope: String,
     base_revision: u64,
     incarnation: Weak<()>,
@@ -2612,6 +3330,13 @@ impl StartingInstance<'_> {
     ) -> (StartContext<'a>, &'a mut Option<String>) {
         (
             StartContext {
+                #[cfg(feature = "ctx")]
+                labels: self
+                    .configuration
+                    .map(|cfg| {
+                        crate::service::scoped::Labels::default().configured(cfg.value.clone())
+                    })
+                    .unwrap_or_default(),
                 bindings: &self.resources.bindings,
                 component: self.component.as_mut().expect("starting component"),
                 events: &self.events,
@@ -2627,6 +3352,10 @@ impl StartingInstance<'_> {
         let component = self.component.as_ref().expect("starting component");
         for export in &component.manifest.exports {
             let service = export.key();
+            #[cfg(feature = "ctx")]
+            if component.local.declares(service) {
+                continue;
+            }
             if !component.bindings.contains_key(&service) {
                 return Err(StartupFailure::Component(format!(
                     "declared service {service} was not published"
@@ -2645,7 +3374,9 @@ impl Drop for StartingInstance<'_> {
             // results so exclusive resources remain quarantined.
             component
                 .cleanup
-                .push(Box::new(move |_| Err(reason.into())));
+                .push(crate::service::Cleanup::Sync(Box::new(move |_| {
+                    Err(reason.into())
+                })));
         }
         self.resources.start(
             component,
@@ -2657,6 +3388,35 @@ impl Drop for StartingInstance<'_> {
     }
 }
 
+#[cfg(feature = "ctx")]
+pub(crate) struct FiberStartup<'a> {
+    pub(crate) cancellation: Option<&'a PreparationAttempt>,
+    pub(crate) allow_async: bool,
+    permit: &'a PreparationPermit,
+    base_revision: u64,
+    availability: &'a AvailabilityBasis,
+}
+#[cfg(feature = "ctx")]
+impl FiberStartup<'_> {
+    pub(crate) async fn run(&self, future: ServiceFuture<'_, StartResult>) -> Result<(), String> {
+        let mut failure = None;
+        drive_startup(
+            future,
+            self.cancellation,
+            &mut failure,
+            StartupWait {
+                permit: self.permit,
+                base_revision: self.base_revision,
+                availability: self.availability,
+            },
+        )
+        .await
+        .map_err(|reason| match reason {
+            StartupFailure::Component(msg) => msg,
+            StartupFailure::Interrupted(reason) => reason.to_string(),
+        })
+    }
+}
 enum StartupFailure {
     Component(String),
     Interrupted(Box<PrepareError>),
@@ -2738,19 +3498,27 @@ struct Preparation {
 }
 
 impl Preparation {
-    fn continue_starting(
+    async fn continue_starting(
         &mut self,
         tasks: &mut PendingTasks,
         cancellation: Option<&PreparationAttempt>,
+        allow_async: bool,
     ) -> Result<(), PrepareError> {
-        self.check_current(cancellation)
-            .map_err(|cause| self.interrupt(tasks, cause))
+        match self.check_current(cancellation) {
+            Ok(()) => Ok(()),
+            Err(cause) => Err(self.interrupt(tasks, cause, allow_async).await),
+        }
     }
 
-    fn interrupt(&mut self, tasks: &mut PendingTasks, cause: PrepareError) -> PrepareError {
+    async fn interrupt(
+        &mut self,
+        tasks: &mut PendingTasks,
+        cause: PrepareError,
+        allow_async: bool,
+    ) -> PrepareError {
         // Stop private workers before releasing dependencies and reservations.
         drop(std::mem::take(tasks));
-        let cleanup = self.resources.finish();
+        let cleanup = self.resources.rollback(allow_async).await;
         if cleanup.is_empty() {
             cause
         } else {
@@ -2768,6 +3536,10 @@ impl Preparation {
 }
 
 struct PreparationPermit {
+    managed: bool,
+    published: bool,
+    parent_scope: Option<(String, Weak<TaskPool>)>,
+    ancestors: Vec<Weak<()>>,
     state: Weak<Mutex<State>>,
     scope: String,
     serial: u64,
@@ -2775,6 +3547,10 @@ struct PreparationPermit {
 }
 
 impl PreparationPermit {
+    fn catalog_current(&self, scope: &Scope) -> bool {
+        !self.managed || scope.catalog_watches.contains_key(&self.serial)
+    }
+
     fn check_current(
         &self,
         base_revision: u64,
@@ -2787,11 +3563,12 @@ impl PreparationPermit {
         let state = self.state.upgrade().expect("owning kernel");
         let state = state.lock().expect("kernel state");
         let scope = &state.scopes[&self.scope];
-        scope.check_preparation(&self.scope, base_revision, availability)
+        scope.check_preparation(self, base_revision, availability)
     }
 }
 
 struct StartupWaiter {
+    ancestors: Vec<Weak<()>>,
     serial: u64,
     availability: AvailabilityBasis,
     waker: Waker,
@@ -2815,7 +3592,7 @@ impl StartupWait<'_> {
                 .expect("reserved scope");
             // Check and register together so invalidation cannot miss a
             // startup that is about to yield with no source of its own wake.
-            scope.check_preparation(&self.permit.scope, self.base_revision, self.availability)?;
+            scope.check_preparation(self.permit, self.base_revision, self.availability)?;
             if let Some(waiter) = scope
                 .startup_waiters
                 .iter_mut()
@@ -2824,6 +3601,7 @@ impl StartupWait<'_> {
                 Some(std::mem::replace(&mut waiter.waker, waker))
             } else {
                 scope.startup_waiters.push(StartupWaiter {
+                    ancestors: self.permit.ancestors.clone(),
                     serial: self.permit.serial,
                     availability: self.availability.clone(),
                     waker,
@@ -2866,11 +3644,12 @@ impl Drop for PreparationPermit {
         let Some(state) = self.state.upgrade() else {
             return;
         };
-        let removed = {
+        let (removed, local, parent, ready) = {
             let mut state = state.lock().expect("kernel state");
             state.preparing -= 1;
             let scope = state.scopes.get_mut(&self.scope).expect("reserved scope");
             scope.preparing -= 1;
+            scope.catalog_watches.remove(&self.serial);
             for id in &self.components {
                 let held = scope
                     .preparing_components
@@ -2881,7 +3660,7 @@ impl Drop for PreparationPermit {
                     scope.preparing_components.remove(id);
                 }
             }
-            if !scope.explicitly_opened
+            let removed = if !scope.explicitly_opened
                 && scope.phase == ScopePhase::Open
                 && scope.preparing == 0
                 && scope.active.is_none()
@@ -2890,14 +3669,38 @@ impl Drop for PreparationPermit {
                 state.scopes.remove(&self.scope)
             } else {
                 None
+            };
+            // A rejected or cancelled candidate can be the last owner of
+            // reused instances and of a parent view. Wake both after releasing
+            // the lock. The successful path collects after publishing the tree.
+            let mut local = None;
+            let mut parent = None;
+            if !self.published {
+                local = state.auto_sweep(&self.scope);
+                if let Some((name, pool)) = &self.parent_scope
+                    && state
+                        .scopes
+                        .get(name)
+                        .is_some_and(|s| pool.ptr_eq(&Arc::downgrade(&s.task_pool)))
+                {
+                    parent = state.auto_sweep(name);
+                }
             }
+            (removed, local, parent, state.capacity_recoveries())
         };
         drop(removed);
+        for sweep in local.into_iter().chain(parent) {
+            sweep.start();
+        }
+        for recovery in ready {
+            recovery.run();
+        }
     }
 }
 
 #[derive(Clone)]
 struct Retirement {
+    cleanup: Arc<reaper::CleanupSlot>,
     generation: Arc<Generation>,
     owners: BTreeSet<InstanceId>,
 }
@@ -2909,6 +3712,19 @@ impl Retirement {
         wakes: &mut WakeBatch,
     ) -> Self {
         generation.gate.close();
+        #[cfg(feature = "scheduling")]
+        generation.recheck_waiters(wakes);
+        #[cfg(all(feature = "ctx", feature = "scheduling"))]
+        if let Some(resources) = generation
+            .resources
+            .lock()
+            .expect("assembly resources")
+            .as_ref()
+        {
+            for branch in resources.fibers.task_branches() {
+                branch.retire(generation.revision, wakes)
+            }
+        }
         let removed: Vec<_> = generation
             .owners
             .iter()
@@ -2921,7 +3737,11 @@ impl Retirement {
             .collect();
         generation.task_pool.cancel(removed.iter().copied(), wakes);
         let owners = removed.into_iter().map(|owner| owner.id).collect();
-        Self { generation, owners }
+        Self {
+            generation,
+            owners,
+            cleanup: Arc::default(),
+        }
     }
 
     fn work_is_idle(&self) -> bool {
@@ -2930,11 +3750,21 @@ impl Retirement {
 }
 
 pub(crate) struct Generation {
+    listener_index: std::sync::OnceLock<BTreeMap<crate::TopicId, Listeners>>,
+    #[cfg(feature = "ctx")]
+    pub(crate) has_provisions: bool,
+    // Only concurrent jobs with the same owner and revision share a pin.
+    // A weak cache must not extend the lifetime of the last job.
+    #[cfg(feature = "scheduling")]
+    job_pins: Mutex<BTreeMap<&'static str, Weak<Resources>>>,
+    managed: Option<Managed>,
+    child_leases: Arc<()>,
     state: Weak<Mutex<State>>,
     scope: String,
     revision: u64,
     plan: Plan,
     pub(crate) bindings: Bindings,
+    pub(crate) imports: crate::service::ImportIndex,
     resources: Mutex<Option<Resources>>,
     owners: Owners,
     task_pool: Arc<TaskPool>,
@@ -2942,6 +3772,300 @@ pub(crate) struct Generation {
 }
 
 impl Generation {
+    #[cfg(feature = "ctx")]
+    pub(crate) fn registration_owner(&self, id: &str) -> Option<&Arc<TaskOwner>> {
+        self.owners.get(id)
+    }
+    #[cfg(feature = "ctx")]
+    pub(crate) fn local_registry(
+        &self,
+        owner: &crate::Context,
+        labels: &crate::service::scoped::Labels,
+    ) -> Vec<crate::Fiber> {
+        self.resources
+            .lock()
+            .expect("assembly resources")
+            .as_ref()
+            .map_or_else(Vec::new, |resources| {
+                resources.fibers.registered(owner, labels)
+            })
+    }
+    #[cfg(feature = "scheduling")]
+    pub(crate) fn task_origin(&self, id: &'static str) -> (&Arc<TaskOwner>, &Arc<TaskPool>) {
+        (&self.owners[id], &self.task_pool)
+    }
+
+    #[cfg(feature = "scheduling")]
+    pub(crate) fn listener_pool(
+        &self,
+        component: &'static str,
+    ) -> Option<&crate::scheduling::ServicePool> {
+        self.owners[component].services.as_deref()
+    }
+
+    #[cfg(feature = "scheduling")]
+    pub(crate) fn routing_grant(&self, key: ServiceKey) -> Option<Weak<()>> {
+        self.plan
+            .inherited(key)
+            .map(|item| Arc::downgrade(&item.grant))
+    }
+
+    /// An inherited provider can remain healthy even when its caller loses
+    /// the route. Wake the caller to validate its own handle before dispatch.
+    #[cfg(feature = "scheduling")]
+    fn recheck_waiters(&self, wakes: &mut WakeBatch) {
+        for binding in self.bindings.services.values().filter_map(Weak::upgrade) {
+            if let Some(pool) = binding.pool() {
+                pool.recheck(wakes);
+            }
+        }
+    }
+
+    #[cfg(feature = "scheduling")]
+    pub(crate) fn has_blocking_pool(&self) -> bool {
+        self.task_pool.blocking.is_some()
+    }
+
+    #[cfg(feature = "scheduling")]
+    pub(crate) fn has_async_queue(&self) -> bool {
+        self.task_pool.has_async_queue()
+    }
+
+    #[cfg(feature = "scheduling")]
+    pub(crate) fn spawn_blocking(
+        &self,
+        component: &'static str,
+        name: &str,
+        request: crate::scheduling::Request<'_>,
+        task: crate::task::Task,
+        tracking: crate::scheduling::Tracking,
+    ) -> Result<Option<crate::TaskReceipt>, CallError> {
+        self.enqueue_finite(
+            component,
+            name,
+            request,
+            crate::scheduling::FiniteTask::Blocking(task),
+            tracking,
+        )
+    }
+
+    #[cfg(feature = "scheduling")]
+    pub(crate) fn enqueue_finite(
+        &self,
+        component: &'static str,
+        name: &str,
+        request: crate::scheduling::Request<'_>,
+        task: crate::scheduling::FiniteTask,
+        tracking: crate::scheduling::Tracking,
+    ) -> Result<Option<crate::TaskReceipt>, CallError> {
+        if matches!(task, crate::scheduling::FiniteTask::Async(_)) {
+            self.task_pool.require_async_executor()?;
+        }
+        if request.signal.is_some_and(|signal| signal.cancelled()) {
+            return Err(crate::ScheduleError::Cancelled.into());
+        }
+        let pool = self
+            .task_pool
+            .blocking
+            .as_ref()
+            .and_then(Weak::upgrade)
+            .ok_or(crate::ScheduleError::Unsupported)?;
+        let (mut ticket, pinned) = {
+            let activity = self.gate.state.lock().expect("call gate");
+            activity.check_open(component)?;
+            let ticket = self
+                .task_pool
+                .record(&self.owners[component], name, false, true)?;
+            let mut pins = self.job_pins.lock().expect("job pins");
+            let cached = pins.entry(component).or_default();
+            let pinned = cached.upgrade().unwrap_or_else(|| {
+                let resources = self.resources.lock().expect("assembly resources");
+                let pin = Arc::new(
+                    resources
+                        .as_ref()
+                        .expect("open resources")
+                        .pin(&self.plan, component),
+                );
+                *cached = Arc::downgrade(&pin);
+                pin
+            });
+            (ticket, pinned)
+        };
+        // Inherited calls share the provider's resources and cancellation
+        // boundary. Only fairness follows the calling scope across the handoff.
+        ticket.flow_scope = request.scope.filter(|s| *s != self.scope).map(Arc::from);
+        let options = request.options;
+        let flow = crate::scheduling::Flow {
+            scope: ticket
+                .flow_scope
+                .as_ref()
+                .unwrap_or(&self.owners[component].scope)
+                .clone(),
+            source: component,
+            group: options.group,
+        };
+        Ok(pool.submit(flow, options, ticket, pinned, task, tracking)?)
+    }
+
+    pub(crate) fn check_effect_registration(
+        &self,
+        component: &'static str,
+    ) -> Result<(), CallError> {
+        if !self.parents_current() {
+            return Err(CallError::Retired);
+        }
+        self.gate
+            .state
+            .lock()
+            .expect("call gate")
+            .check_open(component)
+    }
+
+    // A call or inherited view pins these resources until after the callback.
+    // Only mutate the stack here. Never run component code under these locks.
+    #[cfg(feature = "ctx")]
+    pub(crate) fn fiber_frame(
+        &self,
+        fiber: &crate::Fiber,
+    ) -> Option<crate::service::scoped::Frame> {
+        self.resources
+            .lock()
+            .expect("assembly resources")
+            .as_ref()?
+            .fiber_frame(fiber)
+    }
+    #[cfg(feature = "ctx")]
+    pub(crate) fn edit_owner_stack(
+        &self,
+        component: &'static str,
+        branch: Option<&crate::Fiber>,
+        edit: impl FnOnce(&mut Vec<crate::service::Cleanup>),
+    ) {
+        self.resources
+            .lock()
+            .expect("assembly resources")
+            .as_ref()
+            .expect("admitted service view")
+            .edit_owner_stack(component, branch, edit);
+    }
+    pub(crate) fn edit_effects(
+        &self,
+        component: &'static str,
+        edit: impl FnOnce(&mut Vec<crate::service::Cleanup>),
+    ) {
+        self.resources
+            .lock()
+            .expect("assembly resources")
+            .as_ref()
+            .expect("admitted service view")
+            .edit_effects(component, edit);
+    }
+
+    pub(crate) fn pin_imports(&self, keys: BTreeSet<ServiceKey>) -> Resources {
+        self.resources
+            .lock()
+            .expect("assembly resources")
+            .as_ref()
+            .expect("leased ancestor")
+            .pin_imports(&self.plan, keys)
+    }
+
+    fn depth(&self) -> usize {
+        let mut depth = 0;
+        let mut cursor = self.bindings.parent.as_deref();
+        while let Some(view) = cursor {
+            depth += 1;
+            cursor = view.generation.bindings.parent.as_deref();
+        }
+        depth
+    }
+
+    fn parents_current(&self) -> bool {
+        self.bindings
+            .parent
+            .as_ref()
+            .is_none_or(|view| view.current())
+    }
+
+    pub(crate) fn collect_settings(
+        &self,
+        kind: std::any::TypeId,
+        result: &mut Vec<Arc<crate::context::Contribution>>,
+    ) {
+        if let Some(parent) = &self.bindings.parent
+            && !parent.isolated_settings.contains(&kind)
+        {
+            parent.generation.collect_settings(kind, result);
+        }
+        let activity = self.gate.state.lock().expect("call gate");
+        self.resources
+            .lock()
+            .expect("assembly resources")
+            .as_ref()
+            .expect("admitted generation")
+            .collect_settings(kind, |id| !activity.withdrawn.contains(id), result);
+    }
+
+    pub(crate) fn listeners(&self, topic: crate::TopicId) -> Snapshot<'_> {
+        self.listener_index
+            .get_or_init(|| {
+                self.resources
+                    .lock()
+                    .expect("assembly resources")
+                    .as_ref()
+                    .expect("admitted generation")
+                    .listener_index()
+            })
+            .get(&topic)
+            .map_or_else(|| Snapshot::Shared([].iter()), Listeners::snapshot)
+    }
+
+    pub(crate) fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    pub(crate) fn scope(&self) -> &str {
+        &self.scope
+    }
+
+    pub(crate) fn events_for(&self, component: &'static str) -> ComponentEvents {
+        ComponentEvents {
+            owner: self.owners[component].clone(),
+        }
+    }
+
+    fn withdraw_missing_imports(&self, wakes: &mut WakeBatch) {
+        let mut blocked = BTreeSet::new();
+        for binding in self.plan.bindings() {
+            let Some(origin) = self.plan.inherited_from(binding.key()) else {
+                continue;
+            };
+            let mut source = self;
+            while source.scope != origin.scope() {
+                source = &source
+                    .bindings
+                    .parent
+                    .as_ref()
+                    .expect("imported owner")
+                    .generation;
+            }
+            if source.provider_available(origin.component()).is_err() {
+                blocked.extend(
+                    binding
+                        .consumers
+                        .iter()
+                        .filter(|c| c.required)
+                        .map(|c| c.component),
+                );
+            }
+        }
+        if !blocked.is_empty() {
+            let mut activity = self.gate.state.lock().expect("call gate");
+            let withdrawn = self.new_withdrawals(|id| !blocked.contains(id), &activity);
+            self.withdraw(&mut activity, &withdrawn, wakes);
+        }
+    }
+
     fn new_withdrawals(
         &self,
         available: impl Fn(&str) -> bool,
@@ -2961,7 +4085,17 @@ impl Generation {
         components: &[&'static str],
         wakes: &mut WakeBatch,
     ) {
-        activity.withdrawn.extend(components.iter().copied());
+        // This set only grows within a generation. Publish the conservative
+        // slow path *before* inserting under the gate lock. Readers observing
+        // the flag must take that lock before inspecting the provider.
+        if !components.is_empty() {
+            self.gate
+                .withdrawals
+                .store(true, std::sync::atomic::Ordering::Release);
+            activity.withdrawn.extend(components.iter().copied());
+        }
+        #[cfg(feature = "scheduling")]
+        self.recheck_waiters(wakes);
         self.task_pool
             .cancel(components.iter().map(|id| self.owners[id].as_ref()), wakes);
     }
@@ -2987,12 +4121,15 @@ impl Generation {
         withdrawn
     }
 
-    fn admit(
+    pub(crate) fn admit(
         self: &Arc<Self>,
         component: &'static str,
         scope_quota: Option<&Arc<Quota>>,
         kernel_quota: Option<&Arc<Quota>>,
     ) -> Result<Admission, CallError> {
+        if !self.parents_current() {
+            return Err(CallError::Retired);
+        }
         let mut activity = self.gate.state.lock().expect("call gate");
         activity.check_open(component)?;
         let scope_permit = scope_quota
@@ -3001,15 +4138,28 @@ impl Generation {
         let kernel_permit = kernel_quota
             .map(|quota| quota.acquire(CallError::KernelCallLimit))
             .transpose()?;
-        activity.calls += 1;
+        let revoked = activity.withdrawn.contains(component);
+        if !crate::rules::take_call(&mut activity.count, revoked) {
+            // check_open already excluded a revoked/retired call under this lock.
+            return Err(CallError::ScopeCallLimit(usize::MAX));
+        }
         Ok(Admission {
-            generation: self.clone(),
+            generation: Some(self.clone()),
             scope_permit,
             kernel_permit,
         })
     }
 
     pub(crate) fn provider_available(&self, component: &'static str) -> Result<(), CallError> {
+        // Only for a pinned, already-admitted view. Retirement alone allows
+        // it to finish. New top-level calls always check the gate under lock.
+        if crate::rules::pinned_fast_path(
+            self.gate
+                .withdrawals
+                .load(std::sync::atomic::Ordering::Acquire),
+        ) {
+            return Ok(());
+        }
         self.gate
             .state
             .lock()
@@ -3067,17 +4217,35 @@ impl Generation {
             .map_or_else(Vec::new, |resources| resources.retained(owners))
     }
 
-    fn finish(&self, owners: &BTreeSet<InstanceId>) -> Option<Vec<CleanupFailure>> {
-        let mut resources = {
+    fn take_ready(&self, owners: &BTreeSet<InstanceId>) -> Option<Resources> {
+        let (closed, calls) = {
+            let gate = self.gate.state.lock().expect("call gate");
+            (gate.count.closed, gate.count.calls)
+        };
+        let idle = self.task_pool.is_idle(owners);
+        {
             let mut slot = self.resources.lock().expect("assembly resources");
             // Retired instances cannot gain new owners. A private candidate
             // or an older view can still hold its original ownership pins.
-            if !slot.as_ref()?.retained(owners).is_empty() {
+            let held = !slot.as_ref()?.retained(owners).is_empty();
+            #[cfg(all(feature = "ctx", feature = "scheduling"))]
+            let held = held
+                || slot
+                    .as_ref()?
+                    .fibers
+                    .task_branches()
+                    .any(|branch| branch.busy());
+            if !crate::rules::may_reclaim(
+                closed,
+                calls,
+                idle,
+                Arc::strong_count(&self.child_leases),
+                held,
+            ) {
                 return None;
             }
-            slot.take().expect("resources checked above")
-        };
-        Some(resources.finish())
+            slot.take()
+        }
     }
 }
 
@@ -3103,25 +4271,29 @@ pub(crate) fn run_component<T>(
 struct Gate {
     state: Mutex<Activity>,
     idle: Condvar,
+    withdrawals: std::sync::atomic::AtomicBool,
 }
 
 #[derive(Default)]
 struct Activity {
-    closed: bool,
-    calls: usize,
+    count: crate::rules::CallGate,
     withdrawn: BTreeSet<&'static str>,
 }
 
 impl Activity {
     fn check_open(&self, component: &'static str) -> Result<(), CallError> {
-        if self.closed {
-            return Err(CallError::Retired);
+        if !crate::rules::may_enter(false, self.count.closed, self.withdrawn.contains(component)) {
+            return Err(if self.count.closed {
+                CallError::Retired
+            } else {
+                CallError::Withdrawn(component)
+            });
         }
-        self.provider_available(component)
+        Ok(())
     }
 
     fn provider_available(&self, component: &'static str) -> Result<(), CallError> {
-        if self.withdrawn.contains(component) {
+        if !crate::rules::may_enter(true, self.count.closed, self.withdrawn.contains(component)) {
             return Err(CallError::Withdrawn(component));
         }
         Ok(())
@@ -3130,7 +4302,7 @@ impl Activity {
 
 impl Gate {
     fn close(&self) {
-        self.state.lock().expect("call gate").closed = true;
+        crate::rules::retire(&mut self.state.lock().expect("call gate").count);
         self.idle.notify_all();
     }
 
@@ -3138,47 +4310,66 @@ impl Gate {
         let state = self.state.lock().expect("call gate");
         let (state, _) = self
             .idle
-            .wait_timeout_while(state, budget, |state| state.calls != 0)
+            .wait_timeout_while(state, budget, |state| state.count.calls != 0)
             .expect("call gate");
-        state.calls == 0
+        state.count.calls == 0
     }
 
     fn is_idle(&self) -> bool {
-        self.state.lock().expect("call gate").calls == 0
+        self.state.lock().expect("call gate").count.calls == 0
     }
 }
 
 pub(crate) struct Admission {
-    generation: Arc<Generation>,
+    generation: Option<Arc<Generation>>,
     scope_permit: Option<Permit>,
     kernel_permit: Option<Permit>,
 }
 
 impl Admission {
+    #[cfg(all(feature = "scheduling", feature = "contract-metadata"))]
+    pub(crate) fn shared_quota(&self) -> bool {
+        self.scope_permit.is_some() || self.kernel_permit.is_some()
+    }
+
     pub(crate) fn generation(&self) -> &Arc<Generation> {
-        &self.generation
+        self.generation.as_ref().expect("admission")
     }
 }
 
 impl Drop for Admission {
     fn drop(&mut self) {
-        let gate = &self.generation.gate;
+        let generation = self.generation.take().expect("admission");
+        let gate = &generation.gate;
+        #[cfg(feature = "scheduling")]
+        let mut wakes = WakeBatch::default();
         let mut state = gate.state.lock().expect("call gate");
-        drop(self.scope_permit.take());
-        drop(self.kernel_permit.take());
-        state.calls -= 1;
-        let idle = state.calls == 0;
-        let retired = state.closed;
-        if idle {
-            gate.idle.notify_all();
+        #[cfg(feature = "scheduling")]
+        {
+            if let Some(p) = self.scope_permit.take() {
+                p.release_call(&mut wakes);
+            }
+            if let Some(p) = self.kernel_permit.take() {
+                p.release_call(&mut wakes);
+            }
         }
+        #[cfg(not(feature = "scheduling"))]
+        {
+            drop(self.scope_permit.take());
+            drop(self.kernel_permit.take());
+        }
+        let (idle, retired) =
+            crate::rules::release_call(&mut state.count).expect("owned admission");
         drop(state);
-        if idle && retired {
-            wake_retirement_waiters(
-                &self.generation.state,
-                &self.generation.scope,
-                &self.generation.task_pool,
-            );
+        if crate::rules::wake_after_return(idle, retired) {
+            // Only retired generations enter wait_for_idle. If close races
+            // this drop, it takes the same lock and also notifies waiters.
+            gate.idle.notify_all();
+            let state = generation.state.clone();
+            let scope = generation.scope.clone();
+            let pool = generation.task_pool.clone();
+            drop(generation);
+            wake_retirement_waiters(&state, &scope, &pool);
         }
     }
 }
@@ -3199,6 +4390,12 @@ pub(crate) fn wake_retirement_waiters(
         && Arc::ptr_eq(&scope.task_pool, pool)
     {
         scope.event_waits.wake_retirement(&mut wakes);
+        let sweep = state.auto_sweep(name);
+        drop(state);
+        drop(wakes);
+        if let Some(sweep) = sweep {
+            sweep.start();
+        }
     }
 }
 
@@ -3233,6 +4430,9 @@ pub struct ScopeStatus {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub struct ScopeUsage {
+    /// Bounded pending jobs, distinct from running/activation task reservations.
+    #[cfg(feature = "scheduling")]
+    pub queued_tasks: usize,
     pub phase: ScopePhase,
     pub revision: u64,
     /// Preparations holding a slot, including private cleanup.
@@ -3270,13 +4470,13 @@ pub struct ClosedScope {
     pub message_drop_failures: usize,
 }
 
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CleanupFailure {
     pub component: &'static str,
     pub reason: String,
 }
 
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RetiredAssembly {
     pub scope: String,
     pub revision: u64,
@@ -3335,6 +4535,10 @@ impl Error for OpenScopeError {}
 #[derive(Debug, Eq, PartialEq)]
 pub enum PrepareError {
     Plan(AssemblyError),
+    InvalidTarget(String),
+    RetentionRequired(&'static str),
+    ParentChanged,
+    TargetChanged,
     Cancelled,
     CancellationAlreadyUsed,
     AsyncStartupRequired(&'static str),
@@ -3394,6 +4598,13 @@ impl fmt::Display for PrepareError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Plan(error) => error.fmt(f),
+            Self::InvalidTarget(reason) => write!(f, "invalid target: {reason}"),
+            Self::RetentionRequired(id) => write!(
+                f,
+                "automatic assembly cannot replace or remove protected component {id}"
+            ),
+            Self::TargetChanged => f.write_str("a selected registration changed during assembly"),
+            Self::ParentChanged => f.write_str("an ancestor scope changed during assembly"),
             Self::Cancelled => f.write_str("the assembly preparation was cancelled"),
             Self::CancellationAlreadyUsed => {
                 f.write_str("the cancellation control already belongs to a preparation")
@@ -3510,6 +4721,8 @@ impl Error for PrepareError {
 #[derive(Debug, Eq, PartialEq)]
 pub enum CommitError {
     ForeignKernel,
+    ParentChanged,
+    TargetChanged { cleanup: Vec<CleanupFailure> },
     Cancelled { cleanup: Vec<CleanupFailure> },
     ScopeClosing(String),
     Stale { expected: u64, current: u64 },
@@ -3522,6 +4735,12 @@ impl fmt::Display for CommitError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::ForeignKernel => f.write_str("the assembly was prepared by a different kernel"),
+            Self::TargetChanged { cleanup } => write!(
+                f,
+                "a selected registration changed during assembly ({} cleanup failures)",
+                cleanup.len()
+            ),
+            Self::ParentChanged => f.write_str("an ancestor scope changed during assembly"),
             Self::Cancelled { cleanup } => write!(
                 f,
                 "the assembly was cancelled before publication ({} cleanup failures)",
@@ -3559,6 +4778,15 @@ pub struct ReconcileReport {
 pub enum ReconcileError {
     Prepare(PrepareError),
     Commit(CommitError),
+    Descendant {
+        scope: String,
+        cause: Box<ReconcileError>,
+    },
+    Reclamation {
+        published: bool,
+        issues: Vec<RetiredAssembly>,
+        cause: Option<Box<ReconcileError>>,
+    },
 }
 
 impl fmt::Display for ReconcileError {
@@ -3566,6 +4794,16 @@ impl fmt::Display for ReconcileError {
         match self {
             Self::Prepare(error) => error.fmt(f),
             Self::Commit(error) => error.fmt(f),
+            Self::Descendant { scope, cause } => {
+                write!(f, "failed to refresh child scope {scope}: {cause}")
+            }
+            Self::Reclamation {
+                published, issues, ..
+            } => write!(
+                f,
+                "{} retirements reported errors (target published: {published})",
+                issues.len()
+            ),
         }
     }
 }
@@ -3575,6 +4813,8 @@ impl Error for ReconcileError {
         match self {
             Self::Prepare(error) => Some(error),
             Self::Commit(error) => Some(error),
+            Self::Descendant { cause, .. } => Some(cause),
+            Self::Reclamation { cause, .. } => cause.as_deref().map(|cause| cause as _),
         }
     }
 }
@@ -3603,7 +4843,7 @@ mod tests {
             .unwrap();
         kernel.register_components(added).unwrap();
 
-        let mut state = kernel.state.lock().unwrap();
+        let mut state = kernel.core.state.lock().unwrap();
         assert!(matches!(
             kernel.reserve_preparation(&mut state, "scope", &old, None),
             Err(PrepareError::RegistrationChanged("component"))

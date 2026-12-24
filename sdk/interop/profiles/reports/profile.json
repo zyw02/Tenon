@@ -1,0 +1,5 @@
+[
+  { "id": "reporter", "name": "reporter-v1", "disabled": true },
+  { "id": "labels", "name": "labels-v1", "disabled": true },
+  { "id": "preview", "name": "preview-v1", "disabled": true }
+]

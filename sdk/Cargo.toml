@@ -1,0 +1,52 @@
+[package]
+name = "plugin-sdk"
+version = "0.4.0"
+edition = "2024"
+rust-version = "1.98"
+publish = false
+description = "One author API for Rust plugins, resident or independently loaded"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(plugin_image)'] }
+
+[workspace]
+members = ["macros"]
+resolver = "3"
+
+[features]
+default = ["scheduling"]
+wire = ["dep:serde", "dep:serde_json", "kernel/contract-metadata"]
+scheduling = ["kernel/scheduling"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"], optional = true }
+serde_json = { version = "1", optional = true }
+kernel = { package = "aios-kernel", path = "..", features = ["ctx", "scheduling"] }
+plugin-macros = { path = "macros" }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt", "macros", "sync", "time"] }
+
+[[example]]
+name = "channel"
+required-features = ["wire"]
+
+[[example]]
+name = "contract_trace"
+required-features = ["wire"]
+
+[[example]]
+name = "cordis_bridge"
+required-features = ["wire"]
+
+[[example]]
+name = "cordis_load"
+required-features = ["wire"]
+
+[[example]]
+name = "control_trace"
+required-features = ["wire"]
+
+[[example]]
+name = "injection_trace"
+required-features = ["wire"]

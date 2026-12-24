@@ -1,0 +1,32 @@
+{
+  "native/return_error": {
+    "candidate_probe_ran": true,
+    "host_alive": true,
+    "guard_retained": true,
+    "continued_count": 2,
+    "repair_accepted": true,
+    "trials": 5
+  },
+  "worker/return_error": {
+    "candidate_probe_ran": true,
+    "host_alive": true,
+    "guard_retained": true,
+    "continued_count": 2,
+    "repair_accepted": true,
+    "trials": 5
+  },
+  "native/exit": {
+    "host_alive": false,
+    "host_exit_code": 86,
+    "candidate_probe_ran": true,
+    "trials": 5
+  },
+  "worker/exit": {
+    "candidate_probe_ran": true,
+    "host_alive": true,
+    "guard_retained": true,
+    "continued_count": 2,
+    "repair_accepted": true,
+    "trials": 5
+  }
+}

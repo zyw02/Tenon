@@ -26,7 +26,20 @@ impl fmt::Display for TopicId {
 }
 
 pub trait Topic: 'static {
+    #[cfg(feature = "contract-metadata")]
+    const CODEC: Option<crate::CodecFactory> = None;
     const ID: TopicId;
+    const MINOR: u16 = 0;
+
+    /// Declared by typed dispatch modes. A native topic with unknown
+    /// callback semantics cannot silently widen its owner's channel.
+    #[doc(hidden)]
+    const ASYNC_LISTENER: Option<bool> = None;
+
+    /// Cordis 4.2.1 inline notifications visit all live listeners and return
+    /// failures in dispatch order. Existing native topics remain fail-fast.
+    const COLLECT_LISTENER_ERRORS: bool = false;
+
     type Payload: Send + Sync + 'static;
 
     /// Report the payload bytes charged to event history, including owned
@@ -39,14 +52,44 @@ pub trait Topic: 'static {
 /// The native contract a component uses to publish or subscribe.
 #[derive(Clone, Copy, Debug)]
 pub struct TopicContract {
+    #[cfg(feature = "scheduling")]
+    pub(crate) async_listener: Option<bool>,
+    #[cfg(feature = "contract-metadata")]
+    codec: Option<crate::CodecFactory>,
+    #[cfg(feature = "contract-metadata")]
+    pub minor: u16,
     id: TopicId,
     pub(crate) marker: TypeId,
 }
 
 impl TopicContract {
+    #[cfg(feature = "contract-metadata")]
+    pub fn codec<T: 'static>(&self) -> Option<&'static T> {
+        self.codec?().downcast_ref()
+    }
     pub fn of<T: Topic>() -> Self {
         Self {
+            #[cfg(feature = "scheduling")]
+            async_listener: T::ASYNC_LISTENER,
+            #[cfg(feature = "contract-metadata")]
+            codec: T::CODEC,
             id: T::ID,
+            #[cfg(feature = "contract-metadata")]
+            minor: T::MINOR,
+            marker: TypeId::of::<T>(),
+        }
+    }
+
+    /// Bind a host-resident payload type to an approved runtime topic.
+    #[cfg(feature = "contract-metadata")]
+    #[doc(hidden)]
+    pub fn at<T: Topic>(id: TopicId, minor: u16) -> Self {
+        Self {
+            #[cfg(feature = "scheduling")]
+            async_listener: T::ASYNC_LISTENER,
+            id,
+            minor,
+            codec: None,
             marker: TypeId::of::<T>(),
         }
     }
@@ -55,8 +98,8 @@ impl TopicContract {
         self.id
     }
 
-    fn matches<T: Topic>(self) -> bool {
-        self.id == T::ID && self.marker == TypeId::of::<T>()
+    fn matches<T: Topic>(self, topic: TopicId) -> bool {
+        self.id == topic && self.marker == TypeId::of::<T>()
     }
 }
 
@@ -67,9 +110,27 @@ pub struct ComponentEvents {
 }
 
 impl ComponentEvents {
+    /// Run synchronous listeners inline. This does not publish a buffered message.
+    /// A call through a saved handle consumes the normal top-level call quota.
+    pub fn emit<T: Topic>(&self, payload: &T::Payload) -> Result<(), crate::EmitError> {
+        self.allow::<T>(&self.owner.manifest.emits)?;
+        let state = self.state()?;
+        crate::inline_event::dispatch::<T>(payload, || {
+            state.lock().expect("kernel state").begin_emit(self)
+        })
+    }
+
     /// Publish after the component has committed and while it remains available.
     pub fn publish<T: Topic>(&self, payload: T::Payload) -> Result<u64, MessageError> {
-        self.allow::<T>(&self.owner.manifest.emits)?;
+        self.publish_at::<T>(T::ID, payload)
+    }
+
+    pub(crate) fn publish_at<T: Topic>(
+        &self,
+        topic: TopicId,
+        payload: T::Payload,
+    ) -> Result<u64, MessageError> {
+        self.allow_at::<T>(topic, &self.owner.manifest.emits)?;
         let state = self.state()?;
         let bytes = T::retained_bytes(&payload).max(std::mem::size_of_val(&payload));
         let payload: Payload = Arc::new(payload);
@@ -81,8 +142,8 @@ impl ComponentEvents {
             let recorded =
                 scope
                     .messages
-                    .append(T::ID, revision, self.owner.id.component, &payload, bytes)?;
-            scope.event_waits.wake_topic(T::ID, &mut wakes);
+                    .append(topic, revision, self.owner.id.component, &payload, bytes)?;
+            scope.event_waits.wake_topic(topic, &mut wakes);
             state.events_changed.notify_all();
             recorded
         };
@@ -94,9 +155,17 @@ impl ComponentEvents {
 
     /// Read notifications published since this instance became active.
     pub fn subscribe<T: Topic>(&self) -> Result<MessageSubscription<T>, MessageError> {
-        self.allow::<T>(&self.owner.manifest.observes)?;
+        self.subscribe_at::<T>(T::ID)
+    }
+
+    pub(crate) fn subscribe_at<T: Topic>(
+        &self,
+        id: TopicId,
+    ) -> Result<MessageSubscription<T>, MessageError> {
+        self.allow_at::<T>(id, &self.owner.manifest.observes)?;
         Ok(MessageSubscription {
             events: self.clone(),
+            id,
             sequence: None,
             topic: PhantomData,
         })
@@ -113,13 +182,24 @@ impl ComponentEvents {
         })
     }
 
-    fn allow<T: Topic>(&self, contracts: &[TopicContract]) -> Result<(), MessageError> {
-        if contracts.iter().any(|contract| contract.matches::<T>()) {
+    pub(crate) fn allow<T: Topic>(&self, contracts: &[TopicContract]) -> Result<(), MessageError> {
+        self.allow_at::<T>(T::ID, contracts)
+    }
+
+    pub(crate) fn allow_at<T: Topic>(
+        &self,
+        topic: TopicId,
+        contracts: &[TopicContract],
+    ) -> Result<(), MessageError> {
+        if contracts
+            .iter()
+            .any(|contract| contract.matches::<T>(topic))
+        {
             return Ok(());
         }
         Err(MessageError::Forbidden {
             component: self.owner.id.component,
-            topic: T::ID,
+            topic,
         })
     }
 
@@ -203,6 +283,7 @@ impl Drop for WaitRegistration<'_> {
 
 pub struct MessageSubscription<T: Topic> {
     events: ComponentEvents,
+    id: TopicId,
     sequence: Option<u64>,
     topic: PhantomData<fn() -> T>,
 }
@@ -224,15 +305,15 @@ impl<T: Topic> MessageSubscription<T> {
             let signal = state.events_changed.clone();
             let (state, _) = signal
                 .wait_timeout_while(state, budget, |state| {
-                    state
-                        .event_scope(&self.events)
-                        .is_ok_and(|scope| !scope.messages.ready(T::ID, activation, self.sequence))
+                    state.event_scope(&self.events).is_ok_and(|scope| {
+                        !scope.messages.ready(self.id, activation, self.sequence)
+                    })
                 })
                 .expect("kernel state");
             state
                 .event_scope(&self.events)?
                 .messages
-                .read(T::ID, activation, self.sequence)
+                .read(self.id, activation, self.sequence)
         };
         self.finish(records, skipped)
     }
@@ -244,11 +325,11 @@ impl<T: Topic> MessageSubscription<T> {
         let sequence = self.sequence;
         let (records, skipped) = self
             .events
-            .wait_async(Some(T::ID), |scope| {
+            .wait_async(Some(self.id), |scope| {
                 scope
                     .messages
-                    .ready(T::ID, activation, sequence)
-                    .then(|| scope.messages.read(T::ID, activation, sequence))
+                    .ready(self.id, activation, sequence)
+                    .then(|| scope.messages.read(self.id, activation, sequence))
             })
             .await?;
         self.finish(records, skipped)
@@ -261,7 +342,7 @@ impl<T: Topic> MessageSubscription<T> {
     ) -> Result<MessageBatch<T>, MessageError> {
         let messages = records
             .into_iter()
-            .map(Message::from_record)
+            .map(|record| Message::from_record(record, self.id))
             .collect::<Result<Vec<_>, _>>()?;
         self.sequence = messages
             .last()
@@ -326,7 +407,7 @@ pub struct Message<T: Topic> {
 }
 
 impl<T: Topic> Message<T> {
-    fn from_record(record: Record) -> Result<Self, MessageError> {
+    fn from_record(record: Record, topic: TopicId) -> Result<Self, MessageError> {
         Ok(Self {
             sequence: record.sequence,
             revision: record.revision,
@@ -334,7 +415,7 @@ impl<T: Topic> Message<T> {
             payload: record
                 .payload
                 .downcast()
-                .map_err(|_| MessageError::TypeMismatch(T::ID))?,
+                .map_err(|_| MessageError::TypeMismatch(topic))?,
         })
     }
 }
@@ -459,7 +540,7 @@ impl EventWaits {
     }
 
     fn wake_topic(&mut self, topic: TopicId, wakes: &mut WakeBatch) {
-        wakes.0.extend(
+        wakes.extend(
             self.waiting
                 .extract_if(.., |entry| {
                     matches!(&entry.interest, EventInterest::Topic { id, .. } if *id == topic)
@@ -469,7 +550,7 @@ impl EventWaits {
     }
 
     pub(crate) fn wake_revision(&mut self, wakes: &mut WakeBatch) {
-        wakes.0.extend(
+        wakes.extend(
             self.waiting
                 .extract_if(.., |entry| match &entry.interest {
                     EventInterest::Lifecycle => true,
@@ -481,7 +562,7 @@ impl EventWaits {
     }
 
     pub(crate) fn wake_retirement(&mut self, wakes: &mut WakeBatch) {
-        wakes.0.extend(
+        wakes.extend(
             self.waiting
                 .extract_if(.., |entry| {
                     matches!(entry.interest, EventInterest::Retirement)
@@ -491,25 +572,42 @@ impl EventWaits {
     }
 
     pub(crate) fn wake_all(&mut self, wakes: &mut WakeBatch) {
-        wakes
-            .0
-            .extend(self.waiting.drain(..).map(|entry| entry.waker));
+        wakes.extend(self.waiting.drain(..).map(|entry| entry.waker));
     }
 }
 
 /// Declare before acquiring state so unwinding and early returns wake off-lock.
 #[derive(Default)]
-pub(crate) struct WakeBatch(Vec<Waker>);
+pub(crate) struct WakeBatch {
+    // A permit normally wakes exactly one waiter. Keep it inline without
+    // invoking host code until the lock has been released.
+    first: Option<Waker>,
+    rest: Vec<Waker>,
+}
 
 impl WakeBatch {
+    fn extend(&mut self, mut more: impl Iterator<Item = Waker>) {
+        if self.first.is_none() {
+            self.first = more.next();
+        }
+        self.rest.extend(more);
+    }
+
     pub(crate) fn push(&mut self, waker: Waker) {
-        self.0.push(waker);
+        if self.first.is_none() {
+            self.first = Some(waker);
+        } else {
+            self.rest.push(waker);
+        }
     }
 }
 
 impl Drop for WakeBatch {
     fn drop(&mut self) {
-        for waker in self.0.drain(..) {
+        let Some(first) = self.first.take() else {
+            return;
+        };
+        for waker in std::iter::once(first).chain(self.rest.drain(..)) {
             let _ = run_component(|| {
                 waker.wake();
                 Ok(())

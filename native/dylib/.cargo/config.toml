@@ -1,0 +1,4 @@
+# Load one shared Rust standard library in the experimental host and SDK.
+# This file applies only to Cargo invoked from this workspace.
+[build]
+rustflags = ["-Cprefer-dynamic"]

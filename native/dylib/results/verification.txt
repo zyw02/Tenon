@@ -1,0 +1,72 @@
+Rust 1.98.1, x86_64 GNU/Linux, release, all features
+Selected test output; expected panic diagnostics omitted
+
+test host::tests::a_live_code_lease_blocks_close_even_after_a_clean_join ... ok
+test host::tests::concurrent_retirement_consumes_a_single_permit ... ok
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.19s
+test real_rust_loop_keeps_the_session_and_binds_tool_catalog_and_hook_together ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.49s
+test late_background_job_cannot_reauthorize_close ... ok
+test late_thread_local_destructor_cannot_reauthorize_close ... ok
+test plugin_panic_payload_is_disposed_while_code_is_loaded ... ok
+test real_arc_and_loader_reference_outlive_withdrawal_without_false_success ... ok
+test stop_error_or_job_failure_never_releases_code_or_budget ... ok
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.79s
+test dlclose_timeout_keeps_budget_and_a_late_success_cannot_reverse_it ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.95s
+test a_different_scope_keeps_its_instance_of_the_same_plugin ... ok
+test cancelling_pending_future_drops_it_before_plugin_shutdown ... ok
+test eight_callers_keep_their_old_bindings_across_repeated_swaps ... ok
+test failed_preparation_destroys_candidate_and_leaves_old_tool_live ... ok
+test independent_upgrade_while_process_is_live ... ok
+test old_future_and_post_hook_keep_the_same_revision ... ok
+test running_callback_stays_mapped_while_the_same_bytes_are_reactivated ... ok
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.65s
+test per_plugin_and_total_budget_block_overlap_but_reuse_freed_space ... ok
+test plugin_cannot_smuggle_a_borrow_or_closure_out_as_a_reply ... ok
+test refuses_sticky_images_wrong_sdk_and_replaced_bytes_before_execution ... ok
+test rejected_hook_declaration_never_activates_background_work ... ok
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.75s
+test many_plugins_one_process_and_single_plugin_replacement ... sample=empty pid=2019611 children=0 libraries=0 threads=2 fds=4 rss_kib=5436 pss_kib=3547 anon_kib=976 file_kib=2571 shmem_kib=0 image_bytes=0
+sample=active pid=2019611 children=0 libraries=32 threads=34 fds=36 rss_kib=7992 pss_kib=5975 anon_kib=2764 file_kib=2955 shmem_kib=256 image_bytes=786944
+sample=overlap pid=2019611 children=0 libraries=33 threads=35 fds=37 rss_kib=8072 pss_kib=6051 anon_kib=2832 file_kib=2955 shmem_kib=264 image_bytes=811536
+sample=middle pid=2019611 children=0 libraries=32 threads=34 fds=36 rss_kib=8876 pss_kib=6736 anon_kib=3520 file_kib=2960 shmem_kib=256 image_bytes=786944
+sample=last pid=2019611 children=0 libraries=32 threads=34 fds=36 rss_kib=8896 pss_kib=6756 anon_kib=3540 file_kib=2960 shmem_kib=256 image_bytes=786944
+sample=detached pid=2019611 children=0 libraries=0 threads=2 fds=4 rss_kib=8076 pss_kib=6064 anon_kib=3104 file_kib=2960 shmem_kib=0 image_bytes=0
+swaps=10000 builds=32 peers_unchanged=31 max_live=33 unmapped=10032 publish_p50_us=633 publish_p95_us=818 cycle_p50_us=957 cycle_p95_us=1236
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 14.52s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+verification results:: 8 verified, 0 errors
+Model checking completed. No error has been found.
+97831 states generated, 16550 distinct states found, 0 states left on queue.
+rejected miss a suspended future
+rejected allow a retained callback
+rejected issue after deadline
+rejected skip owner join
+rejected ignore remaining code leases
+rejected treat absent evidence as absence
+rejected forget a cancelled future
+rejected issue with outstanding task TLS
+rejected skip owner TLS
+rejected stall draining
+rejected allow untracked callback
+counterexample: Initial -> Admit -> Publish -> Service -> Escape -> Service -> Service -> Seal -> Cleanup -> Cleanup -> Cleanup -> Cleanup -> Cleanup -> Cleanup -> Permit
+rejected reopen old admission
+rejected drop cancelled Future too soon
+rejected skip task TLS
+rejected skip owner TLS
+rejected retry close
+rejected unconfirmed close
+rejected accept late acknowledgement
+10 proof and 8 model mutations rejected.
+
+rejected skip artifact hash
+rejected activate a rejected candidate
+rejected accept a missing hook declaration
+rejected stop before draining jobs
+rejected forget a job error
+rejected trust dlclose alone
+rejected forget quarantine on retry
+7 runtime mutations rejected.

@@ -1,0 +1,21 @@
+{
+  "manifestVersion": "0.2",
+  "id": "text-normalizer",
+  "version": "1.0.0",
+  "package": "text-normalizer",
+  "entry": "text-normalizer",
+  "scope": "local",
+  "provide": "text.normalize",
+  "scheduling": { "execution": "async", "concurrency": "unlimited", "replication": "singleton" },
+  "contracts": {
+    "provide": [
+      {
+        "key": "text.normalize",
+        "version": "1.0",
+        "methods": [
+          "run"
+        ]
+      }
+    ]
+  }
+}

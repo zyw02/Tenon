@@ -1,0 +1,83 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:aios:s3:scheduling:0.1",
+  "title": "AIOS S3 0.1 并发声明与运行配置",
+  "description": "两个入口分别校验插件和产品的 scheduling 子对象。宿主还需执行跨字段和跨文件校验。",
+  "oneOf": [
+    { "$ref": "#/$defs/plugin" },
+    { "$ref": "#/$defs/product" }
+  ],
+  "$defs": {
+    "positive": { "type": "integer", "minimum": 1, "maximum": 4294967295 },
+    "capacity": { "type": "integer", "minimum": 0, "maximum": 4294967295 },
+    "plugin": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "concurrency": {
+          "description": "单实例允许的在途请求数。SDK 为接收类型明确且含异步入口的插件生成 unlimited。宿主限制实际并发数，外部清单缺失此字段时按 single 校验。",
+          "default": "single",
+          "oneOf": [
+            { "type": "string", "enum": ["single", "unlimited"] },
+            {
+              "type": "object",
+              "required": ["limited"],
+              "properties": { "limited": { "$ref": "#/$defs/positive" } },
+              "additionalProperties": false
+            }
+          ]
+        },
+        "replication": {
+          "type": "string",
+          "enum": ["singleton", "stateless", "keyed"],
+          "default": "singleton"
+        },
+        "execution": {
+          "type": "string",
+          "enum": ["local", "async", "cpu", "blocking"],
+          "default": "local"
+        }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "execution": { "const": "local" } } },
+          "then": { "properties": { "concurrency": { "const": "single" } } }
+        }
+      ]
+    },
+    "product": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["maxInFlight", "queueCapacity", "queueBytes", "timeoutMs", "replicas", "scaling"],
+      "properties": {
+        "maxInFlight": { "$ref": "#/$defs/positive" },
+        "queueCapacity": { "$ref": "#/$defs/capacity" },
+        "queueBytes": { "$ref": "#/$defs/capacity" },
+        "timeoutMs": { "$ref": "#/$defs/positive" },
+        "replicas": {
+          "type": "object",
+          "required": ["min", "max"],
+          "additionalProperties": false,
+          "properties": {
+            "min": { "$ref": "#/$defs/positive" },
+            "max": { "$ref": "#/$defs/positive" }
+          }
+        },
+        "scaling": { "type": "string", "enum": ["fixed", "adaptive", "custom"] },
+        "policy": { "type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$" }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "queueCapacity": { "const": 0 } } },
+          "then": { "properties": { "queueBytes": { "const": 0 } } },
+          "else": { "properties": { "queueBytes": { "$ref": "#/$defs/positive" } } }
+        },
+        {
+          "if": { "properties": { "scaling": { "const": "custom" } } },
+          "then": { "required": ["policy"], "properties": { "policy": {} } },
+          "else": { "properties": { "policy": false } }
+        }
+      ]
+    }
+  }
+}

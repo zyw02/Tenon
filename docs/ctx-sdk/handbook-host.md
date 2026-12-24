@@ -1,0 +1,190 @@
+# 宿主与跨进程接入
+
+插件作者统一使用 `plugin-sdk`。宿主负责选择装配方式。内置模式直接登记插件入口，动态库模式由宿主集成 `plugin-dylib-host` 加载 `.so`。需要访问其他进程中的服务时，再配置 `aios-bridge`，指定连接方式和允许访问的接口。
+
+## 底座进程入口
+
+**底座进程由 `host/src/main.rs` 启动，插件由底座调用 `apply` 初始化。** 底座核心以 Rust 库的形式提供，入口在 `src/lib.rs`。编写插件无需新增 `main`，也无需修改宿主源码。
+
+### 启动空底座
+
+在 GNU/Linux 下，从源码根目录执行以下命令。默认构建不包含智能体应用和示例契约。
+
+```sh
+cargo +1.98.1 run --locked --manifest-path host/Cargo.toml
+```
+
+无参数启动时，底座不读取当前目录的插件或配置。进程输出 `started` 后在前台常驻，标准输入关闭不影响运行。按 Ctrl+C 或发送 `SIGTERM` 时，底座撤回插件，等待受管资源回收，成功后输出 `stopped` 并退出。
+
+### 使用 profile 启动
+
+常驻和交互模式使用同一个 `plugin-host`。指定同一份 profile 时，两种模式使用相同的作用域和插件配置。
+
+以下命令使用 `basic` 示例。先按[构建与安装](handbook-runtime.md#5-构建插件)执行完整的 `prepare`，构建并批准三个示例插件。`basic` 中的 `caller` 依赖示例契约库。开发自有插件时可执行 `prepare --minimal`，使用自己的 profile。
+
+| 启动方式 | 行为 |
+|---|---|
+| `python3 sdk/interop/lab.py --profile basic serve` | 按 `basic` 装配并常驻，等待停止信号。 |
+| `python3 sdk/interop/lab.py --profile basic console` | 按 `basic` 装配并接受 `load`、`remove`、`call` 等命令。输入 `stop` 或关闭标准输入即可退出。 |
+
+启动时只加载 profile 中已启用且通过校验的插件。`basic` 默认启用 `echo` 和 `caller`，预留 `listener` 供在线装载。缺少启动所需的制品或配置时，进程返回错误。插件被选中后，仍需满足依赖条件才能提供服务。
+
+也可以直接启动已构建的宿主。以下命令使用默认构建目录，`--serve` 后指定受信任的插件目录，`--profile` 指定该目录下的 `profiles/basic/profile.json`。
+
+```sh
+home="${PLUGIN_SDK_HOME:-$PWD/target/dylib-lab}"
+LD_LIBRARY_PATH="$home" "$home/plugin-host" --serve "$home/plugins" --profile basic
+```
+
+`lab.py serve` 和 `lab.py console` 直接启动 Rust 宿主。宿主在进程内加载动态库，运行时无需 Python 进程转发请求。
+
+## 内置 Rust 插件
+
+内置插件的注册与启动分为两个阶段。构建内核前，宿主通过 `register` 注册每个插件的声明 `Manifest` 和入口函数 `apply`。构建内核后，宿主通过 `prepare` 指定作用域和要启用的插件 ID，再调用 `commit` 使配置生效。未选用的插件不会随宿主启动。
+
+| 接口 | 用途 |
+|---|---|
+| `Manifest::new(id).provide::<S>(minor)` | 声明提供服务。 |
+| `Manifest::new(id).inject::<S>(minor)` | 声明必需依赖。 |
+| `register(&mut builder, manifest, apply)` | 登记插件及其入口。 |
+| `kernel.prepare(scope, ids)` / `kernel.commit(candidate)` | 根据插件列表准备新的配置，并在检查通过后应用该配置。 |
+| `ctx.inject::<S>(handler)` | 将依赖限制在 `handler` 内。服务不可用时，该部分功能停用，插件的其他功能继续运行。 |
+
+下例在 `app` 作用域中启用两个插件。`store` 提供 `MemoryService`，`reader` 依赖该服务。虽然 `reader` 在列表中排在前面，宿主仍会先启动 `store`。
+
+```rust
+let mut builder = KernelBuilder::new();
+register(&mut builder, provider::manifest(), provider::apply)?;
+register(&mut builder, consumer::manifest(), consumer::apply)?;
+let kernel = builder.build();
+let candidate = kernel.prepare("app", &["reader", "store"])?;
+kernel.commit(candidate)?;
+```
+
+运行完整示例 `sdk/examples/memory.rs`。`reader` 调用 `ctx.memory().search("release")` 并输出查询结果 `1.0`：
+
+```sh
+cargo +1.98.1 run --locked --manifest-path sdk/Cargo.toml --example memory
+```
+
+## 动态库宿主
+
+默认情况下，动态库宿主只接受预先登记的服务和事件契约。若允许插件在加载时引入新契约，应在初始化 `Contracts` 时启用对应选项。服务和事件分别配置，Hook 使用事件选项。
+
+| 接口 | 用途 |
+|---|---|
+| `Contracts::add` / `add_event` / `add_hook_phase` | 预先登记服务、事件和 Hook 阶段。 |
+| `with_incremental_services()` / `with_incremental_events()` | 分别允许已批准的插件声明新服务和新事件。 |
+| `Contracts::resolve` / `Plugin::register_async` | 校验插件声明并登记工厂。异步登记允许入口在初始化时调用已声明的依赖。 |
+| `Registered::select` / `Deployment::selection` | 为指定作用域选择插件版本，并生成对应的配置项。 |
+| `Deployment::replace_or_select` | 替换单项服务，或返回需要随完整装配目标提交的新版本。 |
+| `Kernel::set_target_async` | 提交装配目标。初始化成功后发布候选版本，失败则放弃本次变更。 |
+
+示例宿主在支持计时器的 Tokio 运行时中执行异步装配。自定义宿主使用 `register_async`、`set_target_async` 和 `collect_retired_async`，并为定时任务配置 `async_task_executor`。`register` 的同步路径不提供初始化期间的依赖调用。
+
+下面的配置允许插件在宿主启动后引入新的服务、事件和 Hook。
+
+```rust
+let contracts = Contracts::new()
+    .with_incremental_services()
+    .with_incremental_events();
+```
+
+**宿主如何接纳新契约。** 示例宿主先核验制品，在 `contracts.staged()` 生成的候选目录中解析声明，注册工厂并提交装配。提交成功后才采用候选目录。自定义宿主应串行提交目录变更，注册成功但提交失败时还需撤销新增的工厂。直接在正式目录上执行 `resolve` 会登记契约，适合已经批准的声明。
+
+**宿主如何更新插件。** 调用 `deployment.replace_or_select(image).await?`。返回 `Replacement::Applied(changed)` 时，服务更新已经结束。返回 `Replacement::Target(next)` 时，保留其他插件的选择，用 `next.selection()` 替换目标插件并提交完整 `Target`。提交成功后保存 `next`。如果新版新增局部插件或清理动作，`next` 可能已经完成初始化，重新调用 `select` 会重复初始化。
+
+**宿主如何调用新服务。** 使用强类型客户端调用 `ctx.echo().send(...)` 时，需要在编译时引用 `Echo`。通用管理入口可以使用 `contracts.services(&kernel, scope)` 查看已就绪的增量服务，再通过 `contracts.call(&kernel, scope, key, method, payload).await` 调用，无需引入业务契约。
+
+**插件如何获得发现权限。** 动态库模式由宿主读取调用方 profile 的 `discover`，将授权传给 `resolve` 返回的插件。内置模式下，宿主可以在登记入口前对调用方的声明设置相同授权。下面的 `browser` 使用[通用调用方源码](handbook-runtime.md#通用调用方源码)。
+
+```rust
+use plugin_sdk::{ManifestExt, host};
+
+let mut builder = host::builder();
+let manifest = browser::plugin_manifest().allow_discovery(&["example.*".into()])?;
+host::register(&mut builder, manifest, browser::apply)?;
+```
+
+两种模式下插件都可直接调用 `ctx.get(key)`。已声明的依赖沿用原绑定。`discover` 仅扩展可访问的增量服务范围，由产品装配授权，插件不能自行扩大权限。
+
+## 跨进程装配
+
+`aios-bridge` 负责连接运行在不同进程中的节点。各节点管理本地插件，控制端只发送已授权的插件别名和配置。
+
+先在运行插件的节点上安装插件，并配置允许远端启用的插件别名。控制端通过连接发送别名和配置参数，不传输插件代码。远端节点收到配置后，按本地依赖关系启动插件。
+
+远端节点确认收到配置时，服务可能仍在等待依赖。控制端可通过 `Node::watch` 等待目标服务出现在服务目录中。服务可用后，本地插件仍通过 `ctx` 调用。连接断开时，宿主会移除相应的远程服务绑定。重新连接后，宿主不会自动重发中断的请求。
+
+| 接口 | 用途 |
+|---|---|
+| `aios-bridge/spawn` | 由宿主启动和管理本机子进程。 |
+| `listen_local` / `dial_local` | 通过 Unix 域套接字连接同机独立进程。 |
+| `listen_tls` / `dial_tls` | 通过双向证书认证连接不同设备。 |
+| `Node::deploy` / `Node::unmount` | 启用、更新或撤回对端已开放的插件。 |
+| `Node::watch` | 观察连接、服务和待满足的依赖。 |
+
+### 启动两个 Python 工作进程
+
+此示例需要包含 `bridge` 模块的源码包和 Python 3.11 或更高版本。运行前，请确认 `bridge/examples/assembly.json` 中的 `driver.program` 指向可用的 Python 解释器。
+
+```sh
+cargo +1.98.1 run --locked --manifest-path bridge/Cargo.toml \
+  --no-default-features --features cli --bin aios-node -- \
+  run bridge/examples/assembly.json --stdio
+```
+
+配置中的 `name` 采用 `连接 ID:插件别名` 格式。`database:store` 表示在 `database` 进程启用 `store` 插件，由它提供 `lookup` 服务。`frontend` 进程中的 `format` 插件依赖 `lookup`，只有依赖满足后才能提供 `render` 服务。
+
+| 操作 | 结果 |
+|---|---|
+| 输入 `status` | 两个进程就绪后，服务目录包含 `lookup` 和 `render`。 |
+| 在 `id` 为 `items` 的配置项中添加 `"disabled": true`，保存后输入 `reload` | `store` 停用。`format` 因缺少 `lookup` 而暂停提供 `render`。 |
+| 删除该项的 `disabled` 字段，保存后输入 `reload` | `lookup` 恢复后，`format` 自动恢复 `render` 服务。 |
+| 输入 `stop` | 关闭节点和工作进程。 |
+
+## 跨进程 Hook
+
+跨进程调用 Hook 时，默认操作仍由调用方执行。两端使用相同的 `wire` 事件契约，分别配置发送和接收权限。监听方注册回调后，调用方才能将相应事件发送给该监听方。
+
+| 模式 | 发送端 / 接收端 |
+|---|---|
+| 通知 | `send_event` / `receive_event` |
+| 并行处理 | `send_parallel` / `receive_parallel` |
+| `serial`（异步） | `send_serial` / `receive_serial` |
+| `bail`（同步） | `send_bail` / `receive_bail` |
+| `waterfall`（异步） | `send_waterfall` / `receive_waterfall` |
+| `waterfall`（同步） | `send_sync_waterfall` / `receive_sync_waterfall` |
+
+以下代码分别配置两个 Rust 节点。`caller` 和 `listener` 是节点构建器，二者都引用[事件与 Hook 示例](handbook-plugins.md#4-发布事件与调用-hook)中的 `Wrap` 契约：
+
+```rust
+caller.peer("listener").send_waterfall::<Wrap>()?;
+listener.peer("caller").receive_waterfall::<Wrap>()?;
+```
+
+监听节点调用 `step.next().await?` 时，桥接层请求调用节点执行下一步，并将结果传回监听节点。若监听节点直接返回，调用节点就不会执行默认操作。使用同步远程调用时，Rust 宿主需要 Tokio 多线程运行时。
+
+## Cordis 插件
+
+接入已有的 JS/TS 插件时，宿主先创建 Cordis 运行环境并启用 provider，再通过 `bindChannel` 指定本地提供的方法和允许调用的远程方法，最后在具有相应访问权限的作用域内启用调用方。插件继续使用 Cordis 的 `ctx` 访问服务。
+
+| 接口 | 用途 |
+|---|---|
+| `createHost()` / `host.activate(plugin)` | 创建宿主并启用插件。 |
+| `bindChannel` | 绑定双方可调用的服务和方法。 |
+| `routeServices` / `routeLocalServices` | 分别代理跨进程 JSON 服务和同一 JS 环境中的异步服务。 |
+| `sendEvents` / `receiveEvents` | 指定允许发送和接收的事件。JS 插件需要等待远程处理结果时，使用 `serial` 或异步 `waterfall`。 |
+
+### 在 JS 与 Rust 之间双向调用服务
+
+按 `sdk/cordis` 的依赖锁文件安装所需的 JS 包后，在 SDK 根目录执行：
+
+```sh
+cargo +1.98.1 build --locked --manifest-path sdk/Cargo.toml --features wire --example cordis_bridge
+node sdk/cordis/examples/roundtrip.mjs sdk/target/debug/examples/cordis_bridge
+```
+
+调用顺序为 `entry.run("AIOS")` → Rust `lookup.run` → JS `memory.search`，返回 `lookup(memory:AIOS)`。
+
+需要对接 Rutis Protocol 5 时，使用 `aios-bridge-compat5`。它支持 JSON 服务、回调和装配操作，不转发原生节点的事件和 Hook。

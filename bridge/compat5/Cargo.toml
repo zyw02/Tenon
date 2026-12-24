@@ -1,0 +1,23 @@
+[package]
+name = "aios-bridge-compat5"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98"
+publish = false
+description = "Optional AIOS host driver for external protocol-5 service peers"
+
+[workspace]
+
+[dependencies]
+aios-bridge = { path = "..", default-features = false, features = ["frame-codec"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["io-util", "rt-multi-thread", "sync", "time", "net", "macros"] }
+tokio-util = {version = "0.7", features = ["rt"]}
+tokio-tungstenite = {version = "0.30", default-features=false, features=["handshake"]}
+tokio-rustls = {version = "0.26", default-features=false, features=["ring"]}
+futures-util = {version = "0.3", default-features = false, features = ["std","sink"]}
+subtle = "2"
+
+[dev-dependencies]
+plugin-sdk = { path = "../../sdk", features = ["wire"] }

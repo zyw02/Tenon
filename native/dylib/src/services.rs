@@ -1,0 +1,1052 @@
+//! SDK service plugins in approved Rust dylibs. Only resident shims are ever
+//! visible to the kernel. Singletons live with the admitted service snapshot.
+//! For async services and inline events the host lends a
+//! guarded invocation port and polls on the admitting executor.
+#[path = "events.rs"]
+pub mod events;
+mod incremental;
+mod scopes;
+use crate::{Artifact, Host, host::Instance, owner::Op};
+use aios_kernel::{ReplacementBase, ReplacementView};
+use events::{EventCatalog, Grants};
+pub use plugin_abi::services::{Description, Shape};
+use plugin_abi::services::{Dispatch, Invocation, Operation, ReturnPath, Value};
+use plugin_sdk::{
+    Call, Ctx, Get, Manifest, Provision, ProvisionState, Result, ServiceFuture, Setup, StartResult,
+    channel::{LocalDispatch, LocalProxy, LocalService},
+    discovery::visible_service_keys,
+    host::{self, ComponentSelection, PluginRegistry},
+};
+pub use scopes::NeedsTarget;
+mod alarm;
+mod child;
+mod effects;
+mod provision;
+pub(crate) mod request;
+mod returns;
+mod startup;
+mod task;
+pub(super) use effects::prepare_group;
+use plugin_abi::provision::{Check, Edit};
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, BTreeSet},
+    sync::{Arc, Mutex, Weak},
+};
+use tokio::sync::{mpsc, oneshot};
+
+pub(super) struct Delivery {
+    pub service: &'static str,
+    pub implementation: Option<Arc<dyn Dispatch>>,
+    pub method: Cow<'static, str>,
+    pub payload: Value,
+    pub path: ReturnPath,
+    pub reply: oneshot::Sender<crate::Result<Value>>,
+}
+
+type Invoke = for<'a, 'c> fn(&'a Ctx<'c, Call>, &'a str, Value) -> ServiceFuture<'a, Result<Value>>;
+#[derive(Clone)]
+enum Import {
+    Typed {
+        contract: scopes::Address,
+        present: fn(&Ctx<'_, Call>) -> Result<bool>,
+        invoke: Invoke,
+    },
+    Incremental(Arc<incremental::Contract>),
+    Group(Arc<incremental::Contract>),
+}
+impl Import {
+    fn present(&self, ctx: &Ctx<'_, Call>) -> Result<bool> {
+        match self {
+            Self::Typed { present, .. } => present(ctx),
+            Self::Incremental(contract) => contract.present(ctx),
+            Self::Group(_) => Err("ordered group requires get_group".into()),
+        }
+    }
+
+    async fn invoke(&self, ctx: &Ctx<'_, Call>, method: &str, payload: Value) -> Result<Value> {
+        match self {
+            Self::Typed { invoke, .. } => invoke(ctx, method, payload).await,
+            Self::Incremental(contract) => contract.invoke(ctx, method, payload).await,
+            Self::Group(_) => Err("ordered group requires get_group".into()),
+        }
+    }
+}
+type PublishService = fn(
+    &mut Ctx<'_, Setup>,
+    Option<Arc<dyn LocalDispatch>>,
+    Option<Check>,
+) -> Result<Arc<dyn Update>>;
+#[derive(Clone)]
+enum Export {
+    Typed {
+        contract: scopes::Address,
+        singleton: PublishService,
+        replicas: fn(&mut Ctx<'_, Setup>, Arc<ReplicaImages>) -> StartResult,
+    },
+    Incremental(Arc<incremental::Contract>),
+}
+impl Export {
+    fn singleton(
+        &self,
+        ctx: &mut Ctx<'_, Setup>,
+        proxy: Option<Arc<Proxy>>,
+        check: Option<Check>,
+    ) -> Result<Arc<dyn Update>> {
+        match self {
+            Self::Typed { singleton, .. } => {
+                singleton(ctx, proxy.map(|p| p as Arc<dyn LocalDispatch>), check)
+            }
+            Self::Incremental(contract) => contract.provide(ctx, proxy, check),
+        }
+    }
+
+    fn replicas(&self, ctx: &mut Ctx<'_, Setup>, images: Arc<ReplicaImages>) -> StartResult {
+        match self {
+            Self::Typed { replicas, .. } => replicas(ctx, images),
+            Self::Incremental(contract) => contract.provide_replicas(ctx, images),
+        }
+    }
+}
+trait Update: Send + Sync {
+    fn ready(&self) -> bool {
+        self.state() == ProvisionState::Ready
+    }
+    fn state(&self) -> ProvisionState;
+    fn edit(&self, change: Edit) -> ServiceFuture<'_, Result<bool>>;
+    fn replacement_view(&self, control: &aios_kernel::PluginControl) -> Result<ReplacementView>;
+    fn replace(
+        &self,
+        proxy: Arc<Proxy>,
+        base: Option<ReplacementBase>,
+    ) -> ServiceFuture<'_, StartResult>;
+}
+impl<S: LocalService> Update for Provision<S>
+where
+    LocalProxy<S>: Into<Box<S::Api>>,
+{
+    fn state(&self) -> ProvisionState {
+        self.state()
+    }
+    fn edit(&self, change: Edit) -> ServiceFuture<'_, Result<bool>> {
+        Box::pin(async move {
+            match change {
+                Edit::Notify => self.notify().await,
+                Edit::Unset => self.unset().await,
+                Edit::Dispose => self.dispose().await,
+            }
+        })
+    }
+    fn replacement_view(&self, control: &aios_kernel::PluginControl) -> Result<ReplacementView> {
+        self.replacement_view(control)
+    }
+    fn replace(
+        &self,
+        proxy: Arc<Proxy>,
+        base: Option<ReplacementBase>,
+    ) -> ServiceFuture<'_, StartResult> {
+        Box::pin(async move { self.set_prepared(LocalProxy::<S>::new(proxy), base).await })
+    }
+}
+#[derive(Clone)]
+struct Binding {
+    shape: Shape,
+    declare: fn(Manifest, Kind) -> Manifest,
+    export: Export,
+    dependency: Import,
+}
+enum Kind {
+    Provide,
+    Inject,
+    Optional,
+    Group,
+}
+
+/// Product service and event catalog. Native bindings may be compiled into
+/// the host or discovered from approved plugin declarations.
+#[derive(Default)]
+pub struct Contracts(
+    BTreeMap<&'static str, Binding>,
+    EventCatalog,
+    Option<incremental::Catalog>,
+);
+impl Contracts {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Stage a local approval without changing the live catalog. The product
+    /// serializes writers and publishes this snapshot only after installation.
+    pub fn staged(&self) -> Self {
+        Self(
+            self.0.clone(),
+            self.1.snapshot(),
+            self.2.as_ref().map(incremental::Catalog::snapshot),
+        )
+    }
+    /// Accept additional async service interfaces from product-approved
+    /// dylib declarations. The artifact trust and ABI checks still apply.
+    pub fn with_incremental_services(mut self) -> Self {
+        self.2.get_or_insert_with(incremental::Catalog::default);
+        self
+    }
+
+    pub fn add<S: LocalService>(&mut self) -> Result<&mut Self>
+    where
+        LocalProxy<S>: Into<Box<S::Api>>,
+    {
+        if self.0.contains_key(S::ID.name)
+            || self.2.as_mut().is_some_and(|c| c.contains(S::ID.name))
+        {
+            return Err(format!("duplicate service contract {}", S::ID).into());
+        }
+        let shape = Shape {
+            key: S::ID.name.into(),
+            version: format!("{}.{}", S::ID.major, S::MINOR),
+            methods: S::ARITIES.iter().map(|&(k, v)| (k.into(), v)).collect(),
+            signatures: S::SIGNATURES
+                .iter()
+                .map(|&(k, v)| (k.into(), v.into()))
+                .collect(),
+        };
+        if shape.methods.is_empty()
+            || shape.methods.len() != S::METHODS.len()
+            || shape.signatures.len() != S::METHODS.len()
+            || S::METHODS
+                .iter()
+                .any(|m| !shape.methods.contains_key(*m) || !shape.signatures.contains_key(*m))
+            || !S::SYNC_METHODS.is_empty()
+        {
+            return Err("expected an async service with complete method metadata".into());
+        }
+        self.0.insert(
+            S::ID.name,
+            Binding {
+                shape,
+                declare: |m, kind| match kind {
+                    Kind::Provide => m.provide::<S>(S::MINOR),
+                    Kind::Inject => m.inject::<S>(S::MINOR),
+                    Kind::Optional => m.uses_optional::<S>(S::MINOR),
+                    Kind::Group => unreachable!("groups require a qualified key"),
+                },
+                export: Export::Typed {
+                    contract: scopes::Address::of::<S>(),
+                    singleton: |ctx, invoker, check| {
+                        Ok(Arc::new(ctx.register_slot::<S>(
+                            None,
+                            invoker.map(|i| LocalProxy::<S>::new(i).into()),
+                            check,
+                        )?))
+                    },
+                    replicas: |ctx, images| {
+                        ctx.provide_factory::<S>(None, move |index| {
+                            Ok(LocalProxy::<S>::new(images.get(index)?).into())
+                        })
+                    },
+                },
+                dependency: Import::Typed {
+                    contract: scopes::Address::of::<S>(),
+                    present: |ctx| Ok(plugin_sdk::compat::Get::get::<S>(ctx)?.is_some()),
+                    invoke: S::call_dependency,
+                },
+            },
+        );
+        Ok(self)
+    }
+    /// Read the generated metadata without opening the library. A slot is a
+    /// product-approved plugin id, not an arbitrary name supplied by a peer.
+    pub fn resolve(&self, id: &'static str, spec: Description) -> Result<Plugin> {
+        self.resolve_description(id, spec, true)
+    }
+
+    /// Check a candidate for an existing slot without introducing contracts
+    /// for a replacement which may change the slot's approved interface.
+    pub fn validate_replacement(&self, id: &'static str, spec: Description) -> Result<()> {
+        self.resolve_description(id, spec, false).map(|_| ())
+    }
+
+    fn resolve_description(
+        &self,
+        id: &'static str,
+        spec: Description,
+        allow_new: bool,
+    ) -> Result<Plugin> {
+        if id.is_empty() || id != spec.name {
+            return Err(format!("expected service or event declarations for {id}").into());
+        }
+        let mut imports = BTreeMap::new();
+        let mut exports = Vec::new();
+        let mut keys = BTreeSet::new();
+        let mut manifest = Manifest::new(id);
+        let mut replicated = false;
+        if let Some(declaration) = spec.scheduling {
+            let json = serde_json::to_value(declaration)?;
+            let policy = plugin_sdk::policy::plugin(Some(&json))?;
+            if matches!(
+                policy.execution,
+                plugin_sdk::Execution::Cpu | plugin_sdk::Execution::Blocking
+            ) {
+                return Err(plugin_sdk::ScheduleError::Unsupported.into());
+            }
+            replicated = policy.replication != plugin_sdk::Replication::Singleton;
+            if replicated && spec.provide.is_empty() {
+                return Err("replication requires a provided service".into());
+            }
+            manifest = manifest.scheduling(policy);
+        }
+        let groups = spec.groups.iter().collect::<BTreeSet<_>>();
+        if groups.len() != spec.groups.len()
+            || groups
+                .iter()
+                .any(|key| !key.contains('#') || !spec.inject.iter().any(|s| &s.key == *key))
+        {
+            return Err("invalid or duplicate service group".into());
+        }
+        let mut additions = Vec::new();
+        if spec.optional.iter().any(|s| {
+            spec.inject
+                .iter()
+                .any(|t| s.key.split('#').next() == t.key.split('#').next())
+        }) {
+            return Err("0.2 cannot mix required and optional imports of one key".into());
+        }
+        for (s, kind) in spec
+            .provide
+            .iter()
+            .map(|s| (s, Kind::Provide))
+            .chain(spec.inject.iter().map(|s| {
+                (
+                    s,
+                    if groups.contains(&s.key) {
+                        Kind::Group
+                    } else {
+                        Kind::Inject
+                    },
+                )
+            }))
+            .chain(spec.optional.iter().map(|s| (s, Kind::Optional)))
+        {
+            if !keys.insert(s.key.as_str()) {
+                return Err(format!("duplicate service contract {}", s.key).into());
+            }
+            let Some((&name, b)) = self.0.get_key_value(s.key.as_str()) else {
+                if let Some((base, _)) = s.key.split_once('#')
+                    && let Some(binding) = self.0.get(base)
+                    && !incremental::compatible(&binding.shape, s)
+                {
+                    return Err(format!("incompatible service contract {base}").into());
+                }
+                if self.2.is_none() {
+                    return Err(format!("unapproved contract {}", s.key).into());
+                }
+                additions.push((s, kind));
+                continue;
+            };
+            if &b.shape != s {
+                return Err(format!("incompatible service contract {name}").into());
+            }
+            match kind {
+                Kind::Group => {
+                    return Err("service group requires a qualified incremental binding".into());
+                }
+                Kind::Provide => exports.push(b.export.clone()),
+                Kind::Inject | Kind::Optional => {
+                    imports.insert(name, b.dependency.clone());
+                }
+            }
+            manifest = (b.declare)(manifest, kind);
+        }
+        let (mut manifest, events, resolved) =
+            self.1.resolve(manifest, &spec, allow_new, || {
+                if additions.is_empty() {
+                    return Ok(Vec::new());
+                }
+                let shapes = additions
+                    .iter()
+                    .map(|(shape, _)| *shape)
+                    .collect::<Vec<_>>();
+                self.2
+                    .as_ref()
+                    .expect("incremental services enabled")
+                    .resolve(&shapes, allow_new)
+            })?;
+        let mut portable = manifest.clone();
+        for (contract, (_, kind)) in resolved.into_iter().zip(additions) {
+            manifest = contract.declare(manifest, kind, &mut imports, &mut exports);
+        }
+        // Late-bound exports are rendered separately in plugin.json. Infer
+        // the policy only after they have joined the real host manifest.
+        if let Some(policy) = manifest.scheduling_declaration() {
+            portable = portable.scheduling(policy);
+        }
+        Ok(Plugin {
+            manifest,
+            portable,
+            replicated,
+            events,
+            spec,
+            imports: Arc::new(imports),
+            exports,
+        })
+    }
+}
+
+type Imports = BTreeMap<&'static str, Import>;
+/// One reusable factory. A fresh target can point it at a new approved
+/// Artifact, including a version built after the host started.
+pub struct Plugin {
+    manifest: Manifest,
+    portable: Manifest,
+    replicated: bool,
+    events: Arc<Grants>,
+    spec: Description,
+    imports: Arc<Imports>,
+    exports: Vec<Export>,
+}
+impl Plugin {
+    pub fn manifest(&self) -> &Manifest {
+        &self.manifest
+    }
+    pub fn plugin_json(&self, package: &str, version: &str) -> Result<Value> {
+        let mut doc = plugin_sdk::plugin_json(&self.portable, package, version)?;
+        let mut providers = Vec::new();
+        for export in &self.exports {
+            if let Export::Incremental(contract) = export {
+                providers.push(contract.portable("version"));
+            }
+        }
+        if !providers.is_empty() {
+            let mut keys = match doc["provide"].take() {
+                Value::String(key) => vec![Value::String(key)],
+                Value::Array(keys) => keys,
+                _ => Vec::new(),
+            };
+            for item in &providers {
+                if !keys.contains(&item["key"]) {
+                    keys.push(item["key"].clone());
+                }
+            }
+            doc["provide"] = if keys.len() == 1 {
+                keys.remove(0)
+            } else {
+                Value::Array(keys)
+            };
+            append_entries(&mut doc["contracts"]["provide"], providers);
+        }
+
+        let mut dependencies = Vec::new();
+        let mut required_keys = Vec::new();
+        for (shape, required) in self
+            .spec
+            .inject
+            .iter()
+            .map(|s| (s, true))
+            .chain(self.spec.optional.iter().map(|s| (s, false)))
+        {
+            if let Some(binding @ (Import::Incremental(contract) | Import::Group(contract))) =
+                self.imports.get(shape.key.as_str())
+            {
+                let mut entry = contract.portable("minVersion");
+                if required
+                    && !required_keys.contains(&entry["key"])
+                    && !doc["inject"]
+                        .as_array()
+                        .is_some_and(|keys| keys.contains(&entry["key"]))
+                {
+                    required_keys.push(entry["key"].clone());
+                }
+                entry["multiple"] = Value::Bool(matches!(binding, Import::Group(_)));
+                dependencies.push(entry);
+            }
+        }
+        if !required_keys.is_empty() {
+            append_entries(&mut doc["inject"], required_keys);
+        }
+        if !dependencies.is_empty() {
+            append_entries(&mut doc["contracts"]["inject"], dependencies);
+        }
+        Ok(doc)
+    }
+    pub fn register(self, target: &mut impl PluginRegistry, host: &Host) -> Result<Registered> {
+        let (manifest, factory) = self.factory(host);
+        let f = factory.clone();
+        host::register_with::<Arc<Slot>>(target, manifest, move |ctx, slot| {
+            let mut state = f.activation(ctx, slot)?;
+            let proxy = match state.prepared.take() {
+                Some(prepared) => prepared.adopt(ctx)?,
+                None => f.open(&state.image, ctx.plugin_instance(), 0)?,
+            };
+            f.attach(ctx, &mut state, proxy)
+        })?;
+        Ok(Registered(factory))
+    }
+    /// Use with set_target_async. The host awaits a prepared table without
+    /// blocking the caller's executor or publishing half-initialized exports.
+    pub fn register_async(
+        self,
+        target: &mut impl PluginRegistry,
+        host: &Host,
+    ) -> Result<Registered> {
+        let (manifest, factory) = self.factory(host);
+        let f = factory.clone();
+        host::register_with_async::<Arc<Slot>>(target, manifest, move |mut ctx, slot| {
+            let f = f.clone();
+            Box::pin(async move {
+                let mut state = f.activation(&ctx, slot)?;
+                let proxy = match state.prepared.take() {
+                    Some(prepared) => prepared.adopt(&ctx)?,
+                    None => {
+                        let (port, server) =
+                            startup::Bootstrap::build(ctx.startup_view(), &f.imports)?;
+                        startup::Bootstrap::drive(
+                            server,
+                            f.open_async(&state.image, ctx.plugin_instance(), port),
+                        )
+                        .await?
+                    }
+                };
+                f.attach(&mut ctx, &mut state, proxy)
+            })
+        })?;
+        Ok(Registered(factory))
+    }
+    fn factory(self, host: &Host) -> (Manifest, Arc<Factory>) {
+        let Self {
+            manifest,
+            replicated,
+            events,
+            spec,
+            imports,
+            exports,
+            portable: _,
+        } = self;
+        let id = manifest.id;
+        let addresses = Arc::new(scopes::Addresses::new(&imports, &exports));
+        let factory = Arc::new(Factory {
+            loader: host.clone(),
+            id,
+            replicated,
+            spec: Arc::new(spec),
+            addresses,
+            events,
+            imports,
+            exports,
+        });
+        (manifest, factory)
+    }
+}
+fn append_entries(field: &mut Value, mut items: Vec<Value>) {
+    if let Some(entries) = field.as_array_mut() {
+        entries.append(&mut items);
+    } else {
+        *field = Value::Array(items);
+    }
+}
+
+struct Factory {
+    loader: Host,
+    id: &'static str,
+    replicated: bool,
+    spec: Arc<Description>,
+    addresses: Arc<scopes::Addresses>,
+    events: Arc<Grants>,
+    imports: Arc<Imports>,
+    exports: Vec<Export>,
+}
+impl Factory {
+    fn activation<'a>(
+        self: &Arc<Self>,
+        ctx: &Ctx<'_, Setup>,
+        slot: &'a Slot,
+    ) -> Result<tokio::sync::MutexGuard<'a, SlotState>> {
+        if slot.scope != ctx.scope() || !Arc::ptr_eq(&slot.factory, self) {
+            return Err("plugin selection belongs to a different scope or registration".into());
+        }
+        Ok(slot
+            .state
+            .try_lock()
+            .map_err(|_| "another plugin update is active")?)
+    }
+    fn attach(
+        self: &Arc<Self>,
+        ctx: &mut Ctx<'_, Setup>,
+        state: &mut SlotState,
+        proxy: Arc<Proxy>,
+    ) -> StartResult {
+        if self.replicated {
+            let images = Arc::new(ReplicaImages {
+                origin: ctx.plugin_instance().clone(),
+                factory: self.clone(),
+                artifact: state.image.clone(),
+                active: Mutex::new(BTreeMap::from([(0, Arc::downgrade(&proxy))])),
+            });
+            // The plugin lifecycle owns declarative listeners once.
+            // Slot zero is never removed by a resize.
+            let primary = proxy;
+            primary.attach(ctx)?;
+            ctx.defer(move |_| {
+                drop(primary);
+                Ok(())
+            });
+            for export in &self.exports {
+                export.replicas(ctx, images.clone())?;
+            }
+            return Ok(());
+        }
+        let export_scopes = proxy.attach(ctx)?;
+        let mut offers = {
+            let routes = proxy.routes.upgrade().ok_or("retired service table")?;
+            std::mem::take(&mut *routes.offers.lock().expect("offers"))
+        };
+        let handles = !offers.is_empty();
+        let mut grants = Vec::new();
+        for export in &self.exports {
+            let keys = proxy.export_keys(ctx, export, &export_scopes)?;
+            grants.push(provision::publish(
+                export,
+                &mut ctx.isolate_keys(&keys),
+                &proxy,
+                offers.remove(export.name()),
+            )?);
+        }
+        state.grants.retain(|(g, _, _)| g.strong_count() != 0);
+        state.grants.extend(grants.iter().map(|g| {
+            (
+                Arc::downgrade(g),
+                Arc::downgrade(&proxy.scope),
+                host::activation_control(ctx),
+            )
+        }));
+        // Only the kernel's generation owns the proxy. A control handle
+        // cannot keep an old image alive or update it after withdrawal.
+        // A listener-only plugin (even after once fires) lives until its
+        // activation ends. Service-only hot swaps are pinned by the grant.
+        let pinned = (handles || self.spec.listens() || self.exports.is_empty()).then_some(proxy);
+        ctx.defer(move |_| {
+            drop(grants);
+            drop(pinned);
+            Ok(())
+        });
+        Ok(())
+    }
+    fn open(
+        &self,
+        image: &Artifact,
+        origin: &aios_kernel::Context,
+        index: usize,
+    ) -> Result<Arc<Proxy>> {
+        let (instance, declared) =
+            self.loader
+                .load_image(self.id, image, true, Some((origin, index)))?;
+        self.validate(image, instance, declared)
+    }
+    async fn open_async(
+        &self,
+        image: &Artifact,
+        origin: &aios_kernel::Context,
+        startup: startup::Path,
+    ) -> Result<Arc<Proxy>> {
+        let (instance, declared) = self
+            .loader
+            .load_image_async(self.id, image, origin, startup)
+            .await?;
+        self.validate(image, instance, declared)
+    }
+    fn validate(
+        &self,
+        image: &Artifact,
+        instance: Arc<Instance>,
+        declared: crate::owner::Declared,
+    ) -> Result<Arc<Proxy>> {
+        if declared.hooks
+            || declared.jobs
+            || declared.services.as_ref() != Some(self.spec.as_ref())
+            || declared.routes.is_none()
+        {
+            instance.shutdown()?;
+            return Err(
+                format!("loaded image does not match registered plugin {}", self.id).into(),
+            );
+        }
+        let routes = declared.routes.expect("checked service table");
+        let weak = Arc::downgrade(&instance);
+        routes
+            .upgrade()
+            .ok_or("retired during startup")?
+            .status
+            .on_rollback(move || {
+                if let Some(image) = weak.upgrade() {
+                    image.wake_rollback();
+                }
+            });
+        Ok(Arc::new(Proxy {
+            implementation: None,
+            scope: Arc::new(scopes::Layout::new(self, &image.config)),
+            instance,
+            events: self.events.clone(),
+            routes,
+            imports: self.imports.clone(),
+        }))
+    }
+}
+// Exports of the same slot share one plugin instance, including its state.
+// Each activation has an independent table capturing its approved artifact.
+struct ReplicaImages {
+    origin: aios_kernel::Context,
+    factory: Arc<Factory>,
+    artifact: Artifact,
+    active: Mutex<BTreeMap<usize, Weak<Proxy>>>,
+}
+impl ReplicaImages {
+    fn get(&self, index: usize) -> Result<Arc<Proxy>> {
+        let mut active = self.active.lock().unwrap();
+        if let Some(proxy) = active.get(&index).and_then(Weak::upgrade) {
+            return Ok(proxy);
+        }
+        let proxy = self.factory.open(&self.artifact, &self.origin, index)?;
+        active.insert(index, Arc::downgrade(&proxy));
+        Ok(proxy)
+    }
+}
+#[derive(Clone)]
+pub struct Registered(Arc<Factory>);
+struct Slot {
+    scope: String,
+    factory: Arc<Factory>,
+    state: tokio::sync::Mutex<SlotState>,
+}
+struct PreparedImage {
+    proxy: Arc<Proxy>,
+    base: Option<ReplacementBase>,
+}
+impl PreparedImage {
+    fn adopt(self, ctx: &Ctx<'_, Setup>) -> Result<Arc<Proxy>> {
+        if self
+            .base
+            .is_some_and(|base| !base.can_attach(ctx.plugin_instance()))
+        {
+            return Err("stale dependency snapshot during image activation".into());
+        }
+        Ok(self.proxy)
+    }
+}
+struct SlotState {
+    image: Artifact,
+    // A simple-service replacement can discover new local registrations
+    // only after apply. Keep that activation for the first target commit.
+    prepared: Option<PreparedImage>,
+    grants: Vec<(
+        Weak<dyn Update>,
+        Weak<scopes::Layout>,
+        aios_kernel::PluginControl,
+    )>,
+}
+/// The host either committed a service edit, or must publish a complete
+/// target with this deployment. Dropping an unpublished target rolls it back.
+#[must_use]
+pub enum Replacement {
+    Applied(bool),
+    Target(Deployment),
+}
+/// One stable selection in a single scope. Keep it in the product target.
+/// A change of the underlying service value does not withdraw its provider.
+pub struct Deployment {
+    slot: Arc<Slot>,
+    selection: ComponentSelection<'static>,
+}
+impl Registered {
+    /// Listeners and service exports must become visible in one kernel commit.
+    pub fn requires_target(&self) -> bool {
+        // Required imports are activation edges. Optional callbacks alone
+        // must not cascade a provider upgrade into a restart of its callers.
+        self.0.replicated
+            || self.0.spec.listens()
+            || self.0.exports.len() != 1
+            || !self.0.spec.inject.is_empty()
+    }
+    pub fn select(&self, scope: &str, image: Artifact) -> Deployment {
+        self.selection(scope, image, None)
+    }
+    fn selection(
+        &self,
+        scope: &str,
+        image: Artifact,
+        prepared: Option<PreparedImage>,
+    ) -> Deployment {
+        let slot = self.slot(scope, image, prepared);
+        Deployment {
+            selection: ComponentSelection::configured(self.0.id, slot.clone()),
+            slot,
+        }
+    }
+    /// Pass an already approved, scope-bound image to a configured product
+    /// factory or a bridge's allow_configured decoder.
+    pub fn configuration(
+        &self,
+        scope: &str,
+        image: Artifact,
+    ) -> impl Clone + Send + Sync + 'static + use<> {
+        self.slot(scope, image, None)
+    }
+    fn slot(&self, scope: &str, image: Artifact, prepared: Option<PreparedImage>) -> Arc<Slot> {
+        Arc::new(Slot {
+            scope: scope.into(),
+            factory: self.0.clone(),
+            state: tokio::sync::Mutex::new(SlotState {
+                image,
+                prepared,
+                grants: vec![],
+            }),
+        })
+    }
+}
+impl Deployment {
+    pub fn selection(&self) -> ComponentSelection<'static> {
+        self.selection.clone()
+    }
+    /// Commit an implementation-only change using the kernel's existing
+    /// service edit transaction. Existing invocations keep their snapshot.
+    /// For multiple exports or topology changes submit a new full target.
+    pub async fn replace(&self, image: Artifact) -> Result<bool> {
+        match self.replace_or_select(image).await? {
+            Replacement::Applied(changed) => Ok(changed),
+            Replacement::Target(_) => Err(NeedsTarget.into()),
+        }
+    }
+    /// Prefer this entry when the host supports whole-target replacement.
+    /// If a candidate adds local children, effects or private bindings, its
+    /// setup is consumed once by the returned target, never run twice.
+    pub async fn replace_or_select(&self, image: Artifact) -> Result<Replacement> {
+        let mut state = self
+            .slot
+            .state
+            .try_lock()
+            .map_err(|_| "another plugin update is active")?;
+        let f = &self.slot.factory;
+        let registered = Registered(f.clone());
+        let target = |image, prepared| {
+            Replacement::Target(registered.selection(&self.slot.scope, image, prepared))
+        };
+        if registered.requires_target() {
+            return Ok(target(image, None));
+        }
+        let mut ready = state
+            .grants
+            .iter()
+            .enumerate()
+            .filter_map(|(index, (g, layout, _))| {
+                let grant = g.upgrade()?;
+                grant.ready().then(|| (index, grant, layout.upgrade()))
+            });
+        let Some((index, grant, layout)) = ready.next() else {
+            return Ok(target(image, None));
+        };
+        if ready.next().is_some() {
+            return Err("ambiguous service binding".into());
+        }
+        if state.image == image {
+            return Ok(Replacement::Applied(false));
+        }
+        let layout = layout.ok_or("inactive service generation")?;
+        let Ok(guard) = layout.begin_replacement() else {
+            return Ok(target(image, None));
+        };
+        let control = &state.grants[index].2;
+        let origin = control.origin();
+        let (candidate, base) = if f.imports.is_empty() {
+            (f.open_async(&image, origin, None).await?, None)
+        } else {
+            // Lend only declared optional imports for the duration of apply.
+            // Release the pin before publication and reject a stale base.
+            let view = grant.replacement_view(control)?;
+            let (port, server) =
+                startup::Bootstrap::build(Ctx::from_invocation(view.imports()), &f.imports)?;
+            let candidate =
+                startup::Bootstrap::drive(server, f.open_async(&image, origin, port)).await?;
+            (candidate, Some(view.finish()))
+        };
+        if candidate
+            .routes
+            .upgrade()
+            .ok_or("retired service")?
+            .requires_target()
+        {
+            let candidate = PreparedImage {
+                proxy: candidate,
+                base,
+            };
+            return Ok(target(image, Some(candidate)));
+        }
+        let next = Arc::downgrade(&candidate.scope);
+        grant
+            .replace(candidate.singleton(f.exports[0].name())?, base)
+            .await?;
+        guard.commit();
+        state.grants[index].1 = next;
+        state.image = image;
+        Ok(Replacement::Applied(true))
+    }
+}
+#[derive(Clone)]
+struct Proxy {
+    // Any image destructor here must run before releasing the instance.
+    implementation: Option<Arc<dyn Dispatch>>,
+    routes: Weak<plugin_abi::services::Routes>,
+    scope: Arc<scopes::Layout>,
+    events: Arc<Grants>,
+    instance: Arc<Instance>,
+    imports: Arc<Imports>,
+}
+impl LocalDispatch for Proxy {
+    fn invoke<'a>(
+        &'a self,
+        ctx: &'a Ctx<'_, Call>,
+        service: &'static str,
+        method: &'static str,
+        payload: Value,
+    ) -> ServiceFuture<'a, Result<Value>> {
+        self.invoke_request(ctx, service, Cow::Borrowed(method), payload)
+    }
+}
+impl Proxy {
+    fn group(&self, key: &str) -> Result<&incremental::Contract> {
+        match self.imports.get(key) {
+            Some(Import::Group(contract)) => Ok(contract),
+            _ => Err(format!("undeclared group {key}").into()),
+        }
+    }
+    async fn dependency(
+        &self,
+        ctx: &Ctx<'_, Call>,
+        key: &str,
+        operation: Operation<&str>,
+        payload: Value,
+        options: plugin_abi::view::Options,
+    ) -> Result<Value> {
+        Self::import_request(&self.imports, ctx, key, operation, payload, options).await
+    }
+    async fn import_request(
+        imports: &Imports,
+        ctx: &Ctx<'_, Call>,
+        key: &str,
+        operation: Operation<&str>,
+        payload: Value,
+        options: plugin_abi::view::Options,
+    ) -> Result<Value> {
+        let with_deadline = options
+            .deadline
+            .map(|at| ctx.with_timeout(at.saturating_duration_since(std::time::Instant::now())));
+        let ctx = with_deadline.as_ref().unwrap_or(ctx);
+        let charged = options.bytes.map(|n| ctx.with_payload_floor(n));
+        let ctx = charged.as_ref().unwrap_or(ctx);
+        let tagged = options.tags.map(|tags| ctx.with_call_attachment(tags));
+        let ctx = tagged.as_ref().unwrap_or(ctx);
+        match operation {
+            Operation::Member(method, index) => {
+                match imports.get(key) {
+                    Some(Import::Group(contract)) => contract,
+                    _ => return Err(format!("undeclared group {key}").into()),
+                }
+                .invoke_member(ctx, index, method, payload)
+                .await
+            }
+            Operation::Typed(method) => {
+                let dependency = imports
+                    .get(key)
+                    .ok_or_else(|| format!("plugin did not declare {key}"))?;
+                dependency.invoke(ctx, method, payload).await
+            }
+            Operation::Describe => ctx.get(key)?.ok_or("service unavailable")?.describe().await,
+            Operation::Call(method) => {
+                ctx.get(key)?
+                    .ok_or("service unavailable")?
+                    .call(method, payload)
+                    .await
+            }
+        }
+    }
+
+    fn invoke_request<'a>(
+        &'a self,
+        ctx: &'a Ctx<'_, Call>,
+        service: &'static str,
+        method: Cow<'static, str>,
+        payload: Value,
+    ) -> ServiceFuture<'a, Result<Value>> {
+        Box::pin(async move {
+            // Private overrides run inline: they may be called from the
+            // same owner's current operation. A new public value inherits
+            // the original scheduling path, including after ctx.set().
+            if let Some(implementation) = &self.implementation
+                && (self.scope.direct() || self.imports.contains_key(service))
+            {
+                let _flight = self.instance.enter_image(false)?;
+                let frame = events::Frame::new(self, ctx);
+                return Ok(plugin_abi::services::Routes::invoke_local(
+                    implementation.as_ref(),
+                    &frame,
+                    &method,
+                    payload,
+                )
+                .await?);
+            }
+            if self.scope.direct() {
+                let _flight = self.instance.enter_image(false)?;
+                let routes = self.routes.upgrade().ok_or("retired plugin image")?;
+                let frame = events::Frame::new(self, ctx);
+                return Ok(routes.invoke(&frame, service, &method, payload).await?);
+            }
+            let mut bindings = Vec::with_capacity(self.imports.len());
+            let mut groups = Vec::new();
+            for (&id, dep) in &*self.imports {
+                if let Import::Group(group) = dep {
+                    groups.push(group.members(ctx)?);
+                } else {
+                    bindings.push((id.to_string(), dep.present(ctx)?));
+                }
+            }
+            // Runtime child registration is also possible on a leaf plugin.
+            // The admitted caller retains the real ctx while polling a mount.
+            let discovered = visible_service_keys(ctx)?;
+            let (tx, nested) = if self.needs_port(service) {
+                let (tx, rx) = mpsc::channel::<Invocation>(1);
+                (Some(tx), Some((rx, discovered.clone())))
+            } else {
+                (None, None)
+            };
+            let (lease, control) = match tx.as_ref().and_then(|_| ctx.invocation_edits()) {
+                Some((valid, edits)) => (Some(valid), Some(self.owner_control(edits))),
+                None => (None, None),
+            };
+            let (reply, mut result) = oneshot::channel();
+            let dispatch = self.instance.dispatch_async(Op::Service(Box::new(Delivery {
+                service,
+                implementation: self.implementation.clone(),
+                method,
+                payload,
+                path: ReturnPath {
+                    bindings,
+                    groups,
+                    discovered,
+                    control,
+                    tx,
+                    info: request::info(ctx),
+                    cancellation: None,
+                },
+                reply,
+            })));
+            let Some((nested, targets)) = nested else {
+                dispatch.await?;
+                return Ok(result.try_recv()??);
+            };
+            returns::drive(
+                nested,
+                || ctx.return_window(&targets),
+                dispatch,
+                |item| self.return_call(ctx, lease.as_ref(), item),
+            )
+            .await?;
+            Ok(result.try_recv()??)
+        })
+    }
+}

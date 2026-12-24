@@ -1,0 +1,899 @@
+{
+  "meta": {
+    "artifacts": {
+      "aot": {
+        "bytes": 2620304,
+        "sha256": "b1eb8890af857196b29b8088a284e6cc5659e1a7c748f76e1073aa609b0a9ca7"
+      },
+      "bare": {
+        "bytes": 1559112,
+        "sha256": "4333bc39c0e0727b26e59c147e01f913ab5c063907ee046014315123cc2fcc40"
+      },
+      "child.js": {
+        "bytes": 656,
+        "sha256": "446e88e75524d5c1b9180466bff695527d257d605d81ae231ea06e1cbe316afb"
+      },
+      "dynamic": {
+        "bytes": 1590040,
+        "sha256": "0b8ecbd771efd29005d05a35209e65c2630455039c56531bb12cfeb4c57b2f47"
+      },
+      "hash-child": {
+        "bytes": 358040,
+        "sha256": "6654bee9cacc65a8bbf05d27eb90db9ee29e4e8643b393068ce13cd38a4fa556"
+      },
+      "hash.cwasm": {
+        "bytes": 68608,
+        "sha256": "df13054f23b3c09e5149be70a14cc78d16af714e0030a8dc90cc56348073e658"
+      },
+      "hash.so": {
+        "bytes": 18840,
+        "sha256": "8327eac0bf67530f8d383fcd2bc3c1c499628592d9a95f95c89e6b6cacfce35a"
+      },
+      "hash.wasm": {
+        "bytes": 15039,
+        "sha256": "88070b31a8b7a3cad4baf27552e32c291f41d33af85d22d82f292a1d686bd68d"
+      },
+      "interpreter": {
+        "bytes": 3248272,
+        "sha256": "6ae3a049d21e62906439f59be1d6d9870eb1ddeccbae12fca120f8625a3d030e"
+      },
+      "libaios_rust_sdk.so": {
+        "bytes": 42544,
+        "sha256": "5574f4ec8301fb1cfa441c7d312d8c88269b7e2ec855e1606a2ce7995ca398a8"
+      },
+      "libstd-64f5f36fb0927694.so": {
+        "bytes": 2810304,
+        "sha256": "2988c07760fd0baeab583e75dc23aa56a56c5d169d94bcaeceb1c933318e32bb"
+      },
+      "node": {
+        "bytes": 121509208,
+        "sha256": "8142d37c6f2f372ef040419e7a111a6baf17df89f8078d02447d6c639ae20c1d"
+      },
+      "worker": {
+        "bytes": 1703384,
+        "sha256": "121a6275583eacadb2a9bed02b16f62e663490d63422713878463cfa1213fa80"
+      }
+    },
+    "cpus": 4,
+    "node": "v22.16.0",
+    "platform": "Linux-6.8.0-124-generic-x86_64-with-glibc2.39",
+    "rustc": "rustc 1.98.1 (48a229cea 2026-09-01)",
+    "tsc": "Version 6.0.3"
+  },
+  "stats": {
+    "bare": {
+      "ready_child_pss": {
+        "max": 0,
+        "median": 0,
+        "min": 0,
+        "p95": 0
+      },
+      "ready_children": {
+        "max": 0,
+        "median": 0,
+        "min": 0,
+        "p95": 0
+      },
+      "ready_pss": {
+        "max": 1561,
+        "median": 1457,
+        "min": 1417,
+        "p95": 1561
+      },
+      "ready_rss": {
+        "max": 3244,
+        "median": 3140,
+        "min": 3068,
+        "p95": 3244
+      },
+      "start_us": {
+        "max": 1643.113,
+        "median": 1070.395,
+        "min": 740.063,
+        "p95": 1215.212
+      },
+      "trials": 51
+    },
+    "node": {
+      "end_child_pss": {
+        "max": 53387,
+        "median": 53127,
+        "min": 52643,
+        "p95": 53375
+      },
+      "end_children": {
+        "max": 1,
+        "median": 1,
+        "min": 1,
+        "p95": 1
+      },
+      "end_pss": {
+        "max": 55184,
+        "median": 54915,
+        "min": 54438,
+        "p95": 55134
+      },
+      "end_rss": {
+        "max": 60320,
+        "median": 60044,
+        "min": 59560,
+        "p95": 60288
+      },
+      "large_p50_ns": {
+        "max": 664205,
+        "median": 379761,
+        "min": 361002,
+        "p95": 389062
+      },
+      "large_p95_ns": {
+        "max": 938589,
+        "median": 567486,
+        "min": 535529,
+        "p95": 625346
+      },
+      "ready_child_pss": {
+        "max": 42277,
+        "median": 42275,
+        "min": 42261,
+        "p95": 42277
+      },
+      "ready_children": {
+        "max": 1,
+        "median": 1,
+        "min": 1,
+        "p95": 1
+      },
+      "ready_pss": {
+        "max": 43928,
+        "median": 43852,
+        "min": 43831,
+        "p95": 43916
+      },
+      "ready_rss": {
+        "max": 49024,
+        "median": 48944,
+        "min": 48840,
+        "p95": 49012
+      },
+      "small_p50_ns": {
+        "max": 41058,
+        "median": 25989,
+        "min": 19508,
+        "p95": 28510
+      },
+      "small_p95_ns": {
+        "max": 65359,
+        "median": 38149,
+        "min": 33300,
+        "p95": 45749
+      },
+      "start_us": {
+        "max": 34080.145,
+        "median": 22322.819,
+        "min": 21713.753,
+        "p95": 28805.604
+      },
+      "trials": 51,
+      "warm_child_pss": {
+        "max": 49787,
+        "median": 49479,
+        "min": 49465,
+        "p95": 49787
+      },
+      "warm_children": {
+        "max": 1,
+        "median": 1,
+        "min": 1,
+        "p95": 1
+      },
+      "warm_pss": {
+        "max": 51510,
+        "median": 51150,
+        "min": 51069,
+        "p95": 51458
+      },
+      "warm_rss": {
+        "max": 56624,
+        "median": 56304,
+        "min": 56192,
+        "p95": 56612
+      }
+    },
+    "rust": {
+      "end_child_pss": {
+        "max": 630,
+        "median": 622,
+        "min": 602,
+        "p95": 627
+      },
+      "end_children": {
+        "max": 1,
+        "median": 1,
+        "min": 1,
+        "p95": 1
+      },
+      "end_pss": {
+        "max": 2489,
+        "median": 2413,
+        "min": 2333,
+        "p95": 2477
+      },
+      "end_rss": {
+        "max": 5920,
+        "median": 5840,
+        "min": 5752,
+        "p95": 5908
+      },
+      "large_p50_ns": {
+        "max": 142547,
+        "median": 131247,
+        "min": 127087,
+        "p95": 138217
+      },
+      "large_p95_ns": {
+        "max": 171167,
+        "median": 149996,
+        "min": 140207,
+        "p95": 169596
+      },
+      "ready_child_pss": {
+        "max": 494,
+        "median": 486,
+        "min": 462,
+        "p95": 490
+      },
+      "ready_children": {
+        "max": 1,
+        "median": 1,
+        "min": 1,
+        "p95": 1
+      },
+      "ready_pss": {
+        "max": 2129,
+        "median": 2061,
+        "min": 2033,
+        "p95": 2125
+      },
+      "ready_rss": {
+        "max": 5560,
+        "median": 5492,
+        "min": 5456,
+        "p95": 5556
+      },
+      "small_p50_ns": {
+        "max": 23608,
+        "median": 20019,
+        "min": 10760,
+        "p95": 23140
+      },
+      "small_p95_ns": {
+        "max": 28169,
+        "median": 24150,
+        "min": 19859,
+        "p95": 26170
+      },
+      "start_us": {
+        "max": 2210.541,
+        "median": 1706.842,
+        "min": 1425.197,
+        "p95": 2102.403
+      },
+      "trials": 51,
+      "warm_child_pss": {
+        "max": 502,
+        "median": 494,
+        "min": 474,
+        "p95": 499
+      },
+      "warm_children": {
+        "max": 1,
+        "median": 1,
+        "min": 1,
+        "p95": 1
+      },
+      "warm_pss": {
+        "max": 2233,
+        "median": 2157,
+        "min": 2077,
+        "p95": 2221
+      },
+      "warm_rss": {
+        "max": 5664,
+        "median": 5584,
+        "min": 5496,
+        "p95": 5652
+      }
+    },
+    "rust-empty": {
+      "ready_child_pss": {
+        "max": 0,
+        "median": 0,
+        "min": 0,
+        "p95": 0
+      },
+      "ready_children": {
+        "max": 0,
+        "median": 0,
+        "min": 0,
+        "p95": 0
+      },
+      "ready_pss": {
+        "max": 2381,
+        "median": 2245,
+        "min": 2165,
+        "p95": 2365
+      },
+      "ready_rss": {
+        "max": 4068,
+        "median": 3940,
+        "min": 3852,
+        "p95": 4052
+      },
+      "start_us": {
+        "max": 2097.123,
+        "median": 1545.475,
+        "min": 1326.31,
+        "p95": 1767.821
+      },
+      "trials": 51
+    },
+    "rust-lib": {
+      "end_child_pss": {
+        "max": 0,
+        "median": 0,
+        "min": 0,
+        "p95": 0
+      },
+      "end_children": {
+        "max": 0,
+        "median": 0,
+        "min": 0,
+        "p95": 0
+      },
+      "end_pss": {
+        "max": 3010,
+        "median": 2870,
+        "min": 2810,
+        "p95": 2986
+      },
+      "end_rss": {
+        "max": 4764,
+        "median": 4632,
+        "min": 4528,
+        "p95": 4740
+      },
+      "large_p50_ns": {
+        "max": 116008,
+        "median": 105768,
+        "min": 103207,
+        "p95": 109057
+      },
+      "large_p95_ns": {
+        "max": 151806,
+        "median": 117517,
+        "min": 112548,
+        "p95": 131277
+      },
+      "ready_child_pss": {
+        "max": 0,
+        "median": 0,
+        "min": 0,
+        "p95": 0
+      },
+      "ready_children": {
+        "max": 0,
+        "median": 0,
+        "min": 0,
+        "p95": 0
+      },
+      "ready_pss": {
+        "max": 2834,
+        "median": 2702,
+        "min": 2642,
+        "p95": 2818
+      },
+      "ready_rss": {
+        "max": 4588,
+        "median": 4460,
+        "min": 4360,
+        "p95": 4572
+      },
+      "small_p50_ns": {
+        "max": 23999,
+        "median": 19220,
+        "min": 16250,
+        "p95": 22569
+      },
+      "small_p95_ns": {
+        "max": 28600,
+        "median": 23520,
+        "min": 19360,
+        "p95": 25669
+      },
+      "start_us": {
+        "max": 2718.039,
+        "median": 2010.324,
+        "min": 1586.105,
+        "p95": 2213.36
+      },
+      "trials": 51,
+      "warm_child_pss": {
+        "max": 0,
+        "median": 0,
+        "min": 0,
+        "p95": 0
+      },
+      "warm_children": {
+        "max": 0,
+        "median": 0,
+        "min": 0,
+        "p95": 0
+      },
+      "warm_pss": {
+        "max": 2878,
+        "median": 2742,
+        "min": 2682,
+        "p95": 2858
+      },
+      "warm_rss": {
+        "max": 4632,
+        "median": 4500,
+        "min": 4400,
+        "p95": 4612
+      }
+    },
+    "wasmi": {
+      "end_child_pss": {
+        "max": 0,
+        "median": 0,
+        "min": 0,
+        "p95": 0
+      },
+      "end_children": {
+        "max": 0,
+        "median": 0,
+        "min": 0,
+        "p95": 0
+      },
+      "end_pss": {
+        "max": 3257,
+        "median": 3177,
+        "min": 3087,
+        "p95": 3257
+      },
+      "end_rss": {
+        "max": 4940,
+        "median": 4860,
+        "min": 4772,
+        "p95": 4940
+      },
+      "large_p50_ns": {
+        "max": 546577,
+        "median": 450430,
+        "min": 425209,
+        "p95": 523148
+      },
+      "large_p95_ns": {
+        "max": 563228,
+        "median": 463460,
+        "min": 443449,
+        "p95": 552327
+      },
+      "ready_child_pss": {
+        "max": 0,
+        "median": 0,
+        "min": 0,
+        "p95": 0
+      },
+      "ready_children": {
+        "max": 0,
+        "median": 0,
+        "min": 0,
+        "p95": 0
+      },
+      "ready_pss": {
+        "max": 2964,
+        "median": 2884,
+        "min": 2793,
+        "p95": 2964
+      },
+      "ready_rss": {
+        "max": 4584,
+        "median": 4504,
+        "min": 4416,
+        "p95": 4584
+      },
+      "small_p50_ns": {
+        "max": 9789,
+        "median": 7391,
+        "min": 6920,
+        "p95": 8970
+      },
+      "small_p95_ns": {
+        "max": 10310,
+        "median": 7580,
+        "min": 7229,
+        "p95": 9861
+      },
+      "start_us": {
+        "max": 1984.307,
+        "median": 1450.118,
+        "min": 1211.923,
+        "p95": 1689.913
+      },
+      "trials": 51,
+      "warm_child_pss": {
+        "max": 0,
+        "median": 0,
+        "min": 0,
+        "p95": 0
+      },
+      "warm_children": {
+        "max": 0,
+        "median": 0,
+        "min": 0,
+        "p95": 0
+      },
+      "warm_pss": {
+        "max": 3065,
+        "median": 2985,
+        "min": 2895,
+        "p95": 3065
+      },
+      "warm_rss": {
+        "max": 4748,
+        "median": 4668,
+        "min": 4580,
+        "p95": 4748
+      }
+    },
+    "wasmi-thread": {
+      "end_child_pss": {
+        "max": 0,
+        "median": 0,
+        "min": 0,
+        "p95": 0
+      },
+      "end_children": {
+        "max": 0,
+        "median": 0,
+        "min": 0,
+        "p95": 0
+      },
+      "end_pss": {
+        "max": 3306,
+        "median": 3230,
+        "min": 3122,
+        "p95": 3289
+      },
+      "end_rss": {
+        "max": 5052,
+        "median": 4972,
+        "min": 4864,
+        "p95": 5036
+      },
+      "large_p50_ns": {
+        "max": 586615,
+        "median": 468369,
+        "min": 446790,
+        "p95": 487529
+      },
+      "large_p95_ns": {
+        "max": 602386,
+        "median": 490159,
+        "min": 461350,
+        "p95": 578077
+      },
+      "ready_child_pss": {
+        "max": 0,
+        "median": 0,
+        "min": 0,
+        "p95": 0
+      },
+      "ready_children": {
+        "max": 0,
+        "median": 0,
+        "min": 0,
+        "p95": 0
+      },
+      "ready_pss": {
+        "max": 2985,
+        "median": 2909,
+        "min": 2819,
+        "p95": 2984
+      },
+      "ready_rss": {
+        "max": 4668,
+        "median": 4592,
+        "min": 4500,
+        "p95": 4668
+      },
+      "small_p50_ns": {
+        "max": 31039,
+        "median": 25528,
+        "min": 21939,
+        "p95": 29820
+      },
+      "small_p95_ns": {
+        "max": 37910,
+        "median": 32050,
+        "min": 27629,
+        "p95": 35290
+      },
+      "start_us": {
+        "max": 1968.286,
+        "median": 1614.564,
+        "min": 1347.15,
+        "p95": 1792.19
+      },
+      "trials": 51,
+      "warm_child_pss": {
+        "max": 0,
+        "median": 0,
+        "min": 0,
+        "p95": 0
+      },
+      "warm_children": {
+        "max": 0,
+        "median": 0,
+        "min": 0,
+        "p95": 0
+      },
+      "warm_pss": {
+        "max": 3098,
+        "median": 3038,
+        "min": 2932,
+        "p95": 3097
+      },
+      "warm_rss": {
+        "max": 4844,
+        "median": 4784,
+        "min": 4676,
+        "p95": 4844
+      }
+    },
+    "wasmtime": {
+      "end_child_pss": {
+        "max": 0,
+        "median": 0,
+        "min": 0,
+        "p95": 0
+      },
+      "end_children": {
+        "max": 0,
+        "median": 0,
+        "min": 0,
+        "p95": 0
+      },
+      "end_pss": {
+        "max": 2808,
+        "median": 2742,
+        "min": 2698,
+        "p95": 2798
+      },
+      "end_rss": {
+        "max": 4540,
+        "median": 4456,
+        "min": 4404,
+        "p95": 4520
+      },
+      "large_p50_ns": {
+        "max": 87958,
+        "median": 86558,
+        "min": 86519,
+        "p95": 87779
+      },
+      "large_p95_ns": {
+        "max": 114256,
+        "median": 96678,
+        "min": 94047,
+        "p95": 99548
+      },
+      "ready_child_pss": {
+        "max": 0,
+        "median": 0,
+        "min": 0,
+        "p95": 0
+      },
+      "ready_children": {
+        "max": 0,
+        "median": 0,
+        "min": 0,
+        "p95": 0
+      },
+      "ready_pss": {
+        "max": 2611,
+        "median": 2520,
+        "min": 2467,
+        "p95": 2601
+      },
+      "ready_rss": {
+        "max": 4280,
+        "median": 4172,
+        "min": 4096,
+        "p95": 4260
+      },
+      "small_p50_ns": {
+        "max": 2280,
+        "median": 1880,
+        "min": 1870,
+        "p95": 1901
+      },
+      "small_p95_ns": {
+        "max": 2400,
+        "median": 1900,
+        "min": 1891,
+        "p95": 2250
+      },
+      "start_us": {
+        "max": 1889.019,
+        "median": 1451.697,
+        "min": 1201.253,
+        "p95": 1674.882
+      },
+      "trials": 51,
+      "warm_child_pss": {
+        "max": 0,
+        "median": 0,
+        "min": 0,
+        "p95": 0
+      },
+      "warm_children": {
+        "max": 0,
+        "median": 0,
+        "min": 0,
+        "p95": 0
+      },
+      "warm_pss": {
+        "max": 2616,
+        "median": 2550,
+        "min": 2506,
+        "p95": 2606
+      },
+      "warm_rss": {
+        "max": 4348,
+        "median": 4264,
+        "min": 4212,
+        "p95": 4328
+      }
+    },
+    "wasmtime-thread": {
+      "end_child_pss": {
+        "max": 0,
+        "median": 0,
+        "min": 0,
+        "p95": 0
+      },
+      "end_children": {
+        "max": 0,
+        "median": 0,
+        "min": 0,
+        "p95": 0
+      },
+      "end_pss": {
+        "max": 2876,
+        "median": 2812,
+        "min": 2763,
+        "p95": 2868
+      },
+      "end_rss": {
+        "max": 4672,
+        "median": 4584,
+        "min": 4520,
+        "p95": 4656
+      },
+      "large_p50_ns": {
+        "max": 118317,
+        "median": 107767,
+        "min": 104957,
+        "p95": 111638
+      },
+      "large_p95_ns": {
+        "max": 131067,
+        "median": 120307,
+        "min": 114158,
+        "p95": 130286
+      },
+      "ready_child_pss": {
+        "max": 0,
+        "median": 0,
+        "min": 0,
+        "p95": 0
+      },
+      "ready_children": {
+        "max": 0,
+        "median": 0,
+        "min": 0,
+        "p95": 0
+      },
+      "ready_pss": {
+        "max": 2638,
+        "median": 2547,
+        "min": 2506,
+        "p95": 2631
+      },
+      "ready_rss": {
+        "max": 4372,
+        "median": 4272,
+        "min": 4212,
+        "p95": 4356
+      },
+      "small_p50_ns": {
+        "max": 24369,
+        "median": 19500,
+        "min": 16520,
+        "p95": 23219
+      },
+      "small_p95_ns": {
+        "max": 29340,
+        "median": 23230,
+        "min": 18889,
+        "p95": 26650
+      },
+      "start_us": {
+        "max": 2041.155,
+        "median": 1542.696,
+        "min": 1265.311,
+        "p95": 1705.913
+      },
+      "trials": 51,
+      "warm_child_pss": {
+        "max": 0,
+        "median": 0,
+        "min": 0,
+        "p95": 0
+      },
+      "warm_children": {
+        "max": 0,
+        "median": 0,
+        "min": 0,
+        "p95": 0
+      },
+      "warm_pss": {
+        "max": 2688,
+        "median": 2622,
+        "min": 2572,
+        "p95": 2680
+      },
+      "warm_rss": {
+        "max": 4484,
+        "median": 4392,
+        "min": 4328,
+        "p95": 4468
+      }
+    },
+    "worker-empty": {
+      "ready_child_pss": {
+        "max": 0,
+        "median": 0,
+        "min": 0,
+        "p95": 0
+      },
+      "ready_children": {
+        "max": 0,
+        "median": 0,
+        "min": 0,
+        "p95": 0
+      },
+      "ready_pss": {
+        "max": 1617,
+        "median": 1553,
+        "min": 1548,
+        "p95": 1617
+      },
+      "ready_rss": {
+        "max": 3300,
+        "median": 3236,
+        "min": 3216,
+        "p95": 3300
+      },
+      "start_us": {
+        "max": 1440.678,
+        "median": 1084.975,
+        "min": 875.75,
+        "p95": 1380.69
+      },
+      "trials": 51
+    }
+  }
+}

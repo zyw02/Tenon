@@ -1,0 +1,12 @@
+{
+  "protocolVersion": "0.1",
+  "kind": "request",
+  "requestId": "r-1",
+  "source": "example.1",
+  "scopeId": "app",
+  "revision": 1,
+  "version": "1.0",
+  "key": "lookup",
+  "method": "run",
+  "payload": { "query": "release" }
+}

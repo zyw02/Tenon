@@ -1,0 +1,16 @@
+[package]
+name = "plugin-consumer-example"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98"
+publish = false
+description = "Standalone SDK consumer example"
+
+[[bin]]
+name = "plugin-consumer-example"
+path = "src/request_example.rs"
+
+[workspace]
+
+[dependencies]
+plugin-sdk = { path = "..", features = ["wire"] }

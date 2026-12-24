@@ -1,0 +1,4 @@
+[
+  { "id": "browser", "name": "browser-v1", "discover": ["example.*"] },
+  { "id": "echo", "name": "echo-v1", "disabled": true }
+]

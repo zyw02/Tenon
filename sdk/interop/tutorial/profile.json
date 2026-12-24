@@ -1,0 +1,20 @@
+[
+  { "id": "directory", "name": "tutorial-directory-v1", "config": "demo" },
+  {
+    "id": "reports",
+    "name": "unit-a",
+    "scheduling": {
+      "maxInFlight": 1,
+      "queueCapacity": 16,
+      "queueBytes": 65536,
+      "timeoutMs": 3000,
+      "replicas": { "min": 1, "max": 1 },
+      "scaling": "fixed"
+    }
+  },
+  { "id": "flow", "name": "unit-flow", "disabled": true },
+  { "id": "guard", "name": "unit-guard", "disabled": true },
+  { "id": "labels", "name": "labels-v1", "disabled": true },
+  { "id": "reporter", "name": "reporter-v1", "disabled": true },
+  { "id": "preview", "name": "preview-v1", "disabled": true }
+]

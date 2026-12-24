@@ -1,0 +1,42 @@
+[package]
+name = "aios-bridge"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98"
+publish = false
+description = "Optional AIOS host plugin for authenticated node-to-node assembly"
+
+[workspace]
+
+[[bin]]
+name = "aios-worker"
+path = "src/bin/aios-worker.rs"
+required-features = ["tls", "process"]
+
+[[bin]]
+name = "aios-node"
+path = "src/bin/aios-node.rs"
+required-features = ["cli"]
+
+[features]
+default = ["tls"]
+tls = ["dep:tokio-rustls"]
+process = ["tokio/process"]
+cli = ["process", "tokio/signal", "tokio/io-std"]
+frame-codec = []
+
+[dependencies]
+aios-kernel = { path = "..", features = ["scheduling", "ctx", "contract-metadata"] }
+plugin-sdk = { path = "../sdk", features = ["wire"] }
+tokio = { version = "1", features = ["io-util", "net", "time", "rt-multi-thread", "sync", "macros"] }
+tokio-util = { version = "0.7", features = ["rt"] }
+tokio-rustls = { version = "0.26", optional = true, default-features = false, features = ["ring"] }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "test-util"] }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(verus_keep_ghost)'] }

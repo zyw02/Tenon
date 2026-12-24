@@ -1,0 +1,1044 @@
+//! Public runtime counterexamples for the SDK's ctx feature. No proc macro
+//! or executor is required to exercise the kernel boundary.
+#![cfg(feature = "ctx")]
+use aios_kernel::{FiberState, KernelBuilder, Manifest, Service, ServiceId, Target};
+use std::{
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+struct Value;
+impl Service for Value {
+    type Api = u32;
+    const ID: ServiceId = ServiceId {
+        name: "store",
+        major: 1,
+    };
+}
+impl aios_kernel::ClientService for Value {
+    type Client<'a> = aios_kernel::ServiceProxy<'a, Self>;
+    fn client(proxy: aios_kernel::ServiceProxy<'_, Self>) -> Self::Client<'_> {
+        proxy
+    }
+}
+
+#[test]
+fn named_isolation_shadows_only_the_selected_contract_and_reactivates_local_injection() {
+    use aios_kernel::{Import, ScopeLabel, ServiceKey};
+    let key = ServiceKey::named(Value::ID, "a");
+    let scope = [(key, ScopeLabel::new())];
+    let mut builder = KernelBuilder::new();
+    builder
+        .register(
+            Manifest::new("outer")
+                .provide_named::<Value>("a", 0)
+                .provide_named::<Value>("b", 0),
+            |ctx| {
+                ctx.provide_named::<Value>("a", Box::new(1))?;
+                ctx.provide_named::<Value>("b", Box::new(2))
+            },
+        )
+        .unwrap();
+    let starts = Arc::new(Mutex::new(0));
+    let active = starts.clone();
+    builder
+        .register(
+            Manifest::new("owner")
+                .with_dynamic_lookups()
+                .provide::<Value>(0)
+                .uses_optional_named::<Value>("a", 0)
+                .uses_optional_named::<Value>("b", 0),
+            move |ctx| {
+                ctx.provide::<Value>(Box::new(5))?;
+                let mut child = ctx.isolate_keys(&scope);
+                child.provide_named::<Value>("a", Box::new(9))?;
+                let count = active.clone();
+                child.inject_imports(
+                    vec![
+                        Import::named::<Value>("a", 0),
+                        Import::named::<Value>("b", 0),
+                    ],
+                    move |child| {
+                        assert_eq!(
+                            child.get_named::<Value>("a")?.unwrap().invoke(|v, _| *v)?,
+                            9
+                        );
+                        assert_eq!(
+                            child.get_named::<Value>("b")?.unwrap().invoke(|v, _| *v)?,
+                            2
+                        );
+                        *count.lock().unwrap() += 1;
+                        Ok(())
+                    },
+                )?;
+                Ok(())
+            },
+        )
+        .unwrap();
+    let kernel = builder.build();
+    kernel
+        .set_target("s", Target::from_ids(&["owner"]))
+        .unwrap();
+    assert_eq!(*starts.lock().unwrap(), 0);
+    let original = kernel.service::<Value>("s").unwrap();
+    for n in 1..=2 {
+        kernel
+            .set_target("s", Target::from_ids(&["owner", "outer"]))
+            .unwrap();
+        assert_eq!(*starts.lock().unwrap(), n);
+        original
+            .call(|_, ctx| {
+                let private = ctx.isolate_keys(&scope);
+                let read = |c: &aios_kernel::CallContext<'_>, name| {
+                    c.get_named::<Value>(name)
+                        .unwrap()
+                        .unwrap()
+                        .invoke(|v, _| *v)
+                        .unwrap()
+                };
+                assert_eq!((read(&private, "a"), read(&private, "b")), (9, 2));
+                assert_eq!(read(&ctx, "a"), 1);
+                assert!(
+                    private
+                        .isolate_keys(&[(key, ScopeLabel::new())])
+                        .get_named::<Value>("a")
+                        .unwrap()
+                        .is_none()
+                );
+            })
+            .unwrap();
+        kernel
+            .set_target("s", Target::from_ids(&["owner"]))
+            .unwrap();
+    }
+}
+
+#[test]
+fn discovery_is_granted_per_caller_and_bound_to_one_invocation() {
+    use aios_kernel::ComponentSelection;
+    let mut builder = KernelBuilder::new();
+    for (name, value) in [
+        ("site.first", 1),
+        ("site.second", 2),
+        ("sites.private", 3),
+        ("site.implementation", 4),
+        ("site.member", 5),
+        ("one", 6),
+        ("two", 7),
+    ] {
+        builder
+            .register(
+                Manifest::new(name).provide_named::<Value>(name, 0),
+                move |ctx| ctx.provide_named::<Value>(name, Box::new(value)),
+            )
+            .unwrap();
+    }
+    for invalid in ["*", "site*", "", ".*", "a.*.*", "x y"] {
+        assert!(
+            Manifest::new("invalid")
+                .allow_service_discovery::<Value>(&[invalid.into()])
+                .is_err()
+        );
+    }
+    let reader = Manifest::new("reader")
+        .with_dynamic_lookups()
+        .allow_service_discovery::<Value>(&["site.*".into(), "one".into()])
+        .unwrap()
+        .inject_named::<Value>("site.alias", 0)
+        .uses_group::<Value>("site.members", 0)
+        .provide_named::<Value>("site.self", 0);
+    builder
+        .register(reader, |ctx| {
+            // The runtime grant cannot make a service a setup dependency.
+            assert!(ctx.get_named::<Value>("site.first").is_err());
+            ctx.provide_named::<Value>("site.self", Box::new(0))
+        })
+        .unwrap();
+    let kernel = builder.build();
+    let select = |service: &'static str| {
+        kernel
+            .set_target(
+                "test",
+                Target::new(&[
+                    ComponentSelection::new("reader")
+                        .bind_dependency::<Value>(Some("site.alias"), Some("site.implementation"))
+                        .bind_group::<Value>("site.members", &[Some("site.member")]),
+                    ComponentSelection::new("site.implementation"),
+                    ComponentSelection::new("site.member"),
+                    ComponentSelection::new("sites.private"),
+                    ComponentSelection::new("one"),
+                    ComponentSelection::new("two"),
+                    ComponentSelection::new(service),
+                ]),
+            )
+            .unwrap();
+    };
+    select("site.first");
+    kernel
+        .set_target("other", Target::from_ids(&["site.second"]))
+        .unwrap();
+    let handle = kernel.service_named::<Value>("test", "site.self").unwrap();
+    handle
+        .call(|_, ctx| {
+            assert_eq!(
+                ctx.discovered_names::<Value>().unwrap(),
+                ["one", "site.first"]
+            );
+            for hidden in [
+                "site.self",
+                "sites.private",
+                "site.alias",
+                "site.implementation",
+                "site.member",
+                "site.members",
+                "site.second",
+                "two",
+                "absent",
+            ] {
+                assert!(
+                    ctx.get_discovered::<Value>(hidden).unwrap().is_none(),
+                    "{hidden}"
+                );
+            }
+            assert!(
+                ctx.with_dependency_named::<Value, _>("sites.private", |_, _| ())
+                    .is_err()
+            );
+            assert!(
+                ctx.with_dependency_named::<Value, _>("site.member", |_, _| ())
+                    .is_err()
+            );
+            assert_eq!(
+                ctx.get_named::<Value>("site.alias")
+                    .unwrap()
+                    .unwrap()
+                    .invoke(|v, _| *v),
+                Ok(4)
+            );
+            let first = ctx.get_discovered::<Value>("site.first").unwrap().unwrap();
+            select("site.second");
+            assert_eq!(first.invoke(|v, _| *v), Ok(1));
+            assert_eq!(
+                ctx.discovered_names::<Value>().unwrap(),
+                ["one", "site.first"]
+            );
+        })
+        .unwrap();
+    handle
+        .call(|_, ctx| {
+            assert_eq!(
+                ctx.discovered_names::<Value>().unwrap(),
+                ["one", "site.second"]
+            );
+            assert!(ctx.get_discovered::<Value>("site.first").unwrap().is_none());
+            assert_eq!(
+                ctx.get_discovered::<Value>("site.second")
+                    .unwrap()
+                    .unwrap()
+                    .invoke(|v, _| *v),
+                Ok(2)
+            );
+        })
+        .unwrap();
+    kernel
+        .service_named::<Value>("test", "two")
+        .unwrap()
+        .call(|_, ctx| {
+            assert!(ctx.discovered_names::<Value>().unwrap().is_empty());
+            assert!(
+                ctx.get_discovered::<Value>("site.second")
+                    .unwrap()
+                    .is_none()
+            );
+        })
+        .unwrap();
+    assert_eq!(kernel.collect_retired(Duration::from_secs(1)).pending, 0);
+}
+
+fn reader() -> Manifest {
+    Manifest::new("reader")
+        .with_dynamic_lookups()
+        .uses_optional::<Value>(0)
+}
+
+#[test]
+fn local_injection_tracks_the_current_binding_not_the_parent_lifetime() {
+    let mut b = KernelBuilder::new();
+    let saved = Arc::new(Mutex::new(None));
+    let save = saved.clone();
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let trace = log.clone();
+    b.register(reader(), move |ctx| {
+        trace.lock().unwrap().push(0);
+        let tr = trace.clone();
+        let h = ctx.inject::<Value>(move |ctx| {
+            tr.lock()
+                .unwrap()
+                .push(ctx.with_dependency::<Value, _>(|v, _| *v)?);
+            let tr = tr.clone();
+            ctx.defer(move |_| {
+                tr.lock().unwrap().push(3);
+                Ok(())
+            });
+            Ok(())
+        })?;
+        *save.lock().unwrap() = Some(h);
+        Ok(())
+    })
+    .unwrap();
+    for (name, value) in [("a", 1), ("b", 2)] {
+        b.register(Manifest::new(name).provide::<Value>(0), move |c| {
+            c.provide::<Value>(Box::new(value))
+        })
+        .unwrap();
+    }
+    b.register(Manifest::new("extra"), |_| Ok(())).unwrap();
+    let k = b.build();
+    let select = |ids: &[&str]| {
+        k.set_target("s", Target::from_ids(ids)).unwrap();
+        assert_eq!(k.collect_retired(Duration::from_secs(1)).pending, 0);
+    };
+    select(&["reader"]);
+    let f = saved.lock().unwrap().take().unwrap();
+    assert_eq!(f.state(), FiberState::Pending);
+    select(&["reader", "a"]);
+    assert_eq!(f.state(), FiberState::Active);
+    select(&["reader", "extra", "a"]);
+    assert_eq!(*log.lock().unwrap(), [0, 1]);
+    select(&["reader", "b"]);
+    assert_eq!(*log.lock().unwrap(), [0, 1, 2, 3]);
+    select(&["reader"]);
+    assert_eq!(f.state(), FiberState::Pending);
+    f.dispose().unwrap();
+    select(&["reader", "a"]);
+    assert_eq!(f.state(), FiberState::Disposed);
+    assert_eq!(*log.lock().unwrap(), [0, 1, 2, 3, 3]);
+}
+
+#[test]
+fn a_draining_call_cannot_replace_a_live_value_after_a_new_commit() {
+    let mut b = KernelBuilder::new();
+    b.register(
+        Manifest::new("v")
+            .with_dynamic_lookups()
+            .provide::<Value>(0),
+        |ctx| ctx.provide::<Value>(Box::new(4)),
+    )
+    .unwrap();
+    b.register(Manifest::new("extra"), |_| Ok(())).unwrap();
+    let k = b.build();
+    k.set_target("s", Target::from_ids(&["v"])).unwrap();
+    let h = k.service::<Value>("s").unwrap();
+    h.call(|_, ctx| {
+        ctx.set::<Value>(Box::new(5)).unwrap();
+        k.set_target("s", Target::from_ids(&["v", "extra"]))
+            .unwrap();
+        assert!(ctx.set::<Value>(Box::new(6)).is_err());
+    })
+    .unwrap();
+    assert_eq!(h.call(|v, _| *v).unwrap(), 5);
+}
+
+#[test]
+fn required_imports_respect_the_caller_type_isolation_and_admitted_generation() {
+    use aios_kernel::{CallError, ComponentSelection};
+    struct Lookalike;
+    impl Service for Lookalike {
+        type Api = u32;
+        const ID: ServiceId = Value::ID;
+    }
+    let mut b = KernelBuilder::new();
+    for (id, value) in [("blue", 1), ("green", 2)] {
+        b.register(
+            Manifest::new(id).provide_named::<Value>(id, 0),
+            move |ctx| ctx.provide_named::<Value>(id, Box::new(value)),
+        )
+        .unwrap();
+    }
+    for id in ["a", "b", "untrusted"] {
+        let mut m = Manifest::new(id).provide_named::<Value>(id, 0);
+        if id != "untrusted" {
+            m = m.inject::<Value>(0);
+        }
+        b.register(m, move |c| c.provide_named::<Value>(id, Box::new(0)))
+            .unwrap();
+    }
+    let k = b.build();
+    let select = |name| {
+        k.set_target(
+            "app",
+            Target::new(&[
+                ComponentSelection::new("blue"),
+                ComponentSelection::new("green"),
+                ComponentSelection::new("a").bind_dependency::<Value>(None, Some(name)),
+                ComponentSelection::new("b").bind_dependency::<Value>(None, Some("blue")),
+                ComponentSelection::new("untrusted"),
+            ]),
+        )
+        .unwrap();
+    };
+    select("green");
+    let read = |name| {
+        k.service_named::<Value>("app", name)
+            .unwrap()
+            .call(|_, c| c.with_dependency::<Value, _>(|v, _| *v))
+            .unwrap()
+    };
+    assert_eq!(read("b"), Ok(1));
+    assert!(matches!(
+        read("untrusted"),
+        Err(CallError::UndeclaredDependency { .. })
+    ));
+    let old = k.service_named::<Value>("app", "a").unwrap();
+    old.call(|_, c| {
+        assert_eq!(c.with_dependency::<Value, _>(|v, _| *v), Ok(2));
+        assert!(matches!(
+            c.with_dependency::<Lookalike, _>(|v, _| *v),
+            Err(CallError::UndeclaredDependency { .. })
+        ));
+        assert!(
+            c.with_dependency_named::<Value, _>("green", |_, _| ())
+                .is_err()
+        );
+        assert!(
+            c.isolate::<Value>(None)
+                .with_dependency::<Value, _>(|_, _| ())
+                .is_err()
+        );
+        select("blue");
+        assert_eq!(read("a"), Ok(1));
+        assert_eq!(c.with_dependency::<Value, _>(|v, _| *v), Ok(2));
+    })
+    .unwrap();
+    assert!(old.call(|_, _| ()).is_err());
+    assert_eq!(k.collect_retired(Duration::from_secs(1)).pending, 0);
+}
+
+#[test]
+fn an_isolated_missing_service_never_falls_back_to_the_public_provider() {
+    let mut b = KernelBuilder::new();
+    b.register(Manifest::new("v").provide::<Value>(0), |ctx| {
+        ctx.provide::<Value>(Box::new(42))
+    })
+    .unwrap();
+    b.register(
+        Manifest::new("caller")
+            .with_dynamic_lookups()
+            .inject::<Value>(0),
+        |ctx| {
+            assert_eq!(ctx.with_dependency::<Value, _>(|v, _| *v)?, 42);
+            let mut private = ctx.isolate::<Value>(None);
+            assert!(private.with_dependency::<Value, _>(|v, _| *v).is_err());
+            private.provide::<Value>(Box::new(17))?;
+            assert_eq!(private.with_dependency::<Value, _>(|v, _| *v)?, 17);
+            assert_eq!(ctx.with_dependency::<Value, _>(|v, _| *v)?, 42);
+            Ok(())
+        },
+    )
+    .unwrap();
+    b.build()
+        .set_target("s", Target::from_ids(&["v", "caller"]))
+        .unwrap();
+}
+
+#[cfg(feature = "scheduling")]
+#[test]
+fn independent_serial_waits_are_cancelled_or_rejected_before_they_form_a_cycle() {
+    use aios_kernel::{CallError, ChannelLimits, QueueLimits, ScheduleError, ServiceFuture};
+    use std::num::NonZeroUsize;
+    use std::task::{Context, Poll, Waker};
+    let mut b = KernelBuilder::with_service_channels();
+    for (id, other) in [("a", "b"), ("b", "a")] {
+        b.register(
+            Manifest::new(id)
+                .with_dynamic_lookups()
+                .provide_named::<Value>(id, 0)
+                .uses_optional_named::<Value>(other, 0),
+            move |c| c.provide_named::<Value>(id, Box::new(1)),
+        )
+        .unwrap();
+        b.service_channel(
+            id,
+            ChannelLimits::new(NonZeroUsize::MIN, QueueLimits::new(4, 512).unwrap()),
+        );
+    }
+    let k = b.build();
+    k.set_target("s", Target::from_ids(&["a", "b"])).unwrap();
+    let a = k.service_named::<Value>("s", "a").unwrap();
+    let b = k.service_named::<Value>("s", "b").unwrap();
+    let mut cx = Context::from_waker(Waker::noop());
+    for cancel in [true, false] {
+        let mut go = false;
+        let mut second = Box::pin(b.call_async(|_, ctx| -> ServiceFuture<'_, _> {
+            Box::pin(async move {
+                std::future::poll_fn(move |_| {
+                    if go {
+                        Poll::Ready(())
+                    } else {
+                        go = true;
+                        Poll::Pending
+                    }
+                })
+                .await;
+                ctx.with_dependency_named_async::<Value, _>("a", |v, _| Box::pin(async move { *v }))
+                    .await
+            })
+        }));
+        assert!(second.as_mut().poll(&mut cx).is_pending());
+        let mut first = Box::pin(a.call_async(|_, ctx| {
+            Box::pin(async move {
+                ctx.with_dependency_named_async::<Value, _>("b", |v, _| Box::pin(async move { *v }))
+                    .await
+            })
+        }));
+        assert!(first.as_mut().poll(&mut cx).is_pending());
+        if cancel {
+            drop(first);
+            assert_eq!(second.as_mut().poll(&mut cx), Poll::Ready(Ok(Ok(1))));
+        } else {
+            assert_eq!(
+                second.as_mut().poll(&mut cx),
+                Poll::Ready(Ok(Err(CallError::Scheduling(ScheduleError::WouldDeadlock))))
+            );
+            assert_eq!(first.as_mut().poll(&mut cx), Poll::Ready(Ok(Ok(1))));
+        }
+        for handle in [&a, &b] {
+            let load = handle.load().unwrap().unwrap();
+            assert_eq!((load.running, load.queued), (0, 0));
+        }
+    }
+}
+
+fn ready<T>(op: impl Future<Output = T>) -> T {
+    let mut op = std::pin::pin!(op);
+    match op
+        .as_mut()
+        .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
+    {
+        std::task::Poll::Ready(result) => result,
+        std::task::Poll::Pending => panic!("in-memory operation should have settled"),
+    }
+}
+
+#[test]
+fn live_config_retains_only_on_acceptance_and_restart_always_rebuilds() {
+    use aios_kernel::{PluginConfig, Update};
+    let mut b = KernelBuilder::new();
+    let saved = Arc::new(Mutex::new(None));
+    let started = Arc::new(Mutex::new(Vec::new()));
+    let (out, log) = (saved.clone(), started.clone());
+    b.register(
+        Manifest::new("controller").with_dynamic_lookups(),
+        move |c| {
+            let entries = log.clone();
+            let spec = PluginConfig::new(1u32).on_update(|_, new| {
+                Ok(if *new == 2 {
+                    Update::Accept
+                } else {
+                    Update::Restart
+                })
+            });
+            *out.lock().unwrap() = Some(c.inject_configured(vec![], spec, move |_, n| {
+                entries.lock().unwrap().push(*n);
+                Ok(())
+            })?);
+            Ok(())
+        },
+    )
+    .unwrap();
+    let k = b.build();
+    k.set_target("s", Target::from_ids(&["controller"]))
+        .unwrap();
+    let f = saved.lock().unwrap().take().unwrap();
+    ready(f.update(2u32)).unwrap();
+    assert_eq!(*started.lock().unwrap(), [1]);
+    assert_eq!(*f.effective_config::<u32>().unwrap(), 2);
+    ready(f.restart()).unwrap();
+    ready(f.update(3u32)).unwrap();
+    assert_eq!(*started.lock().unwrap(), [1, 2, 3]);
+    f.dispose().unwrap();
+    assert!(ready(f.restart()).is_err());
+}
+
+#[test]
+fn replacement_only_borrows_its_own_optional_imports_and_rejects_stale_values() {
+    let mut b = KernelBuilder::new();
+    let slots = Arc::new(Mutex::new(Vec::new()));
+    let saved = slots.clone();
+    b.register(
+        Manifest::new("provider")
+            .provide::<Value>(0)
+            .with_dynamic_lookups()
+            .uses_optional_named::<Value>("extra", 0),
+        move |ctx| {
+            let slot = ctx.register_provision::<Value>(None, Some(Box::new(4)), None)?;
+            saved.lock().unwrap().push((ctx.control(), slot));
+            Ok(())
+        },
+    )
+    .unwrap();
+    b.register(
+        Manifest::new("helper").provide_named::<Value>("extra", 0),
+        |ctx| ctx.provide_named::<Value>("extra", Box::new(7)),
+    )
+    .unwrap();
+    let k = b.build();
+    for scope in ["s", "other"] {
+        k.set_target(scope, Target::from_ids(&["provider", "helper"]))
+            .unwrap();
+    }
+    let (other, other_slot) = slots.lock().unwrap().pop().unwrap();
+    let (control, slot) = slots.lock().unwrap().pop().unwrap();
+    assert!(slot.replacement_view(&other).is_err());
+    let view = slot.replacement_view(&control).unwrap();
+    assert_eq!(
+        view.imports()
+            .get_named::<Value>("extra")
+            .unwrap()
+            .unwrap()
+            .invoke(|v, _| *v)
+            .unwrap(),
+        7
+    );
+    let wrong_slot = view.finish();
+    assert!(ready(other_slot.set_prepared(Box::new(6), Some(wrong_slot))).is_err());
+    let stale = slot.replacement_view(&control).unwrap().finish();
+    k.set_target("s", Target::from_ids(&["provider"])).unwrap();
+    assert!(ready(slot.set_prepared(Box::new(8), Some(stale))).is_err());
+    let read = |scope: &str| k.service::<Value>(scope).unwrap().call(|v, _| *v).unwrap();
+    assert_eq!((read("s"), read("other")), (4, 4));
+    let fresh = slot.replacement_view(&control).unwrap();
+    assert!(
+        fresh
+            .imports()
+            .get_named::<Value>("extra")
+            .unwrap()
+            .is_none()
+    );
+    ready(slot.set_prepared(Box::new(9), Some(fresh.finish()))).unwrap();
+    assert_eq!((read("s"), read("other")), (9, 4));
+    k.set_target("s", Target::from_ids(&[])).unwrap();
+    assert!(slot.replacement_view(&control).is_err());
+}
+
+#[test]
+fn checked_provider_is_not_an_activation_edge_until_ready() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let mut b = KernelBuilder::new();
+    let flag = Arc::new(AtomicBool::new(false));
+    let slot = Arc::new(Mutex::new(None));
+    let listener = Arc::new(Mutex::new(None));
+    let (gate, saved, fiber) = (flag.clone(), slot.clone(), listener.clone());
+    b.register(
+        Manifest::new("provider")
+            .provide::<Value>(0)
+            .with_dynamic_lookups(),
+        move |c| {
+            let check = gate.clone();
+            *saved.lock().unwrap() = Some(c.register_provision::<Value>(
+                None,
+                Some(Box::new(4)),
+                Some(Box::new(move || check.load(Ordering::SeqCst))),
+            )?);
+            Ok(())
+        },
+    )
+    .unwrap();
+    b.register(reader(), move |c| {
+        *fiber.lock().unwrap() = Some(c.inject::<Value>(|_| Ok(()))?);
+        Ok(())
+    })
+    .unwrap();
+    let k = b.build();
+    k.set_target("s", Target::from_ids(&["provider", "reader"]))
+        .unwrap();
+    let handle = slot.lock().unwrap().take().unwrap();
+    let f = listener.lock().unwrap().take().unwrap();
+    assert_eq!(f.state(), FiberState::Pending);
+    flag.store(true, Ordering::SeqCst);
+    assert!(ready(handle.notify()).unwrap());
+    assert_eq!(f.state(), FiberState::Active);
+    flag.store(false, Ordering::SeqCst);
+    assert!(ready(handle.notify()).unwrap());
+    assert_eq!(f.state(), FiberState::Pending);
+    assert!(ready(handle.dispose()).unwrap());
+    flag.store(true, Ordering::SeqCst);
+    assert!(ready(handle.notify()).is_err());
+    assert_eq!(f.state(), FiberState::Pending);
+}
+
+#[cfg(feature = "scheduling")]
+#[test]
+fn replacing_one_registration_cancels_only_its_activation_tasks() {
+    let mut b = KernelBuilder::with_service_channels();
+    let launch = Arc::new(Mutex::new(None));
+    let batch = Arc::new(Mutex::new(Vec::new()));
+    let (saved, all) = (launch.clone(), batch.clone());
+    b.register(Manifest::new("owner").with_dynamic_lookups(), move |ctx| {
+        let groups = all.clone();
+        let job = ctx.inject_imports(vec![], move |local| {
+            groups.lock().unwrap().push(local.task_scope()?);
+            Ok(())
+        })?;
+        *saved.lock().unwrap() = Some((job, ctx.task_scope()?));
+        Ok(())
+    })
+    .unwrap();
+    b.register(Manifest::new("extra"), |_| Ok(())).unwrap();
+    let k = b.build();
+    k.set_target("s", Target::from_ids(&["owner"])).unwrap();
+    let (fiber, shared) = launch.lock().unwrap().take().unwrap();
+    let old = batch.lock().unwrap().pop().unwrap();
+    let child = old.child().unwrap();
+    k.set_target("s", Target::from_ids(&["owner", "extra"]))
+        .unwrap();
+    assert!(!child.status().cancelled);
+    ready(fiber.restart()).unwrap();
+    assert!(old.status().cancelled && child.status().cancelled);
+    assert!(!shared.status().cancelled);
+    let new = batch.lock().unwrap().pop().unwrap();
+    assert_eq!(ready(new.run(|_| async { 42 })).unwrap(), 42);
+    assert!(fiber.dispose().unwrap());
+    assert!(new.status().cancelled);
+    assert!(!shared.status().cancelled);
+}
+
+#[test]
+fn inject_configuration_precedes_intercepts_and_never_crosses_consumers() {
+    use aios_kernel::{ServicePolicy, Setting};
+    struct Policy;
+    impl Setting for Policy {
+        type Value = String;
+        fn merge(values: &[&String]) -> String {
+            values
+                .iter()
+                .map(|v| v.as_str())
+                .collect::<Vec<_>>()
+                .join("/")
+        }
+    }
+    impl ServicePolicy for Policy {
+        type Service = Value;
+    }
+    struct View;
+    impl Service for View {
+        type Api = ();
+        const ID: ServiceId = ServiceId {
+            name: "view",
+            major: 1,
+        };
+    }
+    let mut b = KernelBuilder::new();
+    b.register(Manifest::new("store").provide::<Value>(0), |c| {
+        c.provide::<Value>(Box::new(7))
+    })
+    .unwrap();
+    for (name, value) in [("one", "left"), ("two", "right")] {
+        b.register(
+            Manifest::new(name)
+                .inject_policy::<Policy>(0, value.into())
+                .provide_named::<View>(name, 0),
+            move |ctx| ctx.provide_named::<View>(name, Box::new(())),
+        )
+        .unwrap();
+    }
+    let k = b.build();
+    let all = || Target::from_ids(&["one", "two", "store"]);
+    k.set_target("s", all()).unwrap();
+    let read = |name| {
+        k.service_named::<View>("s", name)
+            .unwrap()
+            .call(|_, c| {
+                c.intercept::<Policy>("branch".into())
+                    .with_dependency::<Value, _>(|_, c| c.interception::<Policy>().unwrap())
+                    .unwrap()
+            })
+            .unwrap()
+    };
+    assert_eq!(read("one"), "left/branch");
+    assert_eq!(read("two"), "right/branch");
+    k.set_target(
+        "s",
+        all()
+            .intercept::<Policy>(None, "scope".into())
+            .intercept_for::<Policy>("one", None, "direct".into()),
+    )
+    .unwrap();
+    assert_eq!(read("one"), "left/scope/direct/branch");
+    assert_eq!(read("two"), "right/scope/branch");
+    assert_eq!(
+        k.service::<Value>("s")
+            .unwrap()
+            .call(|_, ctx| ctx.interception::<Policy>().unwrap())
+            .unwrap(),
+        "scope"
+    );
+}
+
+#[test]
+fn dropping_an_unfinished_installation_removes_only_its_own_entry() {
+    let mut b = KernelBuilder::new();
+    b.register(Manifest::new("db").provide::<Value>(0), |ctx| {
+        ctx.provide::<Value>(Box::new(42))
+    })
+    .unwrap();
+    let k = b.build();
+    k.set_target("s", Target::from_ids(&["db"])).unwrap();
+    k.service::<Value>("s")
+        .unwrap()
+        .call(|_, ctx| {
+            let base = ctx.get_effects();
+            let mut attempt = Box::pin(ctx.effect_async_owned("attempt", || async {
+                std::future::pending::<()>().await;
+                Ok(|| async { Ok(()) })
+            }));
+            assert!(
+                attempt
+                    .as_mut()
+                    .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
+                    .is_pending()
+            );
+            let saved = ctx.effect_group("attempt").unwrap();
+            drop(attempt);
+            assert_eq!(ctx.get_effects().len(), base.len() + 1);
+            assert!(ready(saved.dispose()).unwrap());
+            assert_eq!(ctx.get_effects(), base);
+        })
+        .unwrap();
+    ready(k.set_target_async("s", Target::default())).unwrap();
+}
+
+#[cfg(feature = "scheduling")]
+mod peer_waits {
+    use super::*;
+    use aios_kernel::{
+        CallError, Concurrency, Kernel, QueueLimits, Replication, ScheduleError, ServiceHandle,
+        ServiceSchedule,
+    };
+    use std::future::{pending, poll_fn, ready};
+    use std::num::NonZeroUsize;
+    use std::task::{Context, Poll, Waker};
+
+    fn peers(
+        width: usize,
+        replicas: usize,
+    ) -> (Kernel, ServiceHandle<Value>, ServiceHandle<Value>) {
+        let n = |v| NonZeroUsize::new(v).unwrap();
+        let mut kernel = KernelBuilder::with_service_channels();
+        let policy = ServiceSchedule::new(
+            Concurrency::Limited(n(width / replicas)),
+            if replicas == 1 {
+                Replication::Singleton
+            } else {
+                Replication::Stateless
+            },
+            n(replicas),
+            n(width),
+            QueueLimits::new(32, 4096).unwrap(),
+        )
+        .unwrap();
+        for (id, other) in [("a", "b"), ("b", "a")] {
+            kernel
+                .register(
+                    Manifest::new(id)
+                        .with_dynamic_lookups()
+                        .provide_named::<Value>(id, 0)
+                        .uses_optional_named::<Value>(other, 0)
+                        .scheduled(policy),
+                    move |c| c.provide_factory::<Value>(Some(id), |_| Ok(Box::new(1))),
+                )
+                .unwrap();
+        }
+        let k = kernel.build();
+        k.set_target("s", Target::from_ids(&["a", "b"])).unwrap();
+        let a = k.service_named::<Value>("s", "a").unwrap();
+        let b = k.service_named::<Value>("s", "b").unwrap();
+        (k, a, b)
+    }
+
+    async fn exchange(
+        receiver: &ServiceHandle<Value>,
+        other: &'static str,
+        mut pause: bool,
+    ) -> Result<u32, CallError> {
+        receiver
+            .call_async(|_, ctx| {
+                Box::pin(async move {
+                    poll_fn(move |_| {
+                        if std::mem::take(&mut pause) {
+                            Poll::Pending
+                        } else {
+                            Poll::Ready(())
+                        }
+                    })
+                    .await;
+                    ctx.with_dependency_named_async::<Value, _>(other, |v, _| Box::pin(ready(*v)))
+                        .await
+                })
+            })
+            .await?
+    }
+
+    fn idle(handle: &ServiceHandle<Value>) {
+        let load = handle.load().unwrap().unwrap();
+        assert_eq!((load.queued, load.running, load.queued_bytes), (0, 0, 0));
+    }
+
+    #[test]
+    fn capacity_cycle_is_broken_only_when_both_pools_are_exhausted() {
+        let mut cx = Context::from_waker(Waker::noop());
+        for (width, replicas) in [(2, 1), (2, 2), (8, 4)] {
+            let (_k, a, b) = peers(width, replicas);
+            for _ in 0..3 {
+                let mut first = vec![];
+                let mut second = vec![];
+                for _ in 0..width {
+                    let mut f = Box::pin(exchange(&b, "a", true));
+                    assert!(f.as_mut().poll(&mut cx).is_pending());
+                    second.push(f);
+                }
+                for _ in 0..width {
+                    let mut f = Box::pin(exchange(&a, "b", false));
+                    assert!(f.as_mut().poll(&mut cx).is_pending());
+                    first.push(f);
+                }
+                let mut last = second.pop().unwrap();
+                for f in &mut second {
+                    assert!(
+                        f.as_mut().poll(&mut cx).is_pending(),
+                        "one B handler can still finish"
+                    );
+                }
+                assert_eq!(
+                    last.as_mut().poll(&mut cx),
+                    Poll::Ready(Err(CallError::Scheduling(ScheduleError::WouldDeadlock))),
+                    "full A ↔ B cycle at width {width}, replicas {replicas}",
+                );
+                let blocked = a.load().unwrap().unwrap();
+                assert_eq!(
+                    blocked.peak_queued,
+                    width - 1,
+                    "a rejected edge never consumes queue capacity"
+                );
+                for f in first.iter_mut().chain(&mut second) {
+                    assert_eq!(f.as_mut().poll(&mut cx), Poll::Ready(Ok(1)));
+                }
+                idle(&a);
+                idle(&b);
+            }
+        }
+    }
+
+    #[test]
+    fn sibling_waits_from_one_permit_do_not_count_as_two_blocked_handlers() {
+        let (_k, a, b) = peers(2, 1);
+        let mut cx = Context::from_waker(Waker::noop());
+        let mut bs = [0, 1].map(|_| Box::pin(exchange(&b, "a", true)));
+        for f in &mut bs {
+            assert!(f.as_mut().poll(&mut cx).is_pending());
+        }
+        let mut spare = Box::pin(a.call_async::<()>(|_, _| Box::pin(pending())));
+        assert!(spare.as_mut().poll(&mut cx).is_pending());
+        let mut parent = Box::pin(a.call_async(|_, ctx| {
+            Box::pin(async move {
+                let make =
+                    || ctx.with_dependency_named_async::<Value, _>("b", |v, _| Box::pin(ready(*v)));
+                let mut one = std::pin::pin!(make());
+                let mut two = std::pin::pin!(make());
+                poll_fn(|cx| {
+                    assert!(one.as_mut().poll(cx).is_pending());
+                    assert!(two.as_mut().poll(cx).is_pending());
+                    Poll::Ready(())
+                })
+                .await;
+                (one.await, two.await)
+            })
+        }));
+        assert!(parent.as_mut().poll(&mut cx).is_pending());
+        for f in &mut bs {
+            assert!(f.as_mut().poll(&mut cx).is_pending());
+        }
+        drop(spare);
+        for f in &mut bs {
+            assert_eq!(f.as_mut().poll(&mut cx), Poll::Ready(Ok(1)));
+        }
+        assert_eq!(
+            parent.as_mut().poll(&mut cx),
+            Poll::Ready(Ok((Ok(1), Ok(1))))
+        );
+        idle(&a);
+        idle(&b);
+    }
+
+    #[test]
+    fn a_nested_wait_preserves_the_outer_permit_across_a_nonqueueing_hop() {
+        for queue_middle in [true, false] {
+            let mut kernel = KernelBuilder::with_service_channels();
+            for (id, other) in [("a", "b"), ("b", "c"), ("c", "a")] {
+                let queue = if id == "b" && !queue_middle {
+                    QueueLimits::NONE
+                } else {
+                    QueueLimits::new(4, 1024).unwrap()
+                };
+                let policy = ServiceSchedule::new(
+                    Concurrency::Single,
+                    Replication::Singleton,
+                    NonZeroUsize::MIN,
+                    NonZeroUsize::MIN,
+                    queue,
+                )
+                .unwrap();
+                kernel
+                    .register(
+                        Manifest::new(id)
+                            .with_dynamic_lookups()
+                            .provide_named::<Value>(id, 0)
+                            .uses_optional_named::<Value>(other, 0)
+                            .scheduled(policy),
+                        move |ctx| ctx.provide_named::<Value>(id, Box::new(1)),
+                    )
+                    .unwrap();
+            }
+            let k = kernel.build();
+            k.set_target("s", Target::from_ids(&["a", "b", "c"]))
+                .unwrap();
+            let [a, b, c] =
+                ["a", "b", "c"].map(|name| k.service_named::<Value>("s", name).unwrap());
+            let mut cx = Context::from_waker(Waker::noop());
+            for cancel in [true, false, true, false] {
+                let mut reverse = Box::pin(exchange(&c, "a", true));
+                assert!(reverse.as_mut().poll(&mut cx).is_pending());
+                let mut chain = Box::pin(a.call_async(|_, start| {
+                    Box::pin(async move {
+                        start
+                            .with_dependency_named_async::<Value, _>("b", |_, middle| {
+                                Box::pin(async move {
+                                    middle
+                                        .with_dependency_named_async::<Value, _>("c", |v, _| {
+                                            Box::pin(ready(*v))
+                                        })
+                                        .await
+                                })
+                            })
+                            .await
+                    })
+                }));
+                assert!(chain.as_mut().poll(&mut cx).is_pending());
+                assert_eq!(c.load().unwrap().unwrap().queued, 1);
+                if cancel {
+                    drop(chain);
+                    assert_eq!(reverse.as_mut().poll(&mut cx), Poll::Ready(Ok(1)));
+                } else {
+                    assert_eq!(
+                        reverse.as_mut().poll(&mut cx),
+                        Poll::Ready(Err(CallError::Scheduling(ScheduleError::WouldDeadlock)))
+                    );
+                    assert_eq!(chain.as_mut().poll(&mut cx), Poll::Ready(Ok(Ok(Ok(1)))));
+                }
+                for h in [&a, &b, &c] {
+                    idle(h);
+                }
+            }
+        }
+    }
+}

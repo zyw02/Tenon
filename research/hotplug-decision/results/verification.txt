@@ -1,0 +1,140 @@
+Version: 0.2026.10.04.426d8b0
+verification results:: 106 verified, 0 errors
+Rejected mutation: allow a quarantined activation
+Rejected mutation: overspend the native image budget
+Rejected mutation: unload while a code reference survives
+Rejected mutation: accept unobservable native release
+Rejected mutation: skip task drain
+Rejected mutation: skip native TLS join
+Rejected mutation: forget a transitive import
+Rejected mutation: mark unrelated files
+Rejected mutation: skip the last import
+Rejected mutation: accept a stale catalog
+Rejected mutation: forget cleanup
+Rejected mutation: repeat one cleanup slot
+Rejected mutation: miss a call admission
+Rejected mutation: leak a completed call
+Rejected mutation: leave retirement open
+Rejected mutation: signal idle early
+Rejected mutation: drop registration
+Rejected mutation: retry after failed cleanup
+Rejected mutation: skip a predecessor
+Rejected mutation: cross isolation
+Rejected mutation: keep access after reparenting
+Rejected mutation: revive an inherited handle
+Rejected mutation: admit revoked
+Rejected mutation: invert priority
+Rejected mutation: release dependency early
+Rejected mutation: reverse startup order
+Rejected mutation: reuse an expired grant
+Rejected mutation: publish stale
+Rejected mutation: release with child pin
+Rejected mutation: release before retirement
+Rejected mutation: forget wake during cleanup
+Rejected mutation: miss next cleanup poll
+Rejected mutation: replay report
+Rejected mutation: tie listener positions
+Rejected mutation: overcommit
+Rejected mutation: reuse after changing an import
+Rejected mutation: exhaust revisions early
+Rejected mutation: redirect an old call
+Rejected mutation: miscount callers in another view
+Rejected mutation: release with pending work
+Rejected mutation: revoke another scope
+Rejected mutation: accept a borrowed owner identity
+Rejected mutation: transfer an old request
+Rejected mutation: ignore a child's explicit opt-out
+Rejected mutation: use group as scalar
+Rejected mutation: ignore metadata isolation
+Rejected mutation: resume a stale future
+Rejected mutation: miss loss and recovery
+Rejected mutation: merge another import's policy
+Rejected mutation: reuse revoked declaration
+Rejected mutation: use updated metadata for a pinned call
+Rejected mutation: ignore withdrawn caller when entering a pinned service
+Rejected mutation: keep the registrations of an orphan
+53 mutations rejected by verification
+
+TLC distinct states per model
+Assembly  93356
+Availability  38646
+InstanceReuse  15900
+Notifications  6094
+MessageRetention  97231
+ScopeLifetime  578853
+ExclusiveResources  325
+ComponentRegistry  4476
+TaskActivation  2295753
+InstanceCapacity  1084375
+StartupWake  166302
+ScopedBindings  23925
+ManagedAssembly  31920
+EffectCleanup  6765
+CatalogWake  66848
+RetirementWake  118
+FailureRecovery  636
+CapacityResume  408
+ComposedLifecycle  9065
+TreeHandoff  49
+OwnedPlugins  1696
+ScopedCalls  4424
+EffectSlots  728
+CodeUpdate  3522
+NativeUnload  1163
+Sum  4532578
+Rejected model mutation: ManagedAssembly
+Rejected model mutation: EffectCleanup
+Rejected model mutation: CatalogWake
+Rejected model mutation: RetirementWake
+Rejected model mutation: RetirementWake
+Rejected model mutation: FailureRecovery
+Rejected model mutation: CapacityResume
+Rejected model mutation: ComposedLifecycle
+Rejected model mutation: ComposedLifecycle
+Rejected model mutation: ComposedLifecycle
+Rejected model mutation: TreeHandoff
+Rejected model mutation: OwnedPlugins
+Rejected model mutation: OwnedPlugins
+Rejected model mutation: OwnedPlugins
+Rejected model mutation: OwnedPlugins
+Rejected model mutation: ScopedCalls
+Rejected model mutation: ScopedCalls
+Rejected model mutation: ScopedCalls
+Rejected model mutation: EffectSlots
+Rejected model mutation: EffectSlots
+Rejected model mutation: EffectSlots
+Rejected model mutation: CodeUpdate
+Rejected model mutation: CodeUpdate
+Rejected model mutation: CodeUpdate
+Rejected model mutation: CodeUpdate
+Rejected model mutation: CodeUpdate
+Rejected model mutation: CodeUpdate
+Rejected model mutation: CodeUpdate
+Rejected model mutation: NativeUnload
+Rejected model mutation: NativeUnload
+Rejected model mutation: NativeUnload
+Rejected model mutation: NativeUnload
+Rejected model mutation: NativeUnload
+Rejected model mutation: NativeUnload
+Rejected model mutation: NativeUnload
+Rejected model mutation: NativeUnload
+
+Rejected runtime mutation: 1. abandon pending cleanup
+Rejected runtime mutation: 2. merge a withdrawn contribution
+Rejected runtime mutation: 3. miss a late dependency
+Rejected runtime mutation: 4. bypass the inherited grant
+Rejected runtime mutation: 5. dispatch old calls against the latest listeners
+Rejected runtime mutation: 6. order listeners by activation history
+Rejected runtime mutation: 6. strand descendants after publishing the parent
+Rejected runtime mutation: 1. let a different owner dispose an effect
+Rejected runtime mutation: 7. allow a caller to use another owner's context
+Rejected runtime mutation: 7. break transitive withdrawal
+Rejected runtime mutation: 7. transfer an old owner's request
+Rejected runtime mutation: 7. resolve conflicts against a superseded request
+Rejected runtime mutation: 8. resurrect a disabled feature
+Rejected runtime mutation: 8. invalidate startup for an unused grant
+Rejected runtime mutation: 9. enter from a withdrawn consumer
+Rejected runtime mutation: 10. select the physical address instead of the declared edge
+Rejected runtime mutation: 10. drop an earlier policy layer
+Rejected runtime mutation: 11. poll a child after the parent changed
+Checked all 11 requirements and their joint regression.

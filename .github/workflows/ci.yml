@@ -33,14 +33,162 @@ jobs:
       - name: Lint
         run: cargo +1.98.1 clippy --locked --all-targets --all-features -- -D warnings
       - name: Test
-        run: cargo +1.98.1 test --locked --all-targets
+        run: |
+          cargo +1.98.1 test --locked --all-targets
+          cargo +1.98.1 test --locked --all-targets --all-features
+      - name: Check the Rust plugin SDK and standalone consumer
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/sdk-test
+        run: |
+          cargo +1.98.1 fmt --manifest-path sdk/Cargo.toml --all --check
+          cargo +1.98.1 fmt --manifest-path sdk/consumer/Cargo.toml --all --check
+          cargo +1.98.1 clippy --locked --manifest-path sdk/Cargo.toml --workspace --all-features --all-targets -- -D warnings
+          cargo +1.98.1 test --locked --manifest-path sdk/Cargo.toml --workspace
+          cargo +1.98.1 test --locked --manifest-path sdk/Cargo.toml --workspace --all-features
+          cargo +1.98.1 run --locked --manifest-path sdk/consumer/Cargo.toml
+          cargo +1.98.1 run --locked --manifest-path sdk/consumer/Cargo.toml -- --manifest
+      - name: Check pinned Cordis behavior and SDK wire formats
+        if: matrix.arch == 'x86_64'
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/sdk-test
+        run: |
+          PLUGIN_SDK_NODE="$(npm exec --yes --package=node@24.16.0 -- node -p process.execPath)"
+          test -x "$PLUGIN_SDK_NODE"
+          echo "PLUGIN_SDK_NODE=$PLUGIN_SDK_NODE" >> "$GITHUB_ENV"
+          export AIOS_DSH_ROOT="$PWD/verification/concurrency/cordis-sdk"
+          export NODE_PATH="$AIOS_DSH_ROOT/node_modules"
+          npm ci --prefix "$AIOS_DSH_ROOT" --ignore-scripts --no-audit --no-fund
+          npm ci --prefix sdk/cordis --ignore-scripts --no-audit --no-fund
+          "$PLUGIN_SDK_NODE" "$NODE_PATH/typescript/bin/tsc" \
+            --noEmit --target es2024 --lib es2024,dom --strict --module NodeNext \
+            --moduleResolution NodeNext --types node --typeRoots "$NODE_PATH/@types" sdk/cordis/tests/types.mts
+          "$PLUGIN_SDK_NODE" --test \
+            sdk/cordis/tests/*.test.mjs \
+            verification/concurrency/cordis-sdk/*.test.mjs \
+            verification/concurrency/dsh-contract.test.mjs \
+            verification/concurrency/manifest.test.mjs \
+            verification/concurrency/envelope.test.mjs
+          cargo +1.98.1 build --locked --manifest-path sdk/Cargo.toml --all-features --examples
+          "$PLUGIN_SDK_NODE" sdk/cordis/examples/roundtrip.mjs \
+            "$CARGO_TARGET_DIR/debug/examples/cordis_bridge"
+          "$PLUGIN_SDK_NODE" sdk/cordis/examples/burst.mjs \
+            "$CARGO_TARGET_DIR/debug/examples/cordis_load" "$AIOS_DSH_ROOT"
+      - name: Check node assembly over Unix sockets and mutually authenticated TLS
+        if: matrix.arch == 'x86_64'
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/sdk-test
+          RUSTUP_TOOLCHAIN: 1.98.1
+          CARGO_PROFILE_DEV_DEBUG: '0'
+          CARGO_PROFILE_TEST_DEBUG: '0'
+        run: sh bridge/verification/check.sh --dsh
+      - name: Run official DSH Agent Loops with and without kernel admission
+        if: matrix.arch == 'x86_64'
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/sdk-test
+        run: |
+          live=verification/concurrency/cordis-sdk/live
+          export AIOS_DSH_ROOT="$PWD/verification/concurrency/experiment-one/dsh"
+          npm ci --prefix "$AIOS_DSH_ROOT" --ignore-scripts --no-audit --no-fund
+          cargo +1.98.1 fmt --manifest-path "$live/Cargo.toml" --check
+          cargo +1.98.1 clippy --locked --manifest-path "$live/Cargo.toml" -- -D warnings
+          cargo +1.98.1 build --locked --manifest-path "$live/Cargo.toml"
+          for mode in direct direct-index "$CARGO_TARGET_DIR/debug/aios-cordis-live"; do
+            "$PLUGIN_SDK_NODE" "$live/sessions.mjs" 32 "$mode"
+          done
+          for mode in wire-index local indexed; do
+            "$PLUGIN_SDK_NODE" "$live/sessions.mjs" 32 "$CARGO_TARGET_DIR/debug/aios-cordis-live" "$mode"
+          done
+          "$CARGO_TARGET_DIR/debug/aios-event-live" 16 4 100
+          "$CARGO_TARGET_DIR/debug/aios-native-live" 4 100
+          "$PLUGIN_SDK_NODE" "$live/sessions.mjs" 32 "$CARGO_TARGET_DIR/debug/aios-cordis-live" wire-index --service
+          "$PLUGIN_SDK_NODE" "$live/capacity.mjs" "$CARGO_TARGET_DIR/debug/aios-cordis-live"
+      - name: Check offline SDK bundle from a clean Cargo home
+        if: matrix.arch == 'x86_64'
+        env:
+          RUSTUP_TOOLCHAIN: 1.98.1
+        run: |
+          out="$RUNNER_TEMP/offline-sdk"
+          cargo +1.98.1 fetch --manifest-path sdk/Cargo.toml --locked
+          sample=verification/concurrency/shared-services/Cargo.toml
+          cargo +1.98.1 fetch --manifest-path "$sample" --locked
+          python3 -B verification/package-sdk.py "$out" > "$RUNNER_TEMP/sdk.sha256"
+          cd "$out"
+          sha256sum --check "$RUNNER_TEMP/sdk.sha256"
+          unzip -q plugin-sdk-*.zip
+          cd plugin-sdk-*/
+          sha256sum --quiet --check SHA256SUMS
+          CARGO_HOME="$(mktemp -d)" cargo +1.98.1 run --offline --locked --manifest-path sdk/consumer/Cargo.toml
+          CARGO_HOME="$(mktemp -d)" cargo +1.98.1 test --offline --locked --manifest-path "$sample" --test peer_cycle
+          CARGO_HOME="$(mktemp -d)" cargo +1.98.1 run --offline --locked --manifest-path "$sample" -- file 1000 8 --queue-ingress
+          "$PLUGIN_SDK_NODE" --test sdk/cordis/tests/*.test.mjs
+          bundle="$PWD"
+          cd "$(mktemp -d)"
+          printf '%s\n' '{"name":"plugin-sdk-install-check","private":true,"type":"module"}' > package.json
+          npm install --offline --cache "$(mktemp -d)" --install-links --ignore-scripts --no-fund --no-audit \
+            "$bundle/sdk/cordis/node_modules/@standard-schema/spec" \
+            "$bundle/sdk/cordis/node_modules/@deepseek-ai/cosmokit" \
+            "$bundle/sdk/cordis/node_modules/@deepseek-ai/cordis" \
+            "$bundle/sdk/cordis/node_modules/@deepseek-ai/cordis-plugin-timer" \
+            "$bundle"/plugin-sdk-cordis-*.tgz
+          "$PLUGIN_SDK_NODE" --input-type=module -e '
+            import assert from "node:assert/strict"
+            import {Context} from "@deepseek-ai/cordis"
+            import {Context as Native, createHost} from "@plugin-sdk/cordis"
+            assert.equal(Native, Context)
+            const host = createHost()
+            assert(Context.is(host.ctx))
+            await host.close()'
+          AIOS_CORDIS_CONSUMER="$PWD" AIOS_DSH_ROOT="$GITHUB_WORKSPACE/verification/concurrency/cordis-sdk" \
+            "$PLUGIN_SDK_NODE" --test "$GITHUB_WORKSPACE/verification/concurrency/cordis-sdk/exports.test.mjs"
+      - name: Check assembly order and observable effects
+        run: cargo +1.98.1 run --locked --example assembly_order -- --check
+      - name: Verify in-process Rust plugin replacement and physical unloading
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/agent-test
+          RUSTUP_TOOLCHAIN: 1.98.1
+        run: |
+          cargo +1.98.1 fmt --all --manifest-path native/Cargo.toml --check
+          rustfmt +1.98.1 --edition 2024 --check native/tests/fixtures/lifecycle.rs agent/tests/fixtures/native_library.rs
+          cargo +1.98.1 clippy --locked --manifest-path native/Cargo.toml --workspace --all-targets -- -D warnings
+          cargo +1.98.1 test --locked --manifest-path native/Cargo.toml --workspace --all-targets
+          cargo +1.98.1 build --locked --manifest-path agent/Cargo.toml --features provider-http,native-plugins --bin aios-agent --example native_tool
+          python3 -B agent/tests/native_libraries.py --agent "$CARGO_TARGET_DIR/debug/aios-agent" \
+            --example "$CARGO_TARGET_DIR/debug/examples/libnative_tool.so"
+      - name: Verify Agent assembly and protected session ownership
+        if: matrix.arch == 'x86_64'
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/agent-test
+          RUSTUP_TOOLCHAIN: 1.98.1
+        run: |
+          cargo +1.98.1 fmt --all --manifest-path agent/Cargo.toml --check
+          cargo +1.98.1 clippy --locked --manifest-path agent/Cargo.toml --all-targets --all-features -- -D warnings
+          cargo +1.98.1 test --locked --manifest-path agent/Cargo.toml --all-targets --all-features
+          cargo +1.98.1 fmt --all --manifest-path verification/concurrency/Cargo.toml --check
+          cargo +1.98.1 clippy --locked --manifest-path verification/concurrency/Cargo.toml --all-targets --all-features -- -D warnings
+          cargo +1.98.1 test --locked --manifest-path verification/concurrency/Cargo.toml --all-features --test sdk_manifest
+          cargo +1.98.1 test --locked --manifest-path verification/concurrency/Cargo.toml --all-features --test residency async_queue_recovers
+          cargo +1.98.1 build --locked --manifest-path agent/Cargo.toml --features provider-http --bin aios-agent
+          python3 -B agent/tests/hot_update.py --agent "$CARGO_TARGET_DIR/debug/aios-agent"
+          cargo +1.98.1 build --locked --manifest-path agent/Cargo.toml --features async-http --bin aios-agent
+          python3 -B agent/tests/async_http.py "$CARGO_TARGET_DIR/debug/aios-agent"
+      - name: Verify dedicated and shared Rust plugin owners
+        if: matrix.arch == 'x86_64'
+        working-directory: native/dylib
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/dylib-test
+          RUSTUP_TOOLCHAIN: 1.98.1
+        run: |
+          cargo +1.98.1 fmt --all --check
+          cargo +1.98.1 clippy --locked --workspace --all-targets --all-features -- -D warnings
+          cargo +1.98.1 test --locked --workspace --all-features -- --test-threads=1
+          AIOS_DYLIB_LANES=2 cargo +1.98.1 test --locked --all-features --test scale -- --test-threads=1
       - name: Compile documentation tests
         run: cargo +1.98.1 test --locked --doc
       - name: Compose independently packaged native components
         run: |
           cargo +1.98.1 fmt --all --manifest-path verification/native-composition/Cargo.toml --check
           cargo +1.98.1 clippy --locked --manifest-path verification/native-composition/Cargo.toml --workspace --all-targets --all-features -- -D warnings
-          cargo +1.98.1 test --locked --manifest-path verification/native-composition/Cargo.toml --workspace
+          cargo +1.98.1 test --locked --manifest-path verification/native-composition/Cargo.toml --workspace --all-features
       - name: Verify an independent Git consumer
         if: matrix.arch == 'x86_64' && github.event_name != 'pull_request'
         env:
@@ -52,6 +200,31 @@ jobs:
         run: |
           cargo +1.98.1 run --locked --example native_profiles
           cargo +1.98.1 run --locked --example native_profiles --features example-expanded
+      - name: Measure managed task scheduling on the hosted runner
+        shell: bash
+        run: |
+          cargo +1.98.1 build --locked --release --example task_scheduling
+          python3 verification/profile_sample.py --task-scheduling target/release/examples/task_scheduling | tee -a "$GITHUB_STEP_SUMMARY"
+
+  package:
+    name: Verified native references (${{ matrix.runner }})
+    needs: [check, model]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x86_64
+          - runner: ubuntu-24.04-arm
+            arch: aarch64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - name: Install Rust toolchain
+        run: rustup toolchain install 1.98.1 --profile minimal
       - name: Package and measure native reference profiles
         shell: bash
         env:
@@ -102,18 +275,65 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 14
-      - name: Measure managed task scheduling on the hosted runner
-        shell: bash
-        run: |
-          cargo +1.98.1 build --locked --release --example task_scheduling
-          python3 verification/profile_sample.py --task-scheduling target/release/examples/task_scheduling | tee -a "$GITHUB_STEP_SUMMARY"
 
-  model:
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
+  dylib-interop:
+    name: Independent Rust services, events and Hooks in one host
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      RUSTUP_TOOLCHAIN: 1.98.1
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
           persist-credentials: false
+      - name: Replace a provider and a listener in the running host
+        run: |
+          rustup toolchain install 1.98.1 --profile minimal --component rustfmt --component clippy
+          for manifest in host/Cargo.toml sdk/interop/*/Cargo.toml; do
+            cargo +1.98.1 fmt --manifest-path "$manifest" --check
+          done
+          cargo +1.98.1 fetch --locked --manifest-path host/Cargo.toml
+          cargo +1.98.1 run --locked --offline --manifest-path sdk/interop/basic/Cargo.toml --example builtin
+          python3 sdk/interop/lab.py check --late-build --repeat 8
+          python3 -B sdk/interop/tests/discovery.py
+          PLUGIN_SDK_HOME="$RUNNER_TEMP/plugin-minimal" python3 -B sdk/interop/lab.py prepare --minimal
+          PLUGIN_SDK_HOME="$RUNNER_TEMP/plugin-minimal" python3 -B sdk/interop/tests/host_entry.py
+          PLUGIN_SDK_HOME="$RUNNER_TEMP/plugin-minimal" python3 -B sdk/interop/tests/discovery.py
+          PLUGIN_SDK_HOME="$RUNNER_TEMP/plugin-minimal" python3 -B sdk/interop/late_memory.py
+          PLUGIN_SDK_HOME="$RUNNER_TEMP/plugin-minimal" python3 -B sdk/interop/tests/scopes.py
+          for example in late_init optional_init public_hooks async_features provision groups addons children replicas default_admission combined_admission backpressure; do
+            PLUGIN_SDK_HOME="$RUNNER_TEMP/plugin-minimal" python3 -B "sdk/interop/tests/$example.py"
+          done
+          PLUGIN_SDK_HOME="$RUNNER_TEMP/plugin-minimal" python3 -B sdk/interop/tests/project_name.py --image
+          python3 -B sdk/interop/tests/project_name.py --resident
+          cargo +1.98.1 test --locked --offline --manifest-path sdk/interop/unit-guard/Cargo.toml --test portable
+          python3 -B sdk/interop/tests/context_surface.py
+          python3 native/dylib/verification/late_listener.py
+          for example in unit-a unit-b unit-b2 unit-flow unit-guard; do
+            cargo +1.98.1 check --locked --offline --all-targets --manifest-path "sdk/interop/$example/Cargo.toml"
+          done
+          RUSTFLAGS="-Cprefer-dynamic" CARGO_TARGET_DIR="$PWD/target/dylib-build" \
+            cargo +1.98.1 clippy --release --locked --manifest-path host/Cargo.toml --all-targets --all-features -- -D warnings
+      - name: Compare services, event delivery and Hook outcomes with Cordis
+        run: |
+          npm ci --prefix sdk/cordis --ignore-scripts --no-audit --no-fund
+          npm exec --yes --package=node@24.16.0 -- node sdk/interop/tests/cordis.mjs
+          PLUGIN_SDK_HOME="$RUNNER_TEMP/plugin-minimal" npm exec --yes --package=node@24.16.0 -- node sdk/interop/tests/scoped_reference.mjs
+
+  model:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - name: Prove executable Rust rules and protocol invariants
+        run: |
+          rustup toolchain install 1.98.1 --profile minimal
+          sh verification/prove.sh --mutations
       - name: Model-check assembly lifecycle
-        run: sh verification/check.sh
+        run: sh verification/check.sh --mutations
+      - name: Reject runtime violations of all eleven composition rules
+        env:
+          RUSTUP_TOOLCHAIN: 1.98.1
+        run: python3 verification/runtime_mutations.py

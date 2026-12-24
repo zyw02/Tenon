@@ -1,0 +1,25 @@
+[package]
+name = "example-unit-guard"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98"
+publish = false
+
+[workspace]
+resolver = "3"
+
+[dependencies]
+plugin-sdk = { path = "../..", features = ["wire"] }
+plugin-contracts = { path = "../contracts" }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt", "macros", "time"] }
+
+# Compile exactly the same third-party listener against the ordinary SDK too.
+[[test]]
+name = "late_listener"
+path = "../../../native/dylib/verification/late_listener.rs"
+
+[[test]]
+name = "portable"
+path = "../tests/portable.rs"

@@ -1,0 +1,21 @@
+{
+  "id": "router",
+  "rows": [
+    {
+      "id": "database", "name": "aios-bridge/spawn",
+      "config": {
+        "transit": true,
+        "driver": {"program": "/usr/bin/python3", "args": ["-ISB", "lang/lookup.py"]}
+      }
+    },
+    {
+      "id": "frontend", "name": "aios-bridge/spawn",
+      "config": {
+        "transit": true,
+        "driver": {"program": "/usr/bin/python3", "args": ["-ISB", "lang/worker.py"]}
+      }
+    },
+    {"id": "items", "name": "database:store", "config": "item"},
+    {"id": "card", "name": "frontend:format", "config": "blue"}
+  ]
+}

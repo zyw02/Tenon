@@ -1,0 +1,126 @@
+mod support;
+use aios_kernel::{KernelBuilder, Target};
+use object::{Object, ObjectSection, read::elf::ElfFile64};
+use plugin_dylib_host::{Host, Tool};
+use std::{fs, path::Path};
+use support::*;
+
+fn rejected(path: &Path, needle: &str) {
+    let (k, h) = host("preflight", true);
+    let err = k
+        .set_target(SCOPE, Target::new(&[selection("preflight", path, "")]))
+        .unwrap_err();
+    assert!(format!("{err:?}").contains(needle), "{err:?}");
+    collect(&k);
+    let status = h.report();
+    assert!(
+        status.live.is_empty() && status.unmapped == 0 && status.bytes == 0,
+        "{status:?}"
+    );
+    assert!(k.service_named::<Tool>(SCOPE, "preflight").is_none());
+}
+
+#[test]
+fn refuses_sticky_images_wrong_sdk_and_replaced_bytes_before_execution() {
+    let lab = Lab::new();
+    let (sticky, mut cmd) = lab.compiler("echo.rs", "nodelete");
+    assert!(
+        cmd.arg("-Clink-arg=-Wl,-z,nodelete")
+            .status()
+            .unwrap()
+            .success()
+    );
+    rejected(&sticky, "NODELETE");
+    let path = lab.build("echo.rs", "fingerprint");
+    let approved = selection("preflight", &path, "");
+    let mut bytes = fs::read(&path).unwrap();
+    let obj = ElfFile64::<object::LittleEndian, _>::parse(bytes.as_slice()).unwrap();
+    assert!(obj.section_by_name(".rustc").is_some());
+    let (offset, len) = obj
+        .section_by_name(".aios.rustabi")
+        .unwrap()
+        .file_range()
+        .unwrap();
+    assert_eq!(len, 64);
+    bytes[offset as usize] ^= 1;
+    fs::write(&path, bytes).unwrap();
+    let (k, h) = host("preflight", true);
+    let e = k.set_target(SCOPE, Target::new(&[approved])).unwrap_err();
+    assert!(format!("{e:?}").contains("SHA-256 mismatch"), "{e:?}");
+    assert!(h.report().live.is_empty());
+    rejected(&path, "fingerprint mismatch");
+}
+
+#[test]
+fn plugin_cannot_smuggle_a_borrow_or_closure_out_as_a_reply() {
+    let lab = Lab::new();
+    for (name, expected) in [
+        ("borrow", "E0521"),
+        ("callback", "E0308"),
+        ("label", "E0308"),
+    ] {
+        let (_, mut cmd) = lab.compiler("bad.rs", name);
+        let out = cmd
+            .arg("--cfg")
+            .arg(name)
+            .arg("--error-format=short")
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        assert!(
+            !out.status.success() && stderr.contains(expected),
+            "{name}: {stderr}"
+        );
+    }
+}
+
+#[test]
+fn per_plugin_and_total_budget_block_overlap_but_reuse_freed_space() {
+    let lab = Lab::new();
+    let v1 = lab.build("echo.rs", "alpha");
+    let v2 = lab.build("echo.rs", "bravo");
+    for (limit, count) in [(fs::metadata(&v1).unwrap().len(), 3), (BUDGET, 1)] {
+        let h = Host::new(limit, count, WAIT).unwrap();
+        let mut b = KernelBuilder::new();
+        h.register(&mut b, "capacity", true).unwrap();
+        let k = b.build();
+        set(&k, "capacity", &v1, "");
+        let e = k
+            .set_target(SCOPE, Target::new(&[selection("capacity", &v2, "")]))
+            .unwrap_err();
+        assert!(format!("{e:?}").contains("budget exceeded"));
+        assert_eq!(call(&k, "capacity", "ok"), "alpha:ok");
+        unload(&k, &h);
+        set(&k, "capacity", &v1, "");
+        unload(&k, &h);
+        assert_eq!(h.report().unmapped, 2);
+    }
+}
+
+#[test]
+fn rejected_hook_declaration_never_activates_background_work() {
+    let lab = Lab::new();
+    let v1 = lab.build("traced.rs", "wrong");
+    let (k, h) = host("declared", false);
+    let e = k
+        .set_target(
+            SCOPE,
+            Target::new(&[selection("declared", &v1, lab.0.to_str().unwrap())]),
+        )
+        .unwrap_err();
+    assert!(format!("{e:?}").contains("hook declaration mismatch"));
+    collect(&k);
+    assert!(!seen(&lab.0, "job-start"));
+    assert_order(
+        &lab.0,
+        &[
+            "start",
+            "job-drop",
+            "hook-drop",
+            "stop",
+            "plugin-drop",
+            "owner-tls",
+        ],
+    );
+    assert_eq!(h.report().unmapped, 1);
+}

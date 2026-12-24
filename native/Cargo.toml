@@ -1,0 +1,21 @@
+[package]
+name = "aios-native"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98"
+publish = false
+
+[workspace]
+members = ["sdk"]
+resolver = "3"
+
+[dependencies]
+plugin-native-abi = { path = "sdk" }
+
+[target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]
+libc = "0.2"
+object = { version = "0.37", default-features = false, features = ["read_core", "elf", "std", "unaligned"] }
+ring = "0.17"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(verus_keep_ghost)'] }

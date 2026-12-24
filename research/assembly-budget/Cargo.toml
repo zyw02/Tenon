@@ -1,0 +1,36 @@
+[package]
+name = "assembly-budget"
+version = "0.1.0"
+edition = "2024"
+publish = false
+autobins = false
+
+[workspace]
+resolver = "3"
+
+[features]
+dynamic = ["dep:plugin-dylib-host","dep:ring"]
+worker = []
+interpreter = ["dep:wasmi"]
+aot = ["dep:wasmtime","dep:ring"]
+pack = ["aot","wasmtime/cranelift"]
+
+[dependencies]
+aios-kernel = {path="../.."}
+plugin-dylib-host = {path="../../native/dylib",optional=true}
+ring = {version="0.17",optional=true}
+wasmi = {version="=2.0.6",default-features=false,features=["stable","std","validate","auto-dispatch"],optional=true}
+wasmtime = {version="=48.0.11",default-features=false,features=["runtime","std","anyhow"],optional=true}
+
+[profile.release]
+strip = "symbols"
+codegen-units = 16
+
+[[bin]]
+name = "budget"
+path = "src/main.rs"
+
+[[bin]]
+name = "pack"
+path = "src/pack.rs"
+required-features = ["pack"]

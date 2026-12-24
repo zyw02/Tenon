@@ -1,0 +1,216 @@
+use plugin_dylib_host::{
+    Artifact,
+    services::{Deployment, Description},
+};
+use plugin_sdk::Result;
+use serde::Deserialize;
+use serde_json::Value;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::{Path, PathBuf},
+    sync::OnceLock,
+};
+
+pub(crate) struct Source {
+    pub directory: PathBuf,
+    pub profile: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Approved {
+    digest: String,
+    pub(super) description: Description,
+    shared: bool,
+    #[serde(default)]
+    config: String,
+}
+pub(crate) const DEFAULT_PROFILE: &str = "lab";
+
+pub(super) struct Profile(pub(super) BTreeMap<String, Row>);
+
+#[derive(Clone, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(super) struct GroupBinding {
+    service: String,
+    name: String,
+    members: Vec<String>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Row {
+    pub(super) id: String,
+    pub(super) name: String,
+    #[serde(default)]
+    pub(super) config: Option<Value>,
+    #[serde(default)]
+    pub(super) disabled: bool,
+    #[serde(default)]
+    pub(super) discover: Vec<String>,
+    #[serde(default)]
+    pub(super) groups: Vec<GroupBinding>,
+    #[serde(default)]
+    pub(super) owner: Option<String>,
+    pub(super) scheduling: Option<Value>,
+}
+
+impl Row {
+    pub(super) fn apply_groups(&self, mut deployment: Deployment) -> Result<Deployment> {
+        let mut seen = BTreeSet::new();
+        for group in &self.groups {
+            if !seen.insert((&group.service, &group.name)) {
+                return Err("duplicate group binding".into());
+            }
+            deployment = deployment.bind_group(&group.service, &group.name, &group.members)?;
+        }
+        Ok(deployment)
+    }
+}
+
+impl Profile {
+    pub(super) fn read(directory: &Path, profile: &str) -> Result<Self> {
+        let directory = directory.join("profiles").join(profile);
+        let current = directory.join("profile.json");
+        let path = if current.exists() {
+            current
+        } else {
+            directory.join("cordis.json")
+        };
+        match fs::read(path) {
+            Ok(bytes) => {
+                let entries: Vec<Row> = serde_json::from_slice(&bytes)?;
+                let mut rows = BTreeMap::new();
+                for row in entries {
+                    let id = row.id.clone();
+                    if !safe_name(&row.name) || rows.insert(id, row).is_some() {
+                        return Err("invalid profile entry or duplicate plugin id".into());
+                    }
+                }
+                for id in rows.keys() {
+                    let mut current = id;
+                    let mut seen = BTreeSet::new();
+                    while let Some(parent) = rows
+                        .get(current)
+                        .ok_or("unknown child owner")?
+                        .owner
+                        .as_ref()
+                    {
+                        if !seen.insert(current) {
+                            return Err("child owner cycle".into());
+                        }
+                        current = parent;
+                    }
+                }
+                return Ok(Self(rows));
+            }
+            Err(error)
+                if profile == DEFAULT_PROFILE && error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+
+        // Keep previously prepared runtimes readable.
+        let ids: BTreeSet<String> =
+            serde_json::from_slice(&fs::read(directory.join("allowed-plugins.json"))?)?;
+        let mut rows: BTreeMap<_, _> = ids
+            .into_iter()
+            .map(|id| {
+                (
+                    id,
+                    Row {
+                        disabled: true,
+                        ..Row::default()
+                    },
+                )
+            })
+            .collect();
+        match fs::read(directory.join("service-channels.json")) {
+            Ok(bytes) => {
+                let policies: BTreeMap<String, Value> = serde_json::from_slice(&bytes)?;
+                for (id, policy) in policies {
+                    rows.get_mut(&id).ok_or("unapproved plugin id")?.scheduling = Some(policy);
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+            Err(error) => return Err(error.into()),
+        }
+        Ok(Self(rows))
+    }
+
+    pub(super) fn slot(&self, id: &str) -> Result<&'static str> {
+        if !self.0.contains_key(id) {
+            return Err("unapproved plugin id".into());
+        }
+        slot(id)
+    }
+}
+// Kernel manifests use static IDs. Retain only explicitly admitted product
+// IDs for the life of the process, without leaking arbitrary input strings.
+// The host serialises all admission commands.
+static SLOTS: [OnceLock<String>; 256] = [const { OnceLock::new() }; 256];
+fn slot(name: &str) -> Result<&'static str> {
+    if name.len() > 128
+        || name.trim().is_empty()
+        || name.split_whitespace().count() != 1
+        || name.trim() != name
+    {
+        return Err("unapproved plugin id".into());
+    }
+    for cell in &SLOTS {
+        if let Some(id) = cell.get() {
+            if id == name {
+                return Ok(id.as_str());
+            }
+        } else {
+            return Ok(cell.get_or_init(|| name.to_owned()).as_str());
+        }
+    }
+    Err("host plugin ID budget exhausted".into())
+}
+pub(crate) fn safe_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 80
+        && name
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+}
+
+pub(super) fn approved(dir: &Path, name: &str) -> Result<Approved> {
+    if !safe_name(name) {
+        return Err("invalid local artifact name".into());
+    }
+    Ok(serde_json::from_slice(&fs::read(
+        dir.join(format!("{name}.approved.json")),
+    )?)?)
+}
+
+impl Approved {
+    pub(super) fn artifact(
+        &self,
+        dir: &Path,
+        name: &str,
+        config: Option<&Value>,
+    ) -> Result<Artifact> {
+        let mut hash = [0u8; 32];
+        if !self.digest.is_ascii() || self.digest.len() != 64 {
+            return Err("invalid digest".into());
+        }
+        for (i, b) in hash.iter_mut().enumerate() {
+            *b = u8::from_str_radix(&self.digest[2 * i..2 * i + 2], 16)?;
+        }
+        // SAFETY: the operator exclusively controls the approval directory and
+        // has reviewed the approved plugins for this SDK, build and allocator.
+        // Third-party uploads must never be allowed to write approval records.
+        let config = match config {
+            Some(Value::String(text)) => text.clone(),
+            Some(value) => serde_json::to_string(value)?,
+            None => self.config.clone(),
+        };
+        let mut image = unsafe { Artifact::approved(dir.join(format!("{name}.so")), hash, config) };
+        if self.shared {
+            // SAFETY: the extra approval covers cooperative work, no TLS or jobs.
+            image = unsafe { image.allow_shared() };
+        }
+        Ok(image)
+    }
+}

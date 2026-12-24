@@ -1,0 +1,1015 @@
+//! Trusted Rust service image. Singletons are bound to kernel service
+//! snapshots. Replicas keep their implementations in the instance table.
+use super::{
+    Request, Result, bridge,
+    events::{Event, EventShape, HookMode, Portal},
+    scope::{Batch, Child, CleanupStatus, Control, Scopes},
+};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+pub use serde_json::Value;
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, BTreeSet},
+    future::Future,
+    num::NonZeroUsize,
+    pin::Pin,
+    sync::{Arc, Mutex, Weak},
+};
+use tokio::sync::{mpsc, oneshot};
+
+pub type StartResult = Result<()>;
+pub type Pending<'a> = Pin<Box<dyn Future<Output = Result<Value>> + Send + 'a>>;
+#[doc(hidden)]
+pub fn encode(value: impl Serialize) -> Result<Value> {
+    serde_json::to_value(value).map_err(|e| e.to_string())
+}
+#[doc(hidden)]
+pub fn decode<T: DeserializeOwned>(value: Value) -> Result<T> {
+    serde_json::from_value(value).map_err(|e| e.to_string())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Shape {
+    pub key: String,
+    pub version: String,
+    pub methods: BTreeMap<String, u8>,
+    pub signatures: BTreeMap<String, String>,
+}
+impl Shape {
+    pub(crate) fn binding<S: Contract>(name: &'static str) -> Result<Self> {
+        let mut shape = Self::of::<S>();
+        shape.key = named(S::KEY, name)?;
+        Ok(shape)
+    }
+    pub fn of<S: Contract>() -> Self {
+        Self {
+            key: S::KEY.into(),
+            version: S::VERSION.into(),
+            methods: S::METHODS.iter().map(|&(k, v)| (k.into(), v)).collect(),
+            signatures: S::SIGNATURES
+                .iter()
+                .map(|&(k, v)| (k.into(), v.into()))
+                .collect(),
+        }
+    }
+}
+
+/// Scheduling capabilities declared by an image. The host sets the budgets.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Scheduling {
+    pub concurrency: Concurrency,
+    pub replication: Replication,
+    pub execution: Execution,
+}
+
+impl Scheduling {
+    /// One active request on the same async service execution path.
+    pub const SINGLE: Self = Self {
+        concurrency: Concurrency::Single,
+        execution: Execution::Async,
+        replication: Replication::Singleton,
+    };
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Concurrency {
+    #[default]
+    Single,
+    Limited(NonZeroUsize),
+    Unlimited,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Replication {
+    #[default]
+    Singleton,
+    Stateless,
+    Keyed,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Execution {
+    #[default]
+    Local,
+    Async,
+    Cpu,
+    Blocking,
+}
+
+/// Internal load descriptor, derived from the same declaration as plugin.json.
+/// Not an authority. The product binds it to an approved artifact and known contracts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Description {
+    pub name: String,
+    pub provide: Vec<Shape>,
+    pub inject: Vec<Shape>,
+    pub optional: Vec<Shape>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub emits: Vec<EventShape>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub observes: Vec<EventShape>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hooks: Vec<EventShape>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scheduling: Option<Scheduling>,
+}
+impl Description {
+    pub(crate) fn imports(&self, shape: &Shape) -> bool {
+        self.inject.contains(shape) || self.optional.contains(shape)
+    }
+    pub fn new(name: &str) -> Self {
+        Self {
+            name: name.into(),
+            provide: vec![],
+            inject: vec![],
+            optional: vec![],
+            groups: vec![],
+            emits: vec![],
+            observes: vec![],
+            hooks: vec![],
+            scheduling: None,
+        }
+    }
+    pub fn provide<S: Contract>(mut self) -> Self {
+        self.provide.push(Shape::of::<S>());
+        self
+    }
+    pub fn inject<S: Contract>(mut self) -> Self {
+        self.inject.push(Shape::of::<S>());
+        self
+    }
+    pub fn optional<S: Contract>(mut self) -> Self {
+        self.optional.push(Shape::of::<S>());
+        self
+    }
+    pub fn provide_named<S: Contract>(mut self, name: &'static str) -> Self {
+        self.provide
+            .push(Shape::binding::<S>(name).expect("validated service binding"));
+        self
+    }
+    pub fn inject_named<S: Contract>(mut self, name: &'static str) -> Self {
+        self.inject
+            .push(Shape::binding::<S>(name).expect("validated service binding"));
+        self
+    }
+    pub fn optional_named<S: Contract>(mut self, name: &'static str) -> Self {
+        self.optional
+            .push(Shape::binding::<S>(name).expect("validated service binding"));
+        self
+    }
+    pub fn uses_group<S: Contract>(mut self, name: &'static str) -> Self {
+        let shape = Shape::binding::<S>(name).expect("validated group binding");
+        self.groups.push(shape.key.clone());
+        self.inject.push(shape);
+        self
+    }
+    pub fn emits<E: Event>(mut self) -> Self {
+        self.emits.push(EventShape::of::<E>());
+        self
+    }
+    pub fn observes<E: Event>(mut self) -> Self {
+        self.observes.push(EventShape::of::<E>());
+        self
+    }
+    pub fn hooks<E: Event>(mut self) -> Self
+    where
+        E::Mode: HookMode,
+    {
+        self.hooks.push(EventShape::of::<E>());
+        self
+    }
+    pub fn hook_phase<E: Event>(mut self, phase: &str) -> Self
+    where
+        E::Mode: HookMode,
+    {
+        let mut spec = EventShape::of::<E>();
+        spec.phase = Some(phase.to_owned());
+        self.hooks.push(spec);
+        self
+    }
+    pub fn scheduling(mut self, policy: Scheduling) -> Self {
+        self.scheduling = Some(policy);
+        self
+    }
+    #[doc(hidden)]
+    pub fn direct_dispatch(&self) -> bool {
+        // Every service in this ABI is async. An unconfigured provider
+        // must not funnel the kernel's permits through a serial worker.
+        self.has_events()
+            || self.scheduling.map_or_else(
+                || !self.provide.is_empty(),
+                |p| p.execution == Execution::Async,
+            )
+    }
+    pub fn listens(&self) -> bool {
+        !self.observes.is_empty() || !self.hooks.is_empty()
+    }
+    pub fn has_events(&self) -> bool {
+        self.listens() || !self.emits.is_empty()
+    }
+    pub fn json(&self) -> String {
+        serde_json::to_string(self).expect("owned contract names")
+    }
+}
+
+#[doc(hidden)]
+pub trait Dispatch: Send + Sync {
+    fn needs_port(&self) -> bool {
+        true
+    }
+    fn invoke<'a>(&'a self, ctx: &'a Ctx<'_, Call>, method: &'a str, payload: Value)
+    -> Pending<'a>;
+}
+pub trait Contract {
+    const KEY: &'static str;
+    const VERSION: &'static str;
+    const METHODS: &'static [(&'static str, u8)];
+    const SIGNATURES: &'static [(&'static str, &'static str)];
+    const SCOPED_MIXINS: &'static [&'static str] = &[];
+    type Implementation;
+    type Client<'a>;
+    fn erase(value: Self::Implementation) -> Box<dyn Dispatch>;
+    fn client(client: Client<'_>) -> Self::Client<'_>;
+}
+
+#[doc(hidden)]
+pub enum Invocation {
+    Child {
+        grant: crate::child::Grant,
+        enabled: bool,
+        result: oneshot::Sender<Result<crate::child::ChildReport>>,
+    },
+    Wait {
+        until: std::time::Instant,
+        deadline: Option<std::time::Instant>,
+        result: oneshot::Sender<StartResult>,
+    },
+    Request {
+        sent_at: std::time::Instant,
+        scopes: Scopes,
+        options: crate::view::Options,
+        service: String,
+        method: Operation<String>,
+        payload: Value,
+        result: oneshot::Sender<Result<Value>>,
+    },
+    Mount {
+        scopes: Scopes,
+        child: Child,
+        result: oneshot::Sender<StartResult>,
+    },
+}
+/// A generated client requires a typed import. Name-based operations honor
+/// that same import first, then the product's scoped discovery grants.
+#[doc(hidden)]
+pub enum Operation<T> {
+    Typed(T),
+    Member(T, usize),
+    Describe,
+    Call(T),
+}
+impl Operation<&str> {
+    fn owned(self) -> Operation<String> {
+        match self {
+            Self::Typed(method) => Operation::Typed(method.into()),
+            Self::Member(method, index) => Operation::Member(method.into(), index),
+            Self::Describe => Operation::Describe,
+            Self::Call(method) => Operation::Call(method.into()),
+        }
+    }
+}
+#[doc(hidden)]
+pub struct ReturnPath {
+    pub info: crate::view::CallInfo,
+    pub cancellation: Option<Arc<dyn crate::view::Cancel>>,
+    pub bindings: Vec<(String, bool)>,
+    pub groups: Vec<(&'static str, usize)>,
+    // Sorted resident names. Never addresses owned by the plugin image.
+    pub discovered: Vec<&'static str>,
+    pub tx: Option<mpsc::Sender<Invocation>>,
+    pub control: Option<Box<dyn Control>>,
+}
+impl ReturnPath {
+    #[inline(never)]
+    pub(crate) fn mount(
+        &self,
+        scopes: Scopes,
+        child: Child,
+    ) -> crate::ServiceFuture<'_, StartResult> {
+        // Poll Tokio's channel future in the shared SDK. An opaque async
+        // return would inline Tokio TLS access into the unloadable image.
+        Box::pin(async move {
+            let (result, rx) = oneshot::channel();
+            self.tx
+                .as_ref()
+                .ok_or("no authorized return path")?
+                .send(Invocation::Mount {
+                    scopes,
+                    child,
+                    result,
+                })
+                .await
+                .map_err(|_| "parent call cancelled")?;
+            rx.await.map_err(|_| "parent call ended")?
+        })
+    }
+    fn scoped(&self, scopes: &Scopes, key: &str) -> Result<Option<bool>> {
+        if scopes.iter().any(|(s, _)| s.key == key) {
+            return self
+                .control
+                .as_deref()
+                .ok_or("inactive invocation")?
+                .present(scopes, key)
+                .map(Some);
+        }
+        Ok(self.declared(key))
+    }
+    fn declared(&self, key: &str) -> Option<bool> {
+        self.bindings
+            .iter()
+            .find_map(|(name, active)| (name == key).then_some(*active))
+    }
+    fn visible(&self, scopes: &Scopes, key: &str) -> Result<bool> {
+        self.scoped(scopes, key)?
+            .ok_or_else(|| format!("undeclared service {key}"))
+    }
+}
+pub(crate) fn named(key: &str, name: &str) -> Result<String> {
+    if !name.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+        || name.len() > 128
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+        || key.contains('#')
+    {
+        return Err("invalid service binding name".into());
+    }
+    Ok(format!("{key}#{name}"))
+}
+pub struct Setup {
+    pub(crate) slots: Mutex<Vec<Weak<crate::child::Binding>>>,
+    pub(crate) tasks: Mutex<Vec<Weak<crate::task::Binding>>>,
+    pub(crate) startup: Option<Box<ReturnPath>>,
+    pub(crate) offers: BTreeMap<String, crate::provision::Offer>,
+    pub(crate) status: CleanupStatus,
+    pub(crate) description: Description,
+    pub(crate) batch: Batch,
+    pub(crate) entries: BTreeMap<String, Box<dyn Dispatch>>,
+    pub(crate) export_scopes: BTreeMap<String, Scopes>,
+    pub(crate) child: bool,
+    pub(crate) fiber: Option<crate::Fiber>,
+    pub(crate) effective: Option<crate::config::Value>,
+    config: String,
+}
+impl Setup {
+    pub(crate) fn new(
+        description: Description,
+        config: String,
+        child: bool,
+        status: CleanupStatus,
+    ) -> Self {
+        Self {
+            startup: None,
+            slots: Mutex::default(),
+            tasks: Mutex::default(),
+            status,
+            description,
+            config,
+            child,
+            offers: Default::default(),
+            fiber: None,
+            effective: None,
+            batch: Batch::default(),
+            entries: Default::default(),
+            export_scopes: Default::default(),
+        }
+    }
+}
+pub enum Call {}
+pub(crate) enum View<'a> {
+    Setup(&'a mut Setup, Scopes),
+    Owner(&'a ReturnPath, Option<crate::events::Receiver>, Scopes),
+    Borrowed(&'a dyn Portal),
+    Derived(Box<dyn Portal + 'a>),
+    Invalid(crate::InstanceId, String),
+    Cleanup(&'a crate::cleanup::Snapshot),
+}
+pub struct Ctx<'a, P = Call>(
+    pub(crate) View<'a>,
+    pub(crate) std::marker::PhantomData<P>,
+    pub(crate) crate::view::Layers,
+);
+enum Source<'a> {
+    Call(&'a Ctx<'a, Call>),
+    Setup(&'a Ctx<'a, Setup>),
+    Cleanup(&'a Ctx<'a, crate::Cleanup>),
+}
+impl Source<'_> {
+    fn request<'a>(
+        &'a self,
+        key: &'a str,
+        op: Operation<&'a str>,
+        value: Value,
+        alias: Option<&'static str>,
+    ) -> Pending<'a> {
+        match self {
+            Source::Call(ctx) => Box::pin(ctx.request(key, op, value, alias)),
+            Source::Setup(ctx) => {
+                Box::pin(async move { ctx.startup()?.request(key, op, value, alias).await })
+            }
+            Source::Cleanup(ctx) => Box::pin(async move {
+                let path = ctx.retiring().ok_or("no bound cleanup dependency")?;
+                let view = Ctx::<Call>(
+                    View::Owner(path, None, vec![]),
+                    std::marker::PhantomData,
+                    ctx.2.clone(),
+                );
+                view.request(key, op, value, alias).await
+            }),
+        }
+    }
+}
+pub struct Client<'a>(Source<'a>, Cow<'static, str>, Option<usize>);
+impl Client<'_> {
+    // Keep Tokio's TLS access and the channel future in the resident SDK.
+    // Returning an opaque async fn here would move its poll code into each
+    // optimised image, making it ineligible for a shared owner.
+    #[doc(hidden)]
+    #[inline(never)]
+    pub fn request(
+        &self,
+        method: &'static str,
+        payload: Value,
+    ) -> Pin<Box<dyn Future<Output = Result<Value>> + Send + '_>> {
+        self.request_alias(method, payload, None)
+    }
+    #[doc(hidden)]
+    #[inline(never)]
+    pub fn request_alias(
+        &self,
+        method: &'static str,
+        payload: Value,
+        alias: Option<&'static str>,
+    ) -> Pending<'_> {
+        let op = match self.2 {
+            Some(index) => Operation::Member(method, index),
+            None => Operation::Typed(method),
+        };
+        self.0.request(&self.1, op, payload, alias)
+    }
+}
+
+#[doc(hidden)]
+pub struct NamedClient<'a>(Source<'a>, String);
+impl NamedClient<'_> {
+    #[inline(never)]
+    pub fn describe(&self) -> Pending<'_> {
+        self.0
+            .request(&self.1, Operation::Describe, Value::Null, None)
+    }
+    #[inline(never)]
+    pub fn call<'a>(&'a self, method: &'a str, payload: Value) -> Pending<'a> {
+        self.0
+            .request(&self.1, Operation::Call(method), payload, None)
+    }
+}
+
+impl Ctx<'_, Call> {
+    #[doc(hidden)]
+    pub fn discovered_names(&self) -> Result<Vec<String>> {
+        match &self.0 {
+            View::Owner(path, ..) => Ok(path
+                .discovered
+                .iter()
+                .map(|&name| name.to_owned())
+                .collect()),
+            _ => self.portal()?.discovered_names(),
+        }
+    }
+    #[doc(hidden)]
+    pub fn discovered_client(&self, key: &str) -> Result<Option<NamedClient<'_>>> {
+        let present = match &self.0 {
+            View::Owner(path, _, scopes) => path
+                .scoped(scopes, key)?
+                .unwrap_or_else(|| path.discovered.binary_search(&key).is_ok()),
+            _ => self.portal()?.discoverable(key)?,
+        };
+        Ok(present.then(|| NamedClient(Source::Call(self), key.to_owned())))
+    }
+    async fn request(
+        &self,
+        key: &str,
+        method: Operation<&str>,
+        payload: Value,
+        alias: Option<&str>,
+    ) -> Result<Value> {
+        let options = self.2.options(key, alias)?;
+        let View::Owner(path, _, scopes) = &self.0 else {
+            return self.portal()?.service(key, method, payload, options).await;
+        };
+        if matches!(method, Operation::Typed(_)) && !path.visible(scopes, key)? {
+            return Err(format!("unavailable service {key}"));
+        }
+        let (result, rx) = oneshot::channel();
+        path.tx
+            .as_ref()
+            .ok_or("no authorized return path")?
+            .send(Invocation::Request {
+                sent_at: std::time::Instant::now(),
+                scopes: scopes.clone(),
+                options,
+                service: key.into(),
+                method: method.owned(),
+                payload,
+                result,
+            })
+            .await
+            .map_err(|_| "parent call cancelled")?;
+        rx.await.map_err(|_| "parent call ended")?
+    }
+}
+impl Ctx<'_, Call> {
+    pub(crate) fn portal(&self) -> Result<&dyn Portal> {
+        match &self.0 {
+            View::Borrowed(port) => Ok(*port),
+            View::Derived(port) => Ok(port.as_ref()),
+            View::Invalid(_, reason) => Err(reason.clone()),
+            _ => Err("event access requires an emits, observes or hooks declaration".into()),
+        }
+    }
+    #[doc(hidden)]
+    pub fn service<S: Contract>(&self) -> S::Client<'_> {
+        S::client(Client(Source::Call(self), Cow::Borrowed(S::KEY), None))
+    }
+    pub fn get_named<S: Contract>(&self, name: &'static str) -> Result<Option<S::Client<'_>>> {
+        let key = named(S::KEY, name)?;
+        let present = match &self.0 {
+            View::Owner(path, _, scopes) => path.visible(scopes, &key)?,
+            _ => self.portal()?.visible(&key)?,
+        };
+        Ok(present.then(|| S::client(Client(Source::Call(self), Cow::Owned(key), None))))
+    }
+    pub fn get_group<S: Contract>(&self, name: &'static str) -> Result<Vec<S::Client<'_>>> {
+        let key = named(S::KEY, name)?;
+        let (key, count) = match &self.0 {
+            View::Owner(path, ..) => path
+                .groups
+                .iter()
+                .copied()
+                .find(|&(k, _)| k == key)
+                .ok_or_else(|| format!("undeclared group {key}"))?,
+            _ => self.portal()?.group(&key)?,
+        };
+        Ok((0..count)
+            .map(|index| S::client(Client(Source::Call(self), Cow::Borrowed(key), Some(index))))
+            .collect())
+    }
+}
+/// Typed lookup primitive used by the author facade and the ABI fixtures.
+#[doc(hidden)]
+pub trait TypedGet {
+    fn get<S: Contract>(&self) -> Result<Option<S::Client<'_>>>;
+}
+impl TypedGet for Ctx<'_, Call> {
+    fn get<S: Contract>(&self) -> Result<Option<S::Client<'_>>> {
+        let present = match &self.0 {
+            View::Owner(path, _, scopes) => path.visible(scopes, S::KEY)?,
+            _ => self.portal()?.visible(S::KEY)?,
+        };
+        Ok(present.then(|| self.service::<S>()))
+    }
+}
+impl TypedGet for Ctx<'_, Setup> {
+    fn get<S: Contract>(&self) -> Result<Option<S::Client<'_>>> {
+        let (path, scopes) = self.startup_path()?;
+        Ok(path.visible(scopes, S::KEY)?.then(|| self.service::<S>()))
+    }
+}
+impl TypedGet for Ctx<'_, crate::Cleanup> {
+    fn get<S: Contract>(&self) -> Result<Option<S::Client<'_>>> {
+        let Some(path) = self.retiring() else {
+            return Ok(None);
+        };
+        Ok(path.visible(&vec![], S::KEY)?.then(|| self.service::<S>()))
+    }
+}
+impl Ctx<'_, crate::Cleanup> {
+    fn retiring(&self) -> Option<&ReturnPath> {
+        let View::Cleanup(snapshot) = &self.0 else {
+            unreachable!()
+        };
+        snapshot.path.as_deref()
+    }
+    #[doc(hidden)]
+    pub fn service<S: Contract>(&self) -> S::Client<'_> {
+        S::client(Client(Source::Cleanup(self), Cow::Borrowed(S::KEY), None))
+    }
+    pub fn get_named<S: Contract>(&self, name: &'static str) -> Result<Option<S::Client<'_>>> {
+        let key = named(S::KEY, name)?;
+        let Some(path) = self.retiring() else {
+            return Ok(None);
+        };
+        Ok(path
+            .visible(&vec![], &key)?
+            .then(|| S::client(Client(Source::Cleanup(self), Cow::Owned(key), None))))
+    }
+    pub fn get_group<S: Contract>(&self, name: &'static str) -> Result<Vec<S::Client<'_>>> {
+        let key = named(S::KEY, name)?;
+        let Some(path) = self.retiring() else {
+            return Ok(vec![]);
+        };
+        let (key, count) = path
+            .groups
+            .iter()
+            .copied()
+            .find(|&(k, _)| k == key)
+            .ok_or_else(|| format!("undeclared group {key}"))?;
+        Ok((0..count)
+            .map(|index| {
+                S::client(Client(
+                    Source::Cleanup(self),
+                    Cow::Borrowed(key),
+                    Some(index),
+                ))
+            })
+            .collect())
+    }
+}
+impl Ctx<'_, Setup> {
+    fn startup_path(&self) -> Result<(&ReturnPath, &Scopes)> {
+        let View::Setup(s, scopes) = &self.0 else {
+            unreachable!()
+        };
+        Ok((
+            s.startup.as_deref().ok_or(
+                "service lookup in apply requires async registration and declared dependencies",
+            )?,
+            scopes,
+        ))
+    }
+    fn startup(&self) -> Result<Ctx<'_, Call>> {
+        let (path, scopes) = self.startup_path()?;
+        Ok(Ctx(
+            View::Owner(path, None, scopes.clone()),
+            std::marker::PhantomData,
+            self.2.clone(),
+        ))
+    }
+    #[doc(hidden)]
+    pub fn service<S: Contract>(&self) -> S::Client<'_> {
+        S::client(Client(Source::Setup(self), Cow::Borrowed(S::KEY), None))
+    }
+    #[doc(hidden)]
+    pub fn discovered_client(&self, key: &str) -> Result<Option<NamedClient<'_>>> {
+        let View::Setup(setup, _) = &self.0 else {
+            unreachable!()
+        };
+        let description = &setup.description;
+        if key.contains('#')
+            || !description
+                .inject
+                .iter()
+                .chain(&description.optional)
+                .any(|s| s.key == key)
+        {
+            return Ok(None);
+        }
+        let (path, scopes) = self.startup_path()?;
+        let found = path.scoped(scopes, key)?.unwrap_or(false);
+        Ok(found.then(|| NamedClient(Source::Setup(self), key.to_owned())))
+    }
+    pub fn get_named<S: Contract>(&self, name: &'static str) -> Result<Option<S::Client<'_>>> {
+        let key = named(S::KEY, name)?;
+        let (path, scopes) = self.startup_path()?;
+        Ok(path
+            .visible(scopes, &key)?
+            .then(|| S::client(Client(Source::Setup(self), Cow::Owned(key), None))))
+    }
+    pub fn get_group<S: Contract>(&self, name: &'static str) -> Result<Vec<S::Client<'_>>> {
+        let key = named(S::KEY, name)?;
+        let (path, _) = self.startup_path()?;
+        let (key, count) = path
+            .groups
+            .iter()
+            .copied()
+            .find(|&(k, _)| k == key)
+            .ok_or_else(|| format!("undeclared group {key}"))?;
+        Ok((0..count)
+            .map(|index| S::client(Client(Source::Setup(self), Cow::Borrowed(key), Some(index))))
+            .collect())
+    }
+    pub fn config_text(&self) -> String {
+        self.config().to_owned()
+    }
+
+    pub fn config(&self) -> &str {
+        let View::Setup(setup, _) = &self.0 else {
+            unreachable!()
+        };
+        &setup.config
+    }
+    pub fn provide<S: Contract>(&mut self, value: impl Into<S::Implementation>) -> StartResult {
+        self.put::<S>(Shape::of::<S>(), value.into(), false)
+    }
+    /// The host creates one activation per replica. Build exactly this
+    /// replica's service, never an additional pool inside the plugin.
+    pub fn provide_factory<S: Contract>(
+        &mut self,
+        name: Option<&'static str>,
+        factory: impl Fn(usize) -> Result<S::Implementation> + Send + Sync + 'static,
+    ) -> StartResult {
+        let View::Setup(state, scopes) = &self.0 else {
+            unreachable!()
+        };
+        let shape = match name {
+            Some(name) => Shape::binding::<S>(name)?,
+            None => Shape::of::<S>(),
+        };
+        if state.child
+            || scopes.iter().any(|(s, _)| s.key == S::KEY)
+            || !state.description.provide.contains(&shape)
+            || state.entries.contains_key(&shape.key)
+            || state.offers.contains_key(&shape.key)
+        {
+            return Err(format!("invalid replica registration {}", shape.key));
+        }
+        let value = factory(state.status.replica)?;
+        self.put::<S>(shape, value, false)
+    }
+    pub fn provide_named<S: Contract>(
+        &mut self,
+        name: &'static str,
+        value: impl Into<S::Implementation>,
+    ) -> StartResult {
+        self.put::<S>(Shape::binding::<S>(name)?, value.into(), false)
+    }
+}
+
+/// Lives on one generation's owner. Never returned to a service consumer.
+pub struct Table {
+    description: Description,
+    routes: Option<Arc<Routes>>,
+    pending: Option<Box<(Setup, AsyncEntry)>>,
+}
+#[doc(hidden)]
+pub type AsyncEntry = for<'a> fn(Ctx<'a, Setup>) -> crate::ServiceFuture<'a, StartResult>;
+#[doc(hidden)]
+pub struct Routes {
+    pub status: CleanupStatus,
+    pub offers: Mutex<BTreeMap<String, crate::provision::Offer>>,
+    // Move singleton implementations out once during publication. Keeping
+    // strong copies here would retain each original value after ctx.set().
+    singles: Mutex<BTreeMap<String, Box<dyn Dispatch>>>,
+    entries: BTreeMap<String, Box<dyn Dispatch>>,
+    pub export_scopes: BTreeMap<String, Scopes>,
+    pub setup: Mutex<Batch>,
+}
+impl Routes {
+    pub fn take_singleton(&self, key: &str) -> Result<Box<dyn Dispatch>> {
+        self.singles
+            .lock()
+            .expect("staged singleton")
+            .remove(key)
+            .ok_or_else(|| format!("missing or already published service {key}"))
+    }
+    pub fn needs_port(&self, key: &str) -> bool {
+        self.entries
+            .get(key)
+            .is_some_and(|entry| entry.needs_port())
+    }
+    pub fn requires_target(&self) -> bool {
+        !self.offers.lock().expect("offers").is_empty()
+            || !self.export_scopes.is_empty()
+            || self.setup.lock().expect("pending setup").lifecycle()
+    }
+    pub async fn invoke_local(
+        entry: &dyn Dispatch,
+        port: &dyn Portal,
+        method: &str,
+        payload: Value,
+    ) -> Result<Value> {
+        entry
+            .invoke(
+                &Ctx(
+                    View::Borrowed(port),
+                    std::marker::PhantomData,
+                    Default::default(),
+                ),
+                method,
+                payload,
+            )
+            .await
+    }
+    pub async fn invoke(
+        &self,
+        port: &dyn Portal,
+        service: &str,
+        method: &str,
+        payload: Value,
+    ) -> Result<Value> {
+        self.entries
+            .get(service)
+            .ok_or("unknown service")?
+            .invoke(
+                &Ctx(
+                    View::Borrowed(port),
+                    std::marker::PhantomData,
+                    Default::default(),
+                ),
+                method,
+                payload,
+            )
+            .await
+    }
+}
+impl Table {
+    #[doc(hidden)]
+    pub fn start(
+        owner: &mut crate::Context<'_>,
+        description: Description,
+        config: String,
+        apply: fn(&mut Ctx<'_, Setup>) -> StartResult,
+    ) -> Result<Box<dyn bridge::Local>> {
+        let mut state = Self::setup(owner, description, config)?;
+        apply(&mut Ctx(
+            View::Setup(&mut state, vec![]),
+            std::marker::PhantomData,
+            Default::default(),
+        ))?;
+        Ok(Box::new(Self::finish(state)?))
+    }
+    #[doc(hidden)]
+    pub fn start_async(
+        owner: &mut crate::Context<'_>,
+        description: Description,
+        config: String,
+        apply: AsyncEntry,
+    ) -> Result<Box<dyn bridge::Local>> {
+        let state = Self::setup(owner, description, config)?;
+        Ok(Box::new(Self {
+            description: state.description.clone(),
+            routes: None,
+            pending: Some(Box::new((state, apply))),
+        }))
+    }
+    fn setup(
+        owner: &mut crate::Context<'_>,
+        description: Description,
+        config: String,
+    ) -> Result<Setup> {
+        let mut names = BTreeSet::new();
+        if description
+            .inject
+            .iter()
+            .chain(&description.optional)
+            .chain(&description.provide)
+            .any(|s| !names.insert(&s.key))
+        {
+            return Err("missing or conflicting service declarations".into());
+        }
+        let status = owner.0.cleanup_status();
+        let mut setup = Setup::new(description, config, false, status);
+        setup.startup = setup.status.startup.lock().expect("startup channel").take();
+        Ok(setup)
+    }
+    fn finish(mut state: Setup) -> Result<Self> {
+        state.bind_slots();
+        state.bind_tasks();
+        if state.entries.len() + state.offers.values().filter(|o| o.reserved).count()
+            != state.description.provide.len()
+        {
+            return Err("apply did not provide all declared services".into());
+        }
+        let replica = state
+            .description
+            .scheduling
+            .is_some_and(|p| p.replication != Replication::Singleton);
+        let (singles, entries) = if replica {
+            (BTreeMap::new(), state.entries)
+        } else {
+            (state.entries, BTreeMap::new())
+        };
+        Ok(Self {
+            pending: None,
+            description: state.description,
+            routes: Some(Arc::new(Routes {
+                status: state.status,
+                offers: Mutex::new(state.offers),
+                singles: Mutex::new(singles),
+                entries,
+                export_scopes: state.export_scopes,
+                setup: Mutex::new(state.batch),
+            })),
+        })
+    }
+    #[doc(hidden)]
+    pub fn description(&self) -> &Description {
+        &self.description
+    }
+    #[doc(hidden)]
+    pub fn routes(&self) -> Weak<Routes> {
+        Arc::downgrade(self.routes.as_ref().expect("ready table"))
+    }
+    #[doc(hidden)]
+    pub async fn invoke(
+        &self,
+        service: &str,
+        singleton: Option<&dyn Dispatch>,
+        method: &str,
+        payload: Value,
+        path: ReturnPath,
+    ) -> Result<Value> {
+        let entry = singleton
+            .or_else(|| self.routes.as_ref()?.entries.get(service).map(Box::as_ref))
+            .ok_or("service not provided by this plugin")?;
+        entry
+            .invoke(
+                &Ctx(
+                    View::Owner(&path, None, vec![]),
+                    std::marker::PhantomData,
+                    Default::default(),
+                ),
+                method,
+                payload,
+            )
+            .await
+    }
+}
+impl bridge::Local for Table {
+    fn initialize(&mut self) -> Option<crate::ServiceFuture<'_, StartResult>> {
+        let (mut state, apply) = *self.pending.take()?;
+        Some(Box::pin(async move {
+            apply(Ctx(
+                View::Setup(&mut state, vec![]),
+                std::marker::PhantomData,
+                Default::default(),
+            ))
+            .await?;
+            *self = Self::finish(state)?;
+            Ok(())
+        }))
+    }
+    fn call(&mut self, _: Request) -> bridge::Pending<'_> {
+        Box::pin(async { Err("service plugin is not a text tool".into()) })
+    }
+    fn services(&self) -> Option<&Self> {
+        Some(self)
+    }
+    fn stop(&mut self) -> Result<()> {
+        drop(
+            Arc::try_unwrap(self.routes.take().ok_or("service table not active")?)
+                .map_err(|_| "outstanding service or event code lease".to_string())?,
+        );
+        Ok(())
+    }
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! export_services {
+    ($description:path, async $apply:path) => {
+        $crate::export_services!(@create $description, start_async, |mut ctx| {
+            ::std::boxed::Box::pin(async move { $apply(&mut ctx).await })
+        });
+    };
+    ($description:path,$apply:path) => {
+        $crate::export_services!(@create $description, start, $apply);
+    };
+    (@create $description:path,$start:ident,$apply:expr) => {
+        #[used]
+        #[unsafe(link_section = ".aios.rustabi")]
+        #[unsafe(no_mangle)]
+        pub static AIOS_RUST_BUILD: [u8; 64] = {
+            let mut tag = [0; 64];
+            tag.copy_from_slice($crate::bridge::ID.as_bytes());
+            tag
+        };
+        // Only the isolated build helper calls this metadata export on
+        // freshly compiled local source. It never calls apply or the factory.
+        #[doc(hidden)]
+        #[unsafe(no_mangle)]
+        pub extern "C" fn aios_describe_v1(write: extern "C" fn(*const u8, usize)) {
+            let json = $description().json();
+            write(json.as_ptr(), json.len());
+        }
+        #[unsafe(no_mangle)]
+        pub fn aios_rust_factory(
+            owner: &mut $crate::Context<'_>,
+            config: String,
+        ) -> $crate::Result<Box<dyn $crate::bridge::Local>> {
+            if $crate::bridge::runtime_id() != $crate::bridge::ID {
+                return Err("unexpected Rust SDK".into());
+            }
+            $crate::services::Table::$start(owner, $description(), config, $apply)
+        }
+        const _: $crate::bridge::Factory = aios_rust_factory;
+    };
+}

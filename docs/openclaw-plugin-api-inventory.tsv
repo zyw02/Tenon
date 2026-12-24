@@ -1,0 +1,344 @@
+OpenClaw 2026.12.4	AIOS 对接职责	验证范围
+api.agent	Agent 事件与子任务	入口已盘点；兑现该契约待验
+api.config	插件身份与运行上下文	入口已盘点；兑现该契约待验
+api.description	插件身份与运行上下文	入口已盘点；兑现该契约待验
+api.enqueueNextTurnInjection	会话管理与轮次协调	入口已盘点；兑现该契约待验
+api.id	插件身份与运行上下文	入口已盘点；兑现该契约待验
+api.inlineView	产品界面与会话控制	入口已盘点；兑现该契约待验
+api.lifecycle	插件生命周期	入口已盘点；兑现该契约待验
+api.logger	插件身份与运行上下文	入口已盘点；兑现该契约待验
+api.metrics	遥测与诊断	入口已盘点；兑现该契约待验
+api.name	插件身份与运行上下文	入口已盘点；兑现该契约待验
+api.on	原生与类型化 Hook	已验证原版插件注册工具 Hook 后参与 AIOS 派发；全量见 hook-inventory.tsv
+api.onConversationBindingResolved	原生与类型化 Hook	入口已盘点；兑现该契约待验
+api.pluginConfig	插件身份与运行上下文	入口已盘点；兑现该契约待验
+api.registerAgentEventSubscription	Agent 事件与子任务	入口已盘点；兑现该契约待验
+api.registerAgentHarness	执行引擎与会话入口	已验证拆出的 Loop；注册、恢复和重置契约待验
+api.registerAgentToolResultMiddleware	工具发现与调用	入口已盘点；兑现该契约待验
+api.registerAutoEnableProbe	产品配置与数据迁移	入口已盘点；兑现该契约待验
+api.registerChannel	渠道与用户交互	入口已盘点；兑现该契约待验
+api.registerCli	命令与 CLI	入口已盘点；兑现该契约待验
+api.registerCliBackend	命令与 CLI	入口已盘点；兑现该契约待验
+api.registerCommand	命令与 CLI	已验本地入口调用原生处理器、会话定位及运行时撤回，渠道原生命令派发待验
+api.registerCompactionProvider	上下文与压缩	入口已盘点；兑现该契约待验
+api.registerConfigMigration	产品配置与数据迁移	入口已盘点；兑现该契约待验
+api.registerContextEngine	上下文与压缩	已验原版注册、转录提交与维护恢复及 Lossless Claw 压缩；上下文引擎的子任务生命周期回调待接
+api.registerControlUiDescriptor	产品界面与会话控制	入口已盘点；兑现该契约待验
+api.registerDecisionProvider	工具授权	入口已盘点；兑现该契约待验
+api.registerEmbeddingProvider	嵌入与查询	入口已盘点；兑现该契约待验
+api.registerGatewayAccessPolicy	Gateway 接入与授权	入口已盘点；兑现该契约待验
+api.registerGatewayDiscoveryService	Gateway 接入与授权	入口已盘点；兑现该契约待验
+api.registerGatewayMethod	Gateway 接入与授权	已验证原版 Gateway 接入；第三方网关方法的注册契约待验
+api.registerHook	原生与类型化 Hook	入口已盘点；兑现该契约待验
+api.registerHttpRoute	Gateway 接入与授权	入口已盘点；兑现该契约待验
+api.registerImageGenerationProvider	媒体与转录	入口已盘点；兑现该契约待验
+api.registerInteractiveHandler	渠道与用户交互	入口已盘点；兑现该契约待验
+api.registerLearnContribution	记忆与上下文贡献	入口已盘点；兑现该契约待验
+api.registerMcpServerConnectionResolver	Gateway 接入与授权	入口已盘点；兑现该契约待验
+api.registerMediaUnderstandingProvider	媒体与转录	入口已盘点；兑现该契约待验
+api.registerMemoryCapability	记忆与上下文贡献	入口已盘点；兑现该契约待验
+api.registerMemoryCorpusSupplement	记忆与上下文贡献	入口已盘点；兑现该契约待验
+api.registerMemoryPromptPreparation	记忆与上下文贡献	入口已盘点；兑现该契约待验
+api.registerMemoryPromptSupplement	记忆与上下文贡献	入口已盘点；兑现该契约待验
+api.registerMigrationProvider	产品配置与数据迁移	入口已盘点；兑现该契约待验
+api.registerModelCatalogProvider	模型、路由与目录	入口已盘点；兑现该契约待验
+api.registerMusicGenerationProvider	媒体与转录	入口已盘点；兑现该契约待验
+api.registerNodeCliFeature	受权工作节点	入口已盘点；兑现该契约待验
+api.registerNodeHostCommand	受权工作节点	入口已盘点；兑现该契约待验
+api.registerNodeInvokePolicy	受权工作节点	入口已盘点；兑现该契约待验
+api.registerProvider	模型、路由与目录	入口已盘点；兑现该契约待验
+api.registerRealtimeTranscriptionProvider	媒体与转录	入口已盘点；兑现该契约待验
+api.registerRealtimeVoiceProvider	媒体与转录	入口已盘点；兑现该契约待验
+api.registerReload	插件生命周期	入口已盘点；兑现该契约待验
+api.registerRepositoryIntegration	连接与版本库操作	入口已盘点；兑现该契约待验
+api.registerRuntimeLifecycle	插件生命周期	入口已盘点；兑现该契约待验
+api.registerSecurityAuditCollector	遥测与诊断	入口已盘点；兑现该契约待验
+api.registerService	插件生命周期	入口已盘点；兑现该契约待验
+api.registerSessionCatalog	会话管理与轮次协调	入口已盘点；兑现该契约待验
+api.registerSessionExtension	会话管理与轮次协调	入口已盘点；兑现该契约待验
+api.registerSessionSchedulerJob	会话管理与轮次协调	入口已盘点；兑现该契约待验
+api.registerSpeechProvider	媒体与转录	入口已盘点；兑现该契约待验
+api.registerStorageProvider	持久存储	入口已盘点；兑现该契约待验
+api.registerTool	工具发现与调用	已验原版加载器注册静态和按轮次创建的工具，工作区授权和 v2 工厂待接
+api.registerToolMetadata	工具发现与调用	入口已盘点；兑现该契约待验
+api.registerTranscriptSourceProvider	媒体与转录	入口已盘点；兑现该契约待验
+api.registerTrustedToolPolicy	工具授权	入口已盘点；兑现该契约待验
+api.registerVideoGenerationProvider	媒体与转录	入口已盘点；兑现该契约待验
+api.registerWebFetchProvider	嵌入与查询	入口已盘点；兑现该契约待验
+api.registerWebSearchProvider	嵌入与查询	入口已盘点；兑现该契约待验
+api.registerWidgetPresenter	产品界面与会话控制	入口已盘点；兑现该契约待验
+api.registerWorkerProvider	受权工作节点	入口已盘点；兑现该契约待验
+api.registrationMode	插件身份与运行上下文	入口已盘点；兑现该契约待验
+api.resolvePath	插件身份与运行上下文	入口已盘点；兑现该契约待验
+api.rootDir	插件身份与运行上下文	入口已盘点；兑现该契约待验
+api.runContext	轮次临时状态	入口已盘点；兑现该契约待验
+api.runtime	原生 SDK 服务	入口已盘点；兑现该契约待验
+api.runtimeSource	插件身份与运行上下文	入口已盘点；兑现该契约待验
+api.session	会话管理与轮次协调	入口已盘点；兑现该契约待验
+api.source	插件身份与运行上下文	入口已盘点；兑现该契约待验
+api.version	插件身份与运行上下文	入口已盘点；兑现该契约待验
+api.session.state.registerSessionExtension	会话管理与轮次协调	原生子接口已盘点；操作语义待验
+api.session.workflow.enqueueNextTurnInjection	会话管理与轮次协调	原生子接口已盘点；操作语义待验
+api.session.workflow.registerSessionSchedulerJob	会话管理与轮次协调	原生子接口已盘点；操作语义待验
+api.session.workflow.scheduleSessionTurn	会话管理与轮次协调	原生子接口已盘点；操作语义待验
+api.session.workflow.sendSessionAttachment	会话管理与轮次协调	原生子接口已盘点；操作语义待验
+api.session.workflow.steerActiveRun	会话管理与轮次协调	原生子接口已盘点；操作语义待验
+api.session.workflow.unscheduleSessionTurnsByTag	会话管理与轮次协调	原生子接口已盘点；操作语义待验
+api.session.controls.registerControlUiDescriptor	产品界面与会话控制	原生子接口已盘点；操作语义待验
+api.session.controls.registerSessionAction	产品界面与会话控制	已验会话操作注册、作用域、原生 Schema 校验和调用结果
+api.agent.events	Agent 事件与子任务	原生子接口已盘点；操作语义待验
+api.agent.registerSubagentProfile	Agent 事件与子任务	原生子接口已盘点；操作语义待验
+api.agent.events.emitAgentEvent	Agent 事件与子任务	原生子接口已盘点；操作语义待验
+api.agent.events.registerAgentEventSubscription	Agent 事件与子任务	原生子接口已盘点；操作语义待验
+api.runContext.clearRunContext	轮次临时状态	原生子接口已盘点；操作语义待验
+api.runContext.getRunContext	轮次临时状态	原生子接口已盘点；操作语义待验
+api.runContext.setRunContext	轮次临时状态	原生子接口已盘点；操作语义待验
+api.lifecycle.registerRuntimeLifecycle	插件生命周期	原生子接口已盘点；操作语义待验
+api.lifecycle.onDispose	插件生命周期	已验证 Rust 换绑排空后经原版注册表释放调用
+api.lifecycle.runInBackgroundContext	插件生命周期	原生子接口已盘点；操作语义待验
+api.lifecycle.signal	插件生命周期	原生子接口已盘点；操作语义待验
+api.runtime.agent	执行引擎与会话入口	原生运行时接口已盘点；操作语义待验
+api.runtime.agent.defaults	执行引擎与会话入口	原生运行时接口已盘点；操作语义待验
+api.runtime.agent.defaults.model	执行引擎与会话入口	原生运行时接口已盘点；操作语义待验
+api.runtime.agent.defaults.provider	执行引擎与会话入口	原生运行时接口已盘点；操作语义待验
+api.runtime.agent.ensureAgentWorkspace	执行引擎与会话入口	原生运行时接口已盘点；操作语义待验
+api.runtime.agent.explainToolAvailability	执行引擎与会话入口	原生运行时接口已盘点；操作语义待验
+api.runtime.agent.normalizeThinkingLevel	执行引擎与会话入口	原生运行时接口已盘点；操作语义待验
+api.runtime.agent.resolveAgentDir	执行引擎与会话入口	原生运行时接口已盘点；操作语义待验
+api.runtime.agent.resolveAgentIdentity	执行引擎与会话入口	原生运行时接口已盘点；操作语义待验
+api.runtime.agent.resolveAgentTimeoutMs	执行引擎与会话入口	原生运行时接口已盘点；操作语义待验
+api.runtime.agent.resolveAgentWorkspaceDir	执行引擎与会话入口	原生运行时接口已盘点；操作语义待验
+api.runtime.agent.resolveCliBackendDispatchEligibility	执行引擎与会话入口	原生运行时接口已盘点；操作语义待验
+api.runtime.agent.resolveCliBackendDispatchEligibilityAsync	执行引擎与会话入口	原生运行时接口已盘点；操作语义待验
+api.runtime.agent.resolveSessionCatalogCreateTarget	执行引擎与会话入口	原生运行时接口已盘点；操作语义待验
+api.runtime.agent.resolveThinkingDefault	执行引擎与会话入口	原生运行时接口已盘点；操作语义待验
+api.runtime.agent.resolveThinkingPolicy	执行引擎与会话入口	原生运行时接口已盘点；操作语义待验
+api.runtime.agent.runCommandFromIngress	执行引擎与会话入口	原生运行时接口已盘点；操作语义待验
+api.runtime.agent.runEmbeddedAgent	执行引擎与会话入口	原生运行时接口已盘点；操作语义待验
+api.runtime.agent.session	执行引擎与会话入口	原生运行时接口已盘点；操作语义待验
+api.runtime.agent.session.createSessionEntry	执行引擎与会话入口	原生运行时接口已盘点；操作语义待验
+api.runtime.agent.session.createSessionEntryListReader	执行引擎与会话入口	原生运行时接口已盘点；操作语义待验
+api.runtime.agent.session.getSessionEntry	执行引擎与会话入口	原生运行时接口已盘点；操作语义待验
+api.runtime.agent.session.getSessionEntryAsync	执行引擎与会话入口	已验原版加载器检查当前父工具所拥有的临时子会话
+api.runtime.agent.session.getSessionEntryByIdAsync	执行引擎与会话入口	原生运行时接口已盘点；操作语义待验
+api.runtime.agent.session.listSessionEntries	执行引擎与会话入口	原生运行时接口已盘点；操作语义待验
+api.runtime.agent.session.listSessionEntriesAsync	执行引擎与会话入口	原生运行时接口已盘点；操作语义待验
+api.runtime.agent.session.patchSessionEntry	执行引擎与会话入口	原生运行时接口已盘点；操作语义待验
+api.runtime.agent.session.prepareSessionEntryPatch	执行引擎与会话入口	原生运行时接口已盘点；操作语义待验
+api.runtime.agent.session.resolveStorePath	执行引擎与会话入口	原生运行时接口已盘点；操作语义待验
+api.runtime.agent.session.runWithWorkAdmission	执行引擎与会话入口	原生运行时接口已盘点；操作语义待验
+api.runtime.agent.session.updateSessionStoreEntry	执行引擎与会话入口	原生运行时接口已盘点；操作语义待验
+api.runtime.agent.session.upsertSessionEntry	执行引擎与会话入口	原生运行时接口已盘点；操作语义待验
+api.runtime.agent.session.withSessionEntriesAsync	执行引擎与会话入口	原生运行时接口已盘点；操作语义待验
+api.runtime.capabilities	插件身份与运行上下文	原生运行时接口已盘点；操作语义待验
+api.runtime.channel	渠道与用户交互	原生运行时接口已盘点；操作语义待验
+api.runtime.channel.activity	渠道与用户交互	原生运行时接口已盘点；操作语义待验
+api.runtime.channel.activity.get	渠道与用户交互	原生运行时接口已盘点；操作语义待验
+api.runtime.channel.activity.record	渠道与用户交互	原生运行时接口已盘点；操作语义待验
+api.runtime.channel.commands	渠道与用户交互	原生运行时接口已盘点；操作语义待验
+api.runtime.channel.commands.isControlCommandMessage	渠道与用户交互	原生运行时接口已盘点；操作语义待验
+api.runtime.channel.commands.resolveCommandAuthorizedFromAuthorizers	渠道与用户交互	原生运行时接口已盘点；操作语义待验
+api.runtime.channel.commands.shouldComputeCommandAuthorized	渠道与用户交互	原生运行时接口已盘点；操作语义待验
+api.runtime.channel.commands.shouldHandleTextCommands	渠道与用户交互	原生运行时接口已盘点；操作语义待验
+api.runtime.channel.debounce	渠道与用户交互	原生运行时接口已盘点；操作语义待验
+api.runtime.channel.debounce.createInboundDebouncer	渠道与用户交互	原生运行时接口已盘点；操作语义待验
+api.runtime.channel.debounce.resolveInboundDebounceMs	渠道与用户交互	原生运行时接口已盘点；操作语义待验
+api.runtime.channel.groups	渠道与用户交互	原生运行时接口已盘点；操作语义待验
+api.runtime.channel.groups.resolveGroupPolicy	渠道与用户交互	原生运行时接口已盘点；操作语义待验
+api.runtime.channel.groups.resolveRequireMention	渠道与用户交互	原生运行时接口已盘点；操作语义待验
+api.runtime.channel.inbound	渠道与用户交互	原生运行时接口已盘点；操作语义待验
+api.runtime.channel.inbound.buildContext	渠道与用户交互	原生运行时接口已盘点；操作语义待验
+api.runtime.channel.inbound.dispatch	渠道与用户交互	原生运行时接口已盘点；操作语义待验
+api.runtime.channel.inbound.dispatchReply	渠道与用户交互	原生运行时接口已盘点；操作语义待验
+api.runtime.channel.inbound.ingress	渠道与用户交互	原生运行时接口已盘点；操作语义待验
+api.runtime.channel.inbound.ingress.createResolver	渠道与用户交互	原生运行时接口已盘点；操作语义待验
+api.runtime.channel.inbound.ingress.resolve	渠道与用户交互	原生运行时接口已盘点；操作语义待验
+api.runtime.channel.inbound.ingress.resolveStable	渠道与用户交互	原生运行时接口已盘点；操作语义待验
+api.runtime.channel.inbound.run	渠道与用户交互	原生运行时接口已盘点；操作语义待验
+api.runtime.channel.inbound.runPreparedReply	渠道与用户交互	原生运行时接口已盘点；操作语义待验
+api.runtime.channel.media	渠道与用户交互	原生运行时接口已盘点；操作语义待验
+api.runtime.channel.media.deleteMediaBuffer	渠道与用户交互	原生运行时接口已盘点；操作语义待验
+api.runtime.channel.media.fetchRemoteMedia	渠道与用户交互	原生运行时接口已盘点；操作语义待验
+api.runtime.channel.media.readRemoteMediaBuffer	渠道与用户交互	原生运行时接口已盘点；操作语义待验
+api.runtime.channel.media.saveMediaBuffer	渠道与用户交互	原生运行时接口已盘点；操作语义待验
+api.runtime.channel.media.saveRemoteMedia	渠道与用户交互	原生运行时接口已盘点；操作语义待验
+api.runtime.channel.media.saveResponseMedia	渠道与用户交互	原生运行时接口已盘点；操作语义待验
+api.runtime.channel.mentions	渠道与用户交互	原生运行时接口已盘点；操作语义待验
+api.runtime.channel.mentions.buildMentionRegexes	渠道与用户交互	原生运行时接口已盘点；操作语义待验
+api.runtime.channel.mentions.implicitMentionKindWhen	渠道与用户交互	原生运行时接口已盘点；操作语义待验
+api.runtime.channel.mentions.matchesMentionPatterns	渠道与用户交互	原生运行时接口已盘点；操作语义待验
+api.runtime.channel.mentions.matchesMentionWithExplicit	渠道与用户交互	原生运行时接口已盘点；操作语义待验
+api.runtime.channel.mentions.resolveInboundMentionDecision	渠道与用户交互	原生运行时接口已盘点；操作语义待验
+api.runtime.channel.outbound	渠道与用户交互	原生运行时接口已盘点；操作语义待验
+api.runtime.channel.outbound.loadAdapter	渠道与用户交互	原生运行时接口已盘点；操作语义待验
+api.runtime.channel.pairing	渠道与用户交互	原生运行时接口已盘点；操作语义待验
+api.runtime.channel.pairing.buildPairingReply	渠道与用户交互	原生运行时接口已盘点；操作语义待验
+api.runtime.channel.pairing.readAllowFromStore	渠道与用户交互	原生运行时接口已盘点；操作语义待验
+api.runtime.channel.pairing.removeAllowFromStoreEntry	渠道与用户交互	原生运行时接口已盘点；操作语义待验
+api.runtime.channel.pairing.upsertPairingRequest	渠道与用户交互	原生运行时接口已盘点；操作语义待验
+api.runtime.channel.reactions	渠道与用户交互	原生运行时接口已盘点；操作语义待验
+api.runtime.channel.reactions.createAckReactionHandle	渠道与用户交互	原生运行时接口已盘点；操作语义待验
+api.runtime.channel.reactions.removeAckReactionAfterReply	渠道与用户交互	原生运行时接口已盘点；操作语义待验
+api.runtime.channel.reactions.removeAckReactionHandleAfterReply	渠道与用户交互	原生运行时接口已盘点；操作语义待验
+api.runtime.channel.reactions.shouldAckReaction	渠道与用户交互	原生运行时接口已盘点；操作语义待验
+api.runtime.channel.reply	渠道与用户交互	原生运行时接口已盘点；操作语义待验
+api.runtime.channel.reply.createReplyDispatcherWithTyping	渠道与用户交互	原生运行时接口已盘点；操作语义待验
+api.runtime.channel.reply.dispatchReplyFromConfig	渠道与用户交互	原生运行时接口已盘点；操作语义待验
+api.runtime.channel.reply.dispatchReplyWithBufferedBlockDispatcher	渠道与用户交互	原生运行时接口已盘点；操作语义待验
+api.runtime.channel.reply.finalizeInboundContext	渠道与用户交互	原生运行时接口已盘点；操作语义待验
+api.runtime.channel.reply.formatAgentEnvelope	渠道与用户交互	原生运行时接口已盘点；操作语义待验
+api.runtime.channel.reply.resolveEffectiveMessagesConfig	渠道与用户交互	原生运行时接口已盘点；操作语义待验
+api.runtime.channel.reply.resolveEnvelopeFormatOptions	渠道与用户交互	原生运行时接口已盘点；操作语义待验
+api.runtime.channel.reply.resolveHumanDelayConfig	渠道与用户交互	原生运行时接口已盘点；操作语义待验
+api.runtime.channel.reply.settleReplyDispatcher	渠道与用户交互	原生运行时接口已盘点；操作语义待验
+api.runtime.channel.reply.withReplyDispatcher	渠道与用户交互	原生运行时接口已盘点；操作语义待验
+api.runtime.channel.routing	渠道与用户交互	原生运行时接口已盘点；操作语义待验
+api.runtime.channel.routing.buildAgentSessionKey	渠道与用户交互	原生运行时接口已盘点；操作语义待验
+api.runtime.channel.routing.resolveAgentRoute	渠道与用户交互	原生运行时接口已盘点；操作语义待验
+api.runtime.channel.runtimeContexts	渠道与用户交互	原生运行时接口已盘点；操作语义待验
+api.runtime.channel.session	渠道与用户交互	原生运行时接口已盘点；操作语义待验
+api.runtime.channel.session.readSessionUpdatedAt	渠道与用户交互	原生运行时接口已盘点；操作语义待验
+api.runtime.channel.session.readSessionUpdatedAtAsync	渠道与用户交互	原生运行时接口已盘点；操作语义待验
+api.runtime.channel.session.recordInboundSession	渠道与用户交互	原生运行时接口已盘点；操作语义待验
+api.runtime.channel.session.recordSessionMetaFromInbound	渠道与用户交互	原生运行时接口已盘点；操作语义待验
+api.runtime.channel.session.resolveStorePath	渠道与用户交互	原生运行时接口已盘点；操作语义待验
+api.runtime.channel.session.updateLastRoute	渠道与用户交互	原生运行时接口已盘点；操作语义待验
+api.runtime.channel.session.updateLastRouteWithAuthority	渠道与用户交互	原生运行时接口已盘点；操作语义待验
+api.runtime.channel.text	渠道与用户交互	原生运行时接口已盘点；操作语义待验
+api.runtime.channel.text.chunkByNewline	渠道与用户交互	原生运行时接口已盘点；操作语义待验
+api.runtime.channel.text.chunkMarkdownText	渠道与用户交互	原生运行时接口已盘点；操作语义待验
+api.runtime.channel.text.chunkMarkdownTextWithMode	渠道与用户交互	原生运行时接口已盘点；操作语义待验
+api.runtime.channel.text.chunkText	渠道与用户交互	原生运行时接口已盘点；操作语义待验
+api.runtime.channel.text.chunkTextWithMode	渠道与用户交互	原生运行时接口已盘点；操作语义待验
+api.runtime.channel.text.convertMarkdownTables	渠道与用户交互	原生运行时接口已盘点；操作语义待验
+api.runtime.channel.text.hasControlCommand	渠道与用户交互	原生运行时接口已盘点；操作语义待验
+api.runtime.channel.text.resolveChunkMode	渠道与用户交互	原生运行时接口已盘点；操作语义待验
+api.runtime.channel.text.resolveMarkdownTableMode	渠道与用户交互	原生运行时接口已盘点；操作语义待验
+api.runtime.channel.text.resolveTextChunkLimit	渠道与用户交互	原生运行时接口已盘点；操作语义待验
+api.runtime.channel.threadBindings	渠道与用户交互	原生运行时接口已盘点；操作语义待验
+api.runtime.channel.threadBindings.setIdleTimeoutBySessionKey	渠道与用户交互	原生运行时接口已盘点；操作语义待验
+api.runtime.channel.threadBindings.setIdleTimeoutBySessionKeyAsync	渠道与用户交互	原生运行时接口已盘点；操作语义待验
+api.runtime.channel.threadBindings.setMaxAgeBySessionKey	渠道与用户交互	原生运行时接口已盘点；操作语义待验
+api.runtime.channel.threadBindings.setMaxAgeBySessionKeyAsync	渠道与用户交互	原生运行时接口已盘点；操作语义待验
+api.runtime.channel.turn	渠道与用户交互	原生运行时接口已盘点；操作语义待验
+api.runtime.config	产品配置与数据迁移	原生运行时接口已盘点；操作语义待验
+api.runtime.config.current	产品配置与数据迁移	原生运行时接口已盘点；操作语义待验
+api.runtime.config.mutateConfigFile	产品配置与数据迁移	原生运行时接口已盘点；操作语义待验
+api.runtime.config.replaceConfigFile	产品配置与数据迁移	原生运行时接口已盘点；操作语义待验
+api.runtime.decisions	工具授权	原生运行时接口已盘点；操作语义待验
+api.runtime.events	原生与类型化 Hook	原生运行时接口已盘点；操作语义待验
+api.runtime.events.onAgentEvent	原生与类型化 Hook	原生运行时接口已盘点；操作语义待验
+api.runtime.events.onSessionTranscriptUpdate	原生与类型化 Hook	原生运行时接口已盘点；操作语义待验
+api.runtime.gateway	Gateway 接入与授权	原生运行时接口已盘点；操作语义待验
+api.runtime.gateway.appendAgentMessage	Gateway 接入与授权	原生运行时接口已盘点；操作语义待验
+api.runtime.gateway.isAvailable	Gateway 接入与授权	原生运行时接口已盘点；操作语义待验
+api.runtime.gateway.openPluginPanel	Gateway 接入与授权	原生运行时接口已盘点；操作语义待验
+api.runtime.gateway.readSessionFacts	Gateway 接入与授权	原生运行时接口已盘点；操作语义待验
+api.runtime.gateway.request	Gateway 接入与授权	原生运行时接口已盘点；操作语义待验
+api.runtime.gateway.resolveGitHubAccount	Gateway 接入与授权	原生运行时接口已盘点；操作语义待验
+api.runtime.gateway.subscribeSessionChanges	Gateway 接入与授权	原生运行时接口已盘点；操作语义待验
+api.runtime.gateway.withSessionFacts	Gateway 接入与授权	原生运行时接口已盘点；操作语义待验
+api.runtime.gateway.withUserProfileIdentity	Gateway 接入与授权	原生运行时接口已盘点；操作语义待验
+api.runtime.hooks	原生与类型化 Hook	原生运行时接口已盘点；操作语义待验
+api.runtime.hooks.dispatchHookAgentTurn	原生与类型化 Hook	原生运行时接口已盘点；操作语义待验
+api.runtime.imageGeneration	媒体与转录	原生运行时接口已盘点；操作语义待验
+api.runtime.imageGeneration.generate	媒体与转录	原生运行时接口已盘点；操作语义待验
+api.runtime.imageGeneration.listProviders	媒体与转录	原生运行时接口已盘点；操作语义待验
+api.runtime.llm	模型、路由与目录	原生运行时接口已盘点；操作语义待验
+api.runtime.llm.acquireLocalService	模型、路由与目录	原生运行时接口已盘点；操作语义待验
+api.runtime.llm.complete	模型、路由与目录	已验上下文引擎内绑定模型的直接文本补全、授权和撤回；隔离运行时待接
+api.runtime.logging	遥测与诊断	原生运行时接口已盘点；操作语义待验
+api.runtime.logging.getChildLogger	遥测与诊断	原生运行时接口已盘点；操作语义待验
+api.runtime.logging.shouldLogVerbose	遥测与诊断	原生运行时接口已盘点；操作语义待验
+api.runtime.media	媒体与转录	原生运行时接口已盘点；操作语义待验
+api.runtime.media.detectMime	媒体与转录	原生运行时接口已盘点；操作语义待验
+api.runtime.media.getImageMetadata	媒体与转录	原生运行时接口已盘点；操作语义待验
+api.runtime.media.isVoiceCompatibleAudio	媒体与转录	原生运行时接口已盘点；操作语义待验
+api.runtime.media.loadWebMedia	媒体与转录	原生运行时接口已盘点；操作语义待验
+api.runtime.media.mediaKindFromMime	媒体与转录	原生运行时接口已盘点；操作语义待验
+api.runtime.media.resizeToJpeg	媒体与转录	原生运行时接口已盘点；操作语义待验
+api.runtime.mediaUnderstanding	媒体与转录	原生运行时接口已盘点；操作语义待验
+api.runtime.mediaUnderstanding.describeImageFile	媒体与转录	原生运行时接口已盘点；操作语义待验
+api.runtime.mediaUnderstanding.describeImageFileWithModel	媒体与转录	原生运行时接口已盘点；操作语义待验
+api.runtime.mediaUnderstanding.describeVideoFile	媒体与转录	原生运行时接口已盘点；操作语义待验
+api.runtime.mediaUnderstanding.extractStructuredWithModel	媒体与转录	原生运行时接口已盘点；操作语义待验
+api.runtime.mediaUnderstanding.resolveAudioInputBudget	媒体与转录	原生运行时接口已盘点；操作语义待验
+api.runtime.mediaUnderstanding.runFile	媒体与转录	原生运行时接口已盘点；操作语义待验
+api.runtime.mediaUnderstanding.transcribeAudioFile	媒体与转录	原生运行时接口已盘点；操作语义待验
+api.runtime.modelAuth	模型、路由与目录	原生运行时接口已盘点；操作语义待验
+api.runtime.modelAuth.ensureAuthProfileStore	模型、路由与目录	原生运行时接口已盘点；操作语义待验
+api.runtime.modelAuth.ensureAuthProfileStoreAsync	模型、路由与目录	原生运行时接口已盘点；操作语义待验
+api.runtime.modelAuth.getApiKeyForModel	模型、路由与目录	原生运行时接口已盘点；操作语义待验
+api.runtime.modelAuth.getRuntimeAuthForModel	模型、路由与目录	原生运行时接口已盘点；操作语义待验
+api.runtime.modelAuth.isProviderApiKeyConfigured	模型、路由与目录	原生运行时接口已盘点；操作语义待验
+api.runtime.modelAuth.isProviderApiKeyConfiguredAsync	模型、路由与目录	原生运行时接口已盘点；操作语义待验
+api.runtime.modelAuth.listProfilesForProvider	模型、路由与目录	原生运行时接口已盘点；操作语义待验
+api.runtime.modelAuth.resolveApiKeyForProvider	模型、路由与目录	原生运行时接口已盘点；操作语义待验
+api.runtime.modelAuth.resolveAuthProfileOrder	模型、路由与目录	原生运行时接口已盘点；操作语义待验
+api.runtime.modelAuth.resolveProviderIdForAuth	模型、路由与目录	原生运行时接口已盘点；操作语义待验
+api.runtime.modelConfig	模型、路由与目录	原生运行时接口已盘点；操作语义待验
+api.runtime.modelConfig.resolveAllowedModelRef	模型、路由与目录	原生运行时接口已盘点；操作语义待验
+api.runtime.modelConfig.resolveDefaultModelForAgent	模型、路由与目录	原生运行时接口已盘点；操作语义待验
+api.runtime.modelConfig.resolveModelRuntimePolicy	模型、路由与目录	原生运行时接口已盘点；操作语义待验
+api.runtime.musicGeneration	媒体与转录	原生运行时接口已盘点；操作语义待验
+api.runtime.musicGeneration.generate	媒体与转录	原生运行时接口已盘点；操作语义待验
+api.runtime.musicGeneration.listProviders	媒体与转录	原生运行时接口已盘点；操作语义待验
+api.runtime.nodes	受权工作节点	原生运行时接口已盘点；操作语义待验
+api.runtime.nodes.invoke	受权工作节点	原生运行时接口已盘点；操作语义待验
+api.runtime.nodes.list	受权工作节点	原生运行时接口已盘点；操作语义待验
+api.runtime.nodes.openDuplex	受权工作节点	原生运行时接口已盘点；操作语义待验
+api.runtime.sandbox	沙箱与工作区权限	原生运行时接口已盘点；操作语义待验
+api.runtime.sandbox.prepareWorkspaceAuthority	沙箱与工作区权限	原生运行时接口已盘点；操作语义待验
+api.runtime.sandbox.resolveWorkspaceAuthority	沙箱与工作区权限	原生运行时接口已盘点；操作语义待验
+api.runtime.skills	工作树与技能目录	原生运行时接口已盘点；操作语义待验
+api.runtime.skills.readUsage	工作树与技能目录	原生运行时接口已盘点；操作语义待验
+api.runtime.skills.recordUsed	工作树与技能目录	原生运行时接口已盘点；操作语义待验
+api.runtime.state	持久存储	原生运行时接口已盘点；操作语义待验
+api.runtime.state.openBlobStore	持久存储	原生运行时接口已盘点；操作语义待验
+api.runtime.state.openChannelIngressDrain	持久存储	原生运行时接口已盘点；操作语义待验
+api.runtime.state.openChannelIngressQueue	持久存储	原生运行时接口已盘点；操作语义待验
+api.runtime.state.openKeyedStore	持久存储	原生运行时接口已盘点；操作语义待验
+api.runtime.state.openKeyedStoreV2	持久存储	原生运行时接口已盘点；操作语义待验
+api.runtime.state.openSyncKeyedStore	持久存储	原生运行时接口已盘点；操作语义待验
+api.runtime.state.resolveStateDir	持久存储	原生运行时接口已盘点；操作语义待验
+api.runtime.subagent	Agent 事件与子任务	原生运行时接口已盘点；操作语义待验
+api.runtime.subagent.complete	Agent 事件与子任务	原生运行时接口已盘点；操作语义待验
+api.runtime.subagent.deleteSession	Agent 事件与子任务	已验原版 Lossless Claw 释放临时会话并清理检索授权
+api.runtime.subagent.forkSession	Agent 事件与子任务	原生运行时接口已盘点；操作语义待验
+api.runtime.subagent.getSessionMessages	Agent 事件与子任务	已验读取当前父工具已完成的受权子任务转录
+api.runtime.subagent.native	Agent 事件与子任务	原生运行时接口已盘点；操作语义待验
+api.runtime.subagent.native.collect	Agent 事件与子任务	原生运行时接口已盘点；操作语义待验
+api.runtime.subagent.native.list	Agent 事件与子任务	原生运行时接口已盘点；操作语义待验
+api.runtime.subagent.native.spawn	Agent 事件与子任务	原生运行时接口已盘点；操作语义待验
+api.runtime.subagent.run	Agent 事件与子任务	已验 Lossless Claw 启动 Rust 子任务并调用原版 DSH 工具，沿用已装配的工具 Hook、授权及撤回；持续后台运行待接
+api.runtime.subagent.runForkedTurn	Agent 事件与子任务	原生运行时接口已盘点；操作语义待验
+api.runtime.subagent.waitForRun	Agent 事件与子任务	已验原版 Lossless Claw 等待当前父工具启动的子任务结果
+api.runtime.system	宿主系统服务	原生运行时接口已盘点；操作语义待验
+api.runtime.system.captureSessionEventTarget	宿主系统服务	原生运行时接口已盘点；操作语义待验
+api.runtime.system.captureSessionGeneration	宿主系统服务	原生运行时接口已盘点；操作语义待验
+api.runtime.system.enqueueSessionEvent	宿主系统服务	原生运行时接口已盘点；操作语义待验
+api.runtime.system.enqueueSystemEvent	宿主系统服务	原生运行时接口已盘点；操作语义待验
+api.runtime.system.formatNativeDependencyHint	宿主系统服务	原生运行时接口已盘点；操作语义待验
+api.runtime.system.postSessionNotice	宿主系统服务	原生运行时接口已盘点；操作语义待验
+api.runtime.system.runCommandWithTimeout	宿主系统服务	原生运行时接口已盘点；操作语义待验
+api.runtime.tts	媒体与转录	原生运行时接口已盘点；操作语义待验
+api.runtime.tts.buildSystemPromptHintAsync	媒体与转录	原生运行时接口已盘点；操作语义待验
+api.runtime.tts.listVoices	媒体与转录	原生运行时接口已盘点；操作语义待验
+api.runtime.tts.prepareTtsRequest	媒体与转录	原生运行时接口已盘点；操作语义待验
+api.runtime.tts.textToSpeech	媒体与转录	原生运行时接口已盘点；操作语义待验
+api.runtime.tts.textToSpeechStream	媒体与转录	原生运行时接口已盘点；操作语义待验
+api.runtime.tts.textToSpeechTelephony	媒体与转录	原生运行时接口已盘点；操作语义待验
+api.runtime.version	插件身份与运行上下文	原生运行时接口已盘点；操作语义待验
+api.runtime.videoGeneration	媒体与转录	原生运行时接口已盘点；操作语义待验
+api.runtime.videoGeneration.generate	媒体与转录	原生运行时接口已盘点；操作语义待验
+api.runtime.videoGeneration.listProviders	媒体与转录	原生运行时接口已盘点；操作语义待验
+api.runtime.webSearch	嵌入与查询	原生运行时接口已盘点；操作语义待验
+api.runtime.webSearch.listProviders	嵌入与查询	原生运行时接口已盘点；操作语义待验
+api.runtime.webSearch.listProvidersAsync	嵌入与查询	原生运行时接口已盘点；操作语义待验
+api.runtime.webSearch.search	嵌入与查询	原生运行时接口已盘点；操作语义待验
+api.runtime.worktrees	工作树与技能目录	原生运行时接口已盘点；操作语义待验
+api.runtime.worktrees.create	工作树与技能目录	原生运行时接口已盘点；操作语义待验
+api.runtime.worktrees.hasSelfContainedCheckoutMetadata	工作树与技能目录	原生运行时接口已盘点；操作语义待验
+api.runtime.worktrees.release	工作树与技能目录	原生运行时接口已盘点；操作语义待验
+api.runtime.worktrees.removeIfLossless	工作树与技能目录	原生运行时接口已盘点；操作语义待验
+api.runtime.worktrees.resolveCheckoutRoot	工作树与技能目录	原生运行时接口已盘点；操作语义待验

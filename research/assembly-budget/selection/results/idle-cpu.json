@@ -1,0 +1,72 @@
+{
+  "files": {
+    "cordis.mjs": {
+      "bytes": 523,
+      "sha256": "f07f2a2a0fd4732ecf37030e4e2d3e0f72e1006addf3b32a6fbd00e37ea73b9e"
+    },
+    "dynamic": {
+      "bytes": 1590040,
+      "sha256": "0b8ecbd771efd29005d05a35209e65c2630455039c56531bb12cfeb4c57b2f47"
+    },
+    "libaios_rust_sdk.so": {
+      "bytes": 42544,
+      "sha256": "5574f4ec8301fb1cfa441c7d312d8c88269b7e2ec855e1606a2ce7995ca398a8"
+    },
+    "libstd-64f5f36fb0927694.so": {
+      "bytes": 2810304,
+      "sha256": "2988c07760fd0baeab583e75dc23aa56a56c5d169d94bcaeceb1c933318e32bb"
+    },
+    "node": {
+      "bytes": 104462056,
+      "sha256": "c8ea88933fdb1b222b27e5ec53015f8d154053313e0740ad7727668108949d7f"
+    },
+    "node_modules/@deepseek-ai/cordis/lib/index.js": {
+      "bytes": 64121,
+      "sha256": "627409afa06a265f7253200d3bc4648e88805c39fd3768568eb9b9518a31fe8f"
+    },
+    "node_modules/@deepseek-ai/cordis/package.json": {
+      "bytes": 1241,
+      "sha256": "70be1056619663339433309474b1e6a2307088097af3cb082afe4b5ca2021b26"
+    },
+    "node_modules/@deepseek-ai/cosmokit/lib/index.js": {
+      "bytes": 17160,
+      "sha256": "ba44c0871656e4c7cac2c3c8a2ff644e0d2eb9d6bda7f6355866d686d513268e"
+    },
+    "node_modules/@deepseek-ai/cosmokit/package.json": {
+      "bytes": 739,
+      "sha256": "7825705f990d7b54c6d1216da86eaf8c6a795274834be83dc0d976bbd929f9da"
+    }
+  },
+  "rows": [
+    {
+      "cpu_ns": 0,
+      "elapsed_ns": 10000102677,
+      "name": "aios"
+    },
+    {
+      "cpu_ns": 0,
+      "elapsed_ns": 10000117712,
+      "name": "cordis"
+    },
+    {
+      "cpu_ns": 0,
+      "elapsed_ns": 10000100571,
+      "name": "cordis"
+    },
+    {
+      "cpu_ns": 0,
+      "elapsed_ns": 10000102091,
+      "name": "aios"
+    },
+    {
+      "cpu_ns": 0,
+      "elapsed_ns": 10000104459,
+      "name": "aios"
+    },
+    {
+      "cpu_ns": 0,
+      "elapsed_ns": 10000111352,
+      "name": "cordis"
+    }
+  ]
+}

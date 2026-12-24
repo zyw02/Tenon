@@ -74,24 +74,48 @@ impl ServiceReference<'_> {
 /// A native interface. The marker and API are shared by its providers and consumers.
 pub trait Service: 'static {
     const ID: ServiceId;
+    /// Kept for existing native markers that declare every method async.
+    #[doc(hidden)]
+    const ASYNC_ONLY: bool = false;
+    /// Some(true) includes mixed contracts. None denotes an unclassified
+    /// native contract, which must not implicitly opt in to concurrent use.
+    #[doc(hidden)]
+    const HAS_ASYNC_METHODS: Option<bool> = if Self::ASYNC_ONLY { Some(true) } else { None };
+    /// Version and original method names, when generated from an SDK contract.
+    const CONTRACT: Option<(u16, &'static [&'static str])> = None;
+    /// Optional host codec. The kernel never invokes it or loads a transport.
+    #[cfg(feature = "contract-metadata")]
+    const CODEC: Option<crate::CodecFactory> = None;
     type Api: ?Sized + Send + Sync + 'static;
 }
 
 #[derive(Clone, Copy, Debug)]
 struct Contract {
+    #[cfg(feature = "contract-metadata")]
+    codec: Option<crate::CodecFactory>,
+    #[cfg(feature = "contract-metadata")]
+    descriptor: Option<(u16, &'static [&'static str])>,
     key: ServiceKey,
     marker: TypeId,
     minor: u16,
+    #[cfg(feature = "scheduling")]
+    async_methods: Option<bool>,
 }
 
 impl Contract {
     fn of<S: Service>(name: Option<&'static str>, minor: u16) -> Self {
         Self {
+            #[cfg(feature = "contract-metadata")]
+            codec: S::CODEC,
             key: ServiceKey {
                 service: S::ID,
                 name,
             },
             marker: TypeId::of::<S>(),
+            #[cfg(feature = "scheduling")]
+            async_methods: S::HAS_ASYNC_METHODS,
+            #[cfg(feature = "contract-metadata")]
+            descriptor: S::CONTRACT,
             minor,
         }
     }
@@ -102,6 +126,20 @@ impl Contract {
 pub struct Export(Contract);
 
 impl Export {
+    #[cfg(feature = "scheduling")]
+    pub(crate) fn async_methods(&self) -> Option<bool> {
+        self.0.async_methods
+    }
+
+    #[cfg(feature = "contract-metadata")]
+    pub fn codec<T: 'static>(&self) -> Option<&'static T> {
+        self.0.codec?().downcast_ref()
+    }
+    #[cfg(feature = "contract-metadata")]
+    pub fn descriptor(self) -> Option<(u16, &'static [&'static str])> {
+        self.0.descriptor
+    }
+
     pub fn of<S: Service>(minor: u16) -> Self {
         Self(Contract::of::<S>(None, minor))
     }
@@ -136,6 +174,23 @@ pub struct Import {
 }
 
 impl Import {
+    #[cfg(feature = "contract-metadata")]
+    pub fn codec<T: 'static>(&self) -> Option<&'static T> {
+        self.contract.codec?().downcast_ref()
+    }
+    #[cfg(feature = "ctx")]
+    pub(crate) fn same_service(self, other: Self) -> bool {
+        self.key() == other.key() && self.contract.marker == other.contract.marker
+    }
+    #[cfg(feature = "ctx")]
+    pub(crate) fn compatible(self, exp: Export) -> bool {
+        self.contract.marker == exp.0.marker && self.minimum_minor() <= exp.minor()
+    }
+    #[cfg(feature = "contract-metadata")]
+    pub fn descriptor(self) -> Option<(u16, &'static [&'static str])> {
+        self.contract.descriptor
+    }
+
     pub fn of<S: Service>(minimum_minor: u16) -> Self {
         Self {
             contract: Contract::of::<S>(None, minimum_minor),
@@ -197,6 +252,10 @@ impl Import {
         self.group
     }
 
+    pub(crate) fn service_type(self) -> TypeId {
+        self.contract.marker
+    }
+
     pub(crate) fn matches<S: Service>(self, key: ServiceKey) -> bool {
         self.contract.key == key && self.contract.marker == TypeId::of::<S>()
     }
@@ -205,31 +264,101 @@ impl Import {
 /// The declarative contract of a component, inspectable before running it.
 #[derive(Clone, Debug)]
 pub struct Manifest {
+    // A Cordis optional lookup is an access grant, not an activation edge.
+    #[cfg(feature = "ctx")]
+    pub(crate) dynamic_lookups: bool,
+    // Unused manifests carry just one nullable pointer. Neither the core
+    // nor the assembly planner needs a JSON codec or an SDK dependency.
+    #[cfg(feature = "ctx")]
+    pub(crate) declarations: Option<Arc<crate::interception::Declarations>>,
     pub id: &'static str,
+    #[cfg(feature = "scheduling")]
+    pub(crate) schedule: Option<crate::ServiceSchedule>,
+    #[cfg(feature = "scheduling")]
+    pub(crate) scheduling: Option<crate::Scheduling>,
     pub exports: Vec<Export>,
     pub imports: Vec<Import>,
     pub emits: Vec<TopicContract>,
     pub observes: Vec<TopicContract>,
     pub observes_lifecycle: bool,
     pub exclusive_resources: BTreeSet<&'static str>,
+    pub reads_settings: BTreeSet<TypeId>,
+    pub writes_settings: BTreeSet<TypeId>,
+    /// Children requested at activation. Each child also needs a host grant.
+    pub mounts: BTreeSet<&'static str>,
 }
 
 impl Manifest {
+    pub(crate) fn export_position<S: Service>(&self, key: ServiceKey) -> Option<usize> {
+        self.exports
+            .iter()
+            .position(|export| export.matches::<S>(key))
+    }
+
+    /// Use late binding for optional lookups. Required imports retain their
+    /// normal startup, withdrawal and dependency order guarantees.
+    #[cfg(feature = "ctx")]
+    pub fn with_dynamic_lookups(mut self) -> Self {
+        self.dynamic_lookups = true;
+        self
+    }
+    /// Native scheduling is a host policy, not a portable plugin declaration.
+    #[cfg(feature = "contract-metadata")]
+    pub fn has_service_schedule(&self) -> bool {
+        #[cfg(feature = "scheduling")]
+        {
+            self.schedule.is_some()
+        }
+        #[cfg(not(feature = "scheduling"))]
+        {
+            false
+        }
+    }
+
     pub fn new(id: &'static str) -> Self {
         Self {
             id,
+            #[cfg(feature = "ctx")]
+            dynamic_lookups: false,
+            #[cfg(feature = "ctx")]
+            declarations: None,
+            #[cfg(feature = "scheduling")]
+            schedule: None,
+            #[cfg(feature = "scheduling")]
+            scheduling: None,
             exports: Vec::new(),
             imports: Vec::new(),
             emits: Vec::new(),
             observes: Vec::new(),
             observes_lifecycle: false,
             exclusive_resources: BTreeSet::new(),
+            reads_settings: BTreeSet::new(),
+            writes_settings: BTreeSet::new(),
+            mounts: BTreeSet::new(),
         }
     }
 
-    pub fn provides<S: Service>(mut self, minor: u16) -> Self {
+    /// Declare a service under its contract key (the plugin's `provide` metadata).
+    pub fn provide<S: Service>(mut self, minor: u16) -> Self {
         self.exports.push(Export::of::<S>(minor));
         self
+    }
+
+    /// Backwards-compatible spelling for native components.
+    pub fn provides<S: Service>(self, minor: u16) -> Self {
+        self.provide::<S>(minor)
+    }
+
+    /// Request a child when this instance starts. Its own imports control
+    /// availability independently of the parent. The target supplies the grant.
+    pub fn mounts(mut self, child: &'static str) -> Self {
+        self.mounts.insert(child);
+        self
+    }
+
+    /// Named form of the provide declaration.
+    pub fn provide_named<S: Service>(self, name: &'static str, minor: u16) -> Self {
+        self.provides_named::<S>(name, minor)
     }
 
     pub fn provides_named<S: Service>(mut self, name: &'static str, minor: u16) -> Self {
@@ -237,9 +366,20 @@ impl Manifest {
         self
     }
 
-    pub fn requires<S: Service>(mut self, minimum_minor: u16) -> Self {
+    /// Declare a required service. This is plugin metadata, not a local activation callback.
+    pub fn inject<S: Service>(mut self, minimum_minor: u16) -> Self {
         self.imports.push(Import::of::<S>(minimum_minor));
         self
+    }
+
+    /// Backwards-compatible spelling for native components.
+    pub fn requires<S: Service>(self, minimum_minor: u16) -> Self {
+        self.inject::<S>(minimum_minor)
+    }
+
+    /// Named form of the inject declaration.
+    pub fn inject_named<S: Service>(self, name: &'static str, minimum_minor: u16) -> Self {
+        self.requires_named::<S>(name, minimum_minor)
     }
 
     pub fn requires_named<S: Service>(mut self, name: &'static str, minimum_minor: u16) -> Self {
@@ -267,6 +407,20 @@ impl Manifest {
     /// Use an ordered set of services selected by scope configuration.
     pub fn uses_group<S: Service>(mut self, name: &'static str, minimum_minor: u16) -> Self {
         self.imports.push(Import::group::<S>(name, minimum_minor));
+        self
+    }
+
+    #[cfg(feature = "contract-metadata")]
+    #[doc(hidden)]
+    pub fn emits_contract(mut self, contract: TopicContract) -> Self {
+        self.emits.push(contract);
+        self
+    }
+
+    #[cfg(feature = "contract-metadata")]
+    #[doc(hidden)]
+    pub fn observes_contract(mut self, contract: TopicContract) -> Self {
+        self.observes.push(contract);
         self
     }
 
@@ -364,12 +518,58 @@ impl Catalog {
         Ok(())
     }
 
+    #[cfg(feature = "ctx")]
+    pub(crate) fn grant_lookup<S: Service>(&mut self, id: &str) -> Result<(), AssemblyError> {
+        let manifest = self
+            .manifests
+            .get_mut(id)
+            .ok_or_else(|| AssemblyError::UnknownComponent(id.to_owned()))?;
+        let key = ServiceKey::unnamed(S::ID);
+        if let Some((marker, registered_by)) = self.services.get(&S::ID)
+            && *marker != TypeId::of::<S>()
+        {
+            return Err(AssemblyError::ServiceContractMismatch {
+                service: S::ID,
+                registered_by,
+                component: manifest.id,
+            });
+        }
+        if !manifest.imports.iter().any(|i| i.matches::<S>(key)) {
+            manifest
+                .imports
+                .push(Import::optional::<S>(S::CONTRACT.map_or(0, |c| c.0)));
+            self.services
+                .entry(S::ID)
+                .or_insert((TypeId::of::<S>(), manifest.id));
+        }
+        Ok(())
+    }
     pub fn manifest(&self, id: &str) -> Option<&Manifest> {
         self.manifests.get(id)
     }
 
+    #[cfg(feature = "scheduling")]
+    pub(crate) fn declare_schedule(
+        &mut self,
+        id: &str,
+        schedule: crate::ServiceSchedule,
+    ) -> Result<(), crate::ScheduleError> {
+        let manifest = self
+            .manifests
+            .get_mut(id)
+            .filter(|m| m.scheduling.is_none())
+            .filter(|m| m.schedule.is_none() && !m.exports.is_empty())
+            .ok_or(crate::ScheduleError::InvalidConfiguration)?;
+        manifest.schedule = Some(schedule);
+        Ok(())
+    }
+
     pub fn manifests(&self) -> impl ExactSizeIterator<Item = &Manifest> {
         self.manifests.values()
+    }
+
+    pub(crate) fn service_type(&self, id: ServiceId) -> Option<TypeId> {
+        self.services.get(&id).map(|(marker, _)| *marker)
     }
 
     pub(crate) fn resolve_import(
@@ -433,12 +633,25 @@ impl Catalog {
         &self,
         selected: impl IntoIterator<Item = (&'a str, Option<&'a ImportRoutes>)>,
     ) -> Result<Plan, AssemblyError> {
+        self.plan_in(selected, None)
+    }
+
+    // A managed scope can wait for missing imports. Strict, one-shot plans
+    // still reject a missing dependency before any component is started.
+    pub(crate) fn plan_in<'a>(
+        &self,
+        selected: impl IntoIterator<Item = (&'a str, Option<&'a ImportRoutes>)>,
+        inherited: Option<&InheritedServices>,
+    ) -> Result<Plan, AssemblyError> {
         let mut manifests = BTreeMap::new();
         let mut routes = DependencyRoutes::new();
         for (name, overrides) in selected {
             let manifest = self
                 .manifest(name)
                 .ok_or_else(|| AssemblyError::UnknownComponent(name.to_owned()))?;
+            if inherited.is_none() && !manifest.mounts.is_empty() {
+                return Err(AssemblyError::NeedsChildGrants(manifest.id));
+            }
             if manifests.insert(manifest.id, manifest).is_some() {
                 return Err(AssemblyError::DuplicateSelection(manifest.id));
             }
@@ -510,6 +723,19 @@ impl Catalog {
             }
         }
 
+        let mut external = BTreeMap::new();
+        if let Some(parent) = inherited {
+            for (&key, (binding, owner)) in parent {
+                if let std::collections::btree_map::Entry::Vacant(entry) = bindings.entry(key) {
+                    let mut service = binding.clone();
+                    service.consumers.clear();
+                    entry.insert(service);
+                    external.insert(key, owner.clone());
+                }
+            }
+        }
+        let mut missing = BTreeMap::new();
+        let mut imports = BTreeMap::<_, BTreeMap<_, _>>::new();
         let mut dependencies = BTreeMap::new();
         for (&component, manifest) in &manifests {
             let mut upstream = DependencyEdges::new();
@@ -524,6 +750,10 @@ impl Catalog {
                 for &target in targets {
                     let Some(binding) = bindings.get_mut(&target) else {
                         if required {
+                            if inherited.is_some() {
+                                missing.entry(component).or_insert(target);
+                                continue;
+                            }
                             return Err(AssemblyError::MissingService {
                                 component,
                                 service: target.service,
@@ -543,7 +773,20 @@ impl Catalog {
                         .with_name(target.name));
                     }
                     binding.record_consumer(component, contract.minor, required);
-                    *upstream.entry(binding.provider).or_default() |= required;
+                    #[cfg(feature = "ctx")]
+                    if !crate::rules::activation_edge(manifest.dynamic_lookups, required) {
+                        // The invocation resolves against its admitted generation.
+                        // A Fiber tracks this binding without restarting its parent.
+                        continue;
+                    }
+                    if let Some(owner) = external.get(&target) {
+                        imports
+                            .entry(component)
+                            .or_default()
+                            .insert(target, owner.clone());
+                    } else {
+                        *upstream.entry(binding.provider).or_default() |= required;
+                    }
                 }
             }
             dependencies.insert(component, upstream);
@@ -551,9 +794,15 @@ impl Catalog {
 
         let ordered = order(&dependencies)?;
         Ok(Plan {
+            policies: None,
             graph: Arc::new(PlanGraph {
+                owners: BTreeMap::new(),
+                required: required_edges(&ordered, &dependencies),
                 ordered,
                 dependencies,
+                external,
+                imports,
+                missing,
                 bindings: bindings.into_values().collect(),
             }),
             routes: Arc::new(routes),
@@ -607,21 +856,98 @@ impl ServiceBinding {
 // Presence orders startup and cleanup. The value determines fault propagation.
 pub(crate) type DependencyEdges = BTreeMap<&'static str, bool>;
 pub(crate) type DependencyRoutes = BTreeMap<&'static str, ImportRoutes>;
+pub(crate) type InheritedServices = BTreeMap<ServiceKey, (ServiceBinding, InheritedService)>;
+
+/// The provider can outlive the child's permission to use it. Each uninterrupted
+/// grant belongs to exactly one importing scope and service address.
+#[derive(Clone, Debug)]
+pub(crate) struct InheritedService {
+    pub(crate) provider: crate::Context,
+    pub(crate) grant: Arc<()>,
+}
+
+impl PartialEq for InheritedService {
+    fn eq(&self, other: &Self) -> bool {
+        self.provider == other.provider && Arc::ptr_eq(&self.grant, &other.grant)
+    }
+}
+
+impl Eq for InheritedService {}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Plan {
+    pub(crate) policies: Option<Arc<crate::interception::Policies>>,
     graph: Arc<PlanGraph>,
     pub(crate) routes: Arc<DependencyRoutes>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct PlanGraph {
+    owners: BTreeMap<&'static str, &'static str>,
     ordered: Vec<&'static str>,
+    required: Vec<Vec<usize>>,
     dependencies: BTreeMap<&'static str, DependencyEdges>,
+    external: BTreeMap<ServiceKey, InheritedService>,
+    imports: BTreeMap<&'static str, BTreeMap<ServiceKey, InheritedService>>,
+    missing: BTreeMap<&'static str, ServiceKey>,
     bindings: Vec<ServiceBinding>,
 }
 
 impl Plan {
+    /// An ownership edge orders activation, fault propagation and cleanup.
+    /// It does not grant permission to invoke any service of the parent.
+    pub(crate) fn attach(
+        &mut self,
+        owners: BTreeMap<&'static str, &'static str>,
+    ) -> Result<(), AssemblyError> {
+        if owners.is_empty() {
+            return Ok(());
+        }
+        let graph = Arc::make_mut(&mut self.graph);
+        for (&child, &parent) in &owners {
+            graph
+                .dependencies
+                .get_mut(child)
+                .expect("selected child")
+                .insert(parent, true);
+        }
+        graph.ordered = order(&graph.dependencies)?;
+        graph.required = required_edges(&graph.ordered, &graph.dependencies);
+        graph.owners = owners;
+        Ok(())
+    }
+
+    pub fn owner(&self, component: &str) -> Option<&'static str> {
+        self.graph.owners.get(component).copied()
+    }
+
+    /// The original provider identity for an inherited service, if any.
+    pub fn inherited_from(&self, key: ServiceKey) -> Option<&crate::Context> {
+        self.inherited(key).map(|entry| &entry.provider)
+    }
+
+    pub(crate) fn inherited(&self, key: ServiceKey) -> Option<&InheritedService> {
+        self.graph.external.get(&key)
+    }
+
+    pub(crate) fn same_imports(&self, previous: &Self, component: &str) -> bool {
+        self.owner(component) == previous.owner(component)
+            && self.policies.as_ref().and_then(|p| p.imports(component))
+                == previous
+                    .policies
+                    .as_ref()
+                    .and_then(|p| p.imports(component))
+            && self.graph.imports.get(component) == previous.graph.imports.get(component)
+    }
+
+    pub(crate) fn imported_keys(&self, component: &str) -> impl Iterator<Item = ServiceKey> {
+        self.graph
+            .imports
+            .get(component)
+            .into_iter()
+            .flat_map(|keys| keys.keys().copied())
+    }
+
     pub fn startup_order(&self) -> &[&'static str] {
         &self.graph.ordered
     }
@@ -655,6 +981,41 @@ impl Plan {
         closure
     }
 
+    /// Apply readiness to individual exports, then suspend required consumers
+    /// using the same dependency closure as ordinary component withdrawal.
+    #[cfg(feature = "ctx")]
+    pub(crate) fn restrict_services<'a>(
+        &self,
+        offers: impl Iterator<Item = &'a crate::service::scoped::Offer>,
+    ) -> Option<(Self, Vec<Suspension>)> {
+        let mut limited: Option<Self> = None;
+        for offer in offers.filter(|slot| !slot.ready) {
+            let key = offer.token.key;
+            let Some(service) = self.bindings().find(|service| {
+                service.key() == key
+                    && service.provider == offer.owner()
+                    && self.inherited_from(key).is_none()
+            }) else {
+                continue;
+            };
+            if offer.value.is_some() && !service.consumers.iter().any(|c| c.required) {
+                continue;
+            }
+            let plan = limited.get_or_insert_with(|| self.clone());
+            let graph = Arc::make_mut(&mut plan.graph);
+            for consumer in &service.consumers {
+                if consumer.required {
+                    graph.missing.insert(consumer.component, key);
+                }
+            }
+            if offer.value.is_none() {
+                graph.bindings.retain(|b| b.key() != key);
+            }
+        }
+        let plan = limited?;
+        let available = plan.startup_order().iter().copied().collect();
+        Some(plan.resolve_available(&available))
+    }
     pub(crate) fn resolve_available(
         mut self,
         available: &BTreeSet<&str>,
@@ -672,31 +1033,46 @@ impl Plan {
             providers.retain(|provider, _| !blocked.contains(provider));
             !blocked.contains(component)
         });
+        graph.required = required_edges(&graph.ordered, &graph.dependencies);
+        graph.owners.retain(|child, _| !blocked.contains(child));
+        graph
+            .imports
+            .retain(|component, _| !blocked.contains(component));
+        graph.missing.clear();
         graph.bindings.retain_mut(|binding| {
             binding
                 .consumers
                 .retain(|consumer| !blocked.contains(consumer.component));
-            !blocked.contains(binding.provider)
+            graph.external.contains_key(&binding.key()) || !blocked.contains(binding.provider)
         });
         Arc::make_mut(&mut self.routes).retain(|component, _| !blocked.contains(component));
         (self, suspended)
     }
 
     pub(crate) fn suspensions(&self, available: impl Fn(&str) -> bool) -> Vec<Suspension> {
-        let mut eligible = BTreeSet::new();
+        let ordered = self.startup_order();
+        let ready: Vec<_> = ordered
+            .iter()
+            .map(|id| available(id) && !self.graph.missing.contains_key(id))
+            .collect();
+        let active = crate::rules::runnable(&ready, &self.graph.required)
+            .expect("topologically ordered, validated plan");
         let mut suspended = Vec::new();
-        for &component in self.startup_order() {
-            let reason = if !available(component) {
-                SuspensionReason::Unavailable
-            } else if let Some(dependency) = self.graph.dependencies[component]
-                .iter()
-                .filter_map(|(&provider, &required)| required.then_some(provider))
-                .find(|provider| !eligible.contains(provider))
-            {
-                SuspensionReason::WaitingFor(dependency)
-            } else {
-                eligible.insert(component);
+        for (index, &component) in ordered.iter().enumerate() {
+            if active[index] {
                 continue;
+            }
+            let reason = if let Some(key) = self.graph.missing.get(component) {
+                SuspensionReason::MissingService(*key)
+            } else if !ready[index] {
+                SuspensionReason::Unavailable
+            } else {
+                let provider = self.graph.required[index]
+                    .iter()
+                    .copied()
+                    .find(|&i| !active[i])
+                    .expect("missing predecessor");
+                SuspensionReason::WaitingFor(ordered[provider])
             };
             suspended.push(Suspension { component, reason });
         }
@@ -704,16 +1080,38 @@ impl Plan {
     }
 }
 
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Suspension {
     pub component: &'static str,
     pub reason: SuspensionReason,
 }
 
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum SuspensionReason {
     Unavailable,
     WaitingFor(&'static str),
+    MissingService(ServiceKey),
+}
+
+fn required_edges(
+    ordered: &[&str],
+    dependencies: &BTreeMap<&'static str, DependencyEdges>,
+) -> Vec<Vec<usize>> {
+    let positions: BTreeMap<_, _> = ordered
+        .iter()
+        .enumerate()
+        .map(|(index, &id)| (id, index))
+        .collect();
+    ordered
+        .iter()
+        .map(|id| {
+            dependencies[id]
+                .iter()
+                .filter(|(_, required)| **required)
+                .map(|(provider, _)| positions[provider])
+                .collect()
+        })
+        .collect()
 }
 
 fn order(
@@ -737,8 +1135,7 @@ fn order(
         ordered.push(component);
         for &consumer in consumers.get(component).into_iter().flatten() {
             let count = remaining.get_mut(consumer).expect("known consumer");
-            *count -= 1;
-            if *count == 0 {
+            if crate::rules::complete_edge(count).expect("one edge per distinct provider") {
                 ready.insert(consumer);
             }
         }
@@ -770,6 +1167,7 @@ fn order(
 #[derive(Debug, Eq, PartialEq)]
 pub enum AssemblyError {
     DuplicateComponent(&'static str),
+    NeedsChildGrants(&'static str),
     ServiceContractMismatch {
         service: ServiceId,
         registered_by: &'static str,
@@ -845,6 +1243,9 @@ impl fmt::Display for AssemblyError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::DuplicateComponent(id) => write!(f, "component {id} is already registered"),
+            Self::NeedsChildGrants(id) => {
+                write!(f, "component {id} requires a target with child grants")
+            }
             Self::ServiceContractMismatch {
                 service,
                 registered_by,

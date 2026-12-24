@@ -1,0 +1,26 @@
+import type { Socket } from 'node:net'
+import { serveCordisPeer, type CordisComponent } from '../cordis/index.mjs'
+
+const sample: CordisComponent<string> = {
+  inject: [{ key: 'lookup', version: '1.0', methods: ['label'] }],
+  provide: [{ key: 'render', version: '1.0', methods: ['format'] }],
+  sendEvents: [{ name: 'notice', version: '1.0', mode: 'emit' }],
+  receiveEvents: [{ name: 'policy', version: '1.0', mode: 'waterfall' }],
+  configure(value) {
+    if (typeof value !== 'string') throw new Error('color required')
+    return value
+  },
+  async activate(host, color, signal) {
+    signal.throwIfAborted()
+    await host.activate({
+      name: 'renderer',
+      apply(ctx) {
+        ctx.provide('render', { async format(id: number) { return color + id } })
+      },
+    })
+  },
+}
+declare const socket: Socket
+void serveCordisPeer(socket, {
+  id: 'edge', scope: 'device', peer: 'control', plugins: { format: sample },
+})

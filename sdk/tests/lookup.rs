@@ -1,0 +1,209 @@
+//! Exercise the plugin-facing ctx, not the lower-level kernel context.
+use plugin_sdk::{host, prelude::*};
+
+#[service(key = "probe", version = "1.0")]
+trait Probe {
+    async fn inspect(&self, ctx: &Ctx<'_, Call>) -> Result<String>;
+}
+
+#[cfg_attr(feature = "wire", service(key = "memory", version = "1.2", wire))]
+#[cfg_attr(not(feature = "wire"), service(key = "memory", version = "1.2"))]
+trait Memory {
+    fn search(&self, text: &str) -> Result<String>;
+    #[method(name = "getPair")]
+    async fn pair(&self, left: String, right: String) -> Result<String>;
+}
+
+struct Store(&'static str);
+impl Memory for Store {
+    fn search(&self, text: &str) -> Result<String> {
+        Ok(format!("{}:{text}", self.0))
+    }
+    async fn pair(&self, left: String, right: String) -> Result<String> {
+        self.search(&format!("{left}/{right}"))
+    }
+}
+
+// The explicit compatibility import keeps existing zero-argument lookups
+// usable in a module without adding a second get method to the prelude.
+mod previous {
+    use super::MemoryService;
+    use plugin_sdk::compat::Get;
+    use plugin_sdk::prelude::*;
+    pub fn read(ctx: &Ctx<'_, Call>) -> Result<Option<String>> {
+        ctx.get::<MemoryService>()?
+            .map(|c| c.search("q"))
+            .transpose()
+    }
+}
+
+struct Reader;
+impl Probe for Reader {
+    async fn inspect(&self, ctx: &Ctx<'_, Call>) -> Result<String> {
+        let typed = ctx.get(MemoryService)?.map(|c| c.search("q")).transpose()?;
+        assert_eq!(previous::read(ctx)?, typed);
+        if let Some(expected) = &typed {
+            assert_eq!(&ctx.memory().search("q")?, expected);
+            assert_eq!(
+                ctx.memory().pair("q".into(), "r".into()).await?,
+                format!("{expected}/r")
+            );
+        }
+        #[cfg(feature = "wire")]
+        {
+            use serde_json::json;
+            assert!(plugin_sdk::discovery::keys(ctx)?.is_empty());
+            assert!(ctx.get("probe")?.is_none());
+            assert!(ctx.get("absent")?.is_none());
+            assert!(ctx.isolate::<MemoryService>(None).get("memory")?.is_none());
+            let by_name = ctx.get("memory")?;
+            assert_eq!(by_name.is_some(), typed.is_some());
+            if let Some(service) = by_name {
+                let meta = service.describe().await?;
+                assert_eq!(meta["key"], "memory");
+                assert_eq!(meta["version"], "1.2");
+                assert_eq!(meta["methods"], json!({"search": 1, "getPair": 2}));
+                assert_eq!(service.call("search", json!("q")).await?, json!(typed));
+                let name = String::from("memory");
+                let named = ctx.get(&name)?.unwrap();
+                drop(name);
+                assert_eq!(
+                    named.call("getPair", json!(["a", "b"])).await?,
+                    json!(ctx.memory().pair("a".into(), "b".into()).await?)
+                );
+                assert!(named.call("pair", json!(["a", "b"])).await.is_err());
+                assert!(named.call("getPair", json!("a")).await.is_err());
+            }
+        }
+        Ok(typed.unwrap_or_else(|| "absent".into()))
+    }
+}
+
+#[tokio::test]
+async fn get_uses_the_same_optional_binding_across_switch_withdrawal_and_recovery() {
+    let mut builder = host::builder();
+    for name in ["v1", "v2"] {
+        host::register(
+            &mut builder,
+            Manifest::new(name).provide::<MemoryService>(2),
+            move |ctx| ctx.provide::<MemoryService>(Store(name)),
+        )
+        .unwrap();
+    }
+    host::register(
+        &mut builder,
+        Manifest::new("reader")
+            .provide::<ProbeService>(0)
+            .uses_optional::<MemoryService>(2),
+        |ctx| ctx.provide::<ProbeService>(Reader),
+    )
+    .unwrap();
+    let kernel = builder.build();
+    for (provider, expected) in [
+        (None, "absent"),
+        (Some("v1"), "v1:q"),
+        (Some("v2"), "v2:q"),
+        (None, "absent"),
+        (Some("v1"), "v1:q"),
+    ] {
+        let mut ids = vec!["reader"];
+        ids.extend(provider);
+        kernel
+            .set_target("main", host::Target::from_ids(&ids))
+            .unwrap();
+        let handle = kernel.service::<ProbeService>("main").unwrap();
+        assert_eq!(
+            ProbeService::bind(&handle).inspect().await.unwrap(),
+            expected
+        );
+    }
+}
+
+#[cfg(feature = "wire")]
+#[tokio::test]
+async fn an_undeclared_name_cannot_recover_a_private_or_missing_route() {
+    struct Denied;
+    impl Probe for Denied {
+        async fn inspect(&self, ctx: &Ctx<'_, Call>) -> Result<String> {
+            assert!(ctx.get(String::from("memory"))?.is_none());
+            assert!(ctx.get(MemoryService).is_err());
+            assert!(ctx.memory().search("q").is_err());
+            assert_eq!(
+                ctx.get_named::<MemoryService>("private")?
+                    .unwrap()
+                    .search("q")?,
+                "private:q"
+            );
+            Ok("ok".into())
+        }
+    }
+    let mut builder = host::builder();
+    host::register(
+        &mut builder,
+        Manifest::new("provider")
+            .provide::<MemoryService>(2)
+            .provide_named::<MemoryService>("private", 2),
+        |ctx| {
+            ctx.provide::<MemoryService>(Store("public"))?;
+            ctx.provide_named::<MemoryService>("private", Store("private"))
+        },
+    )
+    .unwrap();
+    host::register(
+        &mut builder,
+        Manifest::new("consumer")
+            .inject_named::<MemoryService>("private", 2)
+            .provide::<ProbeService>(0),
+        |ctx| ctx.provide::<ProbeService>(Denied),
+    )
+    .unwrap();
+    let kernel = builder.build();
+    kernel
+        .set_target("main", host::Target::from_ids(&["consumer", "provider"]))
+        .unwrap();
+    let handle = kernel.service::<ProbeService>("main").unwrap();
+    assert_eq!(ProbeService::bind(&handle).inspect().await.unwrap(), "ok");
+}
+
+#[cfg(feature = "wire")]
+#[tokio::test]
+async fn catalog_does_not_advertise_a_key_reserved_by_an_absent_import() {
+    use plugin_sdk::discovery::{IncrementalService, IncrementalServiceService};
+    use serde_json::Value;
+
+    struct OtherStore;
+    impl IncrementalService for OtherStore {
+        async fn request(&self, _: &Ctx<'_, Call>, _: String, _: Value) -> Result<Value> {
+            Err("unexpected call to a shadowed service".into())
+        }
+        async fn describe(&self) -> Result<Value> {
+            Err("unexpected access to a shadowed service".into())
+        }
+    }
+    let mut builder = host::builder();
+    host::register(
+        &mut builder,
+        Manifest::new("other").provide_named::<IncrementalServiceService>("memory", 0),
+        |ctx| ctx.provide_named::<IncrementalServiceService>("memory", OtherStore),
+    )
+    .unwrap();
+    host::register(
+        &mut builder,
+        Manifest::new("reader")
+            .provide::<ProbeService>(0)
+            .uses_optional::<MemoryService>(2)
+            .allow_discovery(&["memory".into()])
+            .unwrap(),
+        |ctx| ctx.provide::<ProbeService>(Reader),
+    )
+    .unwrap();
+    let kernel = builder.build();
+    kernel
+        .set_target("main", host::Target::from_ids(&["reader", "other"]))
+        .unwrap();
+    let handle = kernel.service::<ProbeService>("main").unwrap();
+    assert_eq!(
+        ProbeService::bind(&handle).inspect().await.unwrap(),
+        "absent"
+    );
+}

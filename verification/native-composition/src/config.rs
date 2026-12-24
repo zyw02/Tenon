@@ -3,12 +3,11 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
-use aios_kernel::{ComponentSelection, Kernel};
+use aios_kernel::{ComponentSelection, Kernel, Target};
 use native_composition_check::{LOCAL_SOURCE, formatter_route};
 
 use crate::{PROFILE, collect, print_report};
 
-#[derive(PartialEq, Eq)]
 struct ProfileConfig {
     source: String,
     text: String,
@@ -57,36 +56,29 @@ impl ProfileConfig {
             source => return Err(format!("source {source:?} is not available in {PROFILE}").into()),
         };
         Ok([
-            ComponentSelection::configured(provider, self.text.clone()),
+            ComponentSelection::configured_value(provider, self.text.clone()),
             formatter_route(kernel, &self.source)?,
         ])
     }
 }
 
-fn apply(
-    kernel: &Kernel,
-    current: &mut Option<ProfileConfig>,
-    path: &Path,
-) -> Result<(), Box<dyn Error>> {
+fn apply(kernel: &Kernel, path: &Path) -> Result<(), Box<dyn Error>> {
     let config =
         ProfileConfig::read(path).map_err(|error| format!("{}: {error}", path.display()))?;
-    if current.as_ref() == Some(&config) {
-        return Ok(());
-    }
-    let snapshot = kernel.registry(PROFILE).ok_or("scope is unavailable")?;
-    let preview = kernel.preview_configured_at(&snapshot, &config.selections(kernel)?)?;
+    let choices = config.selections(kernel)?;
+    // A complete product profile must resolve at submission time. Let the
+    // kernel compare values and skip reactivation on a repeated file.
+    kernel.plan_configured(&choices)?;
+    let target = Target::new(&choices);
     #[cfg(feature = "enhanced")]
-    let candidate = run_startup(kernel.prepare_preview_async(preview, None))?;
+    run_startup(kernel.set_target_async(PROFILE, target))?;
     #[cfg(not(feature = "enhanced"))]
-    let candidate = kernel.prepare_preview(preview)?;
-    kernel.commit(candidate)?;
-    *current = Some(config);
+    kernel.set_target(PROFILE, target)?;
     Ok(())
 }
 
 pub(super) fn run(kernel: &Kernel, path: &Path, interactive: bool) -> Result<(), Box<dyn Error>> {
-    let mut current = None;
-    apply(kernel, &mut current, path)?;
+    apply(kernel, path)?;
     print_report(kernel)?;
     if interactive {
         for command in io::stdin().lines() {
@@ -101,7 +93,7 @@ pub(super) fn run(kernel: &Kernel, path: &Path, interactive: bool) -> Result<(),
                         eprintln!("expected apply <path>, read or quit");
                         continue;
                     };
-                    match apply(kernel, &mut current, Path::new(path.trim())) {
+                    match apply(kernel, Path::new(path.trim())) {
                         Ok(()) => {
                             collect(kernel)?;
                             print_report(kernel)?;

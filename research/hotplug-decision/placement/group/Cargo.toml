@@ -1,0 +1,15 @@
+[workspace]
+
+[package]
+name = "hp-group"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "hp-group"
+path = "main.rs"
+
+[dependencies]
+aios-native = {path="../../../../native"}
+serde_json = "=1.0.157"

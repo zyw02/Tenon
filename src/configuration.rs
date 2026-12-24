@@ -63,9 +63,18 @@ impl<'a> ComponentSelection<'a> {
                 kind: ConfigurationType::of::<C>(),
                 identity: Arc::new(()),
                 value: Arc::new(configuration),
+                equals: None,
             }),
             routes: ImportRoutes::new(),
         }
+    }
+
+    /// A declarative value. Re-reading equal values when submitting a Target
+    /// reuses the prior configuration identity. Comparisons run outside locks.
+    pub fn configured_value<C: Eq + Send + Sync + 'static>(id: &'a str, configuration: C) -> Self {
+        let mut choice = Self::new(id);
+        choice.configuration = Some(Configuration::comparable(configuration));
+        choice
     }
 
     /// Resolve a declared dependency through a different address of the same
@@ -162,10 +171,20 @@ impl<'a> ComponentSelection<'a> {
 pub(crate) struct Configuration {
     pub(crate) kind: ConfigurationType,
     pub(crate) identity: Arc<()>,
-    value: Arc<dyn Any + Send + Sync>,
+    pub(crate) value: Arc<dyn Any + Send + Sync>,
+    pub(crate) equals: Option<fn(&Configuration, &Configuration) -> bool>,
 }
 
 impl Configuration {
+    pub(crate) fn comparable<C: Eq + Send + Sync + 'static>(value: C) -> Self {
+        Self {
+            kind: ConfigurationType::of::<C>(),
+            identity: Arc::new(()),
+            value: Arc::new(value),
+            equals: Some(|a, b| a.get::<C>().zip(b.get::<C>()).is_some_and(|(a, b)| a == b)),
+        }
+    }
+
     pub(crate) fn get<C: 'static>(&self) -> Option<&C> {
         self.value.downcast_ref()
     }

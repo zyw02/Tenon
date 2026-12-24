@@ -1,0 +1,28 @@
+[workspace]
+members = ["adapter"]
+
+[package]
+name = "typed-check"
+publish = false
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+name = "mixed"
+path = "plugin.rs"
+crate-type = ["cdylib"]
+
+[dependencies]
+text-tool-sdk = { path = "adapter" }
+serde = { version = "=1.0.230", features = ["derive"] }
+
+[dev-dependencies]
+plugin-native-abi = { path = "../../../native/sdk" }
+serde_json = "=1.0.157"
+tempfile = "=3.27.0"
+
+[features]
+v2 = []
+
+[profile.release]
+strip = "symbols"

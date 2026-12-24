@@ -1,0 +1,21 @@
+[package]
+name = "plugin-abi"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98"
+publish = false
+
+[lib]
+crate-type = ["dylib"]
+
+[features]
+services = ["dep:plugin-macros", "dep:serde", "dep:serde_json", "dep:tokio"]
+
+[dependencies]
+plugin-macros = { path = "../../../sdk/macros", optional = true }
+serde = { version = "1", features = ["derive"], optional = true }
+serde_json = { version = "1", optional = true }
+tokio = { version = "1", features = ["sync"], optional = true }
+
+[build-dependencies]
+ring = "0.17"

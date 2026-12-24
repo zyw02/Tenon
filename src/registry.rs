@@ -21,6 +21,8 @@ pub enum ComponentState {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ComponentInstance {
     pub component: &'static str,
+    /// The direct owning plugin, or None for a host-selected root.
+    pub owner: Option<&'static str>,
     pub activation_revision: u64,
     pub state: ComponentState,
 }
@@ -29,6 +31,8 @@ pub struct ComponentInstance {
 pub struct RegisteredService {
     pub binding: ServiceBinding,
     pub available: bool,
+    /// Original provider, even through multiple levels of inheritance.
+    pub origin: crate::Context,
 }
 
 /// The registry of one committed or explicitly opened scope, captured in a

@@ -1,0 +1,34 @@
+{
+  "manifestVersion": "0.2",
+  "id": "text-index",
+  "version": "1.0.0",
+  "package": "text-index",
+  "entry": "text-index",
+  "scope": "local",
+  "provide": "text.index",
+  "scheduling": { "execution": "async", "concurrency": "unlimited", "replication": "singleton" },
+  "inject": [
+    "text.normalize"
+  ],
+  "contracts": {
+    "provide": [
+      {
+        "key": "text.index",
+        "version": "1.0",
+        "methods": [
+          "prepare"
+        ]
+      }
+    ],
+    "inject": [
+      {
+        "key": "text.normalize",
+        "minVersion": "1.0",
+        "methods": [
+          "run"
+        ],
+        "multiple": false
+      }
+    ]
+  }
+}

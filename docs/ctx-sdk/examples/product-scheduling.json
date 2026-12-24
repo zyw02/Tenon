@@ -1,0 +1,11 @@
+{
+  "maxInFlight": 8,
+  "queueCapacity": 64,
+  "queueBytes": 1048576,
+  "timeoutMs": 500,
+  "replicas": {
+    "min": 1,
+    "max": 8
+  },
+  "scaling": "adaptive"
+}

@@ -1,6 +1,14 @@
+#[cfg(feature = "scheduling")]
+use crate::message::WakeBatch;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+#[cfg(feature = "scheduling")]
+use std::{
+    collections::BTreeMap,
+    sync::{Mutex, OnceLock},
+    task::Waker,
+};
 
 /// The limits a product uses for one scope throughout that scope's lifetime.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -44,9 +52,18 @@ impl Default for ScopeLimits {
     }
 }
 
+#[cfg(feature = "scheduling")]
+#[derive(Default)]
+struct Availability {
+    next: u64,
+    calls: BTreeMap<u64, Waker>,
+}
+
 pub(crate) struct Quota {
     limit: NonZeroUsize,
     in_use: AtomicUsize,
+    #[cfg(feature = "scheduling")]
+    availability: OnceLock<Box<Mutex<Availability>>>,
 }
 
 impl Quota {
@@ -54,6 +71,8 @@ impl Quota {
         Arc::new(Self {
             limit,
             in_use: AtomicUsize::new(0),
+            #[cfg(feature = "scheduling")]
+            availability: OnceLock::new(),
         })
     }
 
@@ -78,7 +97,7 @@ impl Quota {
         if units != 0 {
             self.in_use
                 .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |in_use| {
-                    (units <= limit - in_use).then(|| in_use + units)
+                    crate::rules::reserve(in_use, units, limit)
                 })
                 .map_err(|_| full(limit))?;
         }
@@ -89,12 +108,66 @@ impl Quota {
     }
 }
 
+#[cfg(feature = "scheduling")]
+impl Quota {
+    // Only an actually blocked channel allocates a wait registry. A
+    // notification grants no capacity. Admission rechecks both quotas.
+    pub(crate) fn watch(&self, current: Option<u64>, waker: Waker) -> (Option<u64>, Option<Waker>) {
+        let mut state = self
+            .availability
+            .get_or_init(Default::default)
+            .lock()
+            .expect("quota availability");
+        if self.in_use() < self.limit() || current.is_some_and(|id| !state.calls.contains_key(&id))
+        {
+            return (None, Some(waker));
+        }
+        let id = current.unwrap_or_else(|| {
+            while state.calls.contains_key(&state.next) {
+                state.next = state.next.wrapping_add(1);
+            }
+            let next = state.next;
+            state.next = next.wrapping_add(1);
+            next
+        });
+        (Some(id), state.calls.insert(id, waker))
+    }
+
+    pub(crate) fn unwatch(&self, id: u64) -> Option<Waker> {
+        self.availability
+            .get()?
+            .lock()
+            .expect("quota availability")
+            .calls
+            .remove(&id)
+    }
+
+    pub(crate) fn notify_available(&self, wakes: &mut WakeBatch) {
+        let Some(list) = self.availability.get() else {
+            return;
+        };
+        let mut list = list.lock().expect("quota availability");
+        if self.in_use() < self.limit()
+            && let Some((_, w)) = list.calls.pop_first()
+        {
+            wakes.push(w);
+        }
+    }
+}
+
 pub(crate) struct Permit {
     quota: Arc<Quota>,
     units: usize,
 }
 
 impl Permit {
+    #[cfg(feature = "scheduling")]
+    pub(crate) fn release_call(mut self, wakes: &mut WakeBatch) {
+        let units = std::mem::take(&mut self.units);
+        self.quota.in_use.fetch_sub(units, Ordering::Relaxed);
+        self.quota.notify_available(wakes);
+    }
+
     fn take_one(&mut self) -> Self {
         self.units = self.units.checked_sub(1).expect("reserved instance slot");
         Self {

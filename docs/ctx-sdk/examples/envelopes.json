@@ -1,0 +1,111 @@
+[
+  {
+    "kind": "request",
+    "protocolVersion": "0.1",
+    "version": "1.0",
+    "source": "text-index.7",
+    "scopeId": "app",
+    "revision": 12,
+    "requestId": "r-41",
+    "key": "text.normalize",
+    "method": "run",
+    "payload": {
+      "text": "  AIOS  "
+    }
+  },
+  {
+    "kind": "response",
+    "protocolVersion": "0.1",
+    "version": "1.0",
+    "source": "text-normalizer.3",
+    "scopeId": "app",
+    "revision": 12,
+    "requestId": "r-41",
+    "status": "ok",
+    "payload": "AIOS"
+  },
+  {
+    "kind": "response",
+    "protocolVersion": "0.1",
+    "version": "1.0",
+    "source": "text-normalizer.3",
+    "scopeId": "app",
+    "revision": 12,
+    "requestId": "r-41",
+    "status": "error",
+    "error": {
+      "code": "dependency_unavailable",
+      "message": "provider disconnected",
+      "stage": "execution",
+      "started": null
+    }
+  },
+  {
+    "protocolVersion": "0.1",
+    "source": "text-index.7",
+    "scopeId": "app",
+    "revision": 12,
+    "version": "1.0",
+    "kind": "cancel",
+    "requestId": "r-41"
+  },
+  {
+    "protocolVersion": "0.1",
+    "source": "text-index.7",
+    "scopeId": "app",
+    "revision": 12,
+    "version": "1.0",
+    "kind": "event",
+    "topic": "text/indexed",
+    "payload": "AIOS"
+  },
+  {
+    "protocolVersion": "0.1",
+    "source": "text-index.7",
+    "scopeId": "app",
+    "revision": 12,
+    "version": "1.0",
+    "kind": "event",
+    "topic": "text/indexed",
+    "sequence": 1,
+    "payload": "AIOS"
+  },
+  {
+    "protocolVersion": "0.1",
+    "source": "text-index.7",
+    "scopeId": "app",
+    "revision": 12,
+    "version": "1.0",
+    "kind": "hook",
+    "requestId": "r-41",
+    "hook": "text/index",
+    "phase": "before",
+    "payload": {}
+  },
+  {
+    "protocolVersion": "0.1",
+    "source": "text-index.7",
+    "scopeId": "app",
+    "revision": 12,
+    "version": "1.0",
+    "kind": "lifecycle",
+    "change": "activated"
+  },
+  {
+    "kind": "request",
+    "protocolVersion": "0.1",
+    "version": "1.0",
+    "source": "text-index.7",
+    "scopeId": "app",
+    "revision": 12,
+    "requestId": "r-42",
+    "key": "text.normalize",
+    "method": "run",
+    "payload": {
+      "text": "  AIOS  "
+    },
+    "parentRequestId": "r-41",
+    "name": "secondary",
+    "deadline": 1893456000000
+  }
+]

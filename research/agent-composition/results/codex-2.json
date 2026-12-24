@@ -1,0 +1,2123 @@
+{
+  "version": "codex-cli 0.177.3",
+  "initial": [],
+  "enabled": [
+    "sample-000@local-check",
+    "sample-001@local-check",
+    "sample-002@local-check",
+    "sample-003@local-check",
+    "sample-004@local-check",
+    "sample-005@local-check",
+    "sample-006@local-check",
+    "sample-007@local-check",
+    "sample-008@local-check",
+    "sample-009@local-check",
+    "sample-010@local-check",
+    "sample-011@local-check",
+    "sample-012@local-check",
+    "sample-013@local-check",
+    "sample-014@local-check",
+    "sample-015@local-check",
+    "sample-016@local-check",
+    "sample-017@local-check",
+    "sample-018@local-check",
+    "sample-019@local-check",
+    "sample-020@local-check",
+    "sample-021@local-check",
+    "sample-022@local-check",
+    "sample-023@local-check",
+    "sample-024@local-check",
+    "sample-025@local-check",
+    "sample-026@local-check",
+    "sample-027@local-check",
+    "sample-028@local-check",
+    "sample-029@local-check",
+    "sample-030@local-check",
+    "sample-031@local-check",
+    "sample-032@local-check",
+    "sample-033@local-check",
+    "sample-034@local-check",
+    "sample-035@local-check",
+    "sample-036@local-check",
+    "sample-037@local-check",
+    "sample-038@local-check",
+    "sample-039@local-check",
+    "sample-040@local-check",
+    "sample-041@local-check",
+    "sample-042@local-check",
+    "sample-043@local-check",
+    "sample-044@local-check",
+    "sample-045@local-check",
+    "sample-046@local-check",
+    "sample-047@local-check",
+    "sample-048@local-check",
+    "sample-049@local-check",
+    "sample-050@local-check",
+    "sample-051@local-check",
+    "sample-052@local-check",
+    "sample-053@local-check",
+    "sample-054@local-check",
+    "sample-055@local-check",
+    "sample-056@local-check",
+    "sample-057@local-check",
+    "sample-058@local-check",
+    "sample-059@local-check",
+    "sample-060@local-check",
+    "sample-061@local-check",
+    "sample-062@local-check",
+    "sample-063@local-check",
+    "sample-064@local-check",
+    "sample-065@local-check",
+    "sample-066@local-check",
+    "sample-067@local-check",
+    "sample-068@local-check",
+    "sample-069@local-check",
+    "sample-070@local-check",
+    "sample-071@local-check",
+    "sample-072@local-check",
+    "sample-073@local-check",
+    "sample-074@local-check",
+    "sample-075@local-check",
+    "sample-076@local-check",
+    "sample-077@local-check",
+    "sample-078@local-check",
+    "sample-079@local-check",
+    "sample-080@local-check",
+    "sample-081@local-check",
+    "sample-082@local-check",
+    "sample-083@local-check",
+    "sample-084@local-check",
+    "sample-085@local-check",
+    "sample-086@local-check",
+    "sample-087@local-check",
+    "sample-088@local-check",
+    "sample-089@local-check",
+    "sample-090@local-check",
+    "sample-091@local-check",
+    "sample-092@local-check",
+    "sample-093@local-check",
+    "sample-094@local-check",
+    "sample-095@local-check",
+    "sample-096@local-check",
+    "sample-097@local-check",
+    "sample-098@local-check",
+    "sample-099@local-check"
+  ],
+  "skills": [
+    "sample-000:sample-000",
+    "sample-001:sample-001",
+    "sample-002:sample-002",
+    "sample-003:sample-003",
+    "sample-004:sample-004",
+    "sample-005:sample-005",
+    "sample-006:sample-006",
+    "sample-007:sample-007",
+    "sample-008:sample-008",
+    "sample-009:sample-009",
+    "sample-010:sample-010",
+    "sample-011:sample-011",
+    "sample-012:sample-012",
+    "sample-013:sample-013",
+    "sample-014:sample-014",
+    "sample-015:sample-015",
+    "sample-016:sample-016",
+    "sample-017:sample-017",
+    "sample-018:sample-018",
+    "sample-019:sample-019",
+    "sample-020:sample-020",
+    "sample-021:sample-021",
+    "sample-022:sample-022",
+    "sample-023:sample-023",
+    "sample-024:sample-024",
+    "sample-025:sample-025",
+    "sample-026:sample-026",
+    "sample-027:sample-027",
+    "sample-028:sample-028",
+    "sample-029:sample-029",
+    "sample-030:sample-030",
+    "sample-031:sample-031",
+    "sample-032:sample-032",
+    "sample-033:sample-033",
+    "sample-034:sample-034",
+    "sample-035:sample-035",
+    "sample-036:sample-036",
+    "sample-037:sample-037",
+    "sample-038:sample-038",
+    "sample-039:sample-039",
+    "sample-040:sample-040",
+    "sample-041:sample-041",
+    "sample-042:sample-042",
+    "sample-043:sample-043",
+    "sample-044:sample-044",
+    "sample-045:sample-045",
+    "sample-046:sample-046",
+    "sample-047:sample-047",
+    "sample-048:sample-048",
+    "sample-049:sample-049",
+    "sample-050:sample-050",
+    "sample-051:sample-051",
+    "sample-052:sample-052",
+    "sample-053:sample-053",
+    "sample-054:sample-054",
+    "sample-055:sample-055",
+    "sample-056:sample-056",
+    "sample-057:sample-057",
+    "sample-058:sample-058",
+    "sample-059:sample-059",
+    "sample-060:sample-060",
+    "sample-061:sample-061",
+    "sample-062:sample-062",
+    "sample-063:sample-063",
+    "sample-064:sample-064",
+    "sample-065:sample-065",
+    "sample-066:sample-066",
+    "sample-067:sample-067",
+    "sample-068:sample-068",
+    "sample-069:sample-069",
+    "sample-070:sample-070",
+    "sample-071:sample-071",
+    "sample-072:sample-072",
+    "sample-073:sample-073",
+    "sample-074:sample-074",
+    "sample-075:sample-075",
+    "sample-076:sample-076",
+    "sample-077:sample-077",
+    "sample-078:sample-078",
+    "sample-079:sample-079",
+    "sample-080:sample-080",
+    "sample-081:sample-081",
+    "sample-082:sample-082",
+    "sample-083:sample-083",
+    "sample-084:sample-084",
+    "sample-085:sample-085",
+    "sample-086:sample-086",
+    "sample-087:sample-087",
+    "sample-088:sample-088",
+    "sample-089:sample-089",
+    "sample-090:sample-090",
+    "sample-091:sample-091",
+    "sample-092:sample-092",
+    "sample-093:sample-093",
+    "sample-094:sample-094",
+    "sample-095:sample-095",
+    "sample-096:sample-096",
+    "sample-097:sample-097",
+    "sample-098:sample-098",
+    "sample-099:sample-099"
+  ],
+  "afterSkills": [],
+  "appPid": 23,
+  "skillsThread": [],
+  "servers": [
+    {
+      "name": "samplea",
+      "plugin": "twoservers@local-check",
+      "tools": [
+        "fixture_a_12",
+        "fixture_a_3",
+        "fixture_a_7",
+        "fixture_a_10",
+        "fixture_a_16",
+        "fixture_a_14",
+        "fixture_a_5",
+        "fixture_a_8",
+        "fixture_a_11",
+        "fixture_a_15",
+        "fixture_a_2",
+        "fixture_a_4",
+        "fixture_a_1",
+        "fixture_a_9",
+        "fixture_a_13",
+        "fixture_a_6"
+      ]
+    },
+    {
+      "name": "sampleb",
+      "plugin": "twoservers@local-check",
+      "tools": [
+        "fixture_b_15",
+        "fixture_b_13",
+        "fixture_b_16",
+        "fixture_b_2",
+        "fixture_b_5",
+        "fixture_b_3",
+        "fixture_b_10",
+        "fixture_b_6",
+        "fixture_b_8",
+        "fixture_b_11",
+        "fixture_b_12",
+        "fixture_b_7",
+        "fixture_b_14",
+        "fixture_b_4",
+        "fixture_b_1",
+        "fixture_b_9"
+      ]
+    }
+  ],
+  "withServers": [
+    [
+      149,
+      "python3",
+      "mcp",
+      "S",
+      23
+    ],
+    [
+      150,
+      "python3",
+      "mcp",
+      "S",
+      23
+    ],
+    [
+      174,
+      "python3",
+      "other",
+      "Z",
+      23
+    ],
+    [
+      175,
+      "python3",
+      "other",
+      "Z",
+      23
+    ]
+  ],
+  "calls": [
+    {
+      "index": "a",
+      "name": "fixture_a_12",
+      "pid": 176
+    },
+    {
+      "index": "a",
+      "name": "fixture_a_3",
+      "pid": 176
+    },
+    {
+      "index": "a",
+      "name": "fixture_a_7",
+      "pid": 176
+    },
+    {
+      "index": "a",
+      "name": "fixture_a_10",
+      "pid": 176
+    },
+    {
+      "index": "a",
+      "name": "fixture_a_16",
+      "pid": 176
+    },
+    {
+      "index": "a",
+      "name": "fixture_a_14",
+      "pid": 176
+    },
+    {
+      "index": "a",
+      "name": "fixture_a_5",
+      "pid": 176
+    },
+    {
+      "index": "a",
+      "name": "fixture_a_8",
+      "pid": 176
+    },
+    {
+      "index": "a",
+      "name": "fixture_a_11",
+      "pid": 176
+    },
+    {
+      "index": "a",
+      "name": "fixture_a_15",
+      "pid": 176
+    },
+    {
+      "index": "a",
+      "name": "fixture_a_2",
+      "pid": 176
+    },
+    {
+      "index": "a",
+      "name": "fixture_a_4",
+      "pid": 176
+    },
+    {
+      "index": "a",
+      "name": "fixture_a_1",
+      "pid": 176
+    },
+    {
+      "index": "a",
+      "name": "fixture_a_9",
+      "pid": 176
+    },
+    {
+      "index": "a",
+      "name": "fixture_a_13",
+      "pid": 176
+    },
+    {
+      "index": "a",
+      "name": "fixture_a_6",
+      "pid": 176
+    },
+    {
+      "index": "b",
+      "name": "fixture_b_15",
+      "pid": 177
+    },
+    {
+      "index": "b",
+      "name": "fixture_b_13",
+      "pid": 177
+    },
+    {
+      "index": "b",
+      "name": "fixture_b_16",
+      "pid": 177
+    },
+    {
+      "index": "b",
+      "name": "fixture_b_2",
+      "pid": 177
+    },
+    {
+      "index": "b",
+      "name": "fixture_b_5",
+      "pid": 177
+    },
+    {
+      "index": "b",
+      "name": "fixture_b_3",
+      "pid": 177
+    },
+    {
+      "index": "b",
+      "name": "fixture_b_10",
+      "pid": 177
+    },
+    {
+      "index": "b",
+      "name": "fixture_b_6",
+      "pid": 177
+    },
+    {
+      "index": "b",
+      "name": "fixture_b_8",
+      "pid": 177
+    },
+    {
+      "index": "b",
+      "name": "fixture_b_11",
+      "pid": 177
+    },
+    {
+      "index": "b",
+      "name": "fixture_b_12",
+      "pid": 177
+    },
+    {
+      "index": "b",
+      "name": "fixture_b_7",
+      "pid": 177
+    },
+    {
+      "index": "b",
+      "name": "fixture_b_14",
+      "pid": 177
+    },
+    {
+      "index": "b",
+      "name": "fixture_b_4",
+      "pid": 177
+    },
+    {
+      "index": "b",
+      "name": "fixture_b_1",
+      "pid": 177
+    },
+    {
+      "index": "b",
+      "name": "fixture_b_9",
+      "pid": 177
+    }
+  ],
+  "afterCalls": [
+    [
+      149,
+      "python3",
+      "mcp",
+      "S",
+      23
+    ],
+    [
+      150,
+      "python3",
+      "mcp",
+      "S",
+      23
+    ],
+    [
+      174,
+      "python3",
+      "other",
+      "Z",
+      23
+    ],
+    [
+      175,
+      "python3",
+      "other",
+      "Z",
+      23
+    ],
+    [
+      176,
+      "python3",
+      "mcp",
+      "S",
+      23
+    ],
+    [
+      177,
+      "python3",
+      "mcp",
+      "S",
+      23
+    ]
+  ],
+  "serviceLog": [
+    [
+      "a",
+      150,
+      "server/discover",
+      null
+    ],
+    [
+      "a",
+      150,
+      "initialize",
+      null
+    ],
+    [
+      "a",
+      150,
+      "tools/list",
+      null
+    ],
+    [
+      "b",
+      149,
+      "server/discover",
+      null
+    ],
+    [
+      "b",
+      149,
+      "initialize",
+      null
+    ],
+    [
+      "b",
+      149,
+      "tools/list",
+      null
+    ],
+    [
+      "a",
+      174,
+      "server/discover",
+      null
+    ],
+    [
+      "a",
+      174,
+      "initialize",
+      null
+    ],
+    [
+      "a",
+      174,
+      "tools/list",
+      null
+    ],
+    [
+      "a",
+      174,
+      "resources/list",
+      null
+    ],
+    [
+      "a",
+      174,
+      "resources/templates/list",
+      null
+    ],
+    [
+      "b",
+      175,
+      "server/discover",
+      null
+    ],
+    [
+      "b",
+      175,
+      "initialize",
+      null
+    ],
+    [
+      "b",
+      175,
+      "tools/list",
+      null
+    ],
+    [
+      "b",
+      175,
+      "resources/list",
+      null
+    ],
+    [
+      "b",
+      175,
+      "resources/templates/list",
+      null
+    ],
+    [
+      "a",
+      176,
+      "server/discover",
+      null
+    ],
+    [
+      "a",
+      176,
+      "initialize",
+      null
+    ],
+    [
+      "a",
+      176,
+      "tools/list",
+      null
+    ],
+    [
+      "a",
+      176,
+      "tools/call",
+      "fixture_a_12"
+    ],
+    [
+      "a",
+      176,
+      "tools/call",
+      "fixture_a_3"
+    ],
+    [
+      "a",
+      176,
+      "tools/call",
+      "fixture_a_7"
+    ],
+    [
+      "a",
+      176,
+      "tools/call",
+      "fixture_a_10"
+    ],
+    [
+      "a",
+      176,
+      "tools/call",
+      "fixture_a_16"
+    ],
+    [
+      "a",
+      176,
+      "tools/call",
+      "fixture_a_14"
+    ],
+    [
+      "a",
+      176,
+      "tools/call",
+      "fixture_a_5"
+    ],
+    [
+      "a",
+      176,
+      "tools/call",
+      "fixture_a_8"
+    ],
+    [
+      "a",
+      176,
+      "tools/call",
+      "fixture_a_11"
+    ],
+    [
+      "a",
+      176,
+      "tools/call",
+      "fixture_a_15"
+    ],
+    [
+      "a",
+      176,
+      "tools/call",
+      "fixture_a_2"
+    ],
+    [
+      "a",
+      176,
+      "tools/call",
+      "fixture_a_4"
+    ],
+    [
+      "a",
+      176,
+      "tools/call",
+      "fixture_a_1"
+    ],
+    [
+      "a",
+      176,
+      "tools/call",
+      "fixture_a_9"
+    ],
+    [
+      "a",
+      176,
+      "tools/call",
+      "fixture_a_13"
+    ],
+    [
+      "a",
+      176,
+      "tools/call",
+      "fixture_a_6"
+    ],
+    [
+      "b",
+      177,
+      "server/discover",
+      null
+    ],
+    [
+      "b",
+      177,
+      "initialize",
+      null
+    ],
+    [
+      "b",
+      177,
+      "tools/list",
+      null
+    ],
+    [
+      "b",
+      177,
+      "tools/call",
+      "fixture_b_15"
+    ],
+    [
+      "b",
+      177,
+      "tools/call",
+      "fixture_b_13"
+    ],
+    [
+      "b",
+      177,
+      "tools/call",
+      "fixture_b_16"
+    ],
+    [
+      "b",
+      177,
+      "tools/call",
+      "fixture_b_2"
+    ],
+    [
+      "b",
+      177,
+      "tools/call",
+      "fixture_b_5"
+    ],
+    [
+      "b",
+      177,
+      "tools/call",
+      "fixture_b_3"
+    ],
+    [
+      "b",
+      177,
+      "tools/call",
+      "fixture_b_10"
+    ],
+    [
+      "b",
+      177,
+      "tools/call",
+      "fixture_b_6"
+    ],
+    [
+      "b",
+      177,
+      "tools/call",
+      "fixture_b_8"
+    ],
+    [
+      "b",
+      177,
+      "tools/call",
+      "fixture_b_11"
+    ],
+    [
+      "b",
+      177,
+      "tools/call",
+      "fixture_b_12"
+    ],
+    [
+      "b",
+      177,
+      "tools/call",
+      "fixture_b_7"
+    ],
+    [
+      "b",
+      177,
+      "tools/call",
+      "fixture_b_14"
+    ],
+    [
+      "b",
+      177,
+      "tools/call",
+      "fixture_b_4"
+    ],
+    [
+      "b",
+      177,
+      "tools/call",
+      "fixture_b_1"
+    ],
+    [
+      "b",
+      177,
+      "tools/call",
+      "fixture_b_9"
+    ],
+    [
+      "a",
+      150,
+      "tools/call",
+      "fixture_a_12"
+    ],
+    [
+      "b",
+      149,
+      "tools/call",
+      "fixture_b_15"
+    ],
+    [
+      "b",
+      299,
+      "server/discover",
+      null
+    ],
+    [
+      "b",
+      299,
+      "initialize",
+      null
+    ],
+    [
+      "b",
+      299,
+      "tools/list",
+      null
+    ],
+    [
+      "a",
+      300,
+      "server/discover",
+      null
+    ],
+    [
+      "a",
+      300,
+      "initialize",
+      null
+    ],
+    [
+      "a",
+      300,
+      "tools/list",
+      null
+    ],
+    [
+      "a",
+      300,
+      "tools/call",
+      "fixture_a_1"
+    ],
+    [
+      "a",
+      300,
+      "tools/call",
+      "fixture_a_2"
+    ],
+    [
+      "a",
+      300,
+      "tools/call",
+      "fixture_a_3"
+    ],
+    [
+      "a",
+      300,
+      "tools/call",
+      "fixture_a_4"
+    ],
+    [
+      "a",
+      300,
+      "tools/call",
+      "fixture_a_5"
+    ],
+    [
+      "a",
+      300,
+      "tools/call",
+      "fixture_a_6"
+    ],
+    [
+      "a",
+      300,
+      "tools/call",
+      "fixture_a_7"
+    ],
+    [
+      "a",
+      300,
+      "tools/call",
+      "fixture_a_8"
+    ],
+    [
+      "a",
+      300,
+      "tools/call",
+      "fixture_a_9"
+    ],
+    [
+      "a",
+      300,
+      "tools/call",
+      "fixture_a_10"
+    ],
+    [
+      "a",
+      300,
+      "tools/call",
+      "fixture_a_11"
+    ],
+    [
+      "a",
+      300,
+      "tools/call",
+      "fixture_a_12"
+    ],
+    [
+      "a",
+      300,
+      "tools/call",
+      "fixture_a_13"
+    ],
+    [
+      "a",
+      300,
+      "tools/call",
+      "fixture_a_14"
+    ],
+    [
+      "a",
+      300,
+      "tools/call",
+      "fixture_a_15"
+    ],
+    [
+      "a",
+      300,
+      "tools/call",
+      "fixture_a_16"
+    ],
+    [
+      "b",
+      299,
+      "tools/call",
+      "fixture_b_1"
+    ],
+    [
+      "b",
+      299,
+      "tools/call",
+      "fixture_b_2"
+    ],
+    [
+      "b",
+      299,
+      "tools/call",
+      "fixture_b_3"
+    ],
+    [
+      "b",
+      299,
+      "tools/call",
+      "fixture_b_4"
+    ],
+    [
+      "b",
+      299,
+      "tools/call",
+      "fixture_b_5"
+    ],
+    [
+      "b",
+      299,
+      "tools/call",
+      "fixture_b_6"
+    ],
+    [
+      "b",
+      299,
+      "tools/call",
+      "fixture_b_7"
+    ],
+    [
+      "b",
+      299,
+      "tools/call",
+      "fixture_b_8"
+    ],
+    [
+      "b",
+      299,
+      "tools/call",
+      "fixture_b_9"
+    ],
+    [
+      "b",
+      299,
+      "tools/call",
+      "fixture_b_10"
+    ],
+    [
+      "b",
+      299,
+      "tools/call",
+      "fixture_b_11"
+    ],
+    [
+      "b",
+      299,
+      "tools/call",
+      "fixture_b_12"
+    ],
+    [
+      "b",
+      299,
+      "tools/call",
+      "fixture_b_13"
+    ],
+    [
+      "b",
+      299,
+      "tools/call",
+      "fixture_b_14"
+    ],
+    [
+      "b",
+      299,
+      "tools/call",
+      "fixture_b_15"
+    ],
+    [
+      "b",
+      299,
+      "tools/call",
+      "fixture_b_16"
+    ],
+    [
+      "a",
+      322,
+      "server/discover",
+      null
+    ],
+    [
+      "a",
+      322,
+      "initialize",
+      null
+    ],
+    [
+      "a",
+      322,
+      "tools/list",
+      null
+    ],
+    [
+      "a",
+      322,
+      "tools/call",
+      "fixture_a_1"
+    ],
+    [
+      "a",
+      322,
+      "tools/call",
+      "fixture_a_2"
+    ],
+    [
+      "a",
+      322,
+      "tools/call",
+      "fixture_a_3"
+    ],
+    [
+      "a",
+      322,
+      "tools/call",
+      "fixture_a_4"
+    ],
+    [
+      "a",
+      322,
+      "tools/call",
+      "fixture_a_5"
+    ],
+    [
+      "a",
+      322,
+      "tools/call",
+      "fixture_a_6"
+    ],
+    [
+      "a",
+      322,
+      "tools/call",
+      "fixture_a_7"
+    ],
+    [
+      "a",
+      322,
+      "tools/call",
+      "fixture_a_8"
+    ],
+    [
+      "a",
+      322,
+      "tools/call",
+      "fixture_a_9"
+    ],
+    [
+      "a",
+      322,
+      "tools/call",
+      "fixture_a_10"
+    ],
+    [
+      "a",
+      322,
+      "tools/call",
+      "fixture_a_11"
+    ],
+    [
+      "a",
+      322,
+      "tools/call",
+      "fixture_a_12"
+    ],
+    [
+      "a",
+      322,
+      "tools/call",
+      "fixture_a_13"
+    ],
+    [
+      "a",
+      322,
+      "tools/call",
+      "fixture_a_14"
+    ],
+    [
+      "a",
+      322,
+      "tools/call",
+      "fixture_a_15"
+    ],
+    [
+      "a",
+      322,
+      "tools/call",
+      "fixture_a_16"
+    ],
+    [
+      "b",
+      326,
+      "server/discover",
+      null
+    ],
+    [
+      "b",
+      326,
+      "initialize",
+      null
+    ],
+    [
+      "b",
+      326,
+      "tools/list",
+      null
+    ],
+    [
+      "b",
+      326,
+      "tools/call",
+      "fixture_b_1"
+    ],
+    [
+      "b",
+      326,
+      "tools/call",
+      "fixture_b_2"
+    ],
+    [
+      "b",
+      326,
+      "tools/call",
+      "fixture_b_3"
+    ],
+    [
+      "b",
+      326,
+      "tools/call",
+      "fixture_b_4"
+    ],
+    [
+      "b",
+      326,
+      "tools/call",
+      "fixture_b_5"
+    ],
+    [
+      "b",
+      326,
+      "tools/call",
+      "fixture_b_6"
+    ],
+    [
+      "b",
+      326,
+      "tools/call",
+      "fixture_b_7"
+    ],
+    [
+      "b",
+      326,
+      "tools/call",
+      "fixture_b_8"
+    ],
+    [
+      "b",
+      326,
+      "tools/call",
+      "fixture_b_9"
+    ],
+    [
+      "b",
+      326,
+      "tools/call",
+      "fixture_b_10"
+    ],
+    [
+      "b",
+      326,
+      "tools/call",
+      "fixture_b_11"
+    ],
+    [
+      "b",
+      326,
+      "tools/call",
+      "fixture_b_12"
+    ],
+    [
+      "b",
+      326,
+      "tools/call",
+      "fixture_b_13"
+    ],
+    [
+      "b",
+      326,
+      "tools/call",
+      "fixture_b_14"
+    ],
+    [
+      "b",
+      326,
+      "tools/call",
+      "fixture_b_15"
+    ],
+    [
+      "b",
+      326,
+      "tools/call",
+      "fixture_b_16"
+    ],
+    [
+      "a",
+      346,
+      "server/discover",
+      null
+    ],
+    [
+      "a",
+      346,
+      "initialize",
+      null
+    ],
+    [
+      "a",
+      346,
+      "tools/list",
+      null
+    ],
+    [
+      "a",
+      346,
+      "tools/call",
+      "fixture_a_1"
+    ],
+    [
+      "a",
+      346,
+      "tools/call",
+      "fixture_a_2"
+    ],
+    [
+      "a",
+      346,
+      "tools/call",
+      "fixture_a_3"
+    ],
+    [
+      "a",
+      346,
+      "tools/call",
+      "fixture_a_4"
+    ],
+    [
+      "a",
+      346,
+      "tools/call",
+      "fixture_a_5"
+    ],
+    [
+      "a",
+      346,
+      "tools/call",
+      "fixture_a_6"
+    ],
+    [
+      "a",
+      346,
+      "tools/call",
+      "fixture_a_7"
+    ],
+    [
+      "a",
+      346,
+      "tools/call",
+      "fixture_a_8"
+    ],
+    [
+      "a",
+      346,
+      "tools/call",
+      "fixture_a_9"
+    ],
+    [
+      "a",
+      346,
+      "tools/call",
+      "fixture_a_10"
+    ],
+    [
+      "a",
+      346,
+      "tools/call",
+      "fixture_a_11"
+    ],
+    [
+      "a",
+      346,
+      "tools/call",
+      "fixture_a_12"
+    ],
+    [
+      "a",
+      346,
+      "tools/call",
+      "fixture_a_13"
+    ],
+    [
+      "a",
+      346,
+      "tools/call",
+      "fixture_a_14"
+    ],
+    [
+      "a",
+      346,
+      "tools/call",
+      "fixture_a_15"
+    ],
+    [
+      "a",
+      346,
+      "tools/call",
+      "fixture_a_16"
+    ],
+    [
+      "b",
+      351,
+      "server/discover",
+      null
+    ],
+    [
+      "b",
+      351,
+      "initialize",
+      null
+    ],
+    [
+      "b",
+      351,
+      "tools/list",
+      null
+    ],
+    [
+      "b",
+      351,
+      "tools/call",
+      "fixture_b_1"
+    ],
+    [
+      "b",
+      351,
+      "tools/call",
+      "fixture_b_2"
+    ],
+    [
+      "b",
+      351,
+      "tools/call",
+      "fixture_b_3"
+    ],
+    [
+      "b",
+      351,
+      "tools/call",
+      "fixture_b_4"
+    ],
+    [
+      "b",
+      351,
+      "tools/call",
+      "fixture_b_5"
+    ],
+    [
+      "b",
+      351,
+      "tools/call",
+      "fixture_b_6"
+    ],
+    [
+      "b",
+      351,
+      "tools/call",
+      "fixture_b_7"
+    ],
+    [
+      "b",
+      351,
+      "tools/call",
+      "fixture_b_8"
+    ],
+    [
+      "b",
+      351,
+      "tools/call",
+      "fixture_b_9"
+    ],
+    [
+      "b",
+      351,
+      "tools/call",
+      "fixture_b_10"
+    ],
+    [
+      "b",
+      351,
+      "tools/call",
+      "fixture_b_11"
+    ],
+    [
+      "b",
+      351,
+      "tools/call",
+      "fixture_b_12"
+    ],
+    [
+      "b",
+      351,
+      "tools/call",
+      "fixture_b_13"
+    ],
+    [
+      "b",
+      351,
+      "tools/call",
+      "fixture_b_14"
+    ],
+    [
+      "b",
+      351,
+      "tools/call",
+      "fixture_b_15"
+    ],
+    [
+      "b",
+      351,
+      "tools/call",
+      "fixture_b_16"
+    ]
+  ],
+  "earlierThread": [
+    {
+      "index": "a",
+      "name": "fixture_a_12",
+      "pid": 150
+    },
+    {
+      "index": "b",
+      "name": "fixture_b_15",
+      "pid": 149
+    }
+  ],
+  "fresh": {
+    "appPid": 180,
+    "beforeThreads": [
+      [
+        209,
+        "git",
+        "other",
+        "Z",
+        180
+      ]
+    ],
+    "threads": [
+      {
+        "calls": [
+          {
+            "index": "a",
+            "name": "fixture_a_1",
+            "pid": 300
+          },
+          {
+            "index": "a",
+            "name": "fixture_a_2",
+            "pid": 300
+          },
+          {
+            "index": "a",
+            "name": "fixture_a_3",
+            "pid": 300
+          },
+          {
+            "index": "a",
+            "name": "fixture_a_4",
+            "pid": 300
+          },
+          {
+            "index": "a",
+            "name": "fixture_a_5",
+            "pid": 300
+          },
+          {
+            "index": "a",
+            "name": "fixture_a_6",
+            "pid": 300
+          },
+          {
+            "index": "a",
+            "name": "fixture_a_7",
+            "pid": 300
+          },
+          {
+            "index": "a",
+            "name": "fixture_a_8",
+            "pid": 300
+          },
+          {
+            "index": "a",
+            "name": "fixture_a_9",
+            "pid": 300
+          },
+          {
+            "index": "a",
+            "name": "fixture_a_10",
+            "pid": 300
+          },
+          {
+            "index": "a",
+            "name": "fixture_a_11",
+            "pid": 300
+          },
+          {
+            "index": "a",
+            "name": "fixture_a_12",
+            "pid": 300
+          },
+          {
+            "index": "a",
+            "name": "fixture_a_13",
+            "pid": 300
+          },
+          {
+            "index": "a",
+            "name": "fixture_a_14",
+            "pid": 300
+          },
+          {
+            "index": "a",
+            "name": "fixture_a_15",
+            "pid": 300
+          },
+          {
+            "index": "a",
+            "name": "fixture_a_16",
+            "pid": 300
+          },
+          {
+            "index": "b",
+            "name": "fixture_b_1",
+            "pid": 299
+          },
+          {
+            "index": "b",
+            "name": "fixture_b_2",
+            "pid": 299
+          },
+          {
+            "index": "b",
+            "name": "fixture_b_3",
+            "pid": 299
+          },
+          {
+            "index": "b",
+            "name": "fixture_b_4",
+            "pid": 299
+          },
+          {
+            "index": "b",
+            "name": "fixture_b_5",
+            "pid": 299
+          },
+          {
+            "index": "b",
+            "name": "fixture_b_6",
+            "pid": 299
+          },
+          {
+            "index": "b",
+            "name": "fixture_b_7",
+            "pid": 299
+          },
+          {
+            "index": "b",
+            "name": "fixture_b_8",
+            "pid": 299
+          },
+          {
+            "index": "b",
+            "name": "fixture_b_9",
+            "pid": 299
+          },
+          {
+            "index": "b",
+            "name": "fixture_b_10",
+            "pid": 299
+          },
+          {
+            "index": "b",
+            "name": "fixture_b_11",
+            "pid": 299
+          },
+          {
+            "index": "b",
+            "name": "fixture_b_12",
+            "pid": 299
+          },
+          {
+            "index": "b",
+            "name": "fixture_b_13",
+            "pid": 299
+          },
+          {
+            "index": "b",
+            "name": "fixture_b_14",
+            "pid": 299
+          },
+          {
+            "index": "b",
+            "name": "fixture_b_15",
+            "pid": 299
+          },
+          {
+            "index": "b",
+            "name": "fixture_b_16",
+            "pid": 299
+          }
+        ],
+        "atRest": [
+          [
+            299,
+            "python3",
+            "mcp",
+            "S",
+            180
+          ],
+          [
+            300,
+            "python3",
+            "mcp",
+            "S",
+            180
+          ]
+        ]
+      },
+      {
+        "calls": [
+          {
+            "index": "a",
+            "name": "fixture_a_1",
+            "pid": 322
+          },
+          {
+            "index": "a",
+            "name": "fixture_a_2",
+            "pid": 322
+          },
+          {
+            "index": "a",
+            "name": "fixture_a_3",
+            "pid": 322
+          },
+          {
+            "index": "a",
+            "name": "fixture_a_4",
+            "pid": 322
+          },
+          {
+            "index": "a",
+            "name": "fixture_a_5",
+            "pid": 322
+          },
+          {
+            "index": "a",
+            "name": "fixture_a_6",
+            "pid": 322
+          },
+          {
+            "index": "a",
+            "name": "fixture_a_7",
+            "pid": 322
+          },
+          {
+            "index": "a",
+            "name": "fixture_a_8",
+            "pid": 322
+          },
+          {
+            "index": "a",
+            "name": "fixture_a_9",
+            "pid": 322
+          },
+          {
+            "index": "a",
+            "name": "fixture_a_10",
+            "pid": 322
+          },
+          {
+            "index": "a",
+            "name": "fixture_a_11",
+            "pid": 322
+          },
+          {
+            "index": "a",
+            "name": "fixture_a_12",
+            "pid": 322
+          },
+          {
+            "index": "a",
+            "name": "fixture_a_13",
+            "pid": 322
+          },
+          {
+            "index": "a",
+            "name": "fixture_a_14",
+            "pid": 322
+          },
+          {
+            "index": "a",
+            "name": "fixture_a_15",
+            "pid": 322
+          },
+          {
+            "index": "a",
+            "name": "fixture_a_16",
+            "pid": 322
+          },
+          {
+            "index": "b",
+            "name": "fixture_b_1",
+            "pid": 326
+          },
+          {
+            "index": "b",
+            "name": "fixture_b_2",
+            "pid": 326
+          },
+          {
+            "index": "b",
+            "name": "fixture_b_3",
+            "pid": 326
+          },
+          {
+            "index": "b",
+            "name": "fixture_b_4",
+            "pid": 326
+          },
+          {
+            "index": "b",
+            "name": "fixture_b_5",
+            "pid": 326
+          },
+          {
+            "index": "b",
+            "name": "fixture_b_6",
+            "pid": 326
+          },
+          {
+            "index": "b",
+            "name": "fixture_b_7",
+            "pid": 326
+          },
+          {
+            "index": "b",
+            "name": "fixture_b_8",
+            "pid": 326
+          },
+          {
+            "index": "b",
+            "name": "fixture_b_9",
+            "pid": 326
+          },
+          {
+            "index": "b",
+            "name": "fixture_b_10",
+            "pid": 326
+          },
+          {
+            "index": "b",
+            "name": "fixture_b_11",
+            "pid": 326
+          },
+          {
+            "index": "b",
+            "name": "fixture_b_12",
+            "pid": 326
+          },
+          {
+            "index": "b",
+            "name": "fixture_b_13",
+            "pid": 326
+          },
+          {
+            "index": "b",
+            "name": "fixture_b_14",
+            "pid": 326
+          },
+          {
+            "index": "b",
+            "name": "fixture_b_15",
+            "pid": 326
+          },
+          {
+            "index": "b",
+            "name": "fixture_b_16",
+            "pid": 326
+          }
+        ],
+        "atRest": [
+          [
+            299,
+            "python3",
+            "mcp",
+            "S",
+            180
+          ],
+          [
+            300,
+            "python3",
+            "mcp",
+            "S",
+            180
+          ],
+          [
+            322,
+            "python3",
+            "mcp",
+            "S",
+            180
+          ],
+          [
+            326,
+            "python3",
+            "mcp",
+            "S",
+            180
+          ]
+        ]
+      },
+      {
+        "calls": [
+          {
+            "index": "a",
+            "name": "fixture_a_1",
+            "pid": 346
+          },
+          {
+            "index": "a",
+            "name": "fixture_a_2",
+            "pid": 346
+          },
+          {
+            "index": "a",
+            "name": "fixture_a_3",
+            "pid": 346
+          },
+          {
+            "index": "a",
+            "name": "fixture_a_4",
+            "pid": 346
+          },
+          {
+            "index": "a",
+            "name": "fixture_a_5",
+            "pid": 346
+          },
+          {
+            "index": "a",
+            "name": "fixture_a_6",
+            "pid": 346
+          },
+          {
+            "index": "a",
+            "name": "fixture_a_7",
+            "pid": 346
+          },
+          {
+            "index": "a",
+            "name": "fixture_a_8",
+            "pid": 346
+          },
+          {
+            "index": "a",
+            "name": "fixture_a_9",
+            "pid": 346
+          },
+          {
+            "index": "a",
+            "name": "fixture_a_10",
+            "pid": 346
+          },
+          {
+            "index": "a",
+            "name": "fixture_a_11",
+            "pid": 346
+          },
+          {
+            "index": "a",
+            "name": "fixture_a_12",
+            "pid": 346
+          },
+          {
+            "index": "a",
+            "name": "fixture_a_13",
+            "pid": 346
+          },
+          {
+            "index": "a",
+            "name": "fixture_a_14",
+            "pid": 346
+          },
+          {
+            "index": "a",
+            "name": "fixture_a_15",
+            "pid": 346
+          },
+          {
+            "index": "a",
+            "name": "fixture_a_16",
+            "pid": 346
+          },
+          {
+            "index": "b",
+            "name": "fixture_b_1",
+            "pid": 351
+          },
+          {
+            "index": "b",
+            "name": "fixture_b_2",
+            "pid": 351
+          },
+          {
+            "index": "b",
+            "name": "fixture_b_3",
+            "pid": 351
+          },
+          {
+            "index": "b",
+            "name": "fixture_b_4",
+            "pid": 351
+          },
+          {
+            "index": "b",
+            "name": "fixture_b_5",
+            "pid": 351
+          },
+          {
+            "index": "b",
+            "name": "fixture_b_6",
+            "pid": 351
+          },
+          {
+            "index": "b",
+            "name": "fixture_b_7",
+            "pid": 351
+          },
+          {
+            "index": "b",
+            "name": "fixture_b_8",
+            "pid": 351
+          },
+          {
+            "index": "b",
+            "name": "fixture_b_9",
+            "pid": 351
+          },
+          {
+            "index": "b",
+            "name": "fixture_b_10",
+            "pid": 351
+          },
+          {
+            "index": "b",
+            "name": "fixture_b_11",
+            "pid": 351
+          },
+          {
+            "index": "b",
+            "name": "fixture_b_12",
+            "pid": 351
+          },
+          {
+            "index": "b",
+            "name": "fixture_b_13",
+            "pid": 351
+          },
+          {
+            "index": "b",
+            "name": "fixture_b_14",
+            "pid": 351
+          },
+          {
+            "index": "b",
+            "name": "fixture_b_15",
+            "pid": 351
+          },
+          {
+            "index": "b",
+            "name": "fixture_b_16",
+            "pid": 351
+          }
+        ],
+        "atRest": [
+          [
+            299,
+            "python3",
+            "mcp",
+            "S",
+            180
+          ],
+          [
+            300,
+            "python3",
+            "mcp",
+            "S",
+            180
+          ],
+          [
+            322,
+            "python3",
+            "mcp",
+            "S",
+            180
+          ],
+          [
+            326,
+            "python3",
+            "mcp",
+            "S",
+            180
+          ],
+          [
+            346,
+            "python3",
+            "mcp",
+            "S",
+            180
+          ],
+          [
+            351,
+            "python3",
+            "mcp",
+            "S",
+            180
+          ]
+        ]
+      }
+    ]
+  }
+}

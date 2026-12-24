@@ -1,0 +1,5 @@
+[
+  { "id": "echo", "name": "echo-v1" },
+  { "id": "caller", "name": "caller-v1" },
+  { "id": "listener", "name": "listener-v1", "disabled": true }
+]

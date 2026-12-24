@@ -1,0 +1,105 @@
+"""Exercise both modes of the same host. Run after lab.py prepare --minimal."""
+import json
+import os
+from pathlib import Path
+import select
+import signal
+import subprocess as sp
+import sys
+import tempfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import lab
+
+
+def start(*args, interactive=False, cwd=None):
+    return sp.Popen([lab.PROGRAM, *args], stdin=sp.PIPE if interactive else sp.DEVNULL,
+                    stdout=sp.PIPE, stderr=sp.PIPE, env=lab.ENV, text=True, cwd=cwd)
+
+
+def read(proc):
+    lab.require(select.select([proc.stdout], [], [], 15)[0], "host startup timed out")
+    line = proc.stdout.readline()
+    if not line:
+        raise AssertionError(proc.communicate(timeout=10))
+    return json.loads(line)
+
+
+def resident(process, sig, loaded):
+    with process as proc:
+        try:
+            first = read(proc)
+            lab.require(first["pid"] == proc.pid and first["state"] == "started", first)
+            lab.require(Path("/proc", str(proc.pid), "exe").samefile(lab.PROGRAM), first)
+            lab.require(first["loaded"] == loaded and len(first["selected"]) == loaded, first)
+            tasks = Path("/proc", str(proc.pid), "task")
+            for t in tasks.iterdir():
+                lab.require((t/"comm").read_text().strip() != "plugin-stdin", t)
+                lab.require(not (t/"children").read_text().strip(), t)
+            lab.require(proc.poll() is None, "stdin EOF terminated a resident host")
+            proc.send_signal(sig)
+            out, err = proc.communicate(timeout=15)
+            lab.require(proc.returncode == 0, (out, err))
+            last = json.loads(out)
+            lab.require(last["state"] == "stopped" and last["pid"] == proc.pid, last)
+            lab.require(last["selected"] == [] and last["loaded"] == 0
+                        and last["unmapped"] == loaded, last)
+            print("resident", sig.name, first, last)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+
+
+def exercise(root):
+    lab.check_sdk()
+    images, dist = root/"plugins", root/"artifacts"
+    # A bare host must never scan the working directory for configuration.
+    lab.write_profile(root, [{"id": "bad", "name": "missing"}], "default")
+    resident(start(cwd=root), signal.SIGTERM, 0)
+    resident(start("--serve", cwd=root), signal.SIGINT, 0)
+    resident(sp.Popen([sys.executable, "-B", lab.HERE/"lab.py", "serve"],
+                      stdin=sp.DEVNULL, stdout=sp.PIPE, stderr=sp.PIPE, text=True, cwd=root,
+                      env=dict(os.environ, PLUGIN_SDK_HOME=str(lab.HOME))), signal.SIGTERM, 0)
+    rows = [{"id": "echo", "name": "echo-v1"},
+            {"id": "idle", "name": "not-installed", "disabled": True}]
+    lab.write_profile(images, rows, "test")
+    for cmd in [("--serve", images, "--profile", "test"),
+                ("--serve", images, "--profile", "../test"),
+                ("--serve", images, "--profile", "missing"),
+                ("--console",), ("--serve", "--profile", "test")]:
+        res = sp.run([lab.PROGRAM, *cmd], stdin=sp.DEVNULL, env=lab.ENV,
+                     capture_output=True, timeout=12)
+        lab.require(res.returncode != 0 and not res.stdout, (cmd, res))
+    digest = lab.build("echo-v1", lab.HERE/"basic/echo.rs", dist)
+    lab.approve(dist, "echo-v1", digest, True, images, "test")
+    resident(start("--serve", images, "--profile", "test"), signal.SIGTERM, 1)
+    for flags in (["--console"], []):
+        res = sp.run([lab.PROGRAM, *flags, images, "--profile", "test"],
+                     input='call example.echo send "hello"\nstop\n', env=lab.ENV,
+                     text=True, capture_output=True, check=True, timeout=15)
+        first, reply, last = map(json.loads, res.stdout.splitlines())
+        lab.require(first["selected"] == {"echo": "echo-v1"} and reply["result"] == "hello",
+                    (first, reply))
+        lab.require(first["pid"] == last["pid"] and not last["mapped"] and last["unmapped"] == 1, last)
+    # Closing stdin is a normal console stop. A signal must also work when
+    # the caller holds the input pipe open.
+    for by_signal in (False, True):
+        with start("--console", images, "--profile", "test", interactive=True) as proc:
+            try:
+                first = read(proc)
+                if by_signal:
+                    proc.terminate()
+                else:
+                    proc.stdin.close()
+                last = read(proc)
+                lab.require(first["pid"] == last["pid"] == proc.pid and not last["mapped"], last)
+                lab.require(proc.wait(timeout=10) == 0, last)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+    print("one host: empty and profiled starts, invalid inputs, console call, EOF, INT, TERM and clean unload")
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as directory:
+        exercise(Path(directory))

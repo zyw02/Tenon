@@ -1,0 +1,27 @@
+[package]
+name = "aios-evolution-probe"
+edition = "2024"
+version = "0.1.0"
+publish = false
+
+[workspace]
+
+[lib]
+name = "routing"
+path = "policy.rs"
+crate-type = ["rlib"]
+
+[dependencies]
+aios-kernel = { path = "../../.." }
+aios-native = { path = "../../../native", optional = true }
+ring = { version = "0.17", optional = true }
+wasmi = { version = "=2.0.6", optional = true, default-features = false, features = ["stable", "std", "validate", "auto-dispatch"] }
+
+[features]
+default = []
+wasm = ["dep:wasmi", "dep:ring"]
+native = ["dep:aios-native", "dep:ring"]
+worker = []
+
+[profile.release]
+strip = "symbols"

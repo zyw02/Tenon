@@ -1,0 +1,100 @@
+;; One decision in a pool. One admissible head per distinct idle key.
+;; g, u summarize every replica other than the candidate. No quantifiers:
+;; the free variables stand for arbitrary non-negative integer inputs.
+(set-logic QF_NIA)
+(set-option :timeout 2000)
+(define-fun mn ((a Int) (b Int)) Int (ite (< a b) a b))
+(declare-const h Int)
+(declare-const f Int)
+(declare-const p Int)
+(declare-const g Int)
+(declare-const u Int)
+(declare-const b Int)
+(assert (and (> h 0) (> f 0) (>= p 0) (<= 0 u g) (> b 0)))
+(define-fun capacity () Int (mn h (+ f g)))
+(define-fun protected () Int (+ u (mn f p)))
+(define-fun m () Int (mn capacity (+ protected b)))
+(define-fun safe () Bool (or (> f p) (> (+ protected b) capacity)))
+(define-fun after () Int
+  (mn (- capacity 1) (+ u (mn (- f 1) p) (- b 1))))
+
+(echo "all_and_only_maximum_preserving_choices")
+(push)
+(check-sat)
+(assert (not (= safe (= after (- m 1)))))
+(check-sat)
+(pop)
+
+(echo "saturated_protected_slot_wastes_exactly_one_when_tight")
+(push)
+(assert (not safe))
+(check-sat)
+(assert (not (= (+ 1 after) (- m 1))))
+(check-sat)
+(pop)
+
+(echo "tight_case_always_has_a_spare_slot")
+(push)
+(assert (<= (+ protected b) capacity))
+(check-sat)
+(assert (<= (+ f g) protected))
+(check-sat)
+(pop)
+
+(echo "one_pinned_head_can_go_first")
+(push)
+(assert (> p 0))
+(check-sat)
+(assert (not (= (- m 1)
+  (mn (- capacity 1) (+ u (mn (- f 1) (- p 1)) b)))))
+(check-sat)
+(pop)
+
+;; x,y are the *already assigned* work counts on two safe replicas.
+;; The entire FIFO suffix of a fresh key w goes to one owner.
+(declare-const x Int)
+(declare-const y Int)
+(declare-const w Int)
+(assert (and (<= 0 x y) (> w 0)))
+(define-fun sq ((n Int)) Int (* n n))
+(define-fun mx ((a Int) (b Int)) Int (ite (> a b) a b))
+(echo "least_backlog_minimizes_squared_load_and_local_peak")
+(push)
+(check-sat)
+(assert (not (and
+  (<= (mx (+ x w) y) (mx x (+ y w)))
+  (= (- (+ (sq (+ y w)) (sq x)) (+ (sq (+ x w)) (sq y))) (* 2 w (- y x)))
+  (<= (+ (sq (+ x w)) (sq y)) (+ (sq (+ y w)) (sq x))))))
+(check-sat)
+(pop)
+
+;; For all possible future service horizons z, moving the whole new key
+;; to the lighter owner also minimizes the remaining excess above z.
+(echo "excess_at_every_common_service_horizon")
+(push)
+(declare-const z Int)
+(assert (>= z 0))
+(define-fun excess ((n Int)) Int (mx 0 (- n z)))
+(check-sat)
+(assert (> (+ (excess (+ x w)) (excess y)) (+ (excess x) (excess (+ y w)))))
+(check-sat)
+(pop)
+
+;; Two serial lanes, A already has n items, B has k. New key has n-k.
+;; If A is the first released, spend one A-bound item instead of
+;; committing a new key. B releases before that item ends. n>=k+2.
+(echo "balanced_two_lane_family")
+(push)
+(declare-const n Int)
+(declare-const k Int)
+(assert (and (>= k 1) (>= n (+ k 2))))
+(define-fun baseline () Int (mx (+ n (- n k)) k))
+(define-fun planned () Int (mx n (+ k (- n k))))
+(check-sat)
+(assert (not (and (= (* 2 planned) (+ n k (- n k)))
+                  (= (- baseline planned) (- n k))
+                  (< planned baseline)
+                  (=> (and (= n 500) (= k 2)) (and (= baseline 998) (= planned 500))))))
+(check-sat)
+(pop)
+(exit)

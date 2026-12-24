@@ -1,0 +1,125 @@
+lanes=0 sample=empty children=0 libraries=0 threads=2 fds=4 rss_kib=5724 pss_kib=3506 anon_kib=924 file_kib=2582 shmem_kib=0 image_bytes=0
+lanes=0 sample=active children=0 libraries=32 threads=34 fds=36 rss_kib=8548 pss_kib=6202 anon_kib=2724 file_kib=3222 shmem_kib=256 image_bytes=787200
+lanes=0 sample=overlap children=0 libraries=33 threads=35 fds=37 rss_kib=8628 pss_kib=6278 anon_kib=2792 file_kib=3222 shmem_kib=264 image_bytes=811800
+lanes=0 sample=middle children=0 libraries=32 threads=34 fds=36 rss_kib=9436 pss_kib=6966 anon_kib=3484 file_kib=3226 shmem_kib=256 image_bytes=787200
+lanes=0 sample=last children=0 libraries=32 threads=34 fds=36 rss_kib=9448 pss_kib=6979 anon_kib=3496 file_kib=3227 shmem_kib=256 image_bytes=787200
+lanes=0 sample=detached children=0 libraries=0 threads=2 fds=4 rss_kib=8628 pss_kib=6287 anon_kib=3060 file_kib=3227 shmem_kib=0 image_bytes=0
+lanes=0 swaps=10000 builds=32 peers_unchanged=31 max_live=33 unmapped=10032 publish_p50_us=675 publish_p95_us=911 cycle_p50_us=1025 cycle_p95_us=1390
+lanes=2 sample=empty children=0 libraries=0 threads=2 fds=4 rss_kib=5744 pss_kib=3527 anon_kib=924 file_kib=2603 shmem_kib=0 image_bytes=0
+lanes=2 sample=active children=0 libraries=32 threads=4 fds=36 rss_kib=7648 pss_kib=5303 anon_kib=1800 file_kib=3247 shmem_kib=256 image_bytes=787200
+lanes=2 sample=overlap children=0 libraries=33 threads=4 fds=37 rss_kib=7716 pss_kib=5367 anon_kib=1856 file_kib=3247 shmem_kib=264 image_bytes=811800
+lanes=2 sample=middle children=0 libraries=32 threads=4 fds=36 rss_kib=8076 pss_kib=5607 anon_kib=2100 file_kib=3251 shmem_kib=256 image_bytes=787200
+lanes=2 sample=last children=0 libraries=32 threads=4 fds=36 rss_kib=8092 pss_kib=5623 anon_kib=2116 file_kib=3251 shmem_kib=256 image_bytes=787200
+lanes=2 sample=detached children=0 libraries=0 threads=2 fds=4 rss_kib=7452 pss_kib=5111 anon_kib=1860 file_kib=3251 shmem_kib=0 image_bytes=0
+lanes=2 swaps=10000 builds=32 peers_unchanged=31 max_live=33 unmapped=10032 publish_p50_us=561 publish_p95_us=739 cycle_p50_us=868 cycle_p95_us=1083
+round=1 owners=0 instances=32 calls_per_wave=1024 waves=10 p50_us=5779 p95_us=7980 p99_us=8583 max_us=9535
+round=2 owners=0 instances=32 calls_per_wave=1024 waves=10 p50_us=5173 p95_us=7685 p99_us=8315 max_us=9015
+round=3 owners=0 instances=32 calls_per_wave=1024 waves=10 p50_us=4840 p95_us=6743 p99_us=7399 max_us=7975
+round=4 owners=0 instances=32 calls_per_wave=1024 waves=10 p50_us=4846 p95_us=7357 p99_us=7990 max_us=8503
+round=1 owners=2 instances=32 calls_per_wave=1024 waves=10 p50_us=2377 p95_us=3430 p99_us=3879 max_us=4755
+round=2 owners=2 instances=32 calls_per_wave=1024 waves=10 p50_us=2558 p95_us=4240 p99_us=5010 max_us=5871
+round=3 owners=2 instances=32 calls_per_wave=1024 waves=10 p50_us=2490 p95_us=3656 p99_us=4908 max_us=5645
+round=4 owners=2 instances=32 calls_per_wave=1024 waves=10 p50_us=2390 p95_us=3522 p99_us=4086 max_us=4708
+
+sample,async-drained,1,6712,0
+sample,async-drained,100,7252,0
+sample,async-drained,200,7276,0
+sample,async-drained,300,7296,0
+sample,async-drained,400,7312,0
+sample,async-drained,500,7316,0
+sample,async-drained,600,7328,0
+sample,async-drained,700,7332,0
+sample,async-drained,800,7340,0
+sample,async-drained,900,7340,0
+sample,async-drained,1000,7344,0
+sample,async-drained,1100,7352,0
+sample,async-drained,1200,7356,0
+sample,async-drained,1300,7368,0
+sample,async-drained,1400,7372,0
+sample,async-drained,1500,7372,0
+sample,async-drained,1600,7372,0
+sample,async-drained,1700,7376,0
+sample,async-drained,1800,7384,0
+sample,async-drained,1900,7388,0
+sample,async-drained,2000,7388,0
+sample,async-drained,2100,7388,0
+sample,async-drained,2200,7388,0
+sample,async-drained,2300,7388,0
+sample,async-drained,2400,7388,0
+sample,async-drained,2500,7392,0
+sample,async-drained,2600,7392,0
+sample,async-drained,2700,7392,0
+sample,async-drained,2800,7396,0
+sample,async-drained,2900,7400,0
+sample,async-drained,3000,7400,0
+sample,async-drained,3100,7400,0
+sample,async-drained,3200,7400,0
+sample,async-drained,3300,7400,0
+sample,async-drained,3400,7400,0
+sample,async-drained,3500,7404,0
+sample,async-drained,3600,7404,0
+sample,async-drained,3700,7404,0
+sample,async-drained,3800,7408,0
+sample,async-drained,3900,7408,0
+sample,async-drained,4000,7408,0
+sample,async-drained,4100,7408,0
+sample,async-drained,4200,7408,0
+sample,async-drained,4300,7408,0
+sample,async-drained,4400,7408,0
+sample,async-drained,4500,7408,0
+sample,async-drained,4600,7408,0
+sample,async-drained,4700,7408,0
+sample,async-drained,4800,7408,0
+sample,async-drained,4900,7408,0
+sample,async-drained,5000,7408,0
+sample,async-drained,5100,7408,0
+sample,async-drained,5200,7412,0
+sample,async-drained,5300,7416,0
+sample,async-drained,5400,7416,0
+sample,async-drained,5500,7416,0
+sample,async-drained,5600,7416,0
+sample,async-drained,5700,7416,0
+sample,async-drained,5800,7416,0
+sample,async-drained,5900,7416,0
+sample,async-drained,6000,7416,0
+sample,async-drained,6100,7416,0
+sample,async-drained,6200,7416,0
+sample,async-drained,6300,7416,0
+sample,async-drained,6400,7416,0
+sample,async-drained,6500,7416,0
+sample,async-drained,6600,7416,0
+sample,async-drained,6700,7416,0
+sample,async-drained,6800,7416,0
+sample,async-drained,6900,7424,0
+sample,async-drained,7000,7424,0
+sample,async-drained,7100,7424,0
+sample,async-drained,7200,7424,0
+sample,async-drained,7300,7424,0
+sample,async-drained,7400,7424,0
+sample,async-drained,7500,7424,0
+sample,async-drained,7600,7424,0
+sample,async-drained,7700,7428,0
+sample,async-drained,7800,7428,0
+sample,async-drained,7900,7428,0
+sample,async-drained,8000,7432,0
+sample,async-drained,8100,7436,0
+sample,async-drained,8200,7436,0
+sample,async-drained,8300,7436,0
+sample,async-drained,8400,7436,0
+sample,async-drained,8500,7436,0
+sample,async-drained,8600,7436,0
+sample,async-drained,8700,7436,0
+sample,async-drained,8800,7436,0
+sample,async-drained,8900,7436,0
+sample,async-drained,9000,7436,0
+sample,async-drained,9100,7436,0
+sample,async-drained,9200,7436,0
+sample,async-drained,9300,7436,0
+sample,async-drained,9400,7436,0
+sample,async-drained,9500,7436,0
+sample,async-drained,9600,7436,0
+sample,async-drained,9700,7436,0
+sample,async-drained,9800,7436,0
+sample,async-drained,9900,7436,0
+sample,async-drained,10000,7436,0
+sample,async-closed,10000,7436,0

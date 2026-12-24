@@ -405,3 +405,85 @@ fn enhanced_recovers_asynchronously_while_standard_and_compact_keep_serving() {
         .unwrap();
     check_other_products();
 }
+
+#[test]
+fn managed_product_profiles_use_the_same_kernel_and_preserve_their_selected_boundaries() {
+    use aios_kernel::Target;
+
+    let kernel = reference_kernel().unwrap();
+    kernel.open_scope("compact", compact_limits()).unwrap();
+    let source = |text: &str| ComponentSelection::configured_value(LOCAL_SOURCE, text.to_owned());
+    let shared = |text: &str| Target::new(&[source(text)]);
+    kernel.set_target("common", shared("v1")).unwrap();
+    let common = kernel.registry("common").unwrap();
+    let standard = Target::from_ids(&[formatter::ID]).inherit(&common);
+    kernel.set_target("standard", standard).unwrap();
+    let compact = Target::new(&[source("device"), ComponentSelection::new(formatter::ID)]);
+    kernel.set_target("compact", compact).unwrap();
+    let expanded = Target::new(&[
+        ComponentSelection::configured_value(expanded_source::ID, "enhanced".to_owned()),
+        ComponentSelection::new(formatter::ID)
+            .bind_dependency::<TextSource>(Some("primary"), Some(expanded_source::NAME)),
+    ])
+    .inherit(&common)
+    .isolate::<TextSource>(Some("primary"));
+    let pending = kernel.set_target("enhanced", expanded).unwrap();
+    assert_eq!(pending.unregistered, [expanded_source::ID]);
+    assert!(kernel.service::<Report>("enhanced").is_none());
+    assert!(
+        kernel
+            .service_named::<TextSource>("enhanced", "primary")
+            .is_none()
+    );
+    let mut registration = ComponentBatch::new();
+    expanded_source::register(&mut registration).unwrap();
+    kernel.register_components(registration).unwrap();
+    let device = kernel.service::<Report>("compact").unwrap();
+    let extra = kernel.service::<Report>("enhanced").unwrap();
+    let old = kernel.service::<Report>("standard").unwrap();
+    assert_eq!(render(&old).unwrap(), "Report: v1");
+    assert_eq!(render(&device).unwrap(), "Report: device");
+    assert_eq!(render(&extra).unwrap(), "Report: enhanced");
+    assert_eq!(
+        kernel.scope_usage("standard").unwrap().component_instances,
+        1
+    );
+    assert_eq!(
+        kernel.set_target("common", shared("v1")).unwrap().revision,
+        common.revision()
+    );
+    old.call(|report, ctx| {
+        kernel.set_target("common", shared("v2")).unwrap();
+        assert_eq!(report.render(ctx).unwrap(), "Report: v1");
+        let current = kernel.service::<Report>("standard").unwrap();
+        assert_eq!(render(&current).unwrap(), "Report: v2");
+    })
+    .unwrap();
+    assert_eq!(kernel.scope_usage("common").unwrap().retirements, 0);
+    for available in [&[][..], &[LOCAL_SOURCE][..]] {
+        let probe = kernel.begin_availability_observation(&common).unwrap();
+        kernel.report_availability(probe, available).unwrap();
+        assert_eq!(
+            kernel.service::<Report>("standard").is_some(),
+            !available.is_empty()
+        );
+        assert_eq!(render(&device).unwrap(), "Report: device");
+        assert_eq!(render(&extra).unwrap(), "Report: enhanced");
+        assert!(
+            kernel
+                .service_named::<TextSource>("enhanced", "primary")
+                .is_none()
+        );
+    }
+    kernel.close_scope("common");
+    assert_eq!(
+        kernel.collect_retired(Duration::ZERO).closed_scopes.len(),
+        3
+    );
+    assert_eq!(render(&device).unwrap(), "Report: device");
+    kernel.close_scope("compact");
+    assert_eq!(
+        kernel.collect_retired(Duration::ZERO).closed_scopes.len(),
+        1
+    );
+}

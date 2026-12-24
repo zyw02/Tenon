@@ -1,0 +1,153 @@
+//! Stage callbacks until activation. Waiting, limits and cancellation belong
+//! to the resident kernel. A handle never owns the plugin or runtime.
+use crate::{Ctx, Result, Setup, StartResult, scope::Action, services::View};
+use std::{
+    any::Any,
+    marker::PhantomData,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+pub type Argument = Box<dyn Any + Send>;
+pub enum Kind {
+    Once(Box<dyn FnOnce() -> StartResult + Send>),
+    Interval(Box<dyn FnMut() -> StartResult + Send>),
+    Debounce(Box<dyn FnMut(Argument) -> StartResult + Send>),
+    Throttle(Box<dyn FnMut(Argument) -> StartResult + Send>, bool),
+}
+pub trait Handle: Send + Sync {
+    fn dispose(&self) -> bool;
+    fn is_disposed(&self) -> bool;
+    fn trigger(&self, _: Argument) -> Result<bool> {
+        Err("not a scheduled callback".into())
+    }
+}
+pub struct Plan {
+    pub kind: Mutex<Kind>,
+    pub delay: Duration,
+    pub timer: Timer,
+}
+enum State {
+    Staged,
+    Active(Arc<dyn Handle>),
+    Disposed,
+}
+#[derive(Clone)]
+pub struct Timer(Arc<Mutex<State>>);
+impl Timer {
+    pub fn dispose(&self) -> bool {
+        let old = std::mem::replace(&mut *self.0.lock().expect("timer"), State::Disposed);
+        match old {
+            State::Staged => true,
+            State::Active(h) => h.dispose(),
+            State::Disposed => false,
+        }
+    }
+    pub fn is_disposed(&self) -> bool {
+        match &*self.0.lock().expect("timer") {
+            State::Staged => false,
+            State::Disposed => true,
+            State::Active(h) => h.is_disposed(),
+        }
+    }
+    #[doc(hidden)]
+    pub fn bind(&self, handle: impl Handle + 'static) -> StartResult {
+        let mut state = self.0.lock().expect("timer");
+        match &*state {
+            State::Disposed => {
+                drop(state);
+                handle.dispose();
+            }
+            State::Staged => *state = State::Active(Arc::new(handle)),
+            State::Active(_) => return Err("duplicate timer activation".into()),
+        }
+        Ok(())
+    }
+}
+pub struct Scheduled<T>(Timer, PhantomData<fn(T)>);
+impl<T> Clone for Scheduled<T> {
+    fn clone(&self) -> Self {
+        Self(self.0.clone(), PhantomData)
+    }
+}
+impl<T: Send + 'static> Scheduled<T> {
+    pub fn dispose(&self) -> bool {
+        self.0.dispose()
+    }
+    pub fn is_disposed(&self) -> bool {
+        self.0.is_disposed()
+    }
+    pub fn trigger(&self, value: T) -> Result<bool> {
+        let action = match &*self.0.0.lock().expect("timer") {
+            State::Staged => return Err("callback awaits activation".into()),
+            State::Disposed => return Ok(false),
+            State::Active(h) => h.clone(),
+        };
+        action.trigger(Box::new(value))
+    }
+}
+impl Ctx<'_, Setup> {
+    fn arm(&mut self, kind: Kind, delay: Duration) -> Result<Timer> {
+        Instant::now().checked_add(delay).ok_or("delay too long")?;
+        let View::Setup(state, scopes) = &mut self.0 else {
+            unreachable!()
+        };
+        let timer = Timer(Arc::new(Mutex::new(State::Staged)));
+        state.batch.0.push_back((
+            scopes.clone(),
+            Action::Alarm(Plan {
+                kind: Mutex::new(kind),
+                delay,
+                timer: timer.clone(),
+            }),
+        ));
+        Ok(timer)
+    }
+    pub fn timeout(
+        &mut self,
+        callback: impl FnOnce() -> StartResult + Send + 'static,
+        delay: Duration,
+    ) -> Result<Timer> {
+        self.arm(Kind::Once(Box::new(callback)), delay)
+    }
+    pub fn interval(
+        &mut self,
+        callback: impl FnMut() -> StartResult + Send + 'static,
+        delay: Duration,
+    ) -> Result<Timer> {
+        if delay.is_zero() {
+            return Err("zero interval".into());
+        }
+        self.arm(Kind::Interval(Box::new(callback)), delay)
+    }
+    pub fn debounce<T: Send + 'static>(
+        &mut self,
+        mut callback: impl FnMut(T) -> StartResult + Send + 'static,
+        delay: Duration,
+    ) -> Result<Scheduled<T>> {
+        let kind = Kind::Debounce(Box::new(move |arg| {
+            callback(
+                *arg.downcast::<T>()
+                    .map_err(|_| "debounce argument mismatch")?,
+            )
+        }));
+        self.arm(kind, delay).map(|t| Scheduled(t, PhantomData))
+    }
+    pub fn throttle<T: Send + 'static>(
+        &mut self,
+        mut callback: impl FnMut(T) -> StartResult + Send + 'static,
+        delay: Duration,
+        no_trailing: bool,
+    ) -> Result<Scheduled<T>> {
+        let kind = Kind::Throttle(
+            Box::new(move |arg| {
+                callback(
+                    *arg.downcast::<T>()
+                        .map_err(|_| "throttle argument mismatch")?,
+                )
+            }),
+            no_trailing,
+        );
+        self.arm(kind, delay).map(|t| Scheduled(t, PhantomData))
+    }
+}

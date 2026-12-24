@@ -1,0 +1,209 @@
+"""A compile failure is not a proof failure. Require a Verus counterexample
+for every intentional violation in a private, temporary copy of the proof crate.
+"""
+
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+RULES = "src/rules.rs"
+REACHABLE = "agent/src/code_update/reachable.rs"
+NATIVE = "native/src/rules.rs"
+BRIDGE = "bridge/src/rules.rs"
+MUTATIONS = [
+    ("ignore unclassified handlers", RULES, "!configured && classified && has_async\n}", "!configured && has_async\n}"),
+    ("widen a plugin with no async work", RULES,
+     "!configured && classified && has_async\n}", "!configured && classified\n}"),
+    ("exceed one feedback round", RULES, "channel_bound(current, maximum - current)", "maximum - current"),
+    ("expand without memory headroom", RULES, "resident > 0 && free >= resident\n}", "resident > 0\n}"),
+    ("discover without a product grant", RULES,
+     "    committed && granted && !declared && !own", "    committed && !declared && !own"),
+    ("bridge: accept a handshake begun before suspension", BRIDGE, "started == current && !suspended", "!suspended"),
+    ("release an expired grant before removing its target", RULES,
+     "    !revoked || selected\n}", "    !revoked\n}"),
+    ("bridge: allow old snapshot", BRIDGE, "&& incoming > seen", "&& incoming >= seen"),
+    ("bridge: remove another connection", BRIDGE, "active != 0 && active == sender", "active != 0"),
+    ("bridge: ignore buffered bytes", BRIDGE, "cost <= limit - current", "cost <= limit"),
+    ("bridge: deliver a response from another lease", BRIDGE, "active == offered && permitted", "permitted"),
+    ("bridge: import over a private service", BRIDGE, "!isolated && !reserved && hops > 0", "!reserved && hops > 0"),
+    ("bridge: loop an export", BRIDGE, "permitted && !returns && hops < maximum", "permitted && hops < maximum"),
+    ("bridge: publish through denied ingress", BRIDGE, "outbound && (!automatic || inbound)\n}", "outbound\n}"),
+    ("bridge: route to a missing listener", BRIDGE, "receiver && !excluded && advertised\n}", "receiver && !excluded\n}"),
+    ("bridge: dispatch to a second live route", BRIDGE, "compatible && online && !already_selected\n}", "compatible && online\n}"),
+    ("bridge: recycle a revoked lease", BRIDGE, "offered > previous || same", "offered >= previous || same"),
+    ("bridge: let an event overtake emit", BRIDGE, "nested || preceding <= delivered", "nested || preceding >= delivered"),
+    ("round the last stripe above its budget", RULES,
+     "if extra > 2 { n + 1 } else { n }", "if extra > 1 { n + 1 } else { n }"),
+    ("ignore a flexible waiter on local return", RULES,
+     "    !changing && !flexible && count > 0", "    !changing && count > 0"),
+    ("misread a binding provider quota as spare capacity", RULES,
+     "(active < maximum || width <= active / count)", "(active <= maximum || width <= active / count)"),
+    ("hand off directly to a draining replica", RULES,
+     "    !changing && !routed && !joint", "    !routed && !joint"),
+    ("bypass the ordered route index", RULES,
+     "    !changing && !routed && !joint", "    !changing && !joint"),
+    ("handoff with a free serial peer", RULES,
+     "width == 1 && active == count))\n}", "width == 1 && active <= count))\n}"),
+    ("lend a provider slot to another plugin", RULES, "    same_owner && same_caller && same_view && same_request\n",
+     "    same_caller && same_view && same_request\n"),
+    ("overfill the finite async window", RULES, "        io < window\n", "        io <= window\n"),
+    ("admit a blocking job at its limit", RULES, "total - io < workers", "total - io <= workers"),
+    ("ignore the first withdrawal on a pinned call", RULES,
+     "    !withdrawals\n}", "    true\n}"),
+    ("miss the final retirement wake", RULES,
+     "    last && closed\n}", "    last && !closed\n}"),
+    ("double spend a local budget", RULES,
+     "    !delegated && running == 0 && waiting == 0", "    running == 0 && waiting == 0"),
+    ("delegate before draining the queue", RULES,
+     "    !delegated && running == 0 && waiting == 0", "    !delegated && running == 0"),
+    ("close the tasks of retained registrations", RULES,
+     "    live != 0 && live == departing", "    live != 0"),
+    ("reuse a replaced provider after config acceptance", RULES,
+     "    eligible && (!changed || (updating && accepted))", "    (eligible && !changed) || (updating && accepted)"),
+    ("activate a checked but unavailable service", RULES,
+     "    present && checked && !disposed", "    present && !disposed"),
+    ("restart the parent on a dynamic lookup", RULES, "required || !dynamic", "true"),
+    ("keep a disposed fiber", RULES, "    same_registration && same_sources && !disposed", "    same_registration && same_sources"),
+    ("renew an allowance on a full refill", RULES,
+     "current - last > width", "current - last >= width"),
+    ("ignore a rising service lower bound", RULES,
+     "    first <= low && first > second", "    first > second"),
+    ("ignore a due fair turn", RULES, "phase != 0 && highest > 1", "highest > 1"),
+    ("discard the first fair opportunity", RULES,
+     "if phase + 1 == width { 0 } else { phase + 1 }", "phase + 1"),
+    ("spend a reserved slot when demand is tight", RULES,
+     "flexible > capacity - pinned", "flexible >= capacity - pinned"),
+    ("ignore the host channel ceiling", RULES, "if provider < host { provider } else { host }", "provider"),
+    ("ignore queue depth", RULES, "if count >= capacity {", "if count > capacity {"),
+    ("omit queued payload", RULES, "reserve(used, bytes, budget)", "reserve(0, bytes, budget)"),
+    ("route to draining replica", RULES, "index < ready && local < per_replica && active < maximum\n}", "local < per_replica && active < maximum\n}"),
+    ("overbook one handler", RULES, "local < per_replica && active < maximum\n}", "local <= per_replica && active < maximum\n}"),
+    ("allow a quarantined activation", NATIVE, "    !blocked && count < limit", "    count < limit"),
+    ("overspend the native image budget", NATIVE, "size <= budget - used", "size <= budget"),
+    ("unload while a code reference survives", NATIVE, "holders == 1 && joined && stopped",
+     "joined && stopped"),
+    ("accept unobservable native release", NATIVE, "success && matches!(mapped, Some(false))",
+     "success && !matches!(mapped, Some(true))"),
+    ("skip task drain", "verification/native_unload.rs", "if !s.open && s.calls == 0 && s.tasks == 0 =>",
+     "if !s.open && s.calls == 0 =>"),
+    ("skip native TLS join", "verification/native_unload.rs",
+     "if s.stopped && !s.tls && !s.joined =>", "if s.stopped && !s.joined =>"),
+    ("forget a transitive import", REACHABLE, "queue.push(dependency);", "let _ = dependency;"),
+    ("mark unrelated files", REACHABLE, "marks.push(roots[i]);", "marks.push(true);"),
+    ("skip the last import", REACHABLE, "while j < row.len() {", "while j < row.len() && j != 1 {"),
+    ("accept a stale catalog", RULES, "else if !p.catalog {", "else if false {"),
+    ("forget cleanup", RULES, "    stack.pop()", "    None"),
+    ("repeat one cleanup slot", "verification/cleanup_order.rs",
+     "s.completed.push(s.current.unwrap())", "s.completed.push(0)"),
+    ("miss a call admission", RULES, "    gate.calls += 1;", "    gate.calls += 0;"),
+    ("leak a completed call", RULES, "    gate.calls -= 1;", "    gate.calls -= 0;"),
+    ("leave retirement open", RULES, "    gate.closed = true;", "    gate.closed = false;"),
+    ("signal idle early", RULES, "Some((gate.calls == 0, gate.closed))",
+     "Some((gate.calls <= 1, gate.closed))"),
+    ("drop registration", RULES, "    slot.take()", "    None"),
+    ("retry after failed cleanup", RULES, "if !clean || reviewed || tried {", "if reviewed || tried {"),
+    ("skip a predecessor", RULES, "enabled = enabled && active[provider]",
+     "enabled = enabled || active[provider]"),
+    ("cross isolation", RULES, "    offered && !isolated && !withdrawn",
+     "    offered && !withdrawn"),
+    ("keep access after reparenting", RULES, "    same_provider && same_parent_grant\n}\n\n#[cfg_attr",
+     "    same_provider\n}\n\n#[cfg_attr"),
+    ("revive an inherited handle", RULES, "    same_binding && issued == current && (!issued || same_grant)",
+     "    same_binding && issued == current"),
+    ("admit revoked", RULES, "    !revoked && (previously_admitted || !closed)",
+     "    previously_admitted || !closed"),
+    ("invert priority", RULES, "if targets[offset] {", "if !targets[offset] {"),
+    ("release dependency early", RULES, "    Some(*remaining == 0)", "    Some(*remaining <= 1)"),
+    ("reverse startup order", "verification/ordering.rs",
+     "Some(seq![v] + tail.unwrap())", "Some(tail.unwrap().push(v))"),
+    ("reuse an expired grant", "verification/scope_proof.rs",
+     "Grant { path, serial: g.serial + 1 }", "Grant { path, serial: g.serial }"),
+    ("publish stale", RULES, "else if p.base != p.current {", "else if p.base > p.current {"),
+    ("release with child pin", RULES, "    closed && calls == 0 && tasks_idle && pins == 1 && !held",
+     "    closed && calls == 0 && tasks_idle && !held"),
+    ("release before retirement", RULES, "    closed && calls == 0 && tasks_idle && pins == 1 && !held",
+     "    calls == 0 && tasks_idle && pins == 1 && !held"),
+    ("forget wake during cleanup", RULES, "    state.notified = state.running;",
+     "    state.notified = false;"),
+    ("miss next cleanup poll", RULES, "    state.running = state.notified;",
+     "    state.running = false;"),
+    ("replay report", RULES, "    current_incarnation && incoming > applied",
+     "    current_incarnation && incoming >= applied"),
+    ("tie listener positions", RULES, "(true, position, registration)", "(true, position, 0)"),
+    ("overcommit", RULES, "amount > limit - used {", "amount > limit {"),
+    ("reuse after changing an import", RULES, "!same_edges || !same_imports || !same_routes",
+     "!same_edges || !same_routes"),
+    ("exhaust revisions early", RULES, "if current == u64::MAX {", "if current >= u64::MAX - 1 {"),
+    ("redirect an old call", "verification/snapshots.rs", "    s.views[s.leases[id]]", "    s.views[s.head]"),
+    ("reuse a pre-resolved destination after withdrawal", "verification/snapshots.rs",
+     "&& !s.revoked.contains(cached.unwrap())", ""),
+    ("miscount callers in another view", "verification/admissions.rs",
+     "s.leases.dom().filter(|id:nat| s.leases[id] == rev)", "s.leases.dom()"),
+    ("release with pending work", "verification/ownership.rs",
+     "Action::Release if s.closed && idle(s) && !s.running && !s.parked && s.pending == 0 =>",
+     "Action::Release if s.closed && idle(s) && !s.running && !s.parked =>"),
+    ("revoke another scope", "verification/scope_proof.rs",
+     "!(key.scope == scope && key.owner == owner)", "!(key.owner == owner)"),
+    ("accept a borrowed owner identity", RULES, "    current && live && direct && !reviewed && authorized_owner",
+     "    current && live && direct && !reviewed"),
+    ("transfer an old request", RULES, "    same_instance && same_grant && retained",
+     "    same_grant && retained"),
+    ("ignore a child's explicit opt-out", RULES, "    registered && runtime.unwrap_or(default)",
+     "    registered && default"),
+    ("use group as scalar", RULES, "    contract_matches && group == requested_group",
+     "    contract_matches"),
+    ("ignore metadata isolation", RULES, "    inherited_provider && !isolated",
+     "    inherited_provider"),
+    ("resume a stale future", RULES, "else if base != current {", "else if false {"),
+    ("miss loss and recovery", RULES, "else if changed {", "else if false {"),
+    ("merge another import's policy", "verification/extensions.rs",
+     "    scope + value(rules,key)", "    scope"),
+    ("reuse revoked declaration", "verification/extensions.rs",
+     "    declared.contains(edge) && live.contains(edge.caller)", "    live.contains(edge.caller)"),
+    ("use updated metadata for a pinned call", "verification/snapshots.rs",
+     "policy(layers,v.import_policies,edge)", "policy(layers,s.views[s.head].import_policies,edge)"),
+    ("ignore withdrawn caller when entering a pinned service", "verification/snapshots.rs",
+     "v.imports.contains(edge) && !s.revoked.contains(edge.caller)", "v.imports.contains(edge)"),
+    ("keep the registrations of an orphan", "verification/extensions.rs",
+     "k.owner < active.len() && active[k.owner as int]", "k.owner < active.len()"),
+]
+
+
+def check(verus: str) -> None:
+    with tempfile.TemporaryDirectory(prefix="kernel-mutations-") as temporary:
+        scratch = Path(temporary)
+        (scratch / "src").mkdir()
+        (scratch / "verification").mkdir()
+        shutil.copyfile(RULES, scratch / RULES)
+        (scratch / REACHABLE).parent.mkdir(parents=True)
+        shutil.copyfile(REACHABLE, scratch / REACHABLE)
+        (scratch / NATIVE).parent.mkdir(parents=True)
+        shutil.copyfile(NATIVE, scratch / NATIVE)
+        (scratch / BRIDGE).parent.mkdir(parents=True)
+        shutil.copyfile(BRIDGE, scratch / BRIDGE)
+        for source in Path("verification").glob("*.rs"):
+            shutil.copyfile(source, scratch / source)
+        for label, name, original, replacement in MUTATIONS:
+            source = Path(name).read_text()
+            if source.count(original) != 1:
+                raise SystemExit(f"{label}: update mutation after changing {name}")
+            (scratch / name).write_text(source.replace(original, replacement))
+            result = subprocess.run(
+                [verus, "--no-cheating", "--crate-type", "lib", "--triggers-mode", "silent",
+                 scratch / "verification/kernel_proof.rs"],
+                text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=90,
+                cwd=scratch,
+            )
+            (scratch / name).write_text(source)
+            if result.returncode == 0 or not re.search(
+                    r"verification results:: \d+ verified, [1-9]\d* errors?", result.stdout):
+                raise SystemExit(f"{label}: expected a failed proof\n{result.stdout}")
+            print(f"Rejected mutation: {label}", flush=True)
+    print(f"{len(MUTATIONS)} mutations rejected by verification")
+
+
+if __name__ == "__main__":
+    check(str(Path(sys.argv[1]).resolve(strict=True)))
