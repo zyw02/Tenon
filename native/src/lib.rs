@@ -6,6 +6,7 @@
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 mod linux;
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[path = "../shared/unload.rs"]
 mod rules;
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 mod runtime;

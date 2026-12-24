@@ -12,7 +12,7 @@
 
 ```sh
 export PLUGIN_SDK_HOME=target/dylib-lab
-cargo +1.98.1 fetch --locked --manifest-path host/Cargo.toml
+cargo fetch --locked
 python3 sdk/interop/lab.py prepare
 ```
 
@@ -153,7 +153,25 @@ python3 sdk/interop/lab.py --profile basic console
 | 为现有主题增加监听或 Hook | 仅新增的监听插件 | 发布方无需重编 |
 | 新定义事件或 Hook | 编写或修改相应声明的发布方、订阅方 | 无关插件和已启用增量契约的宿主无需重编 |
 | 切换已批准的实现、移除后恢复、修改发现授权 | 无 | 操作控制台或调整 profile 后重新加载相关插件 |
+| 仅更新宿主程序，ABI 库完全一致 | 仅重建宿主程序 | 保留已批准的插件、SDK 与 profile，重启宿主后新程序生效 |
 | Rust 工具链或底层 ABI 变化 | 重新构建匹配的宿主、SDK 和动态库 | 按整套运行环境升级 |
+
+### 只更新宿主程序
+
+更新插件实现时，继续使用 `build`、`approve` 和控制台的 `load`。只有宿主程序本身需要更新时，才执行以下命令。请使用原来的源码路径、工具链和构建目录，按下表确认环境变量。旧的独立宿主构建在此步骤需要 Python 3.11 或更高版本。
+
+| 变量 | 默认路径 | 作用 |
+|---|---|---|
+| `PLUGIN_SDK_HOME` | `target/dylib-lab` | 指向已有的受信任运行目录，包含宿主、SDK、插件与审批记录。 |
+| `PLUGIN_SDK_TARGET` | `target/dylib-build` | 指向当初执行 `prepare` 时使用的 Cargo 构建目录。如曾自定义路径，重建时沿用原值。 |
+
+```sh
+python3 sdk/interop/lab.py rebuild-host
+```
+
+该命令核对已安装 SDK 的编译器、制品摘要和本次构建的 ABI 库、共享标准库。校验通过后只替换磁盘上的 `plugin-host`。运行中的宿主仍使用原程序，需按正常流程停机再启动。校验失败时保留原程序，不会自动修改审批记录。
+
+Rust 动态符号可能受构建路径和依赖版本影响。若 ABI 不匹配，应在新的运行目录执行 `prepare` 并重新构建、审核插件。不要将不同构建的 `.so` 和批准记录直接混用。
 
 ### 新插件如何调用后装入的服务
 
@@ -165,7 +183,7 @@ python3 sdk/interop/lab.py --profile basic console
 
 ~~~sh
 export PLUGIN_SDK_HOME="$PWD/target/dylib-minimal"
-cargo +1.98.1 fetch --locked --manifest-path host/Cargo.toml
+cargo fetch --locked
 python3 sdk/interop/lab.py prepare --minimal
 python3 sdk/interop/late_memory.py
 ~~~
@@ -195,7 +213,7 @@ python3 sdk/interop/late_memory.py
 
 ```sh
 export PLUGIN_SDK_HOME="$PWD/target/dylib-discovery"
-cargo +1.98.1 fetch --locked --manifest-path host/Cargo.toml
+cargo fetch --locked
 python3 sdk/interop/lab.py prepare --minimal
 python3 sdk/interop/lab.py build browser-v1 --src sdk/interop/basic/browser.rs --dist target/discovery
 digest=$(sha256sum target/discovery/browser-v1.so)

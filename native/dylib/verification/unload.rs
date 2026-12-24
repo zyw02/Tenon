@@ -1,7 +1,7 @@
 //! Directly verify the two executable guards, including the shared GNU/Linux
 //! close predicates, and separately prove the lifecycle protocol by induction.
 #![feature(proc_macro_hygiene)]
-#[path="../../src/rules.rs"]
+#[path="../../shared/unload.rs"]
 mod native_rules;
 #[path="../src/gate.rs"]
 mod gate;

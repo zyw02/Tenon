@@ -1,19 +1,16 @@
-//! Process setup and shutdown. Plugin selection belongs to the profile.
-use crate::runtime::{
-    Runtime, console,
-    profile::{DEFAULT_PROFILE, Source, safe_name},
-};
-use plugin_sdk::Result;
-use serde_json::Value;
-use std::{ffi::OsString, fs, io::Write};
+//! CLI options, the process-local executor, signals and standard output.
+use crate::console;
+use plugin_host::{Host, HostStatus, PluginSource, Result};
+use serde_json::{Value, json};
+use std::{ffi::OsString, io::Write};
 use tokio::signal::unix::{SignalKind, signal};
 
 const USAGE: &str = "plugin-host [--serve [PLUGIN_DIR [--profile NAME]]]\n\
                      plugin-host --console PLUGIN_DIR [--profile NAME]";
 
 enum Mode {
-    Serve(Option<Source>),
-    Console(Source),
+    Serve(Option<PluginSource>),
+    Console(PluginSource),
 }
 
 fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Option<Mode>> {
@@ -36,27 +33,20 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Option<Mode>> {
         return Err(USAGE.into());
     }
     let profile = match args.next() {
-        None => if interactive {
-            DEFAULT_PROFILE
-        } else {
-            "default"
-        }
-        .to_owned(),
+        None => if interactive { "lab" } else { "default" }.to_owned(),
         Some(flag) if flag == "--profile" => args
             .next()
             .and_then(|s| s.into_string().ok())
-            .filter(|s| safe_name(s))
             .ok_or("invalid profile name")?,
         _ => return Err(USAGE.into()),
     };
     if args.next().is_some() {
         return Err(USAGE.into());
     }
-    let directory = fs::canonicalize(directory)?;
-    if !directory.is_dir() {
-        return Err("expected a trusted plugin directory".into());
-    }
-    let source = Source { directory, profile };
+    // SAFETY: the local operator supplies a directory and approvals under
+    // the trusted-code contract documented for the CLI. Never accept a path
+    // supplied by a remote caller or an untrusted guest.
+    let source = unsafe { PluginSource::trusted(directory, &profile)? };
     Ok(Some(if interactive {
         Mode::Console(source)
     } else {
@@ -82,6 +72,11 @@ pub(crate) fn send(data: Value) -> Result<()> {
     Ok(())
 }
 
+fn summary(state: &str, status: HostStatus) -> Value {
+    json!({"state": state, "pid": std::process::id(), "selected": status.selected,
+           "loaded": status.loaded, "unmapped": status.unmapped})
+}
+
 async fn serve(mode: Mode) -> Result<()> {
     // Install listeners before activation so a stop during startup cannot
     // interrupt a partially published assembly.
@@ -93,27 +88,27 @@ async fn serve(mode: Mode) -> Result<()> {
             _ = terminate.recv() => {},
         }
     };
-    let source = match &mode {
-        Mode::Serve(source) => source.as_ref(),
-        Mode::Console(source) => Some(source),
+    let (source, interactive) = match mode {
+        Mode::Serve(source) => (source, false),
+        Mode::Console(source) => (Some(source), true),
     };
-    let mut runtime = Runtime::start(source).await?;
-    let outcome = match &mode {
-        Mode::Serve(_) => {
-            // No stdin reader in supervised operation, even with redirected stdin.
-            let ready = send(runtime.summary("started"));
-            if ready.is_ok() {
-                stop.await;
-            }
-            ready
+    let mut host = Host::start(source).await?;
+    let outcome = if interactive {
+        console::serve(&mut host, stop).await
+    } else {
+        // No stdin reader in supervised operation, even with redirected stdin.
+        let ready = send(summary("started", host.status()));
+        if ready.is_ok() {
+            stop.await;
         }
-        Mode::Console(source) => console::serve(&mut runtime, source, stop).await,
+        ready
     };
     // Errors on the control channel must still withdraw all managed plugins.
-    runtime.shutdown().await?;
+    host.shutdown().await?;
     outcome?;
-    match mode {
-        Mode::Serve(_) => send(runtime.summary("stopped")),
-        Mode::Console(_) => send(runtime.status()?),
+    if interactive {
+        send(host.diagnostics()?)
+    } else {
+        send(summary("stopped", host.status()))
     }
 }

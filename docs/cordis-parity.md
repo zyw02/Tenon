@@ -24,11 +24,11 @@ npm ci --prefix sdk/cordis --ignore-scripts --no-audit --no-fund
 node --test sdk/cordis/tests/*.test.mjs verification/concurrency/cordis-sdk/*.test.mjs \
   verification/concurrency/dsh-contract.test.mjs verification/concurrency/manifest.test.mjs \
   verification/concurrency/envelope.test.mjs
-cargo +1.98.1 test --locked --manifest-path sdk/Cargo.toml --workspace --all-features
+cargo +1.98.1 test --locked -p plugin-sdk --all-features
 cargo +1.98.1 test --locked --all-features --test ctx --test extension_contract
 cargo +1.98.1 build --locked --manifest-path sdk/Cargo.toml --all-features --examples
-node sdk/cordis/examples/roundtrip.mjs "${CARGO_TARGET_DIR:-sdk/target}/debug/examples/cordis_bridge"
-node sdk/cordis/examples/burst.mjs "${CARGO_TARGET_DIR:-sdk/target}/debug/examples/cordis_load" "$AIOS_DSH_ROOT"
+node sdk/cordis/examples/roundtrip.mjs "${CARGO_TARGET_DIR:-target}/debug/examples/cordis_bridge"
+node sdk/cordis/examples/burst.mjs "${CARGO_TARGET_DIR:-target}/debug/examples/cordis_load" "$AIOS_DSH_ROOT"
 ~~~
 
 带真实 DSH 工具的应用联调单独在 [Tenon/examples](https://git.xiling.dev/Tenon/examples) 仓库运行，需要该仓库的访问权限、完整的 DSH 安装目录和 Node 可执行文件。

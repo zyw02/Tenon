@@ -1,43 +1,71 @@
-"""Keep the public kernel checkout free of alternate host entry points."""
+"""Keep the public checkout free of alternate host entries and application code."""
 import json
 from pathlib import Path
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
 ENTRY = "host/src/main.rs"
+MEMBERS = {
+    "aios-kernel": "Cargo.toml",
+    "plugin-host": "host/Cargo.toml",
+    "greeting-plugin": "examples/greeting-plugin/Cargo.toml",
+    "plugin-sdk": "sdk/Cargo.toml",
+    "plugin-macros": "sdk/macros/Cargo.toml",
+}
+
+
+def metadata(manifest):
+    return json.loads(subprocess.check_output([
+        "cargo", "metadata", "--no-deps", "--locked", "--offline",
+        "--format-version", "1", "--manifest-path", manifest,
+    ], cwd=ROOT))
 
 
 def main() -> None:
-    files = subprocess.check_output(["git", "ls-files", "-z"], cwd=ROOT).decode().split("\0")
-    entries = [f for f in files if Path(f).name == "main.rs"]
+    files = subprocess.check_output(
+        ["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z"], cwd=ROOT,
+    ).decode().split("\0")
+    entries = [f for f in files if Path(f).name == "main.rs" and (ROOT / f).is_file()]
     if any(path.startswith(("agent/", "research/", "sdk/agent-loop/")) for path in files):
         raise SystemExit("Keep application sources and experiments in the companion repositories")
     if entries != [ENTRY]:
         raise SystemExit(f"expected only {ENTRY}, found {entries}")
-    # Cargo can also create executables via [[bin]] or src/bin/<name>.rs.
-    # The bridge tools and the independent SDK consumer are separate packages.
-    for manifest in (
-        "Cargo.toml", "sdk/Cargo.toml", "native/Cargo.toml",
-        "native/dylib/Cargo.toml", "host/Cargo.toml",
-    ):
-        metadata = json.loads(subprocess.check_output([
-            "cargo", "metadata", "--no-deps", "--locked", "--offline",
-            "--format-version", "1", "--manifest-path", manifest,
-        ], cwd=ROOT))
-        for package in metadata["packages"]:
-            if "agent" in package["features"] or any(
-                dep["name"] == "aios-agent" for dep in package["dependencies"]
-            ):
+
+    root = metadata("Cargo.toml")
+    packages = {p["name"]: p for p in root["packages"]}
+    actual = {name: str(Path(p["manifest_path"]).relative_to(ROOT)) for name, p in packages.items()}
+    if actual != MEMBERS:
+        raise SystemExit(f"unexpected core workspace: {actual}")
+    defaults = {name for name, p in packages.items() if p["id"] in root["workspace_default_members"]}
+    if defaults != {"plugin-host", "plugin-sdk", "aios-kernel"}:
+        raise SystemExit(f"unexpected default packages: {defaults}")
+    if any(dep["kind"] is None for dep in packages["aios-kernel"]["dependencies"]):
+        raise SystemExit("the kernel must build without runtime dependencies")
+    demo = packages["greeting-plugin"]
+    if any(dep["name"] == demo["name"] for p in packages.values() for dep in p["dependencies"]):
+        raise SystemExit("the demonstration plugin must stay independent of the default build")
+    if any("example" in t["kind"] or "bin" in t["kind"] for t in demo["targets"]):
+        raise SystemExit("the demonstration plugin must be a library with tests")
+    host = packages["plugin-host"]
+    if not any("lib" in t["kind"] and Path(t["src_path"]) == ROOT / "host/src/lib.rs"
+               for t in host["targets"]):
+        raise SystemExit("missing embeddable host library")
+
+    # Cargo reports every member, including siblings of --manifest-path.
+    # Check each workspace once. Attribute every target to its actual owner.
+    for workspace in [root, metadata("native/Cargo.toml"), metadata("native/dylib/Cargo.toml")]:
+        for p in workspace["packages"]:
+            manifest = Path(p["manifest_path"])
+            if "agent" in p["features"] or any(d["name"] == "aios-agent" for d in p["dependencies"]):
                 raise SystemExit(f"application dependency in {manifest}")
-        binaries = [
-            (target["name"], str(Path(target["src_path"]).relative_to(ROOT)))
-            for package in metadata["packages"]
-            for target in package["targets"] if "bin" in target["kind"]
-        ]
-        expected = [("plugin-host", ENTRY)] if manifest == "host/Cargo.toml" else []
-        if binaries != expected:
-            raise SystemExit(f"{manifest}: expected {expected}, found {binaries}")
-    print(f"plugin-host: {ENTRY}")
+            binaries = [
+                (target["name"], str(Path(target["src_path"]).relative_to(ROOT)))
+                for target in p["targets"] if "bin" in target["kind"]
+            ]
+            expected = [("plugin-host", ENTRY)] if p["id"] == host["id"] else []
+            if binaries != expected:
+                raise SystemExit(f"{manifest}: expected {expected}, found {binaries}")
+    print(f"Workspace: {', '.join(sorted(packages))}. Only binary: plugin-host ({ENTRY}).")
 
 
 if __name__ == "__main__":

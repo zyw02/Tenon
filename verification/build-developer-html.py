@@ -27,6 +27,7 @@ BUNDLE = [
                  ("manifest", "插件清单与运行配置"))),
 ]
 EXAMPLES = {
+    ROOT / "examples/dynamic-assembly/commands.txt": "text",
     **{ROOT / f'sdk/interop/basic/{name}.rs': 'rust'
        for name in ('api', 'echo', 'events', 'caller', 'listener', 'browser', 'builtin',
                     'memory_api', 'scoped_reader', 'children', 'replicas')},
@@ -342,7 +343,7 @@ article{margin:1rem 0;padding:clamp(1rem,3vw,2.1rem)}[id]{scroll-margin-top:1rem
 <main>
 <div class="hero"><h1>AIOS 插件开发手册</h1>
 <p>使用 plugin-sdk 声明服务、事件和 Hook。插件可随宿主编译，也可独立构建为动态库，运行期间按需装入。</p>
-<div class="quicklinks"><a href="#handbook-plugins">插件开发</a><a href="#handbook-runtime">构建、加载与更新</a><a href="#handbook-runtime--已运行的插件如何调用新服务">运行时发现新服务</a><a href="#handbook-host--底座进程入口">启动底座</a><a href="#handbook-host--跨进程装配">跨进程接入</a><a href="#sdk">SDK 接口</a><a href="#ctx--ctx-methods">ctx 方法总表（@@METHODS@@）</a></div></div>
+<div class="quicklinks"><a href="#handbook-plugins">插件开发</a><a href="#handbook-plugins--运行随附示例">运行示例</a><a href="#handbook-runtime">构建、加载与更新</a><a href="#handbook-runtime--已运行的插件如何调用新服务">运行时发现新服务</a><a href="#handbook-host--底座进程入口">启动底座</a><a href="#handbook-host--在应用中嵌入宿主">嵌入宿主</a><a href="#handbook-host--跨进程装配">跨进程接入</a><a href="#sdk">SDK 接口</a><a href="#ctx--ctx-methods">ctx 方法总表（@@METHODS@@）</a></div></div>
 <div class="search" hidden><label for="search">全文搜索</label><input id="search" type="search" placeholder="例如：ctx.provide、scheduling、waterfall" aria-controls="results"><p id="search-status" role="status"></p><ol class="results" id="results" hidden></ol></div>
 @@BODY@@
 <footer><a href="#top">返回顶部</a></footer>

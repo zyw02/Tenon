@@ -1,6 +1,6 @@
 # Rust 原生动态库的装配与热替换
 
-`plugin-dylib-host` 是 [plugin-host](../../host/src/main.rs) 进程内的 Rust 动态库加载器。它校验并加载符合 SDK 与 ABI 约定的可信插件，管理调用和卸载期间的代码存活期。它没有独立的程序入口，也不依赖智能体应用。使用其他 ABI 的动态库需要对应的加载方式。
+加载器 `DylibLoader` 位于 Cargo 包 `plugin-dylib-host`，是 [plugin-host](../../host/src/main.rs) 进程内的 Rust 动态库加载器。它校验并加载符合 SDK 与 ABI 约定的可信插件，管理调用和卸载期间的代码存活期。它没有独立的程序入口，也不依赖智能体应用。使用其他 ABI 的动态库需要对应的加载方式。
 
 ## 多单位交付的服务、事件与 Hook 插件
 

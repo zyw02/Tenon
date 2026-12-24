@@ -10,7 +10,7 @@ import sys
 import tempfile
 
 RULES = "src/rules.rs"
-NATIVE = "native/src/rules.rs"
+NATIVE = "native/shared/unload.rs"
 BRIDGE = "bridge/src/rules.rs"
 MUTATIONS = [
     ("ignore unclassified handlers", RULES, "!configured && classified && has_async\n}", "!configured && has_async\n}"),

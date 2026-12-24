@@ -55,16 +55,19 @@ def rustc(*args, compiling_sdk=False):
 def toolchain():
     return sp.check_output(["rustc", "-vV"], cwd=ROOT, env=TOOLS, text=True)
 
+def compile_host(manifest, target, minimal):
+    env = dict(TOOLS, RUSTFLAGS="-Cprefer-dynamic", CARGO_TARGET_DIR=str(target))
+    env.pop("CARGO_ENCODED_RUSTFLAGS", None)
+    options = [] if minimal else ["--features", "examples"]
+    sp.run(["cargo", "build", "--release", "--locked", "--offline", *options,
+            "--manifest-path", manifest], cwd=ROOT, env=env, check=True)
+    return target / "release"
+
 def prepare(minimal=False):
     """Compile the resident host and contract library once for all teams."""
     require(HOME != BUNDLED, "set PLUGIN_SDK_HOME to a new build directory to rebuild the supplied runtime")
     HOME.mkdir(parents=True, exist_ok=True)
-    env = dict(TOOLS, RUSTFLAGS="-Cprefer-dynamic", CARGO_TARGET_DIR=str(CARGO))
-    env.pop("CARGO_ENCODED_RUSTFLAGS", None)
-    options = [] if minimal else ["--features", "examples"]
-    sp.run(["cargo", "build", "--release", "--locked", "--offline", *options, "--manifest-path",
-            ROOT / "host/Cargo.toml"], cwd=ROOT, env=env, check=True)
-    built = CARGO / "release"
+    built = compile_host(ROOT / "host/Cargo.toml", CARGO, minimal)
     metadata = HOME / "metadata"
     metadata.mkdir(exist_ok=True)
     for src, dst in [(built / "plugin-host", PROGRAM), (built / "deps" / ABI.name, ABI)]:
@@ -84,7 +87,7 @@ def prepare(minimal=False):
     if not minimal:
         rustc("--crate-name", "plugin_contracts", "--crate-type", "rlib",
               HERE / "contracts/src/lib.rs", "-o", CONTRACT)
-    write_json(HOME / "compiler.json", {"rustc": toolchain(), "abi": sha(ABI),
+    write_json(HOME / "compiler.json", {"rustc": toolchain(), "hostBuild": "workspace", "abi": sha(ABI),
                "sdk": sha(SDK), "contract": None if minimal else sha(CONTRACT)})
     IMAGES.mkdir(exist_ok=True)
     shutil.copytree(HERE / "profiles", IMAGES / "profiles")
@@ -99,6 +102,40 @@ def check_sdk():
     if spec["contract"] is not None:
         require(spec["contract"] == sha(CONTRACT), "sample contracts do not match the build")
     return spec
+
+def rebuild_host():
+    """Replace only the executable. Never migrate approvals across ABI builds."""
+    spec = check_sdk()
+    require(PROGRAM.is_file(), "no existing plugin-host in PLUGIN_SDK_HOME")
+    minimal = spec["contract"] is None
+    layout = spec.get("hostBuild", "standalone")
+    require(layout in ("workspace", "standalone"), "unknown SDK build layout")
+    with tempfile.TemporaryDirectory(dir=HOME) as td:
+        stage = Path(td)
+        if layout == "standalone":
+            # Recreate Cargo's original path boundary for an installed SDK.
+            sys.path.insert(0, str(ROOT / "tools"))
+            from cargo_workspace import isolated_host
+            manifest = isolated_host(stage)
+        else:
+            manifest = ROOT / "host/Cargo.toml"
+        # Build scripts can embed OUT_DIR in Rust metadata. Retain the
+        # installed kit's original target path for either manifest layout.
+        built = compile_host(manifest, CARGO, minimal)
+        # Rust symbol names can change even when the SDK source ID matches.
+        # Never overwrite the installed host unless the actual ABI matches.
+        require(sha(built / "deps" / ABI.name) == spec["abi"],
+                "ABI library changed; keep the original checkout path, toolchain and build settings "
+                "or prepare a separate SDK and rebuild the plugins")
+        libdir = Path(sp.check_output(["rustc", "--print", "target-libdir"], env=TOOLS, text=True).strip())
+        std, = libdir.glob("libstd-*.so")
+        require(sha(std) == sha(HOME / std.name), "Rust shared standard library changed")
+        candidate = stage / PROGRAM.name
+        shutil.copy2(built / PROGRAM.name, candidate)
+        sp.run([candidate, "--help"], env=ENV, check=True, stdout=sp.DEVNULL, timeout=15)
+        require(check_sdk() == spec, "SDK changed while rebuilding the host")
+        candidate.replace(PROGRAM)
+    print(f"Updated {PROGRAM}. SDK, plugins, approvals and profiles unchanged. Restart the host to use it.")
 
 def public_manifest(name, desc):
     # An isolated metadata-only check against the product's compiled contract
@@ -506,6 +543,7 @@ def main():
     check = sub.add_parser("check", help="exercise the shipped images or build from source if absent")
     check.add_argument("--repeat", type=int, default=5)
     check.add_argument("--late-build", action="store_true", help="build replacements and new service, event and Hook contracts after host startup")
+    sub.add_parser("rebuild-host", help="rebuild just the executable when the installed SDK and ABI still match")
     sub.add_parser("console", help="start the interactive host")
     sub.add_parser("serve", help="start the resident host, optionally with --profile NAME")
     package = sub.add_parser("build", help="produce a dylib and two generated descriptors for one team")
@@ -518,6 +556,9 @@ def main():
     add.add_argument("--sha256", required=True)
     add.add_argument("--shared", action="store_true", help="additional review for shared worker execution")
     args = p.parse_args()
+    if args.action == "rebuild-host":
+        rebuild_host()
+        return
     if args.action == "serve":
         require(PROGRAM.is_file(), "prepare the host with python3 sdk/interop/lab.py prepare --minimal")
         command = [str(PROGRAM), "--serve"]

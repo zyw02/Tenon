@@ -12,6 +12,14 @@
 
 **局部功能示例**　沿用 `prepare --minimal` 准备的环境，运行 `python3 sdk/interop/scoped_memory.py`。先启动 [reader](basic/scoped_reader.rs)，再插入、撤下和恢复记忆服务。四次查询依次得到 `basic → AIOS → basic → AIOS`，父插件的实例和映射不变。运行 `python3 sdk/interop/tests/scopes.py` 可检查运行中挂载、隔离服务、单实例更新与清理。安装 `sdk/cordis` 的锁定依赖后，`node sdk/interop/tests/scoped_reference.mjs` 可对照两侧的查询结果。
 
+## 独立运行与嵌入应用
+
+底座进程和宿主库使用同一套 profile、装配与卸载逻辑。应用可直接依赖 `host/`，在现有 Tokio 运行时中调用 `plugin_host::Host`。见[嵌入宿主](../../docs/ctx-sdk/handbook-host.md#在应用中嵌入宿主)。
+
+常规插件换版只需构建、审核并装入对应的插件。需要单独更新宿主程序时，在原构建环境执行 `python3 sdk/interop/lab.py rebuild-host`。仅当 SDK、ABI 和标准库校验通过时才替换可执行文件。环境变量和重启要求见[更新宿主](../../docs/ctx-sdk/handbook-runtime.md#只更新宿主程序)。
+
+在仓库根目录执行 `cargo fetch --locked` 和 `python3 tools/check_dylib.py`，可在临时运行目录中回归独立宿主、应用嵌入、在线替换与失败回退。
+
 ## 1　先运行一次
 
 在 Linux 上从源码构建。准备 Rust 1.98.1、系统链接器和 Python 3.9 或以上版本。运行宿主的环境需可读取 procfs，并能从封存的 memfd 加载动态库。首次构建需要下载锁定的依赖，已有本地缓存时可直接构建。

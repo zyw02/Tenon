@@ -20,7 +20,7 @@ TLA = "verification/RustUnload.tla"
 CFG = "verification/RustUnload.cfg"
 SWITCH = "verification/EventSwitch.tla"
 SWITCH_CFG = "verification/EventSwitch.cfg"
-NATIVE = "../src/rules.rs"
+NATIVE = "../shared/unload.rs"
 
 PROOF = [
     ("trust TLS on a shared worker", GATE, "    !shared || (!tls && !callbacks)\n}", "    !shared || !callbacks\n}"),

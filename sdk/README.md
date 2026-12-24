@@ -19,7 +19,7 @@ SDK 使用 plugin.json 0.2、并发声明 0.1 和 ctx 信封 0.1。含异步入�
 ~~~bash
 cargo +1.98.1 run --offline --locked --manifest-path sdk/consumer/Cargo.toml
 cargo +1.98.1 run --offline --locked --manifest-path sdk/consumer/Cargo.toml -- --manifest
-cargo +1.98.1 test --offline --locked --manifest-path sdk/Cargo.toml --workspace --all-features
+cargo +1.98.1 test --offline --locked -p plugin-sdk --all-features
 ~~~
 
 第一条命令启动两个插件，输出编号为 r-1、结果为 1.0 的应答。第二条命令仅导出消费方清单。外部项目将下列路径改为相对自身 Cargo.toml 的路径。
@@ -48,8 +48,8 @@ cargo +1.98.1 test --offline --locked --manifest-path sdk/Cargo.toml --test peer
 ~~~bash
 node --test sdk/cordis/tests/*.test.mjs
 cargo +1.98.1 build --offline --locked --manifest-path sdk/Cargo.toml --all-features --examples
-node sdk/cordis/examples/roundtrip.mjs sdk/target/debug/examples/cordis_bridge
-node sdk/cordis/examples/burst.mjs sdk/target/debug/examples/cordis_load
+node sdk/cordis/examples/roundtrip.mjs "${CARGO_TARGET_DIR:-target}/debug/examples/cordis_bridge"
+node sdk/cordis/examples/burst.mjs "${CARGO_TARGET_DIR:-target}/debug/examples/cordis_load"
 ~~~
 
 跨语言示例包含双向服务调用、Rust 服务、远端 JSON 调用、同宿主逐次准入和专用通道委托。通用源码包不含完整 DSH 应用、模型、动态库加载器和生产传输服务。带有 runtime 目录的单进程联调包另附 Rust 动态库宿主。

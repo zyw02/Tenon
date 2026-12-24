@@ -56,11 +56,11 @@ article{margin:1rem 0;padding:clamp(1rem,3vw,2.1rem)}[id]{scroll-margin-top:1rem
 <body id="top">
 <header><div class="bar"><span class="brand">AIOS KERNEL</span></div></header>
 <div class="frame">
-<details class="rail" open><summary>文档目录</summary><nav aria-label="文档目录"><a class="ctx-shortcut" href="#ctx--ctx-methods">ctx 方法总表（80）</a><div class="nav-group"><p>开发手册</p><details open><summary><a href="#handbook-plugins">使用 plugin-sdk 开发 Rust 插件</a></summary><ul><li><a href="#handbook-plugins--1-选择或定义服务接口">1. 选择或定义服务接口</a></li><li><a href="#handbook-plugins--2-实现并注册服务">2. 实现并注册服务</a></li><li><a href="#handbook-plugins--3-从另一个插件调用服务">3. 从另一个插件调用服务</a></li><li><a href="#handbook-plugins--4-发布事件与调用-hook">4. 发布事件与调用 Hook</a></li></ul></details><details open><summary><a href="#handbook-runtime">构建、加载与更新插件</a></summary><ul><li><a href="#handbook-runtime--5-构建插件">5. 构建插件</a></li><li><a href="#handbook-runtime--6-配置并安装插件">6. 配置并安装插件</a></li><li><a href="#handbook-runtime--7-启动宿主并验证调用">7. 启动宿主并验证调用</a></li><li><a href="#handbook-runtime--8-在运行期间新增服务或替换实现">8. 在运行期间新增服务或替换实现</a></li></ul></details><details open><summary><a href="#handbook-host">宿主与跨进程接入</a></summary><ul><li><a href="#handbook-host--底座进程入口">底座进程入口</a></li><li><a href="#handbook-host--内置-rust-插件">内置 Rust 插件</a></li><li><a href="#handbook-host--动态库加载器与契约登记">动态库加载器与契约登记</a></li><li><a href="#handbook-host--跨进程装配">跨进程装配</a></li><li><a href="#handbook-host--跨进程-hook">跨进程 Hook</a></li><li><a href="#handbook-host--cordis-插件">Cordis 插件</a></li></ul></details></div><div class="nav-group"><p>SDK 接口</p><details open><summary><a href="#sdk">SDK 接口参考</a></summary><ul><li><a href="#sdk--01　接口索引">01　接口索引</a></li><li><a href="#sdk--02　基础类型与返回值">02　基础类型与返回值</a></li><li><a href="#sdk--03　服务与事件契约">03　服务与事件契约</a></li><li><a href="#sdk--04　插件入口与声明">04　插件入口与声明</a></li><li><a href="#sdk--05　宿主装配">05　宿主装配</a></li><li><a href="#sdk--06　实例生命周期与资源">06　实例生命周期与资源</a></li><li><a href="#sdk--07　并发与资源">07　并发与资源</a></li><li><a href="#sdk--08　服务调用与通信">08　服务调用与通信</a></li><li><a href="#sdk--09　错误处理">09　错误处理</a></li><li><a href="#sdk--10　js--ts-接口">10　JS / TS 接口</a></li><li><a href="#sdk--11　节点连接与远程装配">11　节点连接与远程装配</a></li><li><a href="#sdk--12　节点间事件与-hook">12　节点间事件与 Hook</a></li></ul></details><details open><summary><a href="#ctx">ctx 运行时上下文</a></summary><ul><li><a href="#ctx--ctx-方法总表">ctx 方法总表</a></li><li><a href="#ctx--01　接口索引">01　接口索引</a></li><li><a href="#ctx--02　实例配置与作用域">02　实例、配置与作用域</a></li><li><a href="#ctx--03　服务与属性">03　服务与属性</a></li><li><a href="#ctx--04　局部挂载与依赖注入">04　局部挂载与依赖注入</a></li><li><a href="#ctx--05　事件与-hook">05　事件与 Hook</a></li><li><a href="#ctx--06　任务与定时器">06　任务与定时器</a></li><li><a href="#ctx--07　清理与日志">07　清理与日志</a></li><li><a href="#ctx--08　上下文错误类型">08　上下文错误类型</a></li><li><a href="#ctx--09　js--ts-上下文">09　JS / TS 上下文</a></li></ul></details><details open><summary><a href="#release-api">内置构建与接口范围</a></summary><ul><li><a href="#release-api--1-从契约到一次调用">1. 从契约到一次调用</a></li><li><a href="#release-api--2-插件入口与声明">2. 插件入口与声明</a></li><li><a href="#release-api--3-ctx-的阶段与权限">3. ctx 的阶段与权限</a></li><li><a href="#release-api--4-事件与-hook">4. 事件与 Hook</a></li><li><a href="#release-api--5-构建与互操作">5. 构建与互操作</a></li><li><a href="#release-api--6-支持边界">6. 支持边界</a></li></ul></details><details open><summary><a href="#dylib-api">动态库构建与接口边界</a></summary><ul><li><a href="#dylib-api--1-插件入口与声明">1. 插件入口与声明</a></li><li><a href="#dylib-api--2-服务契约与调用">2. 服务契约与调用</a></li><li><a href="#dylib-api--3-事件与-hook">3. 事件与 Hook</a></li><li><a href="#dylib-api--4-宿主装载与生命周期">4. 宿主装载与生命周期</a></li><li><a href="#dylib-api--5-能力边界与完整签名">5. 能力边界与完整签名</a></li></ul></details></div><div class="nav-group"><p>专题参考</p><details open><summary><a href="#protocol">跨进程服务调用与错误处理</a></summary><ul><li><a href="#protocol--1-调用方式">1. 调用方式</a></li><li><a href="#protocol--2-超时与取消">2. 超时与取消</a></li><li><a href="#protocol--3-错误处理">3. 错误处理</a></li><li><a href="#protocol--4-消息信封">4. 消息信封</a></li><li><a href="#protocol--5-校验规则">5. 校验规则</a></li></ul></details><details open><summary><a href="#channels">插件并发控制</a></summary><ul><li><a href="#channels--1-声明-provider-能力">1. 声明 provider 能力</a></li><li><a href="#channels--2-配置产品额度">2. 配置产品额度</a></li><li><a href="#channels--3-调用如何取得执行名额">3. 调用如何取得执行名额</a></li><li><a href="#channels--4-排队取消与重试">4. 排队、取消与重试</a></li><li><a href="#channels--5-查看运行状态">5. 查看运行状态</a></li><li><a href="#channels--6-js-与-rust-混合运行">6. JS 与 Rust 混合运行</a></li></ul></details><details open><summary><a href="#compatibility">Cordis 兼容范围</a></summary><ul><li><a href="#compatibility--1-接口对应关系">1. 接口对应关系</a></li><li><a href="#compatibility--2-可以保持的语义">2. 可以保持的语义</a></li><li><a href="#compatibility--3-跨语言调用的限制">3. 跨语言调用的限制</a></li><li><a href="#compatibility--4-跨语言部署">4. 跨语言部署</a></li></ul></details><details open><summary><a href="#quickstart">Rust 插件快速入门</a></summary><ul><li><a href="#quickstart--1-定义契约并实现服务">1. 定义契约并实现服务</a></li><li><a href="#quickstart--2-选择依赖的生效范围">2. 选择依赖的生效范围</a></li><li><a href="#quickstart--3-隔离同名服务">3. 隔离同名服务</a></li><li><a href="#quickstart--4-控制服务并发">4. 控制服务并发</a></li><li><a href="#quickstart--5-与-cordis-插件协作">5. 与 Cordis 插件协作</a></li></ul></details><details open><summary><a href="#manifest">插件清单与运行配置</a></summary><ul><li><a href="#manifest--1-插件声明与清单字段">1. 插件声明与清单字段</a></li><li><a href="#manifest--2-从-rust-声明生成清单">2. 从 Rust 声明生成清单</a></li><li><a href="#manifest--3-插件并发声明">3. 插件并发声明</a></li><li><a href="#manifest--4-产品运行配置">4. 产品运行配置</a></li><li><a href="#manifest--5-格式与组合校验">5. 格式与组合校验</a></li></ul></details></div></nav></details>
+<details class="rail" open><summary>文档目录</summary><nav aria-label="文档目录"><a class="ctx-shortcut" href="#ctx--ctx-methods">ctx 方法总表（80）</a><div class="nav-group"><p>开发手册</p><details open><summary><a href="#handbook-plugins">使用 plugin-sdk 开发 Rust 插件</a></summary><ul><li><a href="#handbook-plugins--运行随附示例">运行随附示例</a></li><li><a href="#handbook-plugins--1-选择或定义服务接口">1. 选择或定义服务接口</a></li><li><a href="#handbook-plugins--2-实现并注册服务">2. 实现并注册服务</a></li><li><a href="#handbook-plugins--3-从另一个插件调用服务">3. 从另一个插件调用服务</a></li><li><a href="#handbook-plugins--4-发布事件与调用-hook">4. 发布事件与调用 Hook</a></li></ul></details><details open><summary><a href="#handbook-runtime">构建、加载与更新插件</a></summary><ul><li><a href="#handbook-runtime--5-构建插件">5. 构建插件</a></li><li><a href="#handbook-runtime--6-配置并安装插件">6. 配置并安装插件</a></li><li><a href="#handbook-runtime--7-启动宿主并验证调用">7. 启动宿主并验证调用</a></li><li><a href="#handbook-runtime--8-在运行期间新增服务或替换实现">8. 在运行期间新增服务或替换实现</a></li></ul></details><details open><summary><a href="#handbook-host">宿主与跨进程接入</a></summary><ul><li><a href="#handbook-host--源码与构建范围">源码与构建范围</a></li><li><a href="#handbook-host--底座进程入口">底座进程入口</a></li><li><a href="#handbook-host--在应用中嵌入宿主">在应用中嵌入宿主</a></li><li><a href="#handbook-host--内置-rust-插件">内置 Rust 插件</a></li><li><a href="#handbook-host--动态库加载器与契约登记">动态库加载器与契约登记</a></li><li><a href="#handbook-host--跨进程装配">跨进程装配</a></li><li><a href="#handbook-host--跨进程-hook">跨进程 Hook</a></li><li><a href="#handbook-host--cordis-插件">Cordis 插件</a></li></ul></details></div><div class="nav-group"><p>SDK 接口</p><details open><summary><a href="#sdk">SDK 接口参考</a></summary><ul><li><a href="#sdk--01　接口索引">01　接口索引</a></li><li><a href="#sdk--02　基础类型与返回值">02　基础类型与返回值</a></li><li><a href="#sdk--03　服务与事件契约">03　服务与事件契约</a></li><li><a href="#sdk--04　插件入口与声明">04　插件入口与声明</a></li><li><a href="#sdk--05　宿主装配">05　宿主装配</a></li><li><a href="#sdk--06　实例生命周期与资源">06　实例生命周期与资源</a></li><li><a href="#sdk--07　并发与资源">07　并发与资源</a></li><li><a href="#sdk--08　服务调用与通信">08　服务调用与通信</a></li><li><a href="#sdk--09　错误处理">09　错误处理</a></li><li><a href="#sdk--10　js--ts-接口">10　JS / TS 接口</a></li><li><a href="#sdk--11　节点连接与远程装配">11　节点连接与远程装配</a></li><li><a href="#sdk--12　节点间事件与-hook">12　节点间事件与 Hook</a></li></ul></details><details open><summary><a href="#ctx">ctx 运行时上下文</a></summary><ul><li><a href="#ctx--ctx-方法总表">ctx 方法总表</a></li><li><a href="#ctx--01　接口索引">01　接口索引</a></li><li><a href="#ctx--02　实例配置与作用域">02　实例、配置与作用域</a></li><li><a href="#ctx--03　服务与属性">03　服务与属性</a></li><li><a href="#ctx--04　局部挂载与依赖注入">04　局部挂载与依赖注入</a></li><li><a href="#ctx--05　事件与-hook">05　事件与 Hook</a></li><li><a href="#ctx--06　任务与定时器">06　任务与定时器</a></li><li><a href="#ctx--07　清理与日志">07　清理与日志</a></li><li><a href="#ctx--08　上下文错误类型">08　上下文错误类型</a></li><li><a href="#ctx--09　js--ts-上下文">09　JS / TS 上下文</a></li></ul></details><details open><summary><a href="#release-api">内置构建与接口范围</a></summary><ul><li><a href="#release-api--1-从契约到一次调用">1. 从契约到一次调用</a></li><li><a href="#release-api--2-插件入口与声明">2. 插件入口与声明</a></li><li><a href="#release-api--3-ctx-的阶段与权限">3. ctx 的阶段与权限</a></li><li><a href="#release-api--4-事件与-hook">4. 事件与 Hook</a></li><li><a href="#release-api--5-构建与互操作">5. 构建与互操作</a></li><li><a href="#release-api--6-支持边界">6. 支持边界</a></li></ul></details><details open><summary><a href="#dylib-api">动态库构建与接口边界</a></summary><ul><li><a href="#dylib-api--1-插件入口与声明">1. 插件入口与声明</a></li><li><a href="#dylib-api--2-服务契约与调用">2. 服务契约与调用</a></li><li><a href="#dylib-api--3-事件与-hook">3. 事件与 Hook</a></li><li><a href="#dylib-api--4-宿主装载与生命周期">4. 宿主装载与生命周期</a></li><li><a href="#dylib-api--5-能力边界与完整签名">5. 能力边界与完整签名</a></li></ul></details></div><div class="nav-group"><p>专题参考</p><details open><summary><a href="#protocol">跨进程服务调用与错误处理</a></summary><ul><li><a href="#protocol--1-调用方式">1. 调用方式</a></li><li><a href="#protocol--2-超时与取消">2. 超时与取消</a></li><li><a href="#protocol--3-错误处理">3. 错误处理</a></li><li><a href="#protocol--4-消息信封">4. 消息信封</a></li><li><a href="#protocol--5-校验规则">5. 校验规则</a></li></ul></details><details open><summary><a href="#channels">插件并发控制</a></summary><ul><li><a href="#channels--1-声明-provider-能力">1. 声明 provider 能力</a></li><li><a href="#channels--2-配置产品额度">2. 配置产品额度</a></li><li><a href="#channels--3-调用如何取得执行名额">3. 调用如何取得执行名额</a></li><li><a href="#channels--4-排队取消与重试">4. 排队、取消与重试</a></li><li><a href="#channels--5-查看运行状态">5. 查看运行状态</a></li><li><a href="#channels--6-js-与-rust-混合运行">6. JS 与 Rust 混合运行</a></li></ul></details><details open><summary><a href="#compatibility">Cordis 兼容范围</a></summary><ul><li><a href="#compatibility--1-接口对应关系">1. 接口对应关系</a></li><li><a href="#compatibility--2-可以保持的语义">2. 可以保持的语义</a></li><li><a href="#compatibility--3-跨语言调用的限制">3. 跨语言调用的限制</a></li><li><a href="#compatibility--4-跨语言部署">4. 跨语言部署</a></li></ul></details><details open><summary><a href="#quickstart">Rust 插件快速入门</a></summary><ul><li><a href="#quickstart--1-定义契约并实现服务">1. 定义契约并实现服务</a></li><li><a href="#quickstart--2-选择依赖的生效范围">2. 选择依赖的生效范围</a></li><li><a href="#quickstart--3-隔离同名服务">3. 隔离同名服务</a></li><li><a href="#quickstart--4-控制服务并发">4. 控制服务并发</a></li><li><a href="#quickstart--5-与-cordis-插件协作">5. 与 Cordis 插件协作</a></li></ul></details><details open><summary><a href="#manifest">插件清单与运行配置</a></summary><ul><li><a href="#manifest--1-插件声明与清单字段">1. 插件声明与清单字段</a></li><li><a href="#manifest--2-从-rust-声明生成清单">2. 从 Rust 声明生成清单</a></li><li><a href="#manifest--3-插件并发声明">3. 插件并发声明</a></li><li><a href="#manifest--4-产品运行配置">4. 产品运行配置</a></li><li><a href="#manifest--5-格式与组合校验">5. 格式与组合校验</a></li></ul></details></div></nav></details>
 <main>
 <div class="hero"><h1>AIOS 插件开发手册</h1>
 <p>使用 plugin-sdk 声明服务、事件和 Hook。插件可随宿主编译，也可独立构建为动态库，运行期间按需装入。</p>
-<div class="quicklinks"><a href="#handbook-plugins">插件开发</a><a href="#handbook-runtime">构建、加载与更新</a><a href="#handbook-runtime--已运行的插件如何调用新服务">运行时发现新服务</a><a href="#handbook-host--底座进程入口">启动底座</a><a href="#handbook-host--跨进程装配">跨进程接入</a><a href="#sdk">SDK 接口</a><a href="#ctx--ctx-methods">ctx 方法总表（80）</a></div></div>
+<div class="quicklinks"><a href="#handbook-plugins">插件开发</a><a href="#handbook-plugins--运行随附示例">运行示例</a><a href="#handbook-runtime">构建、加载与更新</a><a href="#handbook-runtime--已运行的插件如何调用新服务">运行时发现新服务</a><a href="#handbook-host--底座进程入口">启动底座</a><a href="#handbook-host--在应用中嵌入宿主">嵌入宿主</a><a href="#handbook-host--跨进程装配">跨进程接入</a><a href="#sdk">SDK 接口</a><a href="#ctx--ctx-methods">ctx 方法总表（80）</a></div></div>
 <div class="search" hidden><label for="search">全文搜索</label><input id="search" type="search" placeholder="例如：ctx.provide、scheduling、waterfall" aria-controls="results"><p id="search-status" role="status"></p><ol class="results" id="results" hidden></ol></div>
 <article id="handbook-plugins" aria-labelledby="handbook-plugins-title"><p class="eyebrow">开发手册</p><h2 id="handbook-plugins-title">使用 plugin-sdk 开发 Rust 插件</h2>
 <p>内置插件与独立交付的 Rust 动态库插件都从 <strong><code>plugin-sdk</code></strong> 开始。入口文件写 <code>use plugin_sdk::prelude::*;</code>。编写插件时只需要定义契约、声明依赖并实现 <code>apply</code>。交付时再选择构建模式，插件代码无需导入装载器或手写 ABI 导出函数。</p>
@@ -110,10 +110,32 @@ plugin-sdk = { path = "runtime/sdk", features = ["wire"] }
 plugin-sdk.workspace = true
 </code></pre></div>
 <p>插件何时装入不影响调用写法。已知接口的业务代码优先用强类型客户端，编译器可以检查参数和返回值。</p>
+<h3 id="handbook-plugins--运行随附示例">运行随附示例</h3>
+<p>完整源码的 <code>examples/</code> 目录提供两个相互衔接的示例。使用 64 位 GNU/Linux、Rust 1.98.1 和 Python 3.9 或更高版本。在源码根目录执行</p>
+<div class="snippet"><div class="code-head">SH<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-sh">cargo test --locked -p greeting-plugin
+cargo fetch --locked
+python3 -B examples/dynamic-assembly/run.py
+</code></pre></div>
+<p><span class="repo-ref">编写服务插件（<code>examples/greeting-plugin/README.md</code>）</span>展示一份最小契约、插件入口和调用测试。宿主调用 <code>src/lib.rs</code> 中的 <code>apply</code>，插件无需提供程序入口。</p>
+<p><span class="repo-ref">动态装配（<code>examples/dynamic-assembly/README.md</code>）</span>使用同一份插件源码构建动态库。调用方先等待 <code>greeting</code> 服务，提供方装入后返回 <code>Hello, Ada!</code>。换版后返回 <code>你好，Ada！</code>，调用方的实例编号保持不变。撤下提供方会暂停调用方，重新装入后恢复。</p>
+<p>若要逐条操作，运行 <code>python3 -B examples/dynamic-assembly/run.py --interactive</code>，依次输入下列控制台命令。</p>
+<p><strong>examples/dynamic-assembly/commands.txt</strong></p><div class="snippet"><div class="code-head">TEXT<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-text">load welcome
+services
+load greeting-v1
+call welcome render "Ada"
+load greeting-v2
+call welcome render "Ada"
+remove greeting
+services
+load greeting-v1
+call welcome render "Ada"
+stop
+</code></pre></div>
+<p>第 1 至第 7 节以 <code>sdk/interop/basic/</code> 中的插件为例，分别说明接口、实现、调用、事件与交付步骤。</p>
 <h3 id="handbook-plugins--1-选择或定义服务接口">1. 选择或定义服务接口</h3>
 <p>如果共享契约已经定义了所需的服务接口，新的 provider 直接引用该接口，实现其中的方法，并<a href="#handbook-plugins--2-实现并注册服务">注册服务实现</a>。只要接口和行为符合原契约，调用方无需修改或重新构建。</p>
 <p>新服务的契约可以直接随提供方源码交付。需要强类型调用时，由提供方和调用方共享该接口定义，其他插件无需引入。通用调用方可以在运行时读取服务键、版本、方法和签名，无需引用该服务的 Rust trait。</p>
-<p>SDK 示例宿主可以在运行期间识别新接口，无需修改宿主源码、重新编译或重启宿主。自定义宿主需在初始化时启用 <code>with_incremental_services()</code>，详见<a href="#handbook-host--动态库加载器与契约登记">动态库加载器与契约登记</a>。</p>
+<p>独立宿主和嵌入式 <code>Host</code> 均可在运行期间识别新接口，无需重新编译或重启宿主。自行集成底层加载器时需在初始化阶段启用 <code>with_incremental_services()</code>，详见<a href="#handbook-host--动态库加载器与契约登记">动态库加载器与契约登记</a>。</p>
 <h4 id="handbook-plugins--定义服务契约">定义服务契约</h4>
 <p>在 Rust <code>trait</code> 上添加 <code>#[service]</code>，声明服务键和接口版本，并在 <code>trait</code> 中定义公开方法。服务键、版本和方法签名共同构成服务契约。</p>
 <p>下例定义了 <code>Echo</code> 接口。它包含一个异步方法 <code>send</code>，接收一个字符串，成功时返回一个字符串。示例将接口保存在 <code>api.rs</code> 中，供两个插件共同引用。SDK 不限定接口文件的名称。</p>
@@ -484,7 +506,7 @@ pub fn apply(ctx: &amp;mut Ctx&lt;'_, Setup&gt;) -&gt; StartResult {
 <p>插件与宿主必须使用相同的目标平台和配套的 Rust 工具链。示例宿主运行于 GNU/Linux，进程内的动态库加载器需要读取 <code>/proc</code>，并依赖系统允许从 <code>memfd</code> 加载动态库。构建插件需要 Rust 1.98.1、系统链接器和 Python 3.9 或更高版本。</p>
 <p><code>PLUGIN_SDK_HOME</code> 指定运行目录。构建、安装和启动插件时应使用同一目录。首次使用源码包时，执行下列命令构建宿主、SDK 和示例契约。</p>
 <div class="snippet"><div class="code-head">SH<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-sh">export PLUGIN_SDK_HOME=target/dylib-lab
-cargo +1.98.1 fetch --locked --manifest-path host/Cargo.toml
+cargo fetch --locked
 python3 sdk/interop/lab.py prepare
 </code></pre></div>
 <h4 id="handbook-runtime--编译插件">编译插件</h4>
@@ -726,18 +748,50 @@ done
 <td>操作控制台或调整 profile 后重新加载相关插件</td>
 </tr>
 <tr>
+<td>仅更新宿主程序，ABI 库完全一致</td>
+<td>仅重建宿主程序</td>
+<td>保留已批准的插件、SDK 与 profile，重启宿主后新程序生效</td>
+</tr>
+<tr>
 <td>Rust 工具链或底层 ABI 变化</td>
 <td>重新构建匹配的宿主、SDK 和动态库</td>
 <td>按整套运行环境升级</td>
 </tr>
 </tbody>
 </table></div>
+<h4 id="handbook-runtime--只更新宿主程序">只更新宿主程序</h4>
+<p>更新插件实现时，继续使用 <code>build</code>、<code>approve</code> 和控制台的 <code>load</code>。只有宿主程序本身需要更新时，才执行以下命令。请使用原来的源码路径、工具链和构建目录，按下表确认环境变量。旧的独立宿主构建在此步骤需要 Python 3.11 或更高版本。</p>
+<div class="table-wrap" tabindex="0"><table>
+<thead>
+<tr>
+<th>变量</th>
+<th>默认路径</th>
+<th>作用</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>PLUGIN_SDK_HOME</code></td>
+<td><code>target/dylib-lab</code></td>
+<td>指向已有的受信任运行目录，包含宿主、SDK、插件与审批记录。</td>
+</tr>
+<tr>
+<td><code>PLUGIN_SDK_TARGET</code></td>
+<td><code>target/dylib-build</code></td>
+<td>指向当初执行 <code>prepare</code> 时使用的 Cargo 构建目录。如曾自定义路径，重建时沿用原值。</td>
+</tr>
+</tbody>
+</table></div>
+<div class="snippet"><div class="code-head">SH<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-sh">python3 sdk/interop/lab.py rebuild-host
+</code></pre></div>
+<p>该命令核对已安装 SDK 的编译器、制品摘要和本次构建的 ABI 库、共享标准库。校验通过后只替换磁盘上的 <code>plugin-host</code>。运行中的宿主仍使用原程序，需按正常流程停机再启动。校验失败时保留原程序，不会自动修改审批记录。</p>
+<p>Rust 动态符号可能受构建路径和依赖版本影响。若 ABI 不匹配，应在新的运行目录执行 <code>prepare</code> 并重新构建、审核插件。不要将不同构建的 <code>.so</code> 和批准记录直接混用。</p>
 <h4 id="handbook-runtime--新插件如何调用后装入的服务">新插件如何调用后装入的服务</h4>
 <p>宿主可以在没有业务插件和业务契约的情况下启动。以自定义的 <code>memory</code> 服务为例，先装入提供方 <code>memory</code>，再开发调用方 <code>reader</code>。两者只需共享 <code>memory_api.rs</code> 中的接口定义，宿主和其他插件无需引用或重新编译。</p>
 <p><code>reader</code> 导入 <code>MemoryService</code> 和 <code>MemoryExt</code>，在 <code>#[plugin]</code> 中声明 <code>inject(MemoryService)</code>，即可在服务方法中写 <code>ctx.memory().search(query).await?</code>。<code>memory()</code> 由契约宏在编译 <code>reader</code> 时生成。撤下 <code>memory</code> 后，宿主暂停 <code>reader</code>，服务恢复时自动重新启用它。</p>
 <p>源码包中的 <code>sdk/interop/basic/</code> 包含 <code>memory_api.rs</code>、<code>memory.rs</code> 和 <code>reader.rs</code>。在源码根目录执行下列命令即可运行这个示例。<code>prepare --minimal</code> 只需在准备宿主环境时执行一次。</p>
 <div class="snippet"><div class="code-head">SH<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-sh">export PLUGIN_SDK_HOME="$PWD/target/dylib-minimal"
-cargo +1.98.1 fetch --locked --manifest-path host/Cargo.toml
+cargo fetch --locked
 python3 sdk/interop/lab.py prepare --minimal
 python3 sdk/interop/late_memory.py
 </code></pre></div>
@@ -828,7 +882,7 @@ pub fn apply(ctx: &amp;mut Ctx&lt;'_, Setup&gt;) -&gt; StartResult {
 <p>以下示例先运行通用调用插件 <code>browser</code>，再单独构建并装入 <code>echo</code>。<code>browser</code> 的源码不含 <code>Echo</code>、<code>example.echo</code> 或 <code>send</code> 的定义。服务键、方法名和参数由请求提供。部署方只授权它访问 <code>example.*</code> 下的服务。</p>
 <p><strong>第一步，准备独立的示例目录。</strong> 下面的摘要计算只适用于已审核的本地示例源码。使用外部制品时应核对发布方经独立审核提供的摘要。</p>
 <div class="snippet"><div class="code-head">SH<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-sh">export PLUGIN_SDK_HOME="$PWD/target/dylib-discovery"
-cargo +1.98.1 fetch --locked --manifest-path host/Cargo.toml
+cargo fetch --locked
 python3 sdk/interop/lab.py prepare --minimal
 python3 sdk/interop/lab.py build browser-v1 --src sdk/interop/basic/browser.rs --dist target/discovery
 digest=$(sha256sum target/discovery/browser-v1.so)
@@ -973,17 +1027,87 @@ python3 sdk/interop/lab.py --profile basic approve echo-v2 \
 <p><strong>契约约束</strong>　示例宿主要求同一服务键的版本、方法与签名一致，同一事件主题的类型、派发方式和 Hook 阶段一致。卸载插件后仍保留契约登记。</p>
 </article>
 <article id="handbook-host" aria-labelledby="handbook-host-title"><p class="eyebrow">开发手册</p><h2 id="handbook-host-title">宿主与跨进程接入</h2>
-<p><strong>底座只需启动一个进程 <code>plugin-host</code>。</strong> 它按 profile 装配插件，管理服务依赖和插件生命周期。<code>plugin-dylib-host</code> 是进程内的动态库加载器，由宿主直接调用，无需单独启动。</p>
-<p>插件作者统一使用 <code>plugin-sdk</code>。插件可以编入宿主，也可以按配套的 SDK 和 ABI 约定构建为 Rust 动态库。加载器只处理通用的插件接口。应用自行定义业务契约。需要访问其他进程中的服务时，再配置 <code>aios-bridge</code>。</p>
+<p><strong>同一套宿主支持独立运行和嵌入应用。</strong> 两种方式都按 profile 选择插件，由内核处理依赖、启停与资源回收。动态库加载器在当前进程内运行。</p>
+<div class="table-wrap" tabindex="0"><table>
+<thead>
+<tr>
+<th>目标</th>
+<th>使用入口</th>
+<th>谁负责启动</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>开发 Rust 插件</td>
+<td><code>plugin-sdk</code>，实现 <code>apply</code></td>
+<td>宿主装入插件并调用入口</td>
+</tr>
+<tr>
+<td>独立运行底座</td>
+<td><code>plugin-host</code> 可执行程序</td>
+<td>操作系统或进程管理器</td>
+</tr>
+<tr>
+<td>在现有应用内装配动态库</td>
+<td><code>plugin_host::Host</code></td>
+<td>应用提供 Tokio 运行时并负责停机</td>
+</tr>
+<tr>
+<td>仅嵌入内核</td>
+<td><code>aios-kernel</code></td>
+<td>应用自行注册组件和提交装配目标</td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="handbook-host--源码与构建范围">源码与构建范围</h3>
+<p>完整源码的根工作区包含内核、宿主、SDK、声明宏和一个按需测试的插件示例，共用根目录的 <code>Cargo.lock</code> 和 <code>target/</code>。下表所列的相对路径均从源码根目录开始。</p>
+<div class="table-wrap" tabindex="0"><table>
+<thead>
+<tr>
+<th>目录</th>
+<th>内容</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>src/</code></td>
+<td>内核。单独执行 <code>cargo build --locked -p aios-kernel</code>，不引入宿主和第三方运行依赖。</td>
+</tr>
+<tr>
+<td><code>host/src/</code></td>
+<td><code>main.rs</code> 是唯一的宿主程序入口。<code>lib.rs</code> 导出宿主库，<code>runtime.rs</code> 管理装配和在线换版。</td>
+</tr>
+<tr>
+<td><code>sdk/</code>、<code>sdk/macros/</code></td>
+<td>插件 API、声明宏和示例。插件作者只需依赖 <code>plugin-sdk</code>。</td>
+</tr>
+<tr>
+<td><code>native/dylib/</code></td>
+<td>进程内加载器 <code>DylibLoader</code> 和私有 ABI，保留独立的链接设置和锁文件。</td>
+</tr>
+<tr>
+<td><code>native/</code>、<code>native/shared/</code></td>
+<td>cdylib 加载器及两种加载器共用的卸载条件。两种动态库的接口不同。</td>
+</tr>
+<tr>
+<td><code>bridge/</code></td>
+<td>可选的跨进程和跨设备通信，按需单独构建。</td>
+</tr>
+<tr>
+<td><code>examples/</code></td>
+<td><a href="#handbook-plugins--运行随附示例">编写插件与动态装配</a>。示例插件不参与默认构建。</td>
+</tr>
+</tbody>
+</table></div>
 <h3 id="handbook-host--底座进程入口">底座进程入口</h3>
-<p><strong>底座进程由 <code>host/src/main.rs</code> 启动，插件由底座调用 <code>apply</code> 初始化。</strong> 底座核心以 Rust 库的形式提供，入口在 <code>src/lib.rs</code>。编写插件无需新增 <code>main</code>，也无需修改宿主源码。</p>
+<p>命令行程序负责解析参数、接收退出信号和处理控制台输入输出。编写插件无需新增 <code>main</code>。</p>
 <h4 id="handbook-host--启动空底座">启动空底座</h4>
-<p>在 GNU/Linux 下，从源码根目录执行以下命令。默认构建不包含智能体应用和示例契约。</p>
-<div class="snippet"><div class="code-head">SH<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-sh">cargo +1.98.1 run --locked --manifest-path host/Cargo.toml
+<p>在 GNU/Linux 下，从完整源码根目录执行以下命令。仓库用 <code>rust-toolchain.toml</code> 选择 Rust 1.98.1。默认构建不包含智能体应用和示例契约。</p>
+<div class="snippet"><div class="code-head">SH<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-sh">cargo run --locked
 </code></pre></div>
 <p>无参数启动时，底座不读取当前目录的插件或配置。进程输出 <code>started</code> 后在前台常驻，标准输入关闭不影响运行。按 Ctrl+C 或发送 <code>SIGTERM</code> 时，底座撤回插件，等待受管资源回收，成功后输出 <code>stopped</code> 并退出。</p>
 <h4 id="handbook-host--使用-profile-启动">使用 profile 启动</h4>
-<p>常驻和交互模式使用同一个 <code>plugin-host</code>。指定同一份 profile 时，两种模式使用相同的作用域和插件配置。</p>
+<p><strong>加载独立编译的插件时，请使用配套运行目录中的程序和动态库。</strong> <code>cargo run</code> 默认生成的调试版本不能与另一套发布构建的插件混用。常驻和交互模式使用同一个 <code>plugin-host</code>。指定同一份 profile 时，两种模式使用相同的作用域和插件配置。</p>
 <p>以下命令使用 <code>basic</code> 示例。先按<a href="#handbook-runtime--5-构建插件">构建与安装</a>执行完整的 <code>prepare</code>，构建并批准三个示例插件。<code>basic</code> 中的 <code>caller</code> 依赖示例契约库。开发自有插件时可执行 <code>prepare --minimal</code>，使用自己的 profile。</p>
 <div class="table-wrap" tabindex="0"><table>
 <thead>
@@ -1009,6 +1133,68 @@ python3 sdk/interop/lab.py --profile basic approve echo-v2 \
 LD_LIBRARY_PATH="$home" "$home/plugin-host" --serve "$home/plugins" --profile basic
 </code></pre></div>
 <p><code>lab.py serve</code> 和 <code>lab.py console</code> 直接启动 Rust 宿主。宿主在进程内加载动态库，运行时无需 Python 进程转发请求。</p>
+<h3 id="handbook-host--在应用中嵌入宿主">在应用中嵌入宿主</h3>
+<p>已有 Rust 应用可以直接依赖 <code>plugin-host</code>，无需再启动一个进程。以下示例假定底座源码与应用目录并列，目录名为 <code>kernel</code>。</p>
+<div class="snippet"><div class="code-head">TOML<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-toml">[dependencies]
+plugin-host = { path = "../kernel/host" }
+tokio = { version = "1", features = ["rt", "macros", "time"] }
+</code></pre></div>
+<p>应用负责创建 Tokio 运行时，并在退出前等待 <code>shutdown()</code> 完成。宿主库不读取标准输入，也不安装进程信号处理器。</p>
+<div class="snippet"><div class="code-head">RUST<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-rust">use plugin_host::{Host, Result};
+
+#[tokio::main(flavor = "current_thread")]
+async fn main() -&gt; Result&lt;()&gt; {
+    let mut host = Host::start(None).await?;
+    assert!(host.status().selected.is_empty());
+    host.shutdown().await
+}
+</code></pre></div>
+<p><code>Host::start(None)</code> 启动空宿主，不接受来自任意目录的装载请求。需要在线装载插件时，启动前用 <code>PluginSource::trusted</code> 绑定受控目录和 profile，再将该来源传给 <code>Host::start(Some(source))</code>。可在 profile 中将插件标为 <code>disabled: true</code>，待需要时显式加载。</p>
+<div class="snippet"><div class="code-head">RUST<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-rust">use plugin_host::{Host, PluginSource, Result};
+use std::path::Path;
+
+// 调用方须保证目录只能由可信管理员写入，且每项制品均通过审核。
+async unsafe fn open_host(directory: &amp;Path) -&gt; Result&lt;Host&gt; {
+    let source = unsafe { PluginSource::trusted(directory, "basic")? };
+    Host::start(Some(source)).await
+}
+</code></pre></div>
+<div class="table-wrap" tabindex="0"><table>
+<thead>
+<tr>
+<th>宿主库接口</th>
+<th>用途</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>host.status()</code></td>
+<td>查看已选插件 ID、当前映射数和累计解除映射数。已选插件可能仍在等待依赖。</td>
+</tr>
+<tr>
+<td><code>host.services()</code></td>
+<td>查询已就绪的增量服务及其方法签名。</td>
+</tr>
+<tr>
+<td><code>host.call(key, method, input).await</code></td>
+<td>从受信任的宿主入口调用增量服务。插件间调用仍使用各自的 ctx。</td>
+</tr>
+<tr>
+<td><code>host.load(name).await</code></td>
+<td>按制品名称装入或替换已批准的插件。重复装入相同制品和配置不会重复启动。</td>
+</tr>
+<tr>
+<td><code>host.remove(id).await</code></td>
+<td>按插件 ID 撤下插件，重新计算依赖关系。</td>
+</tr>
+<tr>
+<td><code>host.shutdown().await</code></td>
+<td>撤下全部选项并等待受管资源回收。停机后重新使用需创建新的宿主。</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>构建要求。</strong> 宿主与插件必须使用配套的 ABI 库、工具链和标准库。独立 Cargo 工程的依赖与链接结果可能不同。运行前应核对应用实际链接的 <code>libplugin_abi.so</code> 与插件构建目录中该文件的 SHA-256。仅凭 Rust 版本或源码版本相同无法确认兼容性。宿主控制接口只应向受信任的管理端开放。</p>
+<p><strong>换版要求。</strong> 逐次等待装载、移除和停机操作完成。新版本初始化失败时，原版本继续提供服务。若新版本已经发布，旧版本清理报错，先通过 <code>host.diagnostics()</code> 核对当前选择和隔离记录，再决定如何恢复。不要强制卸载仍有调用或任务的动态库。</p>
 <h3 id="handbook-host--内置-rust-插件">内置 Rust 插件</h3>
 <p>内置插件的注册与启动分为两个阶段。构建内核前，宿主通过 <code>register</code> 注册每个插件的声明 <code>Manifest</code> 和入口函数 <code>apply</code>。构建内核后，宿主通过 <code>prepare</code> 指定作用域和要启用的插件 ID，再调用 <code>commit</code> 使配置生效。未选用的插件不会随宿主启动。</p>
 <div class="table-wrap" tabindex="0"><table>
@@ -1053,7 +1239,7 @@ kernel.commit(candidate)?;
 <div class="snippet"><div class="code-head">SH<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-sh">cargo +1.98.1 run --locked --manifest-path sdk/Cargo.toml --example memory
 </code></pre></div>
 <h3 id="handbook-host--动态库加载器与契约登记">动态库加载器与契约登记</h3>
-<p>本仓库的 <code>plugin-host</code> 已启用增量契约。经批准的插件可以带入新服务、事件和 Hook，宿主无需为每种插件增加适配分支。自定义宿主从 <code>Contracts::new()</code> 创建契约目录时，默认只接受预登记契约。可以分别允许插件声明新服务和新事件，Hook 使用事件选项。</p>
+<p>独立宿主和嵌入式 <code>Host</code> 均已启用增量契约。经批准的插件可以带入新服务、事件和 Hook，宿主无需为每种插件增加适配分支。直接使用底层加载器、自行从 <code>Contracts::new()</code> 创建契约目录时，默认只接受预登记契约。可以分别允许插件声明新服务和新事件，Hook 使用事件选项。</p>
 <div class="table-wrap" tabindex="0"><table>
 <thead>
 <tr>
@@ -1244,7 +1430,7 @@ listener.peer("caller").receive_waterfall::&lt;Wrap&gt;()?;
 <h4 id="handbook-host--在-js-与-rust-之间双向调用服务">在 JS 与 Rust 之间双向调用服务</h4>
 <p>按 <code>sdk/cordis</code> 的依赖锁文件安装所需的 JS 包后，在 SDK 根目录执行：</p>
 <div class="snippet"><div class="code-head">SH<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-sh">cargo +1.98.1 build --locked --manifest-path sdk/Cargo.toml --features wire --example cordis_bridge
-node sdk/cordis/examples/roundtrip.mjs sdk/target/debug/examples/cordis_bridge
+node sdk/cordis/examples/roundtrip.mjs "${CARGO_TARGET_DIR:-target}/debug/examples/cordis_bridge"
 </code></pre></div>
 <p>调用顺序为 <code>entry.run("AIOS")</code> → Rust <code>lookup.run</code> → JS <code>memory.search</code>，返回 <code>lookup(memory:AIOS)</code>。</p>
 <p>需要对接 Rutis Protocol 5 时，使用 <code>aios-bridge-compat5</code>。它支持 JSON 服务、回调和装配操作，不转发原生节点的事件和 Hook。</p>
@@ -8342,10 +8528,10 @@ let result = view.memory().search(query)?;
 <p>宿主在 <code>route.ctx</code> 下挂载调用方，插件按原有服务契约发起调用。路由配置见 <span class="repo-ref">JS 宿主接入（<code>sdk/cordis/README.md</code>）</span>。</p>
 <p>在 SDK 根目录构建 Rust 端点，然后通过 Node.js 启动 Cordis 示例。两个进程通过双向管道交换消息：</p>
 <div class="snippet"><div class="code-head">BASH<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-bash">cargo +1.98.1 build --offline --locked --manifest-path sdk/Cargo.toml --features wire --examples
-node sdk/cordis/examples/roundtrip.mjs sdk/target/debug/examples/cordis_bridge
-node sdk/cordis/examples/burst.mjs sdk/target/debug/examples/cordis_load
+node sdk/cordis/examples/roundtrip.mjs "${CARGO_TARGET_DIR:-target}/debug/examples/cordis_bridge"
+node sdk/cordis/examples/burst.mjs "${CARGO_TARGET_DIR:-target}/debug/examples/cordis_load"
 </code></pre></div>
-<p>若 Cargo 输出目录已修改，将命令中的 <code>sdk/target</code> 替换为实际路径。接口约束见<a href="#compatibility">兼容范围</a>和<a href="#protocol">跨进程服务调用</a>。</p>
+<p>接口约束见<a href="#compatibility">兼容范围</a>和<a href="#protocol">跨进程服务调用</a>。</p>
 </article>
 <article id="manifest" aria-labelledby="manifest-title"><p class="eyebrow">专题参考</p><h2 id="manifest-title">插件清单与运行配置</h2>
 <p>插件清单声明服务、依赖、事件、Hook 和执行方式。Rust 插件用 <code>#[plugin]</code> 声明这些信息。内置构建由宏生成 <code>plugin_manifest()</code>，动态库构建自动导出插件声明。</p>

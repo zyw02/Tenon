@@ -1,0 +1,12 @@
+[package]
+name = "greeting-plugin"
+description = "A small service plugin used by the dynamic assembly example"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+plugin-sdk = { path = "../../sdk", features = ["wire"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt", "macros"] }

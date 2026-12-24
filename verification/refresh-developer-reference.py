@@ -1,151 +1,108 @@
 #!/usr/bin/env python3
-"""Refresh the developer guide in the existing offline API reference."""
-import json
-import re
-import sys
-from html import escape
+"""Regenerate the offline reference using the same Markdown and UI as developer.html."""
+import argparse
 from pathlib import Path
+import re
+import runpy
+from urllib.parse import unquote
 
 from bs4 import BeautifulSoup
-from markdown_it import MarkdownIt
-from pygments import highlight
-from pygments.formatters import HtmlFormatter
-from pygments.lexers import get_lexer_by_name
 
-ROOT = Path(__file__).resolve().parents[1]
-SECTION = '<a id="sdk-13"></a>'
-TITLE = "Rust 动态库插件开发手册"
-MARKUP = MarkdownIt("commonmark", {"html": True}).enable("table")
-
-
-def parse(html):
-    return BeautifulSoup(html, "html.parser")
+GUIDE = runpy.run_path(str(Path(__file__).with_name("build-developer-html.py")))
+PAGES = {
+    "index": ("SDK 与 ctx 接口参考", "按插件声明、服务调用和运行阶段查阅接口。", ("sdk", "ctx")),
+    "sdk": ("SDK 接口参考", "声明插件、定义服务与事件契约，配置插件的装配和运行。", ("sdk", "ctx")),
+    "ctx": ("ctx 接口参考", "按启动、调用与清理阶段查阅可用方法和示例。", ("ctx",)),
+    "plugin-guide": ("Rust 插件开发手册", "使用同一套 SDK 开发、装配和更新插件。", ()),
+}
 
 
-def anchor(label, href, **attrs):
-    extra = "".join(f' {key}="{escape(value)}"' for key, value in attrs.items())
-    return parse(f'<a href="{escape(href)}"{extra}>{escape(label)}</a>').a
+def bookmarks(previous, targets):
+    """Keep published deep links. Do not import any scripts or text from old pages."""
+    if not previous.exists():
+        return {}
+    old = BeautifulSoup(previous.read_text(encoding="utf-8"), "html.parser")
+    aliases = {}
+    destination = None
+    for tag in reversed(old.find_all(id=True)):
+        name = tag["id"]
+        if name in targets:
+            destination = name
+        elif name == "back":
+            aliases[name] = "top"
+        elif name == "handbook-host--动态库宿主":
+            aliases[name] = "handbook-host--底座进程入口"
+        elif tag.name == "a" and tag.get("aria-hidden") == "true" and destination:
+            aliases[name] = destination
+        else:
+            raise ValueError(f"{previous.name}: missing destination for #{name}")
+    return aliases
 
 
-def render(body):
-    section = parse(MARKUP.render(body))
-    headings = []
-    for entry in section.select("a[id]"):
-        heading = entry.find_next(re.compile(r"^h[23]$"))
-        heading["id"] = entry["id"]
-        headings.append((heading.name, heading["id"], heading.get_text()))
-        heading.append(anchor("#", f'#{heading["id"]}', **{"class": "perma", "aria-label": "本节链接"}))
-        entry.decompose()
-    for node in section.select("pre"):
-        code = node.code
-        language = code.get("class", ["language-text"])[0].removeprefix("language-")
-        raw = code.get_text()
-        content = (
-            highlight(raw, get_lexer_by_name(language), HtmlFormatter(nowrap=True))
-            if language in {"rust", "sh", "json"}
-            else escape(raw)
-        )
-        block = (
-            f'<div class="block"><div class="caption">{language.upper()}'
-            f'<button type="button">复制</button></div><pre class="highlight">'
-            f'<code class="language-{language}">{content}</code></pre></div>'
-        )
-        node.replace_with(parse(block).div)
-    for table in section.select("table"):
-        table.wrap(parse('<div style="overflow-x:auto"></div>').div)
-    return section, headings
+def reference(source, previous, title, intro, first):
+    page = BeautifulSoup(source, "html.parser")
+    page.title.string = page.select_one(".hero h1").string = title
+    page.select_one(".hero p").string = intro
+    # Reorder the articles only. The table of contents, search, code blocks
+    # and ctx method filters are the same in every exported entry point.
+    for name in reversed(first):
+        article = page.find("article", id=name).extract()
+        page.main.article.insert_before(article)
+    targets = {tag["id"]: tag for tag in page.find_all(id=True)}
+    for name, destination in sorted(bookmarks(previous, targets).items()):
+        anchor = page.new_tag("a", attrs={"id": name, "aria-hidden": "true"})
+        if destination == "top":
+            page.body.insert(0, anchor)
+        else:
+            targets[destination].insert_before(anchor)
+    ids = [tag["id"] for tag in page.find_all(id=True)]
+    missing = {tag["href"][1:] for tag in page.select('a[href^="#"]')} - set(ids)
+    if missing or len(ids) != len(set(ids)):
+        raise ValueError(f"{previous.name}: duplicate IDs or missing links {missing}")
+    return str(page)
 
 
-def install_section(document, guide, manual=False):
-    # In the API reference the guide is the last chapter. The standalone
-    # manual reuses only the surrounding header, sidebar and reader controls.
-    if manual:
-        document.article.clear()
-        heading = document.new_tag("h1")
-        heading.string = "AIOS 插件开发手册"
-        document.article.append(heading)
-        document.nav.clear()
-        document.title.string = "AIOS · 插件开发手册"
-        document.header.find("b").string = "AIOS 插件开发"
-        document.header.find(href="sdk.md")["href"] = "plugin-guide.md"
-    else:
-        old = document.find(id="sdk-13")
-        for sibling in list(old.next_siblings):
-            sibling.extract()
-        old.decompose()
-        for entry in document.nav.select('[data-group="sdk-13"]'):
-            entry.decompose()
-    block, headings = render(guide)
-    for node in list(block.contents):
-        document.article.append(node)
-    for tag, identifier, title in headings:
-        document.nav.append(anchor(title, "#" + identifier, **{"data-group": "sdk-13", "class": tag}))
-    if not document.header.find(href="plugin-guide.html"):
-        document.header.find(href="sdk.html").insert_before(anchor("插件开发手册", "plugin-guide.html"))
-    return headings
+def markdown(chapters, targets):
+    def local_link(match):
+        label, path = match.groups()
+        if path.startswith(("https:", "http:", "#", "sdk.md", "ctx.md")):
+            return match[0]
+        if path.startswith("../../"):
+            return f"`{path[6:]}`"
+        file, _, fragment = path.partition("#")
+        if file == "developer.html":
+            target = unquote(fragment)
+        elif file.endswith(".md"):
+            target = file[:-3] + (("--" + unquote(fragment)) if fragment else "")
+        else:
+            raise ValueError(f"Missing offline destination for {path}")
+        if target and target not in targets:
+            raise ValueError(f"Missing offline bookmark for {path}")
+        return f"[{label}](index.html" + (("#" + target) if target else "") + ")"
+
+    pieces = [GUIDE["public_source"](GUIDE["DOCS"] / f"{name}.md") for name in chapters]
+    return re.sub(r"\[([^\n\]]+)\]\(([^)]+)\)", local_link, "\n\n".join(pieces))
 
 
 def update(current, output):
-    guide = (ROOT / "docs/ctx-sdk/dylib.md").read_text().split("\n", 2)[2].lstrip()
-    # Source paths remain meaningful after extracting the manual on its own.
-    guide = re.sub(r'\[([^\]]+)\]\(\.\./\.\./([^\)]+)\)', r'\1（`\2`）', guide)
-    guide = re.sub(r"^### ", "#### ", guide, flags=re.M)
-    guide = re.sub(r"^## ", "### ", guide, flags=re.M)
-    guide = f"{SECTION}\n\n## {TITLE}\n\n{guide}"
+    source = GUIDE["build"]()
+    if (GUIDE["DOCS"] / "developer.html").read_text(encoding="utf-8") != source:
+        raise ValueError("Run verification/build-developer-html.py first")
+    targets = set(re.findall(r'\bid="([^"]+)"', source))
+    files = {f"{stem}.html": reference(source, current / f"{stem}.html", *values)
+             for stem, values in PAGES.items()}
+    for stem in ("sdk", "ctx", "plugin-guide"):
+        chapters = ([key for key, _ in GUIDE["BUNDLE"][0][1]]
+                    if stem == "plugin-guide" else [stem])
+        files[f"{stem}.md"] = markdown(chapters, targets)
     output.mkdir(parents=True, exist_ok=True)
-    sdk_md = (current / "sdk.md").read_text().split(SECTION, 1)[0].rstrip()
-    sdk_raw = (current / "sdk.html").read_text()
-    sdk = parse(sdk_raw)
-    headings = install_section(sdk, guide)
-    manual = parse(sdk_raw)
-    install_section(manual, guide, manual=True)
-    ctx = parse((current / "ctx.html").read_text())
-    if not ctx.header.find(href="plugin-guide.html"):
-        ctx.header.find(href="sdk.html").insert_before(anchor("插件开发手册", "plugin-guide.html"))
-
-    index_raw = (current / "index.html").read_text()
-    start = index_raw.index("const docs = ")
-    end = index_raw.index("\nconst $=s=>", start)
-    placeholder = "AIOS_EMBEDDED_DOCS_PLACEHOLDER"
-    index = parse(index_raw[:start] + "const docs = " + placeholder + ";" + index_raw[end:])
-    intro = index.select_one("#top > p")
-    entry = intro.find("a", href="plugin-guide.html") or intro.find("a", attrs={"data-api": "sdk-13"})
-    entry.replace_with(anchor("从这里开始编写插件 →", "plugin-guide.html"))
-    bucket = index.select_one("#sdk-13")
-    bucket.select_one(".title a").replace_with(anchor("打开开发手册 →", "plugin-guide.html"))
-    bucket.select_one(".lead").string = "使用 AIOS 原生 SDK 定义契约、编写和交付插件，在运行时装配服务、替换实现并挂接 Hook。"
-    labels = {
-        "sdk-13-layout": ("源码目录", "contracts/src/lib.rs", "查找共享契约及插件的开发入口。"),
-        "sdk-13-profile": ("产品 profile", "profile.json", "统一配置插件选用、启动制品和运行预算。"),
-        "sdk-13-scheduling": ("并发与副本", "scheduling", "声明单实例能力，配置宿主配额。"),
-        "sdk-13-bridge": ("跨进程部署", "aios-bridge", "在提供方宿主装载动态库，按授权发布服务。"),
-    }
-    table = bucket.tbody
-    for obsolete in table.select('a[data-api="sdk-13-incremental"]'):
-        obsolete.find_parent("tr").decompose()
-    for _, identifier, _ in headings:
-        if identifier not in labels or table.find(href="#api/" + identifier):
-            continue
-        label, api, purpose = labels[identifier]
-        table.append(parse(
-            f'<tr><td><a data-api="{identifier}" href="#api/{identifier}">{label}</a></td>'
-            f'<td><span class="tokens"><code>{api}</code></span></td><td>{purpose}</td></tr>'
-        ).tr)
-
-    html = {"sdk": str(sdk), "ctx": str(ctx)}
-    embedded = json.dumps(html, ensure_ascii=False).replace("<", "\\u003c")
-    files = {
-        "index.html": str(index).replace(placeholder, embedded),
-        "sdk.html": html["sdk"],
-        "ctx.html": html["ctx"],
-        "plugin-guide.html": str(manual),
-        "sdk.md": sdk_md + "\n\n" + guide,
-        "ctx.md": (current / "ctx.md").read_text(),
-        "plugin-guide.md": "# AIOS 插件开发手册\n\n" + guide,
-    }
     for name, body in files.items():
         (output / name).write_text(body, encoding="utf-8")
 
 
 if __name__ == "__main__":
-    update(*map(Path, sys.argv[1:]))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("current", type=Path, help="existing reference directory for bookmark preservation")
+    parser.add_argument("output", type=Path, help="directory for four offline pages and three Markdown files")
+    args = parser.parse_args()
+    update(args.current, args.output)

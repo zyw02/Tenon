@@ -1,4 +1,4 @@
-use plugin_dylib_host::{
+use dylib_loader::{
     Artifact,
     services::{Deployment, Description},
 };
@@ -12,9 +12,37 @@ use std::{
     sync::OnceLock,
 };
 
-pub(crate) struct Source {
-    pub directory: PathBuf,
-    pub profile: String,
+/// A trusted local directory of images, approval records and profiles.
+/// The path and profile are fixed for the lifetime of a host.
+#[derive(Debug)]
+pub struct PluginSource {
+    pub(super) directory: PathBuf,
+    pub(super) profile: String,
+}
+
+impl PluginSource {
+    /// Bind an existing application-controlled directory and a profile name.
+    /// The profile is read at startup, then checked again for each load.
+    ///
+    /// # Safety
+    /// Only a trusted operator may write this directory, its referenced files
+    /// and approval records, including during hot replacement. Each approval
+    /// must cover the exact SDK, compiler, target, allocator and unload rules
+    /// of the running host. Shared images must additionally avoid private TLS,
+    /// detached jobs and callbacks. A digest alone cannot make native code safe.
+    pub unsafe fn trusted(directory: impl AsRef<Path>, profile: &str) -> Result<Self> {
+        if !safe_name(profile) {
+            return Err("invalid profile name".into());
+        }
+        let directory = fs::canonicalize(directory)?;
+        if !directory.is_dir() {
+            return Err("expected a trusted plugin directory".into());
+        }
+        Ok(Self {
+            directory,
+            profile: profile.to_owned(),
+        })
+    }
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -146,7 +174,7 @@ impl Profile {
 }
 // Kernel manifests use static IDs. Retain only explicitly admitted product
 // IDs for the life of the process, without leaking arbitrary input strings.
-// The host serialises all admission commands.
+// Different embedded hosts can admit different names concurrently.
 static SLOTS: [OnceLock<String>; 256] = [const { OnceLock::new() }; 256];
 fn slot(name: &str) -> Result<&'static str> {
     if name.len() > 128
@@ -157,12 +185,10 @@ fn slot(name: &str) -> Result<&'static str> {
         return Err("unapproved plugin id".into());
     }
     for cell in &SLOTS {
-        if let Some(id) = cell.get() {
-            if id == name {
-                return Ok(id.as_str());
-            }
-        } else {
-            return Ok(cell.get_or_init(|| name.to_owned()).as_str());
+        // Another host may have won this cell with a different name.
+        let id = cell.get_or_init(|| name.to_owned());
+        if id == name {
+            return Ok(id.as_str());
         }
     }
     Err("host plugin ID budget exhausted".into())
@@ -212,5 +238,30 @@ impl Approved {
             image = unsafe { image.allow_shared() };
         }
         Ok(image)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::slot;
+    use std::{sync::Barrier, thread};
+
+    #[test]
+    fn concurrent_hosts_never_get_another_profiles_component_id() {
+        let barrier = Barrier::new(4);
+        thread::scope(|scope| {
+            for host in 0..4 {
+                let start = &barrier;
+                scope.spawn(move || {
+                    start.wait();
+                    for i in 0..16 {
+                        let name = format!("test-{host}-{i}");
+                        let id = slot(&name).unwrap();
+                        assert_eq!(id, name);
+                        assert!(std::ptr::eq(id, slot(&name).unwrap()));
+                    }
+                });
+            }
+        });
     }
 }

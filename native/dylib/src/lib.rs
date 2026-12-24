@@ -12,7 +12,7 @@ compile_error!("requires 64-bit little-endian GNU/Linux and procfs");
 mod gate;
 mod host;
 mod image;
-#[path = "../../src/rules.rs"]
+#[path = "../../shared/unload.rs"]
 mod native_rules;
 mod owner;
 #[cfg(feature = "services")]
@@ -31,6 +31,8 @@ use aios_kernel::{AssemblyError, KernelBuilder, Manifest, Service, ServiceId};
 use owner::Op;
 use std::{path::PathBuf, sync::Arc};
 
+/// The in-process loader. `Host` remains available for existing library users.
+pub use host::Host as DylibLoader;
 pub use host::{Host, Mapping, Report};
 pub use plugin_abi::{Reply, Request, Result};
 

@@ -56,6 +56,16 @@
 
 以下为各版本的历史验证记录。应用联调与性能对照已分别移至独立的示例和评测仓库，相关链接需要相应仓库的读取权限。
 
+### 2026-12-24　根工作区、可嵌入宿主与动态库兼容
+
+在 x86_64 GNU/Linux、Rust 1.98.1 下，以 `bbf918d5` 为重构前的对照版本。本次保留内核和 SDK 的对外路径、插件入口与 ABI 源码。原有运行目录的兼容性仍须逐套核验。
+
+- [工作区检查](../verification/check_layout.py)确认唯一宿主入口为 `host/src/main.rs`，默认构建不引入示例插件。默认特性下全工作区通过 394 项，全特性下通过 431 项，文档测试通过 9 项。两种特性配置有重叠，分别计数。
+- [独立宿主](../tools/check_dylib.py)在启动后编译新的提供方和监听器，各替换 50 次。调用方实例与映射保持不变，错误候选未覆盖原服务。事件与 Hook 验证覆盖拒绝、放行和异步调用。移除并重新装入后退出，插件映射数为零。
+- [嵌入式宿主](../sdk/interop/tests/embedded_host.py)另行运行常规 Cargo 测试中跳过的动态库用例。测试在应用自己的 Tokio 运行时上实际加载两版插件，验证同版重复装载、摘要错误回退、更新、撤回、恢复与停机。
+- [宿主单独更新](../sdk/interop/tests/host_upgrade.py)检查不匹配的 ABI 会阻止替换。另用对照版本预先构建动态库，沿用原源码位置、构建位置和工具链更新宿主。除宿主程序外，运行目录 50 份文件摘要不变。原有提供方和监听器各切换 50 次，再与在线构建的新版本各切换 20 次，均无残留插件映射。
+- [装配顺序](../examples/assembly_order.rs)覆盖 288 组组合、96 条不同路径，未发现监听顺序或错误时已完成监听器的差异。独立应用仓的集成回归覆盖插件组更新、失败回退、动态库重复装卸和资源清理。
+
 ### 2026-12-24　单宿主入口和应用边界
 
 - [入口检查](../verification/check_layout.py)核对底座只有一个宿主程序，入口为 `host/src/main.rs`。[依赖检查](../sdk/interop/tests/project_name.py)核对宿主和进程内加载器在全功能构建下均不依赖 Agent。
@@ -68,7 +78,7 @@
 - [异步派发](../src/service/dispatch.rs)和服务调用共用名额及[运行时间反馈](../src/scheduling/service/window.rs)。借用名额的回调不重复计时。每次派发仍按事件契约处理，单次 serial 的短路行为不限制其他独立请求。
 - [混合动态库联调](../sdk/interop/tests/combined_admission.py)通过两个独立编译的插件直接校验服务、并行通知、顺序裁决、异步 waterfall 及一次性监听。每轮同时提交 48 项，服务与监听共存和仅保留监听两组在途峰值均为 20。配置总额度 3 时两组峰值均为 3，显式 single 的峰值为 1。两轮后活动数均回到 0，插件均可卸载。
 - 4 个逻辑 CPU，保持单线程 Tokio 示例入口和插件源码不变。每轮同时放行 1,000 个请求，服务、并行通知、顺序裁决、异步 waterfall 各 250 次，每次等待 2 ms。与仅支持纯异步服务自动并发的上一版相比，最终联调包六轮 P95 中位数从 2,015.58 ms 降至 33.66 ms，最后完成时间中位数从 2,121.34 ms 降至 34.11 ms。宿主峰值 RSS 中位数从 11.60 MiB 增至 14.75 MiB。两版各 6,000 项结果全部正确。该结果只适用于本次插件等待型负载。
-- [宿主控制台](../host/src/runtime/console.rs)使用单一控制台读线程，避免重复提交阻塞读取时临时增加输入线程。完整宿主在启动后编译新版插件并交替更换 50 次，另用预构建插件交替更换 20 次。服务提供方与监听器各替换 70 次，消费者未重建。两轮各 1,000 次状态查询均只有一个读线程，停止命令和输入关闭均可正常退出。
+- [宿主控制台](../host/src/console.rs)使用单一控制台读线程，避免重复提交阻塞读取时临时增加输入线程。完整宿主在启动后编译新版插件并交替更换 50 次，另用预构建插件交替更换 20 次。服务提供方与监听器各替换 70 次，消费者未重建。两轮各 1,000 次状态查询均只有一个读线程，停止命令和输入关闭均可正常退出。
 - [清单回归](../verification/concurrency/tests/sdk_manifest.rs)区分自动生成的异步入口声明和未经分类的手写接口。允许并发的单实例插件仍不能按多副本装配。内置和动态库 SDK 的 79 个 ctx 固有方法、126 种方法与阶段组合及异步声明相符。
 - [DSH 兼容性回归](https://git.xiling.dev/Tenon/benchmarks/src/branch/main/verification/concurrency/cordis-sdk/live/sessions.mjs)使用 DSH 0.3.0-rc.4 原有 Agent Loop、工具和技能组件以及固定的模型响应。跨进程调用与本地委托各完成 1,000 个独立会话，每组 4,000 次受管调用无拒绝、取消或过期。该回归只检查功能。
 - [模型与假设](reliability.md#异步服务背压与自动并发调节)明确程序集成检查与形式化检查各自的范围。内核全功能测试通过 328 项，SDK 全功能测试通过 100 项，288 种装配组合结果一致。
@@ -304,7 +314,7 @@ RUSTUP_TOOLCHAIN=1.98.1 python3 verification/runtime_mutations.py
 sh bridge/verification/check.sh --mutations
 cargo +1.98.1 test --offline --locked --all-features --all-targets
 cargo +1.98.1 test --offline --locked --doc
-cargo +1.98.1 test --offline --locked --manifest-path sdk/Cargo.toml --workspace --all-features
+cargo +1.98.1 test --offline --locked -p plugin-sdk --all-features
 cargo +1.98.1 run --offline --locked --manifest-path sdk/consumer/Cargo.toml
 cargo +1.98.1 run --offline --locked --example assembly_order -- --check
 cargo +1.98.1 test --offline --locked --manifest-path verification/native-composition/Cargo.toml --workspace --all-features

@@ -21,7 +21,7 @@ jobs:
           - runner: ubuntu-24.04-arm
             arch: aarch64
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 10
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
@@ -33,20 +33,20 @@ jobs:
       - name: Check formatting
         run: cargo +1.98.1 fmt --all --check
       - name: Lint
-        run: cargo +1.98.1 clippy --locked --all-targets --all-features -- -D warnings
+        run: cargo +1.98.1 clippy --locked --workspace --all-targets --all-features -- -D warnings
       - name: Test
         run: |
-          cargo +1.98.1 test --locked --all-targets
-          cargo +1.98.1 test --locked --all-targets --all-features
+          cargo +1.98.1 run --locked -- --help
+          cargo +1.98.1 test --locked -p aios-kernel --all-targets
+          cargo +1.98.1 test --locked --workspace --all-targets
+          cargo +1.98.1 test --locked --workspace --all-targets --all-features
       - name: Check the Rust plugin SDK and standalone consumer
         env:
           CARGO_TARGET_DIR: ${{ runner.temp }}/sdk-test
         run: |
-          cargo +1.98.1 fmt --manifest-path sdk/Cargo.toml --all --check
           cargo +1.98.1 fmt --manifest-path sdk/consumer/Cargo.toml --all --check
-          cargo +1.98.1 clippy --locked --manifest-path sdk/Cargo.toml --workspace --all-features --all-targets -- -D warnings
-          cargo +1.98.1 test --locked --manifest-path sdk/Cargo.toml --workspace
-          cargo +1.98.1 test --locked --manifest-path sdk/Cargo.toml --workspace --all-features
+          cargo +1.98.1 test --locked -p plugin-sdk
+          cargo +1.98.1 test --locked -p plugin-sdk --all-features
           cargo +1.98.1 run --locked --manifest-path sdk/consumer/Cargo.toml
           cargo +1.98.1 run --locked --manifest-path sdk/consumer/Cargo.toml -- --manifest
       - name: Check pinned Cordis behavior and SDK wire formats
@@ -64,13 +64,13 @@ jobs:
           "$PLUGIN_SDK_NODE" "$NODE_PATH/typescript/bin/tsc" \
             --noEmit --target es2024 --lib es2024,dom --strict --module NodeNext \
             --moduleResolution NodeNext --types node --typeRoots "$NODE_PATH/@types" sdk/cordis/tests/types.mts
+          cargo +1.98.1 build --locked --manifest-path sdk/Cargo.toml --all-features --examples
           "$PLUGIN_SDK_NODE" --test \
             sdk/cordis/tests/*.test.mjs \
             verification/concurrency/cordis-sdk/*.test.mjs \
             verification/concurrency/dsh-contract.test.mjs \
             verification/concurrency/manifest.test.mjs \
             verification/concurrency/envelope.test.mjs
-          cargo +1.98.1 build --locked --manifest-path sdk/Cargo.toml --all-features --examples
           "$PLUGIN_SDK_NODE" sdk/cordis/examples/roundtrip.mjs \
             "$CARGO_TARGET_DIR/debug/examples/cordis_bridge"
           "$PLUGIN_SDK_NODE" sdk/cordis/examples/burst.mjs \
@@ -83,6 +83,17 @@ jobs:
           CARGO_PROFILE_DEV_DEBUG: '0'
           CARGO_PROFILE_TEST_DEBUG: '0'
         run: sh bridge/verification/check.sh --dsh
+      - name: Verify the source-only workspace outside the checkout
+        if: matrix.arch == 'x86_64'
+        run: |
+          out="$RUNNER_TEMP/kernel-src"
+          python3 -B verification/package-sdk.py "$out" --source-only --with-compat5 --with-dylib > "$RUNNER_TEMP/kernel-src.sha256"
+          cd "$out"
+          sha256sum --check "$RUNNER_TEMP/kernel-src.sha256"
+          unzip -q plugin-sdk-*.zip
+          cd plugin-sdk-*/
+          sha256sum --quiet --check SHA256SUMS
+          cargo +1.98.1 run --locked -- --help
       - name: Check offline SDK bundle from a clean Cargo home
         if: matrix.arch == 'x86_64'
         env:
@@ -151,7 +162,7 @@ jobs:
           cargo +1.98.1 test --locked --workspace --all-features -- --test-threads=1
           AIOS_DYLIB_LANES=2 cargo +1.98.1 test --locked --all-features --test scale -- --test-threads=1
       - name: Compile documentation tests
-        run: cargo +1.98.1 test --locked --doc
+        run: cargo +1.98.1 test --locked --workspace --all-features --doc
       - name: Compose independently packaged native components
         run: |
           cargo +1.98.1 fmt --all --manifest-path verification/native-composition/Cargo.toml --check
@@ -175,43 +186,32 @@ jobs:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
           persist-credentials: false
-      - name: Replace a provider and a listener in the running host
+      - name: Check single-process hot swaps, embedding and Cordis interoperability
         run: |
           rustup toolchain install 1.98.1 --profile minimal --component rustfmt --component clippy
           for manifest in host/Cargo.toml sdk/interop/*/Cargo.toml; do
             cargo +1.98.1 fmt --manifest-path "$manifest" --check
           done
+          rustfmt +1.98.1 --edition 2024 --check examples/dynamic-assembly/*.rs
           cargo +1.98.1 fetch --locked --manifest-path host/Cargo.toml
           cargo +1.98.1 run --locked --offline --manifest-path sdk/interop/basic/Cargo.toml --example builtin
-          python3 sdk/interop/lab.py check --late-build --repeat 8
-          python3 -B sdk/interop/tests/discovery.py
-          PLUGIN_SDK_HOME="$RUNNER_TEMP/plugin-minimal" python3 -B sdk/interop/lab.py prepare --minimal
-          PLUGIN_SDK_HOME="$RUNNER_TEMP/plugin-minimal" python3 -B sdk/interop/tests/host_entry.py
-          PLUGIN_SDK_HOME="$RUNNER_TEMP/plugin-minimal" python3 -B sdk/interop/tests/discovery.py
-          PLUGIN_SDK_HOME="$RUNNER_TEMP/plugin-minimal" python3 -B sdk/interop/late_memory.py
-          PLUGIN_SDK_HOME="$RUNNER_TEMP/plugin-minimal" python3 -B sdk/interop/tests/scopes.py
-          for example in late_init optional_init public_hooks async_features provision groups addons children replicas default_admission combined_admission backpressure; do
-            PLUGIN_SDK_HOME="$RUNNER_TEMP/plugin-minimal" python3 -B "sdk/interop/tests/$example.py"
-          done
-          PLUGIN_SDK_HOME="$RUNNER_TEMP/plugin-minimal" python3 -B sdk/interop/tests/project_name.py --image
+          npm ci --prefix sdk/cordis --ignore-scripts --no-audit --no-fund
+          export PLUGIN_SDK_NODE="$(npm exec --yes --package=node@24.16.0 -- node -p process.execPath)"
+          test -x "$PLUGIN_SDK_NODE"
+          python3 -B tools/check_dylib.py --cordis
           python3 -B sdk/interop/tests/project_name.py --resident
           cargo +1.98.1 test --locked --offline --manifest-path sdk/interop/unit-guard/Cargo.toml --test portable
           python3 -B sdk/interop/tests/context_surface.py
-          python3 native/dylib/verification/late_listener.py
           for example in unit-a unit-b unit-b2 unit-flow unit-guard; do
             cargo +1.98.1 check --locked --offline --all-targets --manifest-path "sdk/interop/$example/Cargo.toml"
           done
           RUSTFLAGS="-Cprefer-dynamic" CARGO_TARGET_DIR="$PWD/target/dylib-build" \
             cargo +1.98.1 clippy --release --locked --manifest-path host/Cargo.toml --all-targets --all-features -- -D warnings
-      - name: Compare services, event delivery and Hook outcomes with Cordis
-        run: |
-          npm ci --prefix sdk/cordis --ignore-scripts --no-audit --no-fund
-          npm exec --yes --package=node@24.16.0 -- node sdk/interop/tests/cordis.mjs
-          PLUGIN_SDK_HOME="$RUNNER_TEMP/plugin-minimal" npm exec --yes --package=node@24.16.0 -- node sdk/interop/tests/scoped_reference.mjs
 
   model:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # Each behavioral mutation must compile successfully before the negative test runs.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:

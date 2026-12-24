@@ -8,7 +8,11 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+from cargo_workspace import reduce_workspace
 
 ROOT = Path(__file__).resolve().parents[1]
 EFFECTS = "effects_are_private_until_commit_and_withdraw_only_their_own_contribution"
@@ -429,6 +433,7 @@ def check() -> None:
         for suite in SUITES:
             path = Path("tests") / f"{suite}.rs"
             shutil.copyfile(ROOT / path, scratch / path)
+        reduce_workspace(scratch, sdk=False)
         for suite, cases in SUITES.items():
             baseline = run(scratch, suite)
             if baseline.returncode:

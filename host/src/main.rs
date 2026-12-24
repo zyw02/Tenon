@@ -1,9 +1,9 @@
-//! The single process entry point for the plugin runtime.
+//! The only process entry point. Applications may instead link plugin_host.
 #![recursion_limit = "256"]
 
+mod console;
 mod process;
-mod runtime;
 
-fn main() -> plugin_sdk::Result<()> {
+fn main() -> plugin_host::Result<()> {
     process::run()
 }

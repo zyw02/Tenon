@@ -3,7 +3,7 @@
 #![feature(proc_macro_hygiene)]
 #[path = "../src/rules.rs"]
 mod rules;
-#[path = "../native/src/rules.rs"]
+#[path = "../native/shared/unload.rs"]
 mod native_rules;
 #[path = "../bridge/src/rules.rs"]
 mod bridge_rules;

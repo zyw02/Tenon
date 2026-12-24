@@ -18,3 +18,5 @@
 /dist/*.plugin.json
 /verification/concurrency/cordis-sdk/node_modules/
 /sdk/cordis/node_modules/
+/tools/__pycache__/
+/native/.rust-negative-*/

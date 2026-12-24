@@ -1,26 +1,45 @@
 # 宿主与跨进程接入
 
-**底座只需启动一个进程 `plugin-host`。** 它按 profile 装配插件，管理服务依赖和插件生命周期。`plugin-dylib-host` 是进程内的动态库加载器，由宿主直接调用，无需单独启动。
+**同一套宿主支持独立运行和嵌入应用。** 两种方式都按 profile 选择插件，由内核处理依赖、启停与资源回收。动态库加载器在当前进程内运行。
 
-插件作者统一使用 `plugin-sdk`。插件可以编入宿主，也可以按配套的 SDK 和 ABI 约定构建为 Rust 动态库。加载器只处理通用的插件接口。应用自行定义业务契约。需要访问其他进程中的服务时，再配置 `aios-bridge`。
+| 目标 | 使用入口 | 谁负责启动 |
+|---|---|---|
+| 开发 Rust 插件 | `plugin-sdk`，实现 `apply` | 宿主装入插件并调用入口 |
+| 独立运行底座 | `plugin-host` 可执行程序 | 操作系统或进程管理器 |
+| 在现有应用内装配动态库 | `plugin_host::Host` | 应用提供 Tokio 运行时并负责停机 |
+| 仅嵌入内核 | `aios-kernel` | 应用自行注册组件和提交装配目标 |
+
+## 源码与构建范围
+
+完整源码的根工作区包含内核、宿主、SDK、声明宏和一个按需测试的插件示例，共用根目录的 `Cargo.lock` 和 `target/`。下表所列的相对路径均从源码根目录开始。
+
+| 目录 | 内容 |
+|---|---|
+| `src/` | 内核。单独执行 `cargo build --locked -p aios-kernel`，不引入宿主和第三方运行依赖。 |
+| `host/src/` | `main.rs` 是唯一的宿主程序入口。`lib.rs` 导出宿主库，`runtime.rs` 管理装配和在线换版。 |
+| `sdk/`、`sdk/macros/` | 插件 API、声明宏和示例。插件作者只需依赖 `plugin-sdk`。 |
+| `native/dylib/` | 进程内加载器 `DylibLoader` 和私有 ABI，保留独立的链接设置和锁文件。 |
+| `native/`、`native/shared/` | cdylib 加载器及两种加载器共用的卸载条件。两种动态库的接口不同。 |
+| `bridge/` | 可选的跨进程和跨设备通信，按需单独构建。 |
+| `examples/` | [编写插件与动态装配](handbook-plugins.md#运行随附示例)。示例插件不参与默认构建。 |
 
 ## 底座进程入口
 
-**底座进程由 `host/src/main.rs` 启动，插件由底座调用 `apply` 初始化。** 底座核心以 Rust 库的形式提供，入口在 `src/lib.rs`。编写插件无需新增 `main`，也无需修改宿主源码。
+命令行程序负责解析参数、接收退出信号和处理控制台输入输出。编写插件无需新增 `main`。
 
 ### 启动空底座
 
-在 GNU/Linux 下，从源码根目录执行以下命令。默认构建不包含智能体应用和示例契约。
+在 GNU/Linux 下，从完整源码根目录执行以下命令。仓库用 `rust-toolchain.toml` 选择 Rust 1.98.1。默认构建不包含智能体应用和示例契约。
 
 ```sh
-cargo +1.98.1 run --locked --manifest-path host/Cargo.toml
+cargo run --locked
 ```
 
 无参数启动时，底座不读取当前目录的插件或配置。进程输出 `started` 后在前台常驻，标准输入关闭不影响运行。按 Ctrl+C 或发送 `SIGTERM` 时，底座撤回插件，等待受管资源回收，成功后输出 `stopped` 并退出。
 
 ### 使用 profile 启动
 
-常驻和交互模式使用同一个 `plugin-host`。指定同一份 profile 时，两种模式使用相同的作用域和插件配置。
+**加载独立编译的插件时，请使用配套运行目录中的程序和动态库。** `cargo run` 默认生成的调试版本不能与另一套发布构建的插件混用。常驻和交互模式使用同一个 `plugin-host`。指定同一份 profile 时，两种模式使用相同的作用域和插件配置。
 
 以下命令使用 `basic` 示例。先按[构建与安装](handbook-runtime.md#5-构建插件)执行完整的 `prepare`，构建并批准三个示例插件。`basic` 中的 `caller` 依赖示例契约库。开发自有插件时可执行 `prepare --minimal`，使用自己的 profile。
 
@@ -39,6 +58,55 @@ LD_LIBRARY_PATH="$home" "$home/plugin-host" --serve "$home/plugins" --profile ba
 ```
 
 `lab.py serve` 和 `lab.py console` 直接启动 Rust 宿主。宿主在进程内加载动态库，运行时无需 Python 进程转发请求。
+
+## 在应用中嵌入宿主
+
+已有 Rust 应用可以直接依赖 `plugin-host`，无需再启动一个进程。以下示例假定底座源码与应用目录并列，目录名为 `kernel`。
+
+```toml
+[dependencies]
+plugin-host = { path = "../kernel/host" }
+tokio = { version = "1", features = ["rt", "macros", "time"] }
+```
+
+应用负责创建 Tokio 运行时，并在退出前等待 `shutdown()` 完成。宿主库不读取标准输入，也不安装进程信号处理器。
+
+```rust
+use plugin_host::{Host, Result};
+
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> Result<()> {
+    let mut host = Host::start(None).await?;
+    assert!(host.status().selected.is_empty());
+    host.shutdown().await
+}
+```
+
+`Host::start(None)` 启动空宿主，不接受来自任意目录的装载请求。需要在线装载插件时，启动前用 `PluginSource::trusted` 绑定受控目录和 profile，再将该来源传给 `Host::start(Some(source))`。可在 profile 中将插件标为 `disabled: true`，待需要时显式加载。
+
+```rust
+use plugin_host::{Host, PluginSource, Result};
+use std::path::Path;
+
+// 调用方须保证目录只能由可信管理员写入，且每项制品均通过审核。
+async unsafe fn open_host(directory: &Path) -> Result<Host> {
+    let source = unsafe { PluginSource::trusted(directory, "basic")? };
+    Host::start(Some(source)).await
+}
+```
+
+| 宿主库接口 | 用途 |
+|---|---|
+| `host.status()` | 查看已选插件 ID、当前映射数和累计解除映射数。已选插件可能仍在等待依赖。 |
+| `host.services()` | 查询已就绪的增量服务及其方法签名。 |
+| `host.call(key, method, input).await` | 从受信任的宿主入口调用增量服务。插件间调用仍使用各自的 ctx。 |
+| `host.load(name).await` | 按制品名称装入或替换已批准的插件。重复装入相同制品和配置不会重复启动。 |
+| `host.remove(id).await` | 按插件 ID 撤下插件，重新计算依赖关系。 |
+| `host.shutdown().await` | 撤下全部选项并等待受管资源回收。停机后重新使用需创建新的宿主。 |
+
+**构建要求。** 宿主与插件必须使用配套的 ABI 库、工具链和标准库。独立 Cargo 工程的依赖与链接结果可能不同。运行前应核对应用实际链接的 `libplugin_abi.so` 与插件构建目录中该文件的 SHA-256。仅凭 Rust 版本或源码版本相同无法确认兼容性。宿主控制接口只应向受信任的管理端开放。
+
+**换版要求。** 逐次等待装载、移除和停机操作完成。新版本初始化失败时，原版本继续提供服务。若新版本已经发布，旧版本清理报错，先通过 `host.diagnostics()` 核对当前选择和隔离记录，再决定如何恢复。不要强制卸载仍有调用或任务的动态库。
 
 ## 内置 Rust 插件
 
@@ -71,7 +139,7 @@ cargo +1.98.1 run --locked --manifest-path sdk/Cargo.toml --example memory
 
 ## 动态库加载器与契约登记
 
-本仓库的 `plugin-host` 已启用增量契约。经批准的插件可以带入新服务、事件和 Hook，宿主无需为每种插件增加适配分支。自定义宿主从 `Contracts::new()` 创建契约目录时，默认只接受预登记契约。可以分别允许插件声明新服务和新事件，Hook 使用事件选项。
+独立宿主和嵌入式 `Host` 均已启用增量契约。经批准的插件可以带入新服务、事件和 Hook，宿主无需为每种插件增加适配分支。直接使用底层加载器、自行从 `Contracts::new()` 创建契约目录时，默认只接受预登记契约。可以分别允许插件声明新服务和新事件，Hook 使用事件选项。
 
 | 接口 | 用途 |
 |---|---|
@@ -184,7 +252,7 @@ listener.peer("caller").receive_waterfall::<Wrap>()?;
 
 ```sh
 cargo +1.98.1 build --locked --manifest-path sdk/Cargo.toml --features wire --example cordis_bridge
-node sdk/cordis/examples/roundtrip.mjs sdk/target/debug/examples/cordis_bridge
+node sdk/cordis/examples/roundtrip.mjs "${CARGO_TARGET_DIR:-target}/debug/examples/cordis_bridge"
 ```
 
 调用顺序为 `entry.run("AIOS")` → Rust `lookup.run` → JS `memory.search`，返回 `lookup(memory:AIOS)`。

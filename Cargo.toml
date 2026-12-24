@@ -12,7 +12,21 @@ transport = []
 contract-metadata = []
 ctx = []
 
-[dependencies]
-
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(verus_keep_ghost)'] }
+
+# Keep the root library and paths stable for plugin and application authors.
+# Cargo includes the path dependencies sdk and sdk/macros automatically.
+# The example has no binary target and is excluded from the default build.
+[workspace]
+resolver = "3"
+members = ["host", "examples/greeting-plugin"]
+default-members = [".", "host", "sdk"]
+# The native loaders have independent link settings and ABI locks. Bridge,
+# interop fixtures and external consumers must still build independently.
+exclude = ["native", "bridge", "sdk/consumer", "sdk/interop", "verification"]
+
+[workspace.dependencies]
+serde = "1"
+serde_json = "1"
+tokio = "1"

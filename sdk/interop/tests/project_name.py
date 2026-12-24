@@ -37,17 +37,19 @@ def public_names():
         "cargo", "metadata", "--format-version", "1", "--no-deps", "--offline",
         "--locked", "--manifest-path", ROOT / "host/Cargo.toml",
     ], text=True)
-    package, = json.loads(raw)["packages"]
+    package, = [p for p in json.loads(raw)["packages"]
+                if Path(p["manifest_path"]) == ROOT / "host/Cargo.toml"]
+    assert any("lib" in t["kind"] for t in package["targets"]), package["targets"]
     binaries = [(t["name"], Path(t["src_path"])) for t in package["targets"] if "bin" in t["kind"]]
     assert binaries == [("plugin-host", ROOT / "host/src/main.rs")], binaries
     tree = subprocess.check_output([
         "cargo", "tree", "--offline", "--locked", "--edges", "normal",
-        "--prefix", "none", "--manifest-path", ROOT / "host/Cargo.toml",
+        "--prefix", "none", "-p", "plugin-host", "--manifest-path", ROOT / "host/Cargo.toml",
     ], text=True)
     linked = {row.split()[0] for row in tree.splitlines() if row.strip()}
     kernel = tomllib.loads((ROOT / "Cargo.toml").read_text())["package"]["name"]
     assert {"plugin-sdk", kernel, "plugin-dylib-host"} <= linked, linked
-    assert not ({"aios-agent", "plugin-contracts"} & linked), linked
+    assert not ({"aios-agent", "plugin-contracts", "greeting-plugin"} & linked), linked
     for manifest in ("host/Cargo.toml", "native/dylib/Cargo.toml"):
         graph = subprocess.check_output([
             "cargo", "tree", "--offline", "--locked", "--all-features",
@@ -58,7 +60,8 @@ def public_names():
 
     # Keep the dependency graph and author examples independent of the
     # product. The examples can reference each other only through contracts.
-    authors = [ROOT / "sdk/consumer", HERE.parent / "basic", HERE.parent / "contracts",
+    authors = [ROOT / "examples/greeting-plugin", ROOT / "sdk/consumer",
+               HERE.parent / "basic", HERE.parent / "contracts",
                *sorted(HERE.parent.glob("unit-*"))]
     for folder in authors:
         dependencies = tomllib.loads((folder / "Cargo.toml").read_text())["dependencies"]

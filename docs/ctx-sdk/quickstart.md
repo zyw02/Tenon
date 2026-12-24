@@ -105,8 +105,8 @@ Cordis 插件继续使用原生 `ctx`。宿主按调用场景选择路由方式�
 
 ```bash
 cargo +1.98.1 build --offline --locked --manifest-path sdk/Cargo.toml --features wire --examples
-node sdk/cordis/examples/roundtrip.mjs sdk/target/debug/examples/cordis_bridge
-node sdk/cordis/examples/burst.mjs sdk/target/debug/examples/cordis_load
+node sdk/cordis/examples/roundtrip.mjs "${CARGO_TARGET_DIR:-target}/debug/examples/cordis_bridge"
+node sdk/cordis/examples/burst.mjs "${CARGO_TARGET_DIR:-target}/debug/examples/cordis_load"
 ```
 
-若 Cargo 输出目录已修改，将命令中的 `sdk/target` 替换为实际路径。接口约束见[兼容范围](compatibility.md)和[跨进程服务调用](protocol.md)。
+接口约束见[兼容范围](compatibility.md)和[跨进程服务调用](protocol.md)。

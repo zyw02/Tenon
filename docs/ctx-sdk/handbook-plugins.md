@@ -31,13 +31,33 @@ plugin-sdk.workspace = true
 
 插件何时装入不影响调用写法。已知接口的业务代码优先用强类型客户端，编译器可以检查参数和返回值。
 
+## 运行随附示例
+
+完整源码的 `examples/` 目录提供两个相互衔接的示例。使用 64 位 GNU/Linux、Rust 1.98.1 和 Python 3.9 或更高版本。在源码根目录执行
+
+```sh
+cargo test --locked -p greeting-plugin
+cargo fetch --locked
+python3 -B examples/dynamic-assembly/run.py
+```
+
+[编写服务插件](../../examples/greeting-plugin/README.md)展示一份最小契约、插件入口和调用测试。宿主调用 `src/lib.rs` 中的 `apply`，插件无需提供程序入口。
+
+[动态装配](../../examples/dynamic-assembly/README.md)使用同一份插件源码构建动态库。调用方先等待 `greeting` 服务，提供方装入后返回 `Hello, Ada!`。换版后返回 `你好，Ada！`，调用方的实例编号保持不变。撤下提供方会暂停调用方，重新装入后恢复。
+
+若要逐条操作，运行 `python3 -B examples/dynamic-assembly/run.py --interactive`，依次输入下列控制台命令。
+
+[commands.txt](../../examples/dynamic-assembly/commands.txt)
+
+第 1 至第 7 节以 `sdk/interop/basic/` 中的插件为例，分别说明接口、实现、调用、事件与交付步骤。
+
 ## 1. 选择或定义服务接口
 
 如果共享契约已经定义了所需的服务接口，新的 provider 直接引用该接口，实现其中的方法，并[注册服务实现](#2-实现并注册服务)。只要接口和行为符合原契约，调用方无需修改或重新构建。
 
 新服务的契约可以直接随提供方源码交付。需要强类型调用时，由提供方和调用方共享该接口定义，其他插件无需引入。通用调用方可以在运行时读取服务键、版本、方法和签名，无需引用该服务的 Rust trait。
 
-SDK 示例宿主可以在运行期间识别新接口，无需修改宿主源码、重新编译或重启宿主。自定义宿主需在初始化时启用 `with_incremental_services()`，详见[动态库加载器与契约登记](handbook-host.md#动态库加载器与契约登记)。
+独立宿主和嵌入式 `Host` 均可在运行期间识别新接口，无需重新编译或重启宿主。自行集成底层加载器时需在初始化阶段启用 `with_incremental_services()`，详见[动态库加载器与契约登记](handbook-host.md#动态库加载器与契约登记)。
 
 ### 定义服务契约
 

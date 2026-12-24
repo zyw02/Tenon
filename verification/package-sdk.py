@@ -9,9 +9,13 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import tomllib
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+from cargo_workspace import reduce_workspace
 
 ROOT = Path(__file__).resolve().parents[1]
 VERSION = tomllib.loads((ROOT / "sdk/Cargo.toml").read_text())["package"]["version"]
@@ -34,7 +38,12 @@ COMPAT_FILES = (
     "bridge/compat5/src/**/*.rs", "bridge/compat5/tests/*.rs",
 )
 DYLIB_FILES = (
-    "host/Cargo.toml", "host/Cargo.lock", "host/src/**/*.rs",
+    "examples/README.md", "examples/greeting-plugin/Cargo.toml", "examples/greeting-plugin/README.md",
+    "examples/greeting-plugin/src/*.rs", "examples/greeting-plugin/tests/*.rs",
+    "examples/dynamic-assembly/README.md", "examples/dynamic-assembly/*.rs",
+    "examples/dynamic-assembly/profile.json", "examples/dynamic-assembly/commands.txt",
+    "examples/dynamic-assembly/run.py",
+    "host/Cargo.toml", "host/src/**/*.rs", "host/tests/*.rs", "tools/cargo_workspace.py", "tools/check_dylib.py",
     "sdk/interop/README.md", "sdk/interop/*.py", "sdk/interop/allowed-plugins.json",
     "sdk/interop/profiles/*/profile.json",
     "sdk/interop/basic/*.rs", "sdk/interop/tutorial/*.rs", "sdk/interop/tutorial/profile.json",
@@ -46,7 +55,7 @@ DYLIB_FILES = (
     "native/dylib/verification/late_listener.py", "native/dylib/verification/late_listener.rs",
     "docs/ctx-sdk/dylib.md", "docs/ctx-sdk/dylib-api.md", "docs/ctx-sdk/plugin-tutorial.md",
     "docs/ctx-sdk/handbook-*.md",
-    "native/Cargo.toml", "native/src/**/*.rs", "native/sdk/Cargo.toml", "native/sdk/src/**/*.rs",
+    "native/Cargo.toml", "native/shared/*.rs", "native/src/**/*.rs", "native/sdk/Cargo.toml", "native/sdk/src/**/*.rs",
 )
 KERNEL_SOURCE_FILES = (
     "examples/*.rs", "tests/*.rs", "tests/behavior_compare/*.mjs",
@@ -54,7 +63,7 @@ KERNEL_SOURCE_FILES = (
 )
 GUIDES = ("quickstart", "sdk", "ctx", "release-api", "compatibility", "channels", "protocol", "manifest")
 INCLUDE = (
-    "Cargo.toml", "Cargo.lock", "src/**/*.rs", "sdk/Cargo.toml", "sdk/Cargo.lock",
+    "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "src/**/*.rs", "sdk/Cargo.toml",
     "sdk/src/**/*.rs", "sdk/consumer/Cargo.toml", "sdk/consumer/Cargo.lock",
     "sdk/consumer/src/*.rs", "sdk/consumer/src/request.json", "sdk/examples/*.rs",
     "sdk/macros/Cargo.toml", "sdk/macros/src/**/*.rs", "sdk/tests/*.rs",
@@ -106,6 +115,8 @@ def stage(destination: Path, *, bridge: bool = False, compat5: bool = False,
             target = destination / source.relative_to(ROOT)
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(source, target)
+    if not dylib:
+        reduce_workspace(destination, sdk=True)
     intro = (ROOT / "sdk/README.md").read_text()
     if source_only:
         intro = """# 插件 SDK 源码
@@ -114,7 +125,7 @@ def stage(destination: Path, *, bridge: bool = False, compat5: bool = False,
 
 ~~~sh
 cargo +1.98.1 fetch --locked --manifest-path sdk/Cargo.toml
-cargo +1.98.1 test --locked --manifest-path sdk/Cargo.toml --workspace --all-features
+cargo +1.98.1 test --locked -p plugin-sdk --all-features
 ~~~
 """
         if bridge:
@@ -148,15 +159,25 @@ cargo +1.98.1 run --locked --manifest-path bridge/Cargo.toml --no-default-featur
 
 ## 启动底座
 
-底座进程 `plugin-host` 的唯一入口是 [host/src/main.rs](host/src/main.rs)。[src/lib.rs](src/lib.rs) 提供核心库。`plugin-dylib-host` 是进程内的动态库加载器，无需另行启动。插件只实现 `apply`，由底座按 profile 加载。独立示例、测试和跨进程工具按需运行。
+根工作区包含内核、宿主、SDK 和宏。底座进程 `plugin-host` 的唯一入口是 [host/src/main.rs](host/src/main.rs)。[宿主库](host/src/lib.rs) 支持在应用的 Tokio 运行时中进行相同的插件装配。[内核](src/lib.rs) 可单独构建。`DylibLoader` 在宿主进程内加载动态库。插件只实现 `apply`，由底座按 profile 加载。独立示例、测试和跨进程工具按需运行。
 
 在 Linux x86_64 GNU 环境的包根目录启动空底座，无需配置模型或智能体。
 
 ~~~sh
-cargo +1.98.1 run --locked --manifest-path host/Cargo.toml
+cargo run --locked
 ~~~
 
 进程在前台常驻，按 Ctrl+C 退出。按 profile 启动和加载插件的步骤见[底座进程入口](docs/ctx-sdk/handbook-host.md#底座进程入口)。
+
+## 插件开发与动态装配
+
+[两个入门示例](examples/README.md)复用同一份服务插件源码。第一个检查服务注册、调用和撤回，第二个在标准宿主中验证动态库热替换和依赖恢复。
+
+~~~sh
+cargo test --locked -p greeting-plugin
+cargo fetch --locked
+python3 -B examples/dynamic-assembly/run.py
+~~~
 
 ## 验证插件装配
 
@@ -178,7 +199,7 @@ python3 sdk/interop/lab.py check --late-build
     elif dylib:
         intro = """# AIOS Rust 动态库插件开发
 
-先阅读[插件开发与 profile 装配指南](docs/ctx-sdk/plugin-tutorial.md)。服务调用方、提供方、流程插件和审批插件分别构建，并使用配套的 SDK 与共享契约。上一版动态库须用本包重编。
+先阅读[插件开发与 profile 装配指南](docs/ctx-sdk/plugin-tutorial.md)。服务调用方、提供方、流程插件和审批插件分别构建，并使用配套的 SDK 与共享契约。制品与宿主的 ABI 不匹配时，需要配套重编。
 
 建议在解压目录执行 `python3 sdk/interop/lab.py check`，自动核对服务互调、事件通知、Hook 裁决、在线换版和异常回退。手动演示时可直接启动单进程宿主。
 
@@ -250,8 +271,7 @@ stop
                     "sdk/consumer/Cargo.toml",
                     *(["--sync", "bridge/Cargo.toml"] if bridge else []),
                     *(["--sync", "bridge/compat5/Cargo.toml"] if compat5 else []),
-                    *(["--sync", "native/dylib/Cargo.toml", "--sync",
-                       "host/Cargo.toml"] if dylib else []),
+                    *(["--sync", "native/dylib/Cargo.toml"] if dylib else []),
                     "--locked", "--offline", "--versioned-dirs",
                     "vendor"], cwd=destination, check=True, stdout=subprocess.DEVNULL)
     (destination / ".cargo").mkdir()

@@ -1,0 +1,4 @@
+[
+  { "id": "welcome", "name": "welcome", "disabled": true },
+  { "id": "greeting", "name": "greeting-v1", "disabled": true }
+]

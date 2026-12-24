@@ -1,0 +1,11 @@
+load welcome
+services
+load greeting-v1
+call welcome render "Ada"
+load greeting-v2
+call welcome render "Ada"
+remove greeting
+services
+load greeting-v1
+call welcome render "Ada"
+stop

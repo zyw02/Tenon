@@ -1,15 +1,15 @@
-pub(crate) mod console;
+mod control;
 pub(crate) mod profile;
-use plugin_dylib_host::{
-    Artifact, Host as DylibLoader,
+use dylib_loader::{
+    Artifact, DylibLoader,
     services::{Contracts, Deployment, Description, Registered, Replacement},
 };
 use plugin_sdk::{
     Result,
     host::{self, Kernel, PluginBatch, Target},
 };
-use profile::{GroupBinding, Profile, Source, approved};
-use serde_json::{Value, json};
+use profile::{GroupBinding, PluginSource, Profile, approved};
+use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
@@ -30,36 +30,74 @@ struct Enrollment {
     registration: Registered,
     discover: Vec<String>,
 }
-pub(crate) struct Runtime<'profile> {
+
+/// Snapshot for embedders. Selection does not imply dependency readiness.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostStatus {
+    pub selected: Vec<&'static str>,
+    pub loaded: usize,
+    pub unmapped: u64,
+}
+
+/// A successful selection or replacement. The fast path may update just
+/// one provider without publishing a new assembly revision.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoadResult {
+    pub selected: &'static str,
+    pub replaced: bool,
+    pub revision: Option<u64>,
+}
+
+/// Owns the kernel, the in-process loader and one profile's assembly.
+/// Complete lifecycle operations before dropping the host or its executor.
+#[must_use = "call shutdown().await before shutting down the Tokio runtime"]
+pub struct Host {
     kernel: Kernel,
     loader: DylibLoader,
     contracts: Contracts,
-    scope: &'profile str,
+    source: Option<PluginSource>,
+    stopped: bool,
     registered: BTreeMap<&'static str, Enrollment>,
     active: BTreeMap<&'static str, Selected>,
 }
-impl<'profile> Runtime<'profile> {
+impl Host {
     fn new(
         kernel: Kernel,
         loader: DylibLoader,
         contracts: Contracts,
-        scope: &'profile str,
+        source: Option<PluginSource>,
     ) -> Self {
         Self {
             kernel,
             loader,
             contracts,
-            scope,
+            source,
+            stopped: false,
             registered: BTreeMap::new(),
             active: BTreeMap::new(),
         }
     }
-    pub(crate) async fn start(source: Option<&'profile Source>) -> Result<Self> {
-        // Changing the control interface must not change the scope or contracts.
-        let scope = source.map_or("default", |s| s.profile.as_str());
+
+    fn scope(&self) -> &str {
+        self.source
+            .as_ref()
+            .map_or("default", |s| s.profile.as_str())
+    }
+
+    /// Start on the calling Tokio runtime with timers enabled. Without an
+    /// explicit source, startup never scans for plugins or reads a profile.
+    pub async fn start(source: Option<PluginSource>) -> Result<Self> {
+        // Keep the recursive activation futures inside this crate. Erasure
+        // happens on image changes only, never on ordinary service calls.
+        let activation: std::pin::Pin<Box<dyn Future<Output = Result<Self>> + Send>> =
+            Box::pin(Self::initialize(source));
+        activation.await
+    }
+
+    async fn initialize(source: Option<PluginSource>) -> Result<Self> {
         let contracts = Contracts::new();
         #[cfg(feature = "examples")]
-        let contracts = console::with_example_contracts(contracts)?;
+        let contracts = control::with_example_contracts(contracts)?;
         let contracts = contracts
             .with_incremental_services()
             .with_incremental_events();
@@ -73,7 +111,7 @@ impl<'profile> Runtime<'profile> {
         });
         // Empty startup never reads a profile or searches the working directory.
         let Some(source) = source else {
-            return Ok(Self::new(builder.build(), loader, contracts, scope));
+            return Ok(Self::new(builder.build(), loader, contracts, None));
         };
         let directory = &source.directory;
         let profile = Profile::read(directory, &source.profile)?;
@@ -94,11 +132,12 @@ impl<'profile> Runtime<'profile> {
                 initial.push((id, name.clone(), image, approval.description, registration));
             }
         }
-        let mut runtime = Self::new(builder.build(), loader, contracts, scope);
+        let mut runtime = Self::new(builder.build(), loader, contracts, Some(source));
         let mut next = BTreeMap::new();
         for (id, name, image, description, registration) in initial {
-            let deployment =
-                Arc::new(profile.0[id].apply_groups(registration.select(scope, image.clone()))?);
+            let deployment = Arc::new(
+                profile.0[id].apply_groups(registration.select(runtime.scope(), image.clone()))?,
+            );
             runtime.registered.insert(
                 id,
                 Enrollment {
@@ -127,15 +166,47 @@ impl<'profile> Runtime<'profile> {
         }
         Ok(runtime)
     }
-    pub(crate) async fn shutdown(&mut self) -> Result<()> {
-        self.commit(BTreeMap::new()).await?;
+
+    /// Withdraw all selections and await managed cleanup. Once stopped, the
+    /// host cannot admit more images. Repeated shutdowns are harmless.
+    pub async fn shutdown(&mut self) -> Result<()> {
+        if !self.stopped {
+            self.commit(BTreeMap::new()).await?;
+            self.stopped = true;
+        }
         Ok(())
     }
-    pub(crate) fn summary(&self, state: &str) -> Value {
+
+    /// Get selection and image counts without polling the console or procfs.
+    pub fn status(&self) -> HostStatus {
         let report = self.loader.report();
-        json!({"state": state, "pid":std::process::id(), "selected": self.active.keys().collect::<Vec<_>>(),
-               "loaded":report.live.len(), "unmapped":report.unmapped})
+        HostStatus {
+            selected: self.active.keys().copied().collect(),
+            loaded: report.live.len(),
+            unmapped: report.unmapped,
+        }
     }
+
+    /// Discover ready services from the incremental contract catalog.
+    pub fn services(&self) -> Vec<crate::ServiceDescription> {
+        self.contracts.services(&self.kernel, self.scope())
+    }
+
+    /// Invoke a service as the trusted host, with the same timeout and
+    /// retirement checks as the operator console. Plugin code uses its ctx.
+    pub async fn call(&self, key: &str, method: &str, input: Value) -> Result<Value> {
+        let result = tokio::time::timeout(
+            LIMIT,
+            self.contracts
+                .call(&self.kernel, self.scope(), key, method, input),
+        )
+        .await;
+        if self.active.values().any(|v| v.owner.is_some()) {
+            self.collect().await?;
+        }
+        result?
+    }
+
     async fn commit(&mut self, next: BTreeMap<&'static str, Selected>) -> Result<u64> {
         let chosen = next
             .values()
@@ -162,7 +233,7 @@ impl<'profile> Runtime<'profile> {
             }
             target = target.allow_child(owner, selected.deployment.selection());
         }
-        let result = self.kernel.set_target_async(self.scope, target).await;
+        let result = self.kernel.set_target_async(self.scope(), target).await;
         if matches!(
             result,
             Ok(_)
@@ -180,7 +251,7 @@ impl<'profile> Runtime<'profile> {
         // A cancelled timer may still own the old image until the executor
         // polls it. Wait on the kernel notification, never spin or sleep.
         let retired = tokio::time::timeout(LIMIT, async {
-            if let Some(view) = self.kernel.registry(self.scope) {
+            if let Some(view) = self.kernel.registry(self.scope()) {
                 self.kernel.wait_retired_work(&view).await?;
             }
             Result::Ok(self.kernel.collect_retired_async().await)
@@ -205,7 +276,25 @@ impl<'profile> Runtime<'profile> {
         }
         Ok(())
     }
-    async fn load(&mut self, source: &Source, name: &str) -> Result<Value> {
+
+    /// Select an approved local image by artifact name. The profile must
+    /// admit the plugin ID. A failed candidate is never used as a fallback.
+    /// Await to completion: retirement errors may occur after publication.
+    pub async fn load(&mut self, name: &str) -> Result<LoadResult> {
+        let activation: std::pin::Pin<Box<dyn Future<Output = Result<LoadResult>> + Send + '_>> =
+            Box::pin(self.select_image(name));
+        activation.await
+    }
+
+    async fn select_image(&mut self, name: &str) -> Result<LoadResult> {
+        if self.stopped {
+            return Err("host already stopped".into());
+        }
+        let source = self
+            .source
+            .as_ref()
+            .ok_or("no plugin directory configured")?;
+        let scope = source.profile.as_str();
         let approval = approved(&source.directory, name)?;
         let profile = Profile::read(&source.directory, &source.profile)?;
         let id = profile.slot(&approval.description.name)?;
@@ -235,7 +324,7 @@ impl<'profile> Runtime<'profile> {
                 .allow_discovery(discover)?;
             let mut batch = PluginBatch::new();
             let registration = plugin.register_async(&mut batch, &self.loader)?;
-            first = Some(row.apply_groups(registration.select(self.scope, image.clone()))?);
+            first = Some(row.apply_groups(registration.select(scope, image.clone()))?);
             batch.install_async(&self.kernel).await?;
             self.registered.insert(
                 id,
@@ -260,7 +349,7 @@ impl<'profile> Runtime<'profile> {
                 Replacement::Target(
                     self.registered[id]
                         .registration
-                        .select(self.scope, image.clone()),
+                        .select(scope, image.clone()),
                 )
             } else if selected.image == image {
                 Replacement::Applied(false)
@@ -272,7 +361,11 @@ impl<'profile> Runtime<'profile> {
                     selected.name = name.into();
                     selected.image = image;
                     self.collect().await?;
-                    return Ok(json!({"replaced":changed,"selected":id,"state":self.status()?}));
+                    return Ok(LoadResult {
+                        selected: id,
+                        replaced: changed,
+                        revision: None,
+                    });
                 }
                 Replacement::Target(deployment) => row.apply_groups(deployment)?,
             }
@@ -280,7 +373,7 @@ impl<'profile> Runtime<'profile> {
             row.apply_groups(
                 self.registered[id]
                     .registration
-                    .select(self.scope, image.clone()),
+                    .select(scope, image.clone()),
             )?
         };
         let mut next = self.active.clone();
@@ -306,9 +399,15 @@ impl<'profile> Runtime<'profile> {
             }
         }
         let revision = result?;
-        Ok(json!({"revision":revision,"selected":id,"replaced":replaced,"state":self.status()?}))
+        Ok(LoadResult {
+            selected: id,
+            replaced,
+            revision: Some(revision),
+        })
     }
-    async fn remove(&mut self, id: &str) -> Result<Value> {
+
+    /// Withdraw a selected plugin ID and return the new assembly revision.
+    pub async fn remove(&mut self, id: &str) -> Result<u64> {
         // An operator must still be able to remove an already selected ID
         // after deleting it from the admission list.
         let (&id, _) = self.active.get_key_value(id).ok_or("plugin not selected")?;
@@ -317,6 +416,6 @@ impl<'profile> Runtime<'profile> {
         let revision = self.commit(next).await?;
         self.kernel.unregister_components_async(&[id]).await?;
         self.registered.remove(id);
-        Ok(json!({"revision":revision,"removed":id,"state":self.status()?}))
+        Ok(revision)
     }
 }

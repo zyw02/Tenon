@@ -1,0 +1,61 @@
+#!/usr/bin/env python3
+"""Run the standalone and embedded host checks without touching a deployed SDK."""
+import argparse
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+LAB = ROOT / "sdk/interop"
+
+
+def verify(tmp: Path, repeat: int, cordis: bool) -> None:
+    env = dict(os.environ, RUSTUP_TOOLCHAIN="1.98.1", PYTHONDONTWRITEBYTECODE="1",
+               PLUGIN_SDK_HOME=str(tmp / "full"))
+    node = env.get("PLUGIN_SDK_NODE", "node")
+
+    def run(*args):
+        print("+", *args, flush=True)
+        subprocess.run(args, cwd=ROOT, env=env, check=True)
+
+    def driver(*args):
+        run(sys.executable, "-B", LAB / "lab.py", *args)
+
+    def check(name, *args):
+        run(sys.executable, "-B", LAB / "tests" / (name + ".py"), *args)
+
+    # The public demo has its own temporary runtime and uses the real console.
+    run(sys.executable, "-B", "examples/dynamic-assembly/run.py")
+    driver("prepare")
+    driver("check", "--late-build", "--repeat", str(repeat))
+    check("discovery")
+    run(sys.executable, "-B", "native/dylib/verification/late_listener.py")
+    if cordis:
+        run(node, LAB / "tests/cordis.mjs")
+
+    env["PLUGIN_SDK_HOME"] = str(tmp / "minimal")
+    driver("prepare", "--minimal")
+    for name in ("host_entry", "host_upgrade", "embedded_host", "discovery"):
+        check(name)
+    for example in ("late_memory.py", "scoped_memory.py"):
+        run(sys.executable, "-B", LAB / example)
+    for name in ("scopes", "late_init", "optional_init", "public_hooks", "async_features",
+                 "provision", "groups", "addons", "children", "replicas", "default_admission",
+                 "combined_admission", "backpressure"):
+        check(name)
+    check("project_name", "--image")
+    if cordis:
+        run(node, LAB / "tests/scoped_reference.mjs")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--repeat", type=int, default=8, help="swaps for each provider and listener")
+    parser.add_argument("--cordis", action="store_true", help="also compare the installed Cordis SDK")
+    args = parser.parse_args()
+    if args.repeat < 1:
+        parser.error("--repeat must be positive")
+    with tempfile.TemporaryDirectory(prefix="plugin-host-check-") as tmp:
+        verify(Path(tmp), args.repeat, args.cordis)
