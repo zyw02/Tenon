@@ -225,6 +225,46 @@ fn failed_preparation_destroys_candidate_and_leaves_old_tool_live() {
 }
 
 #[test]
+fn rejected_port_binding_cleans_up_without_replacing_the_running_image() {
+    let lab = Lab::new();
+    let old = lab.build("echo.rs", "old");
+    let next = lab.build("echo.rs", "new");
+    let host = Host::new(BUDGET, 2, WAIT).unwrap();
+    let mut builder = KernelBuilder::new();
+    let attempts = std::sync::atomic::AtomicUsize::new(0);
+    host.register_with_ports(
+        &mut builder,
+        Manifest::new("external").provides_named::<Tool>("external", 0),
+        true,
+        move |ctx, tool, hook| {
+            assert!(hook.is_some());
+            ctx.publish_named::<Tool>("external", Box::new(tool))?;
+            if attempts.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 1 {
+                return Err("application rejected candidate".into());
+            }
+            Ok(())
+        },
+    )
+    .unwrap();
+    let k = builder.build();
+    assert!(host.report().live.is_empty());
+    set(&k, "external", &old, "");
+    let err = k
+        .set_target(SCOPE, Target::new(&[selection("external", &next, "")]))
+        .unwrap_err();
+    assert!(format!("{err:?}").contains("application rejected candidate"));
+    collect(&k);
+    assert_eq!(call(&k, "external", "ok"), "old:ok");
+    assert_eq!(host.report().live.len(), 1);
+    assert_eq!(host.report().unmapped, 1);
+    set(&k, "external", &next, "");
+    collect(&k);
+    assert_eq!(call(&k, "external", "ok"), "new:ok");
+    unload(&k, &host);
+    assert_eq!(host.report().unmapped, 3);
+}
+
+#[test]
 fn eight_callers_keep_their_old_bindings_across_repeated_swaps() {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     let lab = Lab::new();

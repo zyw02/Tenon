@@ -25,7 +25,7 @@ kernel = { package = "aios-kernel", path = "..", features = ["ctx", "scheduling"
 plugin-macros = { path = "macros" }
 
 [dev-dependencies]
-tokio = { version = "1", features = ["rt", "macros", "sync", "time"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
 
 [[example]]
 name = "channel"

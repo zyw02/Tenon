@@ -17,7 +17,6 @@ ROOT = Path(__file__).resolve().parents[1]
 VERSION = tomllib.loads((ROOT / "sdk/Cargo.toml").read_text())["package"]["version"]
 NAME = f"plugin-sdk-{VERSION}"
 CORDIS = Path("sdk/cordis")
-SHARED = "verification/concurrency/shared-services"
 CORDIS_TESTS = "verification/concurrency/cordis-sdk"
 BRIDGE_FILES = (
     "bridge/Cargo.toml", "bridge/Cargo.lock", "bridge/README.md",
@@ -48,11 +47,10 @@ DYLIB_FILES = (
     "docs/ctx-sdk/dylib.md", "docs/ctx-sdk/dylib-api.md", "docs/ctx-sdk/plugin-tutorial.md",
     "docs/ctx-sdk/handbook-*.md",
     "native/Cargo.toml", "native/src/**/*.rs", "native/sdk/Cargo.toml", "native/sdk/src/**/*.rs",
-    "agent/Cargo.toml", "agent/src/**/*.rs", "agent/examples/native_tool.rs",
 )
 KERNEL_SOURCE_FILES = (
     "examples/*.rs", "tests/*.rs", "tests/behavior_compare/*.mjs",
-    "agent/Cargo.lock", "native/Cargo.lock",
+    "native/Cargo.lock",
 )
 GUIDES = ("quickstart", "sdk", "ctx", "release-api", "compatibility", "channels", "protocol", "manifest")
 INCLUDE = (
@@ -63,8 +61,6 @@ INCLUDE = (
     "sdk/cordis/*.mjs", "sdk/cordis/*.d.mts", "sdk/cordis/README.md",
     "sdk/cordis/package.json", "sdk/cordis/package-lock.json",
     "sdk/cordis/tests/*.test.mjs", "sdk/cordis/tests/types.mts", "sdk/cordis/examples/*.mjs",
-    f"{SHARED}/Cargo.toml", f"{SHARED}/Cargo.lock", f"{SHARED}/src/*.rs",
-    f"{SHARED}/tests/peer_cycle.rs",
     "docs/ctx-sdk/*.schema.json", "docs/ctx-sdk/examples/*.json",
     "docs/ctx-sdk/developer.html",
     *(f"docs/ctx-sdk/{name}.md" for name in GUIDES),
@@ -110,14 +106,6 @@ def stage(destination: Path, *, bridge: bool = False, compat5: bool = False,
             target = destination / source.relative_to(ROOT)
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(source, target)
-    if dylib:
-        # The optional Agent library remains available to the native adapter.
-        # Its standalone application and CLI configuration are not SDK inputs.
-        manifest = destination / "agent/Cargo.toml"
-        library, removed = re.subn(r'(?ms)^\[\[bin\]\]\nname = "aios-agent"\n.*?(?=^\[|\Z)', '', manifest.read_text())
-        if removed != 1 or "bin" in tomllib.loads(library):
-            raise ValueError("expected only the optional Agent application in agent/Cargo.toml")
-        manifest.write_text(library)
     intro = (ROOT / "sdk/README.md").read_text()
     if source_only:
         intro = """# 插件 SDK 源码
@@ -259,7 +247,7 @@ stop
     if not (destination / f"plugin-sdk-cordis-{VERSION}.tgz").is_file():
         raise ValueError("Cordis SDK package missing")
     subprocess.run(["cargo", "vendor", "--manifest-path", "sdk/Cargo.toml", "--sync",
-                    "sdk/consumer/Cargo.toml", "--sync", f"{SHARED}/Cargo.toml",
+                    "sdk/consumer/Cargo.toml",
                     *(["--sync", "bridge/Cargo.toml"] if bridge else []),
                     *(["--sync", "bridge/compat5/Cargo.toml"] if compat5 else []),
                     *(["--sync", "native/dylib/Cargo.toml", "--sync",

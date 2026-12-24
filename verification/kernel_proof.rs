@@ -3,8 +3,6 @@
 #![feature(proc_macro_hygiene)]
 #[path = "../src/rules.rs"]
 mod rules;
-#[path = "../agent/src/code_update/reachable.rs"]
-mod reachable;
 #[path = "../native/src/rules.rs"]
 mod native_rules;
 #[path = "../bridge/src/rules.rs"]

@@ -10,14 +10,12 @@ members = ["sdk"]
 resolver = "3"
 
 [features]
-agent = ["dep:aios-agent", "dep:serde_json"]
-shared-runtime = ["dep:tokio", "aios-agent?/async-turns"]
-services = ["shared-runtime", "dep:futures-util", "plugin-abi/services", "dep:plugin-sdk", "dep:serde", "dep:serde_json", "tokio/macros"]
+shared-runtime = ["dep:tokio"]
+services = ["shared-runtime", "aios-kernel/scheduling", "dep:futures-util", "plugin-abi/services", "dep:plugin-sdk", "dep:serde", "dep:serde_json", "tokio/macros"]
 
 [dependencies]
 futures-util = { version = "0.3", default-features = false, features = ["alloc"], optional = true }
 serde = { version = "1", optional = true }
-aios-agent = { path = "../../agent", optional = true }
 serde_json = { version = "1", optional = true }
 aios-kernel = { path = "../.." }
 plugin-abi = { path = "sdk" }

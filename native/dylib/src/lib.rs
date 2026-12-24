@@ -9,8 +9,6 @@
 )))]
 compile_error!("requires 64-bit little-endian GNU/Linux and procfs");
 
-#[cfg(feature = "agent")]
-mod agent;
 mod gate;
 mod host;
 mod image;
@@ -178,18 +176,42 @@ impl Host {
         name: &'static str,
         after: bool,
     ) -> std::result::Result<(), AssemblyError> {
-        let host = self.clone();
         let mut m = Manifest::new(name).provides_named::<Tool>(name, 0);
         if after {
             m = m.provides_named::<After>(name, 0);
         }
-        builder.register_configured::<Artifact>(m, move |ctx, binary| {
-            let instance = host.prepare(ctx, binary, after)?;
-            ctx.publish_named::<Tool>(name, Box::new(ToolPort(instance.clone())))?;
-            if after {
-                ctx.publish_named::<After>(name, Box::new(HookPort(instance)))?;
+        self.register_with_ports(builder, m, after, move |ctx, tool, hook| {
+            ctx.publish_named::<Tool>(name, Box::new(tool))?;
+            if let Some(hook) = hook {
+                ctx.publish_named::<After>(name, Box::new(hook))?;
             }
             Ok(())
+        })
+    }
+
+    /// Bind the legacy text ABI to an application's own service contracts.
+    /// The loader keeps ownership of the image and installs its cleanup before
+    /// calling the publisher. No library handle or plugin object escapes.
+    /// New SDK plugins register their own services through the services module.
+    pub fn register_with_ports(
+        &self,
+        builder: &mut KernelBuilder,
+        manifest: Manifest,
+        after: bool,
+        publish: impl Fn(
+            &mut aios_kernel::StartContext<'_>,
+            ToolPort,
+            Option<HookPort>,
+        ) -> aios_kernel::StartResult
+        + Send
+        + Sync
+        + 'static,
+    ) -> std::result::Result<(), AssemblyError> {
+        let host = self.clone();
+        builder.register_configured::<Artifact>(manifest, move |ctx, binary| {
+            let instance = host.prepare(ctx, binary, after)?;
+            let hook = after.then(|| HookPort(instance.clone()));
+            publish(ctx, ToolPort(instance), hook)
         })
     }
 }

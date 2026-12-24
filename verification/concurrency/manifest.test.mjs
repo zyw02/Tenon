@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { readPluginManifest } from "../../agent/adapters/plugin-manifest.mjs";
+import { readPluginManifest } from "../../sdk/cordis/plugin-manifest.mjs";
 
 const Ajv = createRequire(import.meta.url)("ajv/dist/2020").default;
 const load = name => JSON.parse(readFileSync(new URL("../../docs/ctx-sdk/" + name, import.meta.url)));

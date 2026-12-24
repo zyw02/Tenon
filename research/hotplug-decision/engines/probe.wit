@@ -1,6 +1,0 @@
-package aios:probe;
-
-world probe {
-    import observe: func(value: u32) -> u32;
-    export run: func(frame: list<u8>) -> u64;
-}

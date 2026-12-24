@@ -1,4 +1,4 @@
-#![cfg(all(feature = "agent", feature = "shared-runtime"))]
+#![cfg(feature = "services")]
 #![recursion_limit = "256"]
 //! Identical plugin image and caller pool for both owner models. This exercises
 //! the RPC handoff and service channels, not an Agent or a remote model.

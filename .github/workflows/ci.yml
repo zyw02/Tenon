@@ -28,6 +28,8 @@ jobs:
           persist-credentials: false
       - name: Install Rust toolchain
         run: rustup toolchain install 1.98.1 --profile minimal --component rustfmt --component clippy
+      - name: Verify the standalone kernel entry point
+        run: python3 verification/check_layout.py
       - name: Check formatting
         run: cargo +1.98.1 fmt --all --check
       - name: Lint
@@ -81,27 +83,6 @@ jobs:
           CARGO_PROFILE_DEV_DEBUG: '0'
           CARGO_PROFILE_TEST_DEBUG: '0'
         run: sh bridge/verification/check.sh --dsh
-      - name: Run official DSH Agent Loops with and without kernel admission
-        if: matrix.arch == 'x86_64'
-        env:
-          CARGO_TARGET_DIR: ${{ runner.temp }}/sdk-test
-        run: |
-          live=verification/concurrency/cordis-sdk/live
-          export AIOS_DSH_ROOT="$PWD/verification/concurrency/experiment-one/dsh"
-          npm ci --prefix "$AIOS_DSH_ROOT" --ignore-scripts --no-audit --no-fund
-          cargo +1.98.1 fmt --manifest-path "$live/Cargo.toml" --check
-          cargo +1.98.1 clippy --locked --manifest-path "$live/Cargo.toml" -- -D warnings
-          cargo +1.98.1 build --locked --manifest-path "$live/Cargo.toml"
-          for mode in direct direct-index "$CARGO_TARGET_DIR/debug/aios-cordis-live"; do
-            "$PLUGIN_SDK_NODE" "$live/sessions.mjs" 32 "$mode"
-          done
-          for mode in wire-index local indexed; do
-            "$PLUGIN_SDK_NODE" "$live/sessions.mjs" 32 "$CARGO_TARGET_DIR/debug/aios-cordis-live" "$mode"
-          done
-          "$CARGO_TARGET_DIR/debug/aios-event-live" 16 4 100
-          "$CARGO_TARGET_DIR/debug/aios-native-live" 4 100
-          "$PLUGIN_SDK_NODE" "$live/sessions.mjs" 32 "$CARGO_TARGET_DIR/debug/aios-cordis-live" wire-index --service
-          "$PLUGIN_SDK_NODE" "$live/capacity.mjs" "$CARGO_TARGET_DIR/debug/aios-cordis-live"
       - name: Check offline SDK bundle from a clean Cargo home
         if: matrix.arch == 'x86_64'
         env:
@@ -109,8 +90,6 @@ jobs:
         run: |
           out="$RUNNER_TEMP/offline-sdk"
           cargo +1.98.1 fetch --manifest-path sdk/Cargo.toml --locked
-          sample=verification/concurrency/shared-services/Cargo.toml
-          cargo +1.98.1 fetch --manifest-path "$sample" --locked
           python3 -B verification/package-sdk.py "$out" > "$RUNNER_TEMP/sdk.sha256"
           cd "$out"
           sha256sum --check "$RUNNER_TEMP/sdk.sha256"
@@ -118,8 +97,7 @@ jobs:
           cd plugin-sdk-*/
           sha256sum --quiet --check SHA256SUMS
           CARGO_HOME="$(mktemp -d)" cargo +1.98.1 run --offline --locked --manifest-path sdk/consumer/Cargo.toml
-          CARGO_HOME="$(mktemp -d)" cargo +1.98.1 test --offline --locked --manifest-path "$sample" --test peer_cycle
-          CARGO_HOME="$(mktemp -d)" cargo +1.98.1 run --offline --locked --manifest-path "$sample" -- file 1000 8 --queue-ingress
+          CARGO_HOME="$(mktemp -d)" cargo +1.98.1 test --offline --locked --manifest-path sdk/Cargo.toml --test peer_cycle
           "$PLUGIN_SDK_NODE" --test sdk/cordis/tests/*.test.mjs
           bundle="$PWD"
           cd "$(mktemp -d)"
@@ -144,33 +122,23 @@ jobs:
         run: cargo +1.98.1 run --locked --example assembly_order -- --check
       - name: Verify in-process Rust plugin replacement and physical unloading
         env:
-          CARGO_TARGET_DIR: ${{ runner.temp }}/agent-test
+          CARGO_TARGET_DIR: ${{ runner.temp }}/native-test
           RUSTUP_TOOLCHAIN: 1.98.1
         run: |
           cargo +1.98.1 fmt --all --manifest-path native/Cargo.toml --check
-          rustfmt +1.98.1 --edition 2024 --check native/tests/fixtures/lifecycle.rs agent/tests/fixtures/native_library.rs
+          rustfmt +1.98.1 --edition 2024 --check native/tests/fixtures/lifecycle.rs
           cargo +1.98.1 clippy --locked --manifest-path native/Cargo.toml --workspace --all-targets -- -D warnings
           cargo +1.98.1 test --locked --manifest-path native/Cargo.toml --workspace --all-targets
-          cargo +1.98.1 build --locked --manifest-path agent/Cargo.toml --features provider-http,native-plugins --bin aios-agent --example native_tool
-          python3 -B agent/tests/native_libraries.py --agent "$CARGO_TARGET_DIR/debug/aios-agent" \
-            --example "$CARGO_TARGET_DIR/debug/examples/libnative_tool.so"
-      - name: Verify Agent assembly and protected session ownership
+      - name: Verify scheduling declarations and overload recovery
         if: matrix.arch == 'x86_64'
         env:
-          CARGO_TARGET_DIR: ${{ runner.temp }}/agent-test
+          CARGO_TARGET_DIR: ${{ runner.temp }}/native-test
           RUSTUP_TOOLCHAIN: 1.98.1
         run: |
-          cargo +1.98.1 fmt --all --manifest-path agent/Cargo.toml --check
-          cargo +1.98.1 clippy --locked --manifest-path agent/Cargo.toml --all-targets --all-features -- -D warnings
-          cargo +1.98.1 test --locked --manifest-path agent/Cargo.toml --all-targets --all-features
           cargo +1.98.1 fmt --all --manifest-path verification/concurrency/Cargo.toml --check
           cargo +1.98.1 clippy --locked --manifest-path verification/concurrency/Cargo.toml --all-targets --all-features -- -D warnings
           cargo +1.98.1 test --locked --manifest-path verification/concurrency/Cargo.toml --all-features --test sdk_manifest
           cargo +1.98.1 test --locked --manifest-path verification/concurrency/Cargo.toml --all-features --test residency async_queue_recovers
-          cargo +1.98.1 build --locked --manifest-path agent/Cargo.toml --features provider-http --bin aios-agent
-          python3 -B agent/tests/hot_update.py --agent "$CARGO_TARGET_DIR/debug/aios-agent"
-          cargo +1.98.1 build --locked --manifest-path agent/Cargo.toml --features async-http --bin aios-agent
-          python3 -B agent/tests/async_http.py "$CARGO_TARGET_DIR/debug/aios-agent"
       - name: Verify dedicated and shared Rust plugin owners
         if: matrix.arch == 'x86_64'
         working-directory: native/dylib
@@ -196,85 +164,6 @@ jobs:
           KERNEL_GIT_URL: ${{ github.server_url }}/${{ github.repository }}.git
           KERNEL_REVISION: ${{ github.sha }}
         run: python3 verification/check_git_consumer.py "$KERNEL_GIT_URL" "$KERNEL_REVISION"
-      - name: Run both native profiles
-        run: |
-          cargo +1.98.1 run --locked --example native_profiles
-          cargo +1.98.1 run --locked --example native_profiles --features example-expanded
-      - name: Measure managed task scheduling on the hosted runner
-        shell: bash
-        run: |
-          cargo +1.98.1 build --locked --release --example task_scheduling
-          python3 verification/profile_sample.py --task-scheduling target/release/examples/task_scheduling | tee -a "$GITHUB_STEP_SUMMARY"
-
-  package:
-    name: Verified native references (${{ matrix.runner }})
-    needs: [check, model]
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: ubuntu-24.04
-            arch: x86_64
-          - runner: ubuntu-24.04-arm
-            arch: aarch64
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
-        with:
-          persist-credentials: false
-      - name: Install Rust toolchain
-        run: rustup toolchain install 1.98.1 --profile minimal
-      - name: Package and measure native reference profiles
-        shell: bash
-        env:
-          ARCH: ${{ matrix.arch }}
-          RUSTFLAGS: -C linker=rust-lld -C target-feature=+crt-static -C strip=symbols
-        run: |
-          target="$ARCH-unknown-linux-musl"
-          rustup target add --toolchain 1.98.1 "$target"
-          build="$RUNNER_TEMP/reference-build"
-          bundle="$RUNNER_TEMP/reference-bundle"
-          archive="$RUNNER_TEMP/aios-reference-$ARCH.tar.gz"
-          mkdir -p "$bundle"
-          for profile in compact standard enhanced; do
-            features=()
-            if [[ "$profile" != compact ]]; then
-              features=(--features "$profile")
-            fi
-            cargo +1.98.1 build --locked --release --target "$target" --target-dir "$build" \
-              --manifest-path verification/native-composition/Cargo.toml \
-              --bin native-composition-check "${features[@]}"
-            install -m 755 "$build/$target/release/native-composition-check" "$bundle/$profile"
-            elf=$(readelf -ldW "$bundle/$profile")
-            if [[ "$elf" == *INTERP* || "$elf" == *NEEDED* ]]; then
-              echo "$profile has a dynamic loader or library dependency" >&2
-              exit 1
-            fi
-          done
-          cp verification/profile_sample.py "$bundle/"
-          printf '%s\n' "$GITHUB_SHA" > "$bundle/REVISION"
-          (
-            cd "$bundle"
-            sha256sum compact standard enhanced profile_sample.py REVISION > SHA256SUMS
-          )
-          tar -czf "$archive" -C "$bundle" .
-          unpacked="$RUNNER_TEMP/reference-unpacked"
-          mkdir -p "$unpacked"
-          tar -xzf "$archive" -C "$unpacked"
-          (
-            cd "$unpacked"
-            sha256sum --check SHA256SUMS
-            python3 profile_sample.py --reference-profiles . | tee -a "$GITHUB_STEP_SUMMARY"
-          )
-      - name: Upload native reference bundle
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: aios-reference-${{ matrix.arch }}
-          path: ${{ runner.temp }}/aios-reference-${{ matrix.arch }}.tar.gz
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 14
 
   dylib-interop:
     name: Independent Rust services, events and Hooks in one host

@@ -5,8 +5,6 @@ Rust 插件统一从 `use plugin_sdk::prelude::*;` 开始。`#[plugin]`、`#[ser
 
 [编写插件](../docs/ctx-sdk/handbook-plugins.md) · [插件并发控制](../docs/ctx-sdk/channels.md) · [按名调用新增服务](../docs/ctx-sdk/handbook-runtime.md#已运行的插件如何调用新服务) · [动态库接口范围](../docs/ctx-sdk/dylib-api.md) · [示例宿主](interop/README.md)
 
-开发多会话插件可直接运行 [Agent Loop 与 PTC 示例](agent-loop/README.md)。
-
 <!-- /repository-only -->
 SDK 使用 plugin.json 0.2、并发声明 0.1 和 ctx 信封 0.1。含异步入口的 SDK 插件默认自适应调节并发数。服务、事件和 Hook 共享实例额度。要求单实例串行时，使用 `#[plugin(name = "memory", provide(MemoryService), scheduling = Scheduling::SINGLE)]`。
 
@@ -33,17 +31,13 @@ plugin-sdk = { path = "../runtime/sdk", features = ["wire"] }
 
 Cargo 从命令执行位置读取配置。外部项目离线构建时，可从解压目录通过 --manifest-path 指向项目，或在项目中配置本包的 vendor 目录。宿主与插件须引用同一份内核和契约。独立动态库的工具链与 ABI 由加载宿主另行检查。
 
-## 多插件并发示例
+## 多插件调用回归
 
-Linux 下，从解压目录运行。标题提取和正文检索两个插件共用一个文档服务。它们通过 `ctx.documents().read(...)` 调用服务，底座统一限制两者的在途调用总数。
+运行下列测试可验证三个插件占满各自的执行名额后相互调用时，底座能检测循环等待，并继续受理后续请求。
 
 ~~~bash
-sample=verification/concurrency/shared-services/Cargo.toml
-cargo +1.98.1 run --offline --locked --manifest-path "$sample" -- file 1000 8 --queue-ingress
-cargo +1.98.1 test --offline --locked --manifest-path "$sample" --test peer_cycle -- --nocapture
+cargo +1.98.1 test --offline --locked --manifest-path sdk/Cargo.toml --test peer_cycle
 ~~~
-
-第一条 Cargo 命令验证 1,000 个请求、4,000 次文件读取共享 8 个执行名额。第二条验证三个插件占满名额后相互调用时，底座能拒绝导致循环等待的子调用，并继续受理后续请求。
 
 ## DSH 插件与适配层
 

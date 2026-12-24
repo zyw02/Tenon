@@ -10,7 +10,6 @@ import sys
 import tempfile
 
 RULES = "src/rules.rs"
-REACHABLE = "agent/src/code_update/reachable.rs"
 NATIVE = "native/src/rules.rs"
 BRIDGE = "bridge/src/rules.rs"
 MUTATIONS = [
@@ -91,9 +90,6 @@ MUTATIONS = [
      "if !s.open && s.calls == 0 =>"),
     ("skip native TLS join", "verification/native_unload.rs",
      "if s.stopped && !s.tls && !s.joined =>", "if s.stopped && !s.joined =>"),
-    ("forget a transitive import", REACHABLE, "queue.push(dependency);", "let _ = dependency;"),
-    ("mark unrelated files", REACHABLE, "marks.push(roots[i]);", "marks.push(true);"),
-    ("skip the last import", REACHABLE, "while j < row.len() {", "while j < row.len() && j != 1 {"),
     ("accept a stale catalog", RULES, "else if !p.catalog {", "else if false {"),
     ("forget cleanup", RULES, "    stack.pop()", "    None"),
     ("repeat one cleanup slot", "verification/cleanup_order.rs",
@@ -178,8 +174,6 @@ def check(verus: str) -> None:
         (scratch / "src").mkdir()
         (scratch / "verification").mkdir()
         shutil.copyfile(RULES, scratch / RULES)
-        (scratch / REACHABLE).parent.mkdir(parents=True)
-        shutil.copyfile(REACHABLE, scratch / REACHABLE)
         (scratch / NATIVE).parent.mkdir(parents=True)
         shutil.copyfile(NATIVE, scratch / NATIVE)
         (scratch / BRIDGE).parent.mkdir(parents=True)

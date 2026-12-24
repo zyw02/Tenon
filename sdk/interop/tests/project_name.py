@@ -46,10 +46,15 @@ def public_names():
     ], text=True)
     linked = {row.split()[0] for row in tree.splitlines() if row.strip()}
     kernel = tomllib.loads((ROOT / "Cargo.toml").read_text())["package"]["name"]
-    agent = tomllib.loads((ROOT / "agent/Cargo.toml").read_text())["package"]["name"]
     assert {"plugin-sdk", kernel, "plugin-dylib-host"} <= linked, linked
-    assert not ({agent, "plugin-contracts"} & linked), linked
-    print("One plugin-host binary; default build has no Agent or demo contracts")
+    assert not ({"aios-agent", "plugin-contracts"} & linked), linked
+    for manifest in ("host/Cargo.toml", "native/dylib/Cargo.toml"):
+        graph = subprocess.check_output([
+            "cargo", "tree", "--offline", "--locked", "--all-features",
+            "--edges", "normal,build,dev", "--prefix", "none", "--manifest-path", ROOT / manifest,
+        ], text=True)
+        assert not any(line.split()[0] == "aios-agent" for line in graph.splitlines() if line.strip()), manifest
+    print("One plugin-host binary. Host and loader are independent of the Agent even with all features.")
 
     # Keep the dependency graph and author examples independent of the
     # product. The examples can reference each other only through contracts.

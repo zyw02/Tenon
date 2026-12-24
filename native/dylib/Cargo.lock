@@ -3,15 +3,6 @@
 version = 4
 
 [[package]]
-name = "aios-agent"
-version = "0.1.0"
-dependencies = [
- "aios-kernel",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "aios-kernel"
 version = "0.1.0"
 
@@ -120,7 +111,6 @@ dependencies = [
 name = "plugin-dylib-host"
 version = "0.1.0"
 dependencies = [
- "aios-agent",
  "aios-kernel",
  "futures-util",
  "libc",
