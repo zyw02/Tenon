@@ -1,10 +1,10 @@
 # Rust 原生动态库的装配与热替换
 
-加载器 `DylibLoader` 位于 Cargo 包 `plugin-dylib-host`，是 [plugin-host](../../host/src/main.rs) 进程内的 Rust 动态库加载器。它校验并加载符合 SDK 与 ABI 约定的可信插件，管理调用和卸载期间的代码存活期。它没有独立的程序入口，也不依赖智能体应用。使用其他 ABI 的动态库需要对应的加载方式。
+加载器 `DylibLoader` 位于 Cargo 包 `plugin-dylib-host`，是 [kernel](../../host/src/main.rs) 进程内的 Rust 动态库加载器。它校验并加载符合 SDK 与 ABI 约定的可信插件，管理调用和卸载期间的代码存活期。它没有独立的程序入口，也不依赖智能体应用。使用其他 ABI 的动态库需要对应的加载方式。
 
 ## 多单位交付的服务、事件与 Hook 插件
 
-插件作者统一从 `plugin_sdk::prelude::*` 导入接口。构建工具选择 dylib 模式，并链接底层 ABI。随库提供的 `plugin-host` 已启用 `services` 特性。自建宿主在引用 `plugin-dylib-host` 时启用此特性。参见[完整联调步骤](../../sdk/interop/README.md)和[宿主入口](../../host/src/main.rs)。
+插件作者统一从 `plugin_sdk::prelude::*` 导入接口。构建工具选择 dylib 模式，并链接底层 ABI。随库提供的 `kernel` 已启用 `services` 特性。自建宿主在引用 `plugin-dylib-host` 时启用此特性。参见[完整联调步骤](../../sdk/interop/README.md)和[宿主入口](../../host/src/main.rs)。
 
 1. 产品通过 `with_incremental_services`、`with_incremental_events` 允许已批准的插件引入新契约。内置强类型契约仍可用 `add`、`add_event`、`add_hook_phase` 预先登记。示例宿主用 `staged` 复制契约目录，在候选上调用 `resolve` 校验版本、方法、类型、事件派发模式及阶段。通过 `allow_discovery` 为通用调用方授权。
 2. 用 `Plugin::register` 将工厂加入构建器或运行中的 PluginBatch。提交包含 `Registered::select` 结果的装配目标。依赖满足后，宿主进入相应库的 apply。通过 ctx 登记的服务由常驻代理转发，插件内部对象不交给其他库持有。

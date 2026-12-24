@@ -5,7 +5,7 @@
 | 目标 | 源码入口 | 运行方式 |
 |---|---|---|
 | 编写插件，验证服务的注册、调用和撤回 | [greeting-plugin](greeting-plugin/README.md) | `cargo test --locked -p greeting-plugin` |
-| 在同一进程中装入调用方和提供方，在线更换实现、撤回并恢复依赖 | [dynamic-assembly](dynamic-assembly/README.md) | `cargo fetch --locked` 后执行 `python3 -B examples/dynamic-assembly/run.py` |
+| 在同一进程中装入调用方和提供方，在线更换实现、撤回并恢复依赖 | [dynamic-assembly](dynamic-assembly/README.md) | 按示例执行 `kernel build`、`kernel install`，再用 `kernel console` 运行命令清单 |
 
 示例未加入默认构建。执行 `cargo run --locked` 启动的底座不加载任何示例插件。
 

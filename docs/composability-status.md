@@ -40,7 +40,9 @@
 
 [独立构建与交付测试](../sdk/interop/tests/delivery.py)按两个源码目录分别准备 SDK，集成方只接收动态库和 `plugin.json`。安装端在无编译命令的环境下校验制品。服务提供方换版和回退后，原调用方实例继续工作。清单、接口签名或 SDK 不匹配时，原有批准记录和运行中的服务保持不变。该项验证覆盖交付与装载边界，内核的依赖解析和切换规则保持不变。
 
-[运行中登记](../sdk/tests/plugin_assembly.rs)检查必需依赖、作用域、方法别名回收和失败装配。[服务动态库](../native/dylib/tests/services.rs)检查旧调用持有原绑定、取消后回收、错误声明被拒和跨作用域隔离。[独立交付联调](../sdk/interop/README.md)在同一进程内运行服务调用方、提供方、流程插件和纯监听插件。运行 `python3 sdk/interop/lab.py check --late-build --repeat 256`。宿主启动后再编译第二版服务与审批插件。每类各切换 256 次，逐次核对 PID、库映射、其他实例编号、执行次数和返回值。撤下审批插件后，发布方收不到批准结果，按示例规则停止执行。
+[命令行联调](../sdk/interop/tests/commands.py)验证 `kernel install` 仅写入审核通过的制品，`kernel load` 通过常驻底座已有的装配接口生效。对比换版前后的 PID、调用方实例和映射标识，并检查依赖撤回、恢复及最终卸载。该测试覆盖本机管理入口，沿用现有装配和退役规则。
+
+[运行中登记](../sdk/tests/plugin_assembly.rs)检查必需依赖、作用域、方法别名回收和失败装配。[服务动态库](../native/dylib/tests/services.rs)检查旧调用持有原绑定、取消后回收、错误声明被拒和跨作用域隔离。[独立交付联调](../sdk/interop/README.md)在同一进程内运行服务调用方、提供方、流程插件和纯监听插件。运行 `python3 -B tools/check_dylib.py --repeat 256`。宿主启动后再编译第二版服务与审批插件。每类各切换 256 次，逐次核对 PID、库映射、其他实例编号、执行次数和返回值。撤下审批插件后，发布方收不到批准结果，按示例规则停止执行。
 
 [动态库事件测试](../native/dylib/tests/events.rs)核对同一版本的服务与监听一起提交、旧回调在途时持有原映射、取消后回收、重复 next 不重复执行、快照撤销、筛选、历史消息和声明拒绝。[增量事件与 Hook 测试](../native/dylib/tests/incremental_events.rs)从未登记主题开始，先装发布方，再装纯监听插件，检查不重启发布方、旧调用沿原绑定完成、失败候选撤销及同契约重装，并用相反的声明次序核对准入规则。对应准则与边界见[卸载检查](reliability.md#rust-abi-动态库的卸载)。原版 Cordis 与 Rust 的对照覆盖示例中 8 项服务、12 项事件与 Hook 结果。[第五方独立接入](../native/dylib/verification/late_listener.py)验证用户命令、审批前拒绝、监听方权限、错误归属和撤销后的其他实例连续性。
 
@@ -111,12 +113,12 @@
 - 准则 6、7、8。通过 [服务组测试](../sdk/interop/tests/groups.py)检查成员顺序、具名授权、失败回退和清理时的原始绑定。[真实动态库测试](../sdk/interop/tests/public_hooks.py)覆盖事件、同步与异步 `waterfall`、裁决、替换和撤销。调用方在监听插件替换时保持原实例。
 - 准则 9、10、11。两个[调用通道反例](../tests/local_channel.rs)分别禁止让多个任务组重复借用名额、私有服务绕过委托名额。使用[独立插件工厂](../sdk/interop/tests/replicas.py)检验同一份制品可装配 1、3、1 个处理实例。候选未提交前，旧实例的服务仍可用。清理错误阻止卸载，原依赖视图不用于新版本。
 - [接口检查](../sdk/interop/tests/context_surface.py)比较 Rust 公开方法名、使用阶段及异步声明，`get` 另外核对根模块和 prelude 的导出，并用[同源插件](../sdk/interop/tests/late_init.rs)调用。签名细节与 JS/TS 兼容边界见[开发手册](ctx-sdk/dylib-api.md)。模型、环境假设与实现范围见[初始化与依赖清理](reliability.md#动态库初始化与依赖清理)。
-- 准则 3、5、9、11。[单服务换版](../native/dylib/src/services.rs)区分启动所需的依赖和可选的运行时回调。[独立宿主](../sdk/interop/lab.py)连续替换提供方 8 次，调用方的实例编号和库映射标识均保持不变。[初始化测试](../sdk/interop/tests/optional_init.py)在共享和独立线程两种模式下检查可选服务的到达与撤回、初始化失败回退以及清理动作只执行一次。[注册测试](../tests/ctx.rs)拒绝跨权限、跨注册和过期修订的更新。
+- 准则 3、5、9、11。[单服务换版](../native/dylib/src/services.rs)区分启动所需的依赖和可选的运行时回调。[独立宿主](../sdk/interop/tests/lab.py)连续替换提供方 8 次，调用方的实例编号和库映射标识均保持不变。[初始化测试](../sdk/interop/tests/optional_init.py)在共享和独立线程两种模式下检查可选服务的到达与撤回、初始化失败回退以及清理动作只执行一次。[注册测试](../tests/ctx.rs)拒绝跨权限、跨注册和过期修订的更新。
 - [独立插件工程](../sdk/interop/tests/project_name.py)在临时副本中更换底座包名，校验插件源码和 Cargo 依赖文件不变。独立交付的插件在另一目录使用相同入口完成声明、加载、调用和卸载。
 
 ### 2026-12-24　动态库局部挂载
 
-- 准则 1、2、3、6、11。[同一份调用方](../sdk/interop/basic/scoped_reader.rs)分别通过[内置入口](../sdk/interop/tests/portable.rs)和[无业务契约的宿主](../sdk/interop/scoped_memory.py)装配。记忆服务缺失、加入、撤回、恢复时，查询依次为 `basic → AIOS → basic → AIOS`。动态库测试逐次核对父插件的实例和映射，另用[原版运行时](../sdk/interop/tests/scoped_reference.mjs)复核可观察结果。
+- 准则 1、2、3、6、11。[同一份调用方](../sdk/interop/basic/scoped_reader.rs)分别通过[内置入口](../sdk/interop/tests/portable.rs)和[无业务契约的宿主](../sdk/interop/tests/scoped_memory.py)装配。记忆服务缺失、加入、撤回、恢复时，查询依次为 `basic → AIOS → basic → AIOS`。动态库测试逐次核对父插件的实例和映射，另用[原版运行时](../sdk/interop/tests/scoped_reference.mjs)复核可观察结果。
 - 准则 4、5、7、8、9、10。[动态库分支测试](../sdk/interop/tests/scopes.py)覆盖共享和专用线程、有无事件声明四种组合。检查多依赖等待、主动重启、幂等撤销、同名服务隔离、单实例更新、拒绝覆盖其他服务及回收。按名与按契约查询都不能绕过隔离。未使用私有服务的普通调用不分配隔离标签。
 - [宿主测试](../native/dylib/tests/services.rs)覆盖首次引入局部清理的换版、候选失败与放弃、清理逆序、重复提交、退回普通服务及在途调用。装配规则和活性前提见[验证范围](reliability.md#动态库局部挂载与服务更新)。以上检查不代表异步初始化、远端代理或任意第三方原生代码具备同样保证。
 - Linux x86_64 内核全功能构建通过 319 项测试（含 6 项文档测试），跨包测试通过 3 项。288 组装配顺序对照全部一致。SDK 全功能构建通过 94 项，默认构建通过 70 项，覆盖有重叠。与 Cordis 4.2.1 对照了可选依赖启停、私有服务绑定、跨归属写入拒绝和服务更新的可观察结果。
@@ -124,7 +126,7 @@
 
 ### 统一 SDK 与运行期间新增契约
 
-- [相同源码验证](../sdk/interop/tests/portable.rs)和[动态库验证](../sdk/interop/lab.py)共用插件入口、服务、事件和 Hook 定义。内置和动态库两种构建下均验证审批拒绝与正常执行。新增主题、阶段化 Hook 和服务随批准的插件交付。[Echo](../sdk/interop/basic/echo.rs) 在内置测试宿主和未预编译业务契约的动态库宿主均返回 `hello`。
+- [相同源码验证](../sdk/interop/tests/portable.rs)和[动态库验证](../sdk/interop/tests/lab.py)共用插件入口、服务、事件和 Hook 定义。内置和动态库两种构建下均验证审批拒绝与正常执行。新增主题、阶段化 Hook 和服务随批准的插件交付。[Echo](../sdk/interop/basic/echo.rs) 在内置测试宿主和未预编译业务契约的动态库宿主均返回 `hello`。
 - [按名发现验证](../sdk/interop/tests/discovery.py)在调用方启动后生成随机契约。提供方调用一次编译器，宿主、SDK 和原调用方的文件摘要、修改时间与 inode 均不变。覆盖专用回调通道、直接调用、同一服务换版、撤回、恢复和默认拒绝。[混合装配](../native/dylib/tests/services.rs)覆盖内置调用方发现及撤回动态库服务。
 - [SDK 服务查询](../sdk/tests/lookup.rs)和[动态库查询](../sdk/interop/tests/lookup.rs)对照 `ctx.get(name)` 与 `ctx.get(Service)`。已声明的依赖使用声明的绑定，隔离、缺失或撤回时不会绕过原绑定查询其他提供方。通用调用方可以直接按名查询获准的增量服务，无需先列目录。
 - [内核权限测试](../tests/ctx.rs)核对作用域、授权、别名、组成员及在途调用。新服务不会自动成为必需依赖。新增强类型调用仍需编译改动的调用方，工具链或 ABI 变更需重新构建配套制品。

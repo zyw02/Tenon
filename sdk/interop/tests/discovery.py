@@ -1,14 +1,15 @@
 """Prove a running, contract-agnostic caller can use a newly built provider."""
 import json
 from pathlib import Path
+import os
 import secrets
+import shlex
+import shutil
 import select
 import subprocess
-import sys
 import tempfile
 import time
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import lab
 
 
@@ -34,21 +35,32 @@ def exercise(folder, direct):
         ).replace('plugin_sdk::discovery::keys(ctx)', 'ctx.emit::<List>(&1)?; plugin_sdk::discovery::keys(ctx)')
         source = folder / "direct.rs"
         source.write_text(text)
-    compiles = []
-    original = lab.rustc
-    def record(*args, **kwargs):
-        compiles.append(args)
-        original(*args, **kwargs)
+    # Record the real compiler invocations, including any accidental rebuild
+    # of a consumer. Ignore version and target-directory queries.
+    trace = folder / "rustc.args"
+    trace.touch()
+    wrapper = folder / "rustc"
+    real = shutil.which("rustc")
+    check(real, "missing rustc")
+    wrapper.write_text(
+        f'#!/bin/sh\nif [ "$1" = --edition=2024 ]; then printf "%s\\n" "$*" >> {shlex.quote(str(trace))}; fi\n'
+        f'exec {shlex.quote(real)} "$@"\n')
+    wrapper.chmod(0o700)
+    original = os.environ["PATH"]
+    os.environ["PATH"] = str(folder) + os.pathsep + original
+
+    def compiles():
+        return trace.read_text().splitlines()
 
     def install(name, source):
-        before = len(compiles)
+        before = len(compiles())
         digest = lab.build(name, source, stage)
         # Only the reviewed sources made by this local test are self-approved.
         lab.approve(stage, name, digest, True, directory, profile)
-        check(len(compiles) == before + 1 and "dylib" in compiles[-1] and
-              source.resolve() in compiles[-1], compiles[before:])
+        actual = compiles()[before:]
+        check(len(actual) == 1 and "--crate-type dylib" in actual[0] and
+              str(source.resolve()) in actual[0], actual)
 
-    lab.rustc = record
     try:
         install("browser-v1", source)
         stable = [lab.PROGRAM, lab.ABI, lab.SDK, directory / "browser-v1.so"]
@@ -110,7 +122,7 @@ def exercise(folder, direct):
                 start = time.monotonic()
                 install("provider", provider)
                 elapsed = time.monotonic() - start
-                check(len(compiles) == 2, compiles)
+                check(len(compiles()) == 2, compiles())
                 # Preview and an invalid approval must not reserve a new
                 # contract or plugin id. The legitimate first load still works.
                 bad = lab.read(directory / "provider.approved.json")
@@ -156,7 +168,7 @@ def exercise(folder, direct):
                 check(call("invoke", [key, method, "abc"]) == "abc", "failed reactivation")
                 check_caller(client)
                 check(fingerprint() == frozen, "host, SDK or original caller changed")
-                count = len(compiles)
+                count = len(compiles())
                 # A profile edit must not silently transfer new authority to
                 # an existing activation. Rebinding only the caller is enough.
                 rows[0]["discover"] = [private_key, key]
@@ -178,7 +190,7 @@ def exercise(folder, direct):
                 command("load browser-v1")
                 check(call("list") == [], "discovery should be closed by default")
                 call("invoke", [key, method, "no"], "service unavailable")
-                check(len(compiles) == count, "runtime operations triggered a rebuild")
+                check(len(compiles()) == count, "runtime operations triggered a rebuild")
                 check(not command("stop")["mapped"], "retired libraries still mapped")
                 check(host.wait(10) == 0, "host did not exit cleanly")
                 print(f"{'borrowed' if direct else 'owner'} ctx | PID {host.pid} | {key}.{method} | "
@@ -188,7 +200,7 @@ def exercise(folder, direct):
                 if host.poll() is None:
                     host.kill()
     finally:
-        lab.rustc = original
+        os.environ["PATH"] = original
 
 
 def declared(folder):

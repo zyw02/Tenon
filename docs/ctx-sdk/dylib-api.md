@@ -1,6 +1,6 @@
 # 动态库构建与接口边界
 
-Rust 插件统一使用 `plugin-sdk`。`lab.py build` 生成一个交付目录，包含 `.so` 和 `plugin.json`。底层 ABI 由构建工具和装载器管理。作者沿用 `#[plugin]`、`#[service]`、`#[event]` 和 `ctx`，无需声明另一个 SDK 依赖。需要同时支持[内置构建](release-api.md)时，采用下列可移植接口。
+Rust 插件统一使用 `plugin-sdk`。`kernel build` 生成一个交付目录，包含 `.so` 和 `plugin.json`。底层 ABI 由构建工具和装载器管理。作者沿用 `#[plugin]`、`#[service]`、`#[event]` 和 `ctx`，无需声明另一个 SDK 依赖。需要同时支持[内置构建](release-api.md)时，采用下列可移植接口。
 
 | 查阅内容 | 入口 |
 |---|---|

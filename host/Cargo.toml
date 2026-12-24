@@ -6,6 +6,10 @@ edition = "2024"
 rust-version = "1.98"
 publish = false
 
+[[bin]]
+name = "kernel"
+path = "src/main.rs"
+
 [features]
 default = []
 examples = ["dep:plugin-contracts"]
@@ -16,4 +20,7 @@ dylib-loader = { package = "plugin-dylib-host", path = "../native/dylib", featur
 plugin-contracts = { path = "../sdk/interop/contracts", optional = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
+libc = "0.2"
+ring = "0.17"
+object = { version = "0.37", default-features = false, features = ["read_core", "elf", "std", "unaligned"] }
 tokio = { workspace = true, features = ["macros", "rt", "sync", "time", "signal", "io-std", "io-util"] }

@@ -21,7 +21,7 @@ async fn empty_host_does_not_scan_or_take_over_the_callers_executor() -> Result<
 
 #[tokio::test]
 async fn configured_hosts_validate_admission_and_stop_independently() -> Result<()> {
-    let base = std::env::temp_dir().join(format!("tenon-embed-{}", std::process::id()));
+    let base = std::env::temp_dir().join(format!("kernel-embed-{}", std::process::id()));
     fs::DirBuilder::new().create(&base)?;
     struct Temp(std::path::PathBuf);
     impl Drop for Temp {
@@ -71,10 +71,10 @@ async fn configured_hosts_validate_admission_and_stop_independently() -> Result<
 /// The driver compiles two SDK plugins and compares the linked ABI with the
 /// application build before running this test. No CLI, child host or stdin.
 #[tokio::test]
-#[ignore = "run python3 sdk/interop/tests/embedded_host.py with the minimal SDK"]
+#[ignore = "requires a prepared integration fixture in PLUGIN_TEST_IMAGES"]
 async fn embedded_hot_swap() -> Result<()> {
     use serde_json::json;
-    let dir = std::env::var_os("PLUGIN_TEST_IMAGES").expect("use embedded_host.py");
+    let dir = std::env::var_os("PLUGIN_TEST_IMAGES").expect("missing PLUGIN_TEST_IMAGES");
     // SAFETY: the isolated driver reviews and approves only local test images.
     let source = unsafe { PluginSource::trusted(dir, "embedded")? };
     let mut host = Host::start(Some(source)).await?;

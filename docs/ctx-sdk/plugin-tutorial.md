@@ -15,18 +15,17 @@ Rust 插件统一使用 `plugin-sdk`。本例将目录服务和报告插件以�
 
 ## 1. 准备宿主和 SDK
 
-示例宿主的运行要求：GNU/Linux、可读的 procfs、允许从封存的 memfd 加载动态库。源码构建使用 Rust 1.98.1、系统链接器和 Python 3.9 或更高版本。插件与宿主必须使用相同的目标平台和配套工具链。以下命令在 SDK 源码根目录执行。
+使用 GNU/Linux、Rust 1.98.1 和系统链接器。运行时须能读取 procfs 并允许从封存的 memfd 加载动态库。以下命令在 SDK 源码根目录执行。
 
-从源码开始时：
+~~~sh
+export PLUGIN_SDK_HOME="$PWD/target/kernel-tutorial"
+cargo fetch --locked
+cargo run --locked --bin kernel -- prepare --examples
+export PATH="$PLUGIN_SDK_HOME:$PATH"
+kernel sdk-id
+~~~
 
-```sh
-export PLUGIN_SDK_HOME=target/dylib-lab
-cargo +1.98.1 fetch --locked --manifest-path host/Cargo.toml
-python3 sdk/interop/lab.py prepare
-python3 sdk/interop/lab.py sdk-id
-```
-
-`prepare` 构建宿主、SDK、共享契约和示例制品。重建会备份现有运行目录并初始化默认 profile；运行中的产品配置不要写入构建输出。若 SDK 已附带 `runtime/`，跳过构建，将 `PLUGIN_SDK_HOME` 指向 SDK 根目录下的 `runtime/`。
+`prepare --examples` 生成配套的底座、SDK 和示例契约库。下面的插件分别构建和安装。准备自有插件时使用默认的 `prepare` 即可。
 
 ## 2. 服务契约与插件实现
 
@@ -68,23 +67,22 @@ pub fn apply(ctx: &mut Ctx<'_, Setup>) -> StartResult {
 ## 3. 构建并交付制品
 
 ```sh
-python3 sdk/interop/lab.py build tutorial-directory-v1 \
+kernel build tutorial-directory-v1 \
   --src sdk/interop/tutorial/directory.rs \
   --dist target/tutorial-dist
 ```
 
 交付 `target/tutorial-dist/tutorial-directory-v1/` 整个目录，其中只有 `tutorial-directory-v1.so` 和 `plugin.json`。清单由构建工具根据插件声明生成。**插件 ID** `directory` 在源码中声明，用于依赖管理和 `remove`。**制品名** `tutorial-directory-v1` 用于版本选择、审批和 `load`。兼容的新版保持 ID 不变，使用新的制品名。
 
-在不同机器上联调时，双方按[独立构建步骤](handbook-runtime.md#不同单位独立构建)准备 SDK 并比对 `sdk-id`。本例依赖示例契约，两端均使用完整的 `prepare`。
+在不同机器上联调时，双方按[独立构建步骤](handbook-runtime.md#不同单位独立构建)准备 SDK 并比对 `sdk-id`。本例依赖示例契约，两端均使用 `prepare --examples`。
 
 ## 4. profile 配置与制品审批
 
-将[教程 profile](../../sdk/interop/tutorial/profile.json)放到运行目录。以下命令应在 `prepare` 之后执行：
+将[教程 profile](../../sdk/interop/tutorial/profile.json)导入本机运行目录。
 
-```sh
-mkdir -p "$PLUGIN_SDK_HOME/plugins/profiles/tutorial"
-cp sdk/interop/tutorial/profile.json "$PLUGIN_SDK_HOME/plugins/profiles/tutorial/profile.json"
-```
+~~~sh
+kernel profile tutorial --file sdk/interop/tutorial/profile.json
+~~~
 
 `profile.json` 的顶层是 JSON 数组，每个条目对应一个插件。
 
@@ -96,21 +94,23 @@ cp sdk/interop/tutorial/profile.json "$PLUGIN_SDK_HOME/plugins/profiles/tutorial
 | `disabled` | 默认 `false`。`true` 表示启动时不选用，但这个 ID 仍在 profile 的准入列表里，可以手动 `load`。 |
 | `scheduling` | 产品分配的执行预算，不是插件能力声明。示例将报告插件总并发设为 1、等待队列最多 16 项、等待字节预算设为 64 KiB、时限设为 3 秒，固定一个副本。详见[并发配置](dylib.md#sdk-13-scheduling)。 |
 
-这里 `directory` 使用刚构建的制品，`reports` 使用 `prepare` 已批准的 `unit-a`，其余插件按需手动启用。宿主按依赖装配，不按数组行顺序启动。批准前应检查制品来源、SDK 和摘要：
+`directory` 使用刚构建的目录插件，`reports` 使用 `unit-a`。另行构建 `unit-b2` 供在线换版。安装操作检查 profile 中的插件 ID，不会提前激活插件。
 
-```sh
-# 以下摘要用于已审阅的本地示例。外部交付须从独立可信的审核记录取得摘要。
-APPROVED_SHA256=$(sha256sum target/tutorial-dist/tutorial-directory-v1/tutorial-directory-v1.so | awk '{print $1}')
-python3 sdk/interop/lab.py --profile tutorial approve tutorial-directory-v1 \
-  --dist target/tutorial-dist --sha256 "$APPROVED_SHA256"
-```
+~~~sh
+kernel build unit-a --dist target/tutorial-dist
+kernel build unit-b2 --dist target/tutorial-dist
+for name in tutorial-directory-v1 unit-a unit-b2; do
+  digest=$(sha256sum "target/tutorial-dist/$name/$name.so") || break
+  kernel install "$name" --profile tutorial --dist target/tutorial-dist --sha256 "${digest%% *}" || break
+done
+~~~
 
-`--profile` 是全局选项，置于 `approve` 或 `console` 前。进程内插件与宿主共享权限，仅加载受信代码，并限制审批记录和运行目录的写权限。
+以上计算摘要的命令仅适用于已审阅并在本机编译的示例。接收外部制品时，`--sha256` 必须来自独立的可信审核记录。原生插件与底座共享进程权限，运行目录只允许可信管理员写入。
 
 ## 5. 运行时装配与换版
 
 ```sh
-python3 sdk/interop/lab.py --profile tutorial console
+kernel console --profile tutorial
 ```
 
 按表中顺序提交命令。宿主启动时输出初始状态，随后每条命令返回一条 JSON 记录：
@@ -125,14 +125,15 @@ python3 sdk/interop/lab.py --profile tutorial console
 | `remove directory`，再 `render 42` | `report unavailable`。`reports` 仍是选中目标，但必需依赖撤回后暂不可用。 |
 | `load tutorial-directory-v1`，再 `render 42` | 报告插件自动恢复，返回 `Report/demo-42`。 |
 
-保持控制台运行。在另一终端进入同一 SDK 根目录，将 `PLUGIN_SDK_HOME` 设为与控制台相同的运行目录。按第 4 节的审批规则构建并批准已审阅的示例插件：
+保持控制台运行。在另一终端进入同一 SDK 根目录，将相同的运行目录加入 PATH。按第 4 节的审批规则构建并批准已审阅的示例插件：
 
 ```sh
+export PATH="$PWD/target/kernel-tutorial:$PATH"
 for name in reporter labels preview; do
-  python3 sdk/interop/lab.py build "$name-v1" --src "sdk/interop/tutorial/$name.rs" \
+  kernel build "$name-v1" --src "sdk/interop/tutorial/$name.rs" \
     --dist target/tutorial-dist || break
   digest=$(sha256sum "target/tutorial-dist/$name-v1/$name-v1.so") || break
-  python3 sdk/interop/lab.py --profile tutorial approve "$name-v1" \
+  kernel install "$name-v1" --profile tutorial \
     --dist target/tutorial-dist --sha256 "${digest%% *}" || break
 done
 ```

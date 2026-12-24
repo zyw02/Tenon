@@ -1,11 +1,9 @@
 """Verify reserve/publish/revoke on an independent dylib and the same caller."""
 import json
 from pathlib import Path
-import sys
 import tempfile
 
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE.parent))
 import lab
 from scoped_memory import Session
 

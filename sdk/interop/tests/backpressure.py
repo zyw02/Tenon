@@ -1,6 +1,6 @@
 """Drive two independent SDK dylibs without ever rebuilding for CPU affinity.
 
-Run after lab.py prepare --minimal. The probe gets an affinity-limited child
+Run after kernel prepare. The probe gets an affinity-limited child
 process, the shell and developer environment retain their original settings.
 """
 import argparse
@@ -8,12 +8,10 @@ import json
 import os
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import time
 
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE.parent))
 import lab
 from scoped_memory import Session
 

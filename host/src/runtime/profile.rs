@@ -21,6 +21,37 @@ pub struct PluginSource {
 }
 
 impl PluginSource {
+    /// Only simple names can identify a local profile.
+    pub fn valid_profile(name: &str) -> bool {
+        safe_name(name)
+    }
+
+    /// Validate the profile structure and policy without activating plugins.
+    pub fn check_profile(directory: &Path, profile: &str) -> Result<()> {
+        if !safe_name(profile) {
+            return Err("invalid profile name".into());
+        }
+        let rows = Profile::read(directory, profile)?;
+        for (id, row) in &rows.0 {
+            rows.slot(id)?;
+            if let Some(policy) = &row.scheduling {
+                plugin_sdk::policy::product(policy)?;
+            }
+        }
+        Ok(())
+    }
+    /// Check the operator's admission list without opening any plugin.
+    pub fn check_slot(directory: &Path, profile: &str, id: &str) -> Result<()> {
+        if !safe_name(profile) {
+            return Err("invalid profile name".into());
+        }
+        let rows = Profile::read(directory, profile)
+            .map_err(|e| format!("cannot read profile {profile}: {e}"))?;
+        rows.slot(id)
+            .map_err(|_| format!("unknown slot {id} in profile {profile}"))?;
+        Ok(())
+    }
+
     /// Bind an existing application-controlled directory and a profile name.
     /// The profile is read at startup, then checked again for each load.
     ///
@@ -176,7 +207,7 @@ impl Profile {
 // IDs for the life of the process, without leaking arbitrary input strings.
 // Different embedded hosts can admit different names concurrently.
 static SLOTS: [OnceLock<String>; 256] = [const { OnceLock::new() }; 256];
-fn slot(name: &str) -> Result<&'static str> {
+pub(super) fn slot(name: &str) -> Result<&'static str> {
     if name.len() > 128
         || name.trim().is_empty()
         || name.split_whitespace().count() != 1

@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const root = resolve(here, '../../..')
-const built = existsSync(resolve(root, 'runtime')) ? 'runtime' : 'target/dylib-lab'
+const built = existsSync(resolve(root, 'runtime')) ? 'runtime' : 'target/kernel'
 const library = resolve(process.env.PLUGIN_SDK_HOME || process.env.AIOS_LAB_HOME || (process.argv[2] ?? resolve(root, built)))
 const images = resolve(library, 'plugins')
 const require = createRequire(resolve(root, 'sdk/cordis/package.json'))
@@ -63,7 +63,7 @@ await withdraw()
 
 const input = ['load unit-a','load unit-b','render 42','source','load unit-b2','render 42','source',
   'remove directory','load unit-b','render 42','remove reports','source','stop',''].join('\n')
-const rows = execFileSync(resolve(library,'plugin-host'), [images], {
+const rows = execFileSync(resolve(library,'kernel'), [images], {
   env: { LD_LIBRARY_PATH: library }, input, encoding: 'utf8', timeout: 15000,
 }).trim().split('\n').map(line => JSON.parse(line))
 for (const row of rows) assert.ok(!row.error, JSON.stringify(row))
@@ -149,7 +149,7 @@ await run(13, 42)
 await next.dispose()
 sequence.push('remove guard')
 await run(42)
-const trace = execFileSync(resolve(library,'plugin-host'), [images], {
+const trace = execFileSync(resolve(library,'kernel'), [images], {
   env: { LD_LIBRARY_PATH: library }, input: [...sequence, 'stop', ''].join('\n'), encoding: 'utf8', timeout: 15000,
 }).trim().split('\n').map(line => JSON.parse(line))
 for (const row of trace) assert.ok(!row.error, JSON.stringify(row))

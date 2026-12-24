@@ -6,32 +6,39 @@
 
 ## 快速开始
 
-在 64 位 GNU/Linux 上安装 Rustup 和系统链接器。仓库用 [rust-toolchain.toml](rust-toolchain.toml) 选择 Rust 1.98.1。
+在 64 位 GNU/Linux 上安装 Rustup 和系统链接器。仓库使用 [Rust 1.98.1](rust-toolchain.toml)。在源码根目录执行一次以下命令。
 
 ```sh
-git clone https://git.xiling.dev/Tenon/kernel.git
-cd kernel
-cargo run --locked
+cargo fetch --locked
+cargo run --locked --bin kernel -- prepare
+export PATH="$PWD/target/kernel:$PATH"
+kernel --help
 ```
 
-看到 `started` 表示空底座已启动。按 Ctrl+C 停机，资源回收完成后输出 `stopped`。默认启动只有一个 `plugin-host` 进程，不扫描插件目录，不加载示例或智能体应用。
+`kernel` 是底座的唯一可执行程序。直接运行 `kernel` 可启动空底座，按 Ctrl+C 停机。要在运行期间管理插件，先用 `kernel serve` 启动常驻进程，再在另一终端执行 `kernel status` 和 `kernel stop`。两个终端使用同一运行目录和 profile。
 
 ## 编写插件与动态装配
 
-插件只依赖 `plugin-sdk`，入口为 `apply`。两个示例共用同一份 Rust 插件源码，均从仓库根目录运行。
+插件只依赖 `plugin-sdk`，入口为 `apply`。使用 [greeting 插件](examples/greeting-plugin/README.md)练习服务注册与调用，再按[动态装配示例](examples/dynamic-assembly/README.md)在同一进程内完成换版与回退。
 
-| 目标 | 运行命令 | 验证内容 |
-|---|---|---|
-| [编写服务插件](examples/greeting-plugin/README.md) | `cargo test --locked -p greeting-plugin` | 声明契约、注册服务、发起调用和撤回服务 |
-| [动态装配与热替换](examples/dynamic-assembly/README.md) | `cargo fetch --locked` 后执行 `python3 -B examples/dynamic-assembly/run.py` | 在同一个宿主中装入依赖，切换服务实现，撤下并恢复插件 |
+| 操作 | 命令 |
+|---|---|
+| 准备插件 | `kernel build greeting-v1 --src examples/greeting-plugin/src/lib.rs` |
+| 导入运行配置 | `kernel profile demo --file examples/dynamic-assembly/profile.json` |
+| 安装审核通过的版本 | `kernel install greeting-v1 --profile demo --sha256 "$APPROVED_SHA256"` |
+| 启动指定组合 | `kernel serve --profile demo` |
+| 在线装入 | `kernel load greeting-v1 --profile demo` |
+| 调用服务 | `kernel call greeting greet '"Ada"' --profile demo` |
+| 撤下服务提供方 | `kernel remove greeting --profile demo` |
+| 停止底座 | `kernel stop --profile demo` |
 
-[独立交付插件](docs/ctx-sdk/handbook-runtime.md#不同单位独立构建)时，开发机与目标机可从同一版本的源码分别构建 SDK，用 `python3 sdk/interop/lab.py sdk-id` 比对兼容标识。每个版本只交付 `<构建名>.so` 和 `plugin.json`。目标机按 profile 审核安装。动态库运行在宿主进程内，只能加载满足[信任与 ABI 要求](native/dylib/README.md)的插件。
+[独立交付插件](docs/ctx-sdk/handbook-runtime.md#不同单位独立构建)时，两端使用 `kernel sdk-id` 比对兼容标识。每个版本只交付 `<构建名>.so` 和 `plugin.json`。安装摘要取自独立审核记录。动态库与底座同进程运行，只能加载满足[信任与 ABI 要求](native/dylib/README.md)的插件。
 
 ## 运行方式
 
 | 使用方式 | 接入点 |
 |---|---|
-| 独立运行 | [plugin-host](host/src/main.rs) 负责进程启动、控制台和退出信号，支持[按 profile 启动](docs/ctx-sdk/handbook-host.md#使用-profile-启动)。 |
+| 独立运行 | [kernel](host/src/main.rs) 负责进程启动、控制台和退出信号，支持[按 profile 启动](docs/ctx-sdk/handbook-host.md#使用-profile-启动)。 |
 | 嵌入现有应用 | [plugin_host::Host](host/src/lib.rs) 在应用提供的 Tokio 运行时中装配插件，使用与命令行相同的加载和清理逻辑。见[嵌入示例](docs/ctx-sdk/handbook-host.md#在应用中嵌入宿主)。 |
 | 仅使用内核 | [aios-kernel](src/lib.rs) 提供依赖解析、生命周期、事件、服务和资源管理。可通过 `cargo build --locked -p aios-kernel` 独立构建，无第三方运行依赖。 |
 

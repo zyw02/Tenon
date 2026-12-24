@@ -1,23 +1,18 @@
-"""Prepare the local examples and replay commands on the regular plugin-host."""
+"""Prepare the local examples and replay commands on the regular kernel."""
 import argparse
 import json
 import os
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 
-HERE = Path(__file__).resolve().parent
+HERE = Path(__file__).resolve().parents[3] / "examples/dynamic-assembly"
 GREETING = HERE.parent / "greeting-plugin" / "src" / "lib.rs"
 
 
 def demonstrate(work, interactive):
-    # Keep this demonstration separate from installed SDKs and user profiles.
-    os.environ["PLUGIN_SDK_HOME"] = str(work / "runtime")
-    sys.path.insert(0, str(HERE.parents[1] / "sdk" / "interop"))
     import lab
-
-    lab.prepare(minimal=True)
+    lab.require(os.environ.get("PLUGIN_SDK_HOME"), "choose a private SDK for this test")
     lab.write_profile(lab.IMAGES, lab.read(HERE / "profile.json"), "demo")
     # Approve only the three local teaching fixtures in this disposable profile.
     for name, source in (("welcome", HERE / "welcome.rs"), ("greeting-v1", GREETING),
@@ -34,7 +29,7 @@ def demonstrate(work, interactive):
     raw = subprocess.check_output(console, env=lab.ENV, input=commands, encoding="utf-8", timeout=45)
     start, *replies = map(json.loads, raw.splitlines())
     lab.require(not start["mapped"] and len(replies) == len(commands.splitlines()), raw)
-    print(f"plugin-host pid={start['pid']}")
+    print(f"kernel pid={start['pid']}")
     answers, clients = [], []
     for command, reply in zip(commands.splitlines(), replies):
         lab.require("error" not in reply, reply)

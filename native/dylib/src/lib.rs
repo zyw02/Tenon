@@ -34,6 +34,9 @@ use std::{path::PathBuf, sync::Arc};
 /// The in-process loader. `Host` remains available for existing library users.
 pub use host::Host as DylibLoader;
 pub use host::{Host, Mapping, Report};
+#[cfg(feature = "services")]
+#[doc(hidden)]
+pub use image::describe_local_build;
 pub use plugin_abi::{Reply, Request, Result};
 
 /// Deployment configuration. Two equal selections preserve the live instance.

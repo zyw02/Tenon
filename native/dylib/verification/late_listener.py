@@ -11,9 +11,8 @@ import tempfile
 
 HERE = Path(__file__).resolve().parent
 ROOT = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else HERE.parents[2]
-LAB = ROOT / "sdk/interop/lab.py"
 BUNDLE = ROOT / "runtime"
-SOURCE = Path(os.getenv("PLUGIN_SDK_HOME") or os.getenv("AIOS_LAB_HOME") or (BUNDLE if BUNDLE.exists() else ROOT / "target/dylib-lab"))
+SOURCE = Path(os.getenv("PLUGIN_SDK_HOME") or os.getenv("AIOS_LAB_HOME") or (BUNDLE if BUNDLE.exists() else ROOT / "target/kernel"))
 
 def require(ok, details):
     if not ok:
@@ -27,7 +26,7 @@ def run(folder):
     runtime = folder / "integrator"
     dist = folder / "export"
     author.mkdir()
-    allowed = ("plugin-host", "libplugin_abi.so", "libplugin_sdk.rlib",
+    allowed = ("kernel", "libplugin_abi.so", "libplugin_sdk.rlib",
                "libplugin_contracts.rlib", "compiler.json")
     for name in allowed:
         shutil.copyfile(SOURCE / name, author / name)
@@ -41,12 +40,12 @@ def run(folder):
     active = runtime / "plugins"
 
     def tool(home, *args, expect_error=False):
-        result = sp.run([sys.executable, str(LAB), *args], cwd=folder, text=True,
+        result = sp.run([home / "kernel", *args], cwd=folder, text=True,
                         env=dict(os.environ, PLUGIN_SDK_HOME=str(home)), timeout=60, capture_output=True)
         require((result.returncode != 0) == expect_error, (result.stdout, result.stderr))
         return result.stderr + result.stdout
 
-    with sp.Popen([runtime / "plugin-host", active], stdin=sp.PIPE, stdout=sp.PIPE, text=True,
+    with sp.Popen([runtime / "kernel", active], stdin=sp.PIPE, stdout=sp.PIPE, text=True,
                   env={"LD_LIBRARY_PATH": str(runtime), "LANG":"C.UTF-8"}) as proc:
         def command(line="", expect_error=False):
             if line:
@@ -76,7 +75,7 @@ def run(folder):
             # This exact in-tree test source was reviewed locally. Production
             # approvals require the expected digest from the release authority.
             digest = hashlib.sha256((package / "outside.so").read_bytes()).hexdigest()
-            args = ("approve", "outside", "--dist", dist, "--sha256", digest)
+            args = ("install", "outside", "--profile", "lab", "--dist", dist, "--sha256", digest)
             require("unknown slot" in tool(runtime, *args, expect_error=True), "unknown ID accepted")
             profile_path = active / "profiles/lab/profile.json"
             if not profile_path.exists():

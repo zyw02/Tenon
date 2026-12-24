@@ -1,10 +1,8 @@
 """Exercise a single-service hot swap, then an upgrade that adds cleanup."""
 from pathlib import Path
-import sys
 import tempfile
 
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE.parent))
 import lab
 from scoped_memory import Session
 

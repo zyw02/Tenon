@@ -42,17 +42,17 @@ DYLIB_FILES = (
     "examples/greeting-plugin/src/*.rs", "examples/greeting-plugin/tests/*.rs",
     "examples/dynamic-assembly/README.md", "examples/dynamic-assembly/*.rs",
     "examples/dynamic-assembly/profile.json", "examples/dynamic-assembly/commands.txt",
-    "examples/dynamic-assembly/run.py",
-    "host/Cargo.toml", "host/src/**/*.rs", "host/tests/*.rs", "tools/cargo_workspace.py", "tools/check_dylib.py",
-    "sdk/interop/README.md", "sdk/interop/*.py", "sdk/interop/allowed-plugins.json",
+    "host/Cargo.toml", "host/build.rs", "host/src/**/*.rs", "host/tests/*.rs",
+    "sdk/interop/README.md", "sdk/interop/allowed-plugins.json",
     "sdk/interop/profiles/*/profile.json",
     "sdk/interop/basic/*.rs", "sdk/interop/tutorial/*.rs", "sdk/interop/tutorial/profile.json",
     "sdk/interop/*/Cargo.toml", "sdk/interop/*/Cargo.lock", "sdk/interop/*/src/*.rs",
-    "sdk/interop/tests/*.rs", "sdk/interop/tests/*.mjs", "sdk/interop/tests/*.py",
+    # The scoped reference driver uses repository-only Python fixtures.
+    "sdk/interop/tests/*.rs", "sdk/interop/tests/cordis.mjs",
     "native/dylib/.cargo/config.toml", "native/dylib/Cargo.toml", "native/dylib/Cargo.lock",
     "native/dylib/src/**/*.rs", "native/dylib/sdk/Cargo.toml", "native/dylib/sdk/build.rs",
     "native/dylib/sdk/src/*.rs", "native/dylib/tests/**/*.rs",
-    "native/dylib/verification/late_listener.py", "native/dylib/verification/late_listener.rs",
+    "native/dylib/verification/late_listener.rs",
     "docs/ctx-sdk/dylib.md", "docs/ctx-sdk/dylib-api.md", "docs/ctx-sdk/plugin-tutorial.md",
     "docs/ctx-sdk/handbook-*.md",
     "native/Cargo.toml", "native/shared/*.rs", "native/src/**/*.rs", "native/sdk/Cargo.toml", "native/sdk/src/**/*.rs",
@@ -157,44 +157,26 @@ cargo +1.98.1 run --locked --manifest-path bridge/Cargo.toml --no-default-featur
 
 本包包含底座、SDK、Cordis 适配接口、动态库装载器、示例和依赖锁文件。首次构建需获取锁定的第三方依赖。
 
-## 启动底座
+## 准备运行目录
 
-根工作区包含内核、宿主、SDK 和宏。底座进程 `plugin-host` 的唯一入口是 [host/src/main.rs](host/src/main.rs)。[宿主库](host/src/lib.rs) 支持在应用的 Tokio 运行时中进行相同的插件装配。[内核](src/lib.rs) 可单独构建。`DylibLoader` 在宿主进程内加载动态库。插件只实现 `apply`，由底座按 profile 加载。独立示例、测试和跨进程工具按需运行。
-
-在 Linux x86_64 GNU 环境的包根目录启动空底座，无需配置模型或智能体。
+在 64 位 GNU/Linux 上安装 Rust 1.98.1 和系统链接器。在源码根目录执行一次以下命令。
 
 ~~~sh
-cargo run --locked
+cargo fetch --locked
+cargo run --locked --bin kernel -- prepare
+export PATH="$PWD/target/kernel:$PATH"
+kernel sdk-id
+kernel --help
 ~~~
 
-进程在前台常驻，按 Ctrl+C 退出。按 profile 启动和加载插件的步骤见[底座进程入口](docs/ctx-sdk/handbook-host.md#底座进程入口)。
+`kernel` 是[唯一的进程入口](host/src/main.rs)。如需嵌入应用，可使用[宿主库](host/src/lib.rs)。开发方和集成方各自从同一版本的源码构建，使用 `kernel sdk-id` 比对兼容标识。使用自有插件时无需编译示例契约。
 
 ## 插件开发与动态装配
 
-[两个入门示例](examples/README.md)复用同一份服务插件源码。第一个检查服务注册、调用和撤回，第二个在标准宿主中验证动态库热替换和依赖恢复。
-
-开发机与目标机可在各自目录中独立构建 SDK，运行 `python3 sdk/interop/lab.py sdk-id` 比对兼容标识。每个版本的交付目录只含一个 .so 和 plugin.json。详见[独立构建和安装](docs/ctx-sdk/handbook-runtime.md#不同单位独立构建)。
-
-~~~sh
-cargo test --locked -p greeting-plugin
-cargo fetch --locked
-python3 -B examples/dynamic-assembly/run.py
-~~~
-
-## 验证插件装配
-
-以下命令构建同一个宿主，并启用联调示例。
-
-~~~sh
-cargo +1.98.1 fetch --locked --manifest-path host/Cargo.toml
-python3 sdk/interop/lab.py prepare
-python3 sdk/interop/lab.py check --late-build
-~~~
-
-输出位于 `target/dylib-lab/`，用 `python3 sdk/interop/lab.py console` 启动交互宿主。
-开始开发请看[统一插件入口](docs/ctx-sdk/handbook-plugins.md)。新增服务、事件与 Hook 契约可随经批准的插件交付，宿主无需预编译业务契约。
-[运行时发现示例](docs/ctx-sdk/handbook-runtime.md#已运行的插件如何调用新服务)使用 `prepare --minimal` 准备无业务契约的宿主，装载、换版和复测命令见[示例指南](sdk/interop/README.md)。
-在相同环境运行 `python3 sdk/interop/scoped_memory.py`，可观察[记忆召回功能](docs/ctx-sdk/handbook-runtime.md#动态启停记忆召回)随依赖启停，父插件保持可用。
+- [编写插件](docs/ctx-sdk/handbook-plugins.md)介绍如何声明服务、定义事件和 Hook、编写 `apply`。
+- [构建和交付](docs/ctx-sdk/handbook-runtime.md)介绍 `kernel build`、`kernel profile`、`kernel check` 和 `kernel install`。每个插件版本交付一个 `.so` 和一份 `plugin.json`。
+- [运行底座](docs/ctx-sdk/handbook-host.md)介绍 `kernel serve` 与 `kernel console`。在另一终端执行 `kernel status`、`kernel load NAME` 和 `kernel stop` 可管理常驻进程。
+- [随附示例](examples/dynamic-assembly/README.md)在同一进程中加载、替换、撤回和恢复插件。
 """
         if bridge:
             intro += "\n[跨进程与跨设备装配](bridge/README.md)由可选模块提供，可独立构建。\n"
@@ -203,10 +185,10 @@ python3 sdk/interop/lab.py check --late-build
 
 先阅读[插件开发与 profile 装配指南](docs/ctx-sdk/plugin-tutorial.md)。服务调用方、提供方、流程插件和审批插件分别构建，并使用配套的 SDK 与共享契约。制品与宿主的 ABI 不匹配时，需要配套重编。
 
-建议在解压目录执行 `python3 sdk/interop/lab.py check`，自动核对服务互调、事件通知、Hook 裁决、在线换版和异常回退。手动演示时可直接启动单进程宿主。
+在解压目录执行下面的命令，进入示例控制台。
 
 ~~~sh
-LD_LIBRARY_PATH="$PWD/runtime" ./runtime/plugin-host ./runtime/plugins
+./runtime/kernel console --profile lab
 ~~~
 
 依次输入下列命令。审批插件只注册事件和 Hook。13 被拒绝，42 获准后执行一次。换入 guard2 后，同一个请求由第二版处理。撤销审批插件后，流程插件拒绝未获批准的请求。
@@ -248,6 +230,8 @@ stop
     if source_only:
         for src in destination.rglob("*"):
             if src.is_file():
+                if dylib and not bridge and src.suffix.lower() in (".py", ".pyc", ".pyo"):
+                    raise ValueError(f"unexpected Python file in the Rust plugin kit: {src}")
                 data = src.read_text(encoding="utf-8")
                 if "\x00" in data or src.suffix in (".so", ".dll", ".dylib", ".exe", ".a", ".rlib", ".wasm"):
                     raise ValueError(f"non-source payload {src}")

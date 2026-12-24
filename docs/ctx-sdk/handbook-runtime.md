@@ -1,6 +1,21 @@
 # 构建、加载与更新插件
 
-以下步骤使用底座进程 `plugin-host` 的交互控制台。Shell 命令均在源码根目录执行。`status`、`load`、`remove` 等命令在宿主控制台中执行。空底座与常驻模式的启动方式见[底座进程入口](handbook-host.md#底座进程入口)。
+插件构建、安装、装载和运行管理统一使用 `kernel`。下面按源码根目录给出命令。带 `kernel` 前缀的命令在系统终端执行，控制台内直接输入 `load`、`call` 等指令。
+
+| 环节 | 常用命令 | 作用 |
+|---|---|---|
+| 准备 | `kernel prepare`、`kernel sdk-id` | 从源码构建配套运行目录，查询本机 SDK 兼容标识 |
+| 构建 | `kernel build NAME --src FILE` | 编译指定插件并生成交付清单 |
+| 配置 | `kernel profile NAME --file FILE` | 导入一组插件的运行配置 |
+| 校验 | `kernel check NAME --sha256 HASH` | 仅检查制品、声明与本机授权 |
+| 安装 | `kernel install NAME --sha256 HASH` | 校验通过后写入本机插件目录，不改变运行中的实例 |
+| 启动 | `kernel serve` 或 `kernel console` | 前台常驻或进入交互控制台 |
+| 查询 | `kernel status`、`kernel services`、`kernel manifest NAME` | 查看运行状态、可用服务和已安装的插件声明 |
+| 装卸 | `kernel load NAME`、`kernel remove ID` | 在常驻进程中加载、替换或撤下插件 |
+| 调用 | `kernel call SERVICE METHOD JSON` | 向正在运行的底座提交一次服务调用 |
+| 停机 | `kernel stop` | 等待插件停用和资源回收 |
+
+未指定 `--profile` 时使用 `default` 配置，初始内容为空。使用其他配置时，为安装、启动和后续管理命令指定同一个 `--profile NAME`。管理命令需要已有的 `kernel serve` 进程，详见[底座进程入口](handbook-host.md#底座进程入口)。
 
 ## 5. 构建插件
 
@@ -8,14 +23,17 @@
 
 插件和底座可以在不同机器上从源码独立构建。双方使用同一版 SDK 源码、依赖锁文件、Rust 1.98.1 和相同的目标平台，系统链接器及运行库须兼容。各自选择源码目录、Cargo 缓存和输出目录，无需容器或共享文件系统。
 
-构建工具需要 Python 3.9 或更高版本。构建插件时优先使用 Rust 工具链自带的 `rust-objcopy`，缺少时使用 `llvm-objcopy` 或 GNU `objcopy`。GNU/Linux 宿主需要读取 `/proc`，并允许从 `memfd` 加载动态库。`PLUGIN_SDK_HOME` 只指定本机使用的 SDK 和运行目录。下面的 `basic` 示例使用完整构建。
+首次构建只需 Rust 工具链和系统链接器。编译插件时优先使用 `rust-objcopy`，缺少时使用 `llvm-objcopy` 或 GNU `objcopy`。GNU/Linux 底座需能读取 `/proc` 并从 `memfd` 加载动态库。以下命令为第 5 至 7 节的 `basic` 示例准备独立目录。开发自有插件时省去 `--examples`。
 
-```sh
-export PLUGIN_SDK_HOME=target/dylib-lab
+~~~sh
+export PLUGIN_SDK_HOME="$PWD/target/kernel-basic"
 cargo fetch --locked
-python3 sdk/interop/lab.py prepare
-python3 sdk/interop/lab.py sdk-id
-```
+cargo run --locked --bin kernel -- prepare --examples
+export PATH="$PLUGIN_SDK_HOME:$PATH"
+kernel sdk-id
+~~~
+
+首次用 Cargo 编译命令行入口，`prepare` 随后生成配套的 `kernel`、ABI 库、标准库、SDK 和配置文件。以后可直接运行目录中的 `kernel`。若保留多个运行目录，请将目标目录放在 PATH 最前面，并使 `PLUGIN_SDK_HOME` 与该目录一致，或直接取消这个变量。
 
 ### 不同单位独立构建
 
@@ -23,35 +41,35 @@ python3 sdk/interop/lab.py sdk-id
 
 | 开发目标 | 首次构建命令 | 包含内容 |
 |---|---|---|
-| 运行 `basic` 示例或 `check` 命令 | `python3 sdk/interop/lab.py prepare` | 宿主、SDK、示例契约库和示例插件。`basic` 中的 `caller` 使用示例库中的 `Flow` 契约。 |
-| 开发自有插件 | `python3 sdk/interop/lab.py prepare --minimal` | 宿主和 SDK。业务契约随插件交付。 |
+| 开发自有插件 | `cargo run --locked --bin kernel -- prepare` | 底座和 SDK。业务契约随插件交付。 |
+| 运行 `basic` 等示例 | `cargo run --locked --bin kernel -- prepare --examples` | 额外编译示例契约库。`basic` 中的 `caller` 使用库中的 `Flow` 契约。插件仍需分别构建和安装。 |
 
-各自在本机执行 `python3 sdk/interop/lab.py sdk-id`。工具会核对本机库文件并输出兼容标识。标识相同即可继续交付，插件的服务契约、授权及系统依赖仍需在目标机核验。两种构建模式共存时，用不同的 `PLUGIN_SDK_HOME` 分开存放。
+各自在本机执行 `kernel sdk-id`。工具会核对本机库文件并输出兼容标识。标识相同即可继续交付，插件的服务契约、授权及系统依赖仍需在目标机核验。两种构建模式共存时，用不同的 `PLUGIN_SDK_HOME` 分开存放。
 
 | 环节 | 插件开发机 | 底座所在机器 |
 |---|---|---|
 | 准备 | 获取相同源码，运行 `cargo fetch --locked` 和所选的 `prepare` 命令 | 首次部署时按相同方式准备，已有环境直接查询 `sdk-id` |
 | 交付 | 运行 `build`，交付对应版本的整个目录 | 将目录放在本机接收目录，核对审核记录中的动态库摘要 |
-| 装配 | 无需访问目标机的配置和审批记录 | 在 profile 中登记插件，执行 `approve`，再在运行中的控制台执行 `load` |
+| 装配 | 无需访问目标机的配置和审批记录 | 在 profile 中登记插件，执行 `kernel install`，再用 `kernel load` 装入常驻进程 |
 
 **标识不同如何排查。** 比对两端运行目录中 `compiler.json` 的编译器、共享标准库、ABI、SDK 和示例契约摘要。先确认源码版本、目标平台、构建模式和依赖锁文件，再核对链接器与系统库。构建工具会统一 SDK 记录的本地路径，并在链接 ABI 库时排除编译器写入的版本注释。最终仍逐项核对库文件的完整摘要。不要通过编辑清单或复制批准记录强行安装。若系统工具链存在差异，可在与目标底座配套的 SDK 上只编译该插件。
 
 ### 编译插件
 
-`build` 只编译目标插件。第一个参数指定构建名称，`--src` 指定包含 `apply` 的入口文件，`--dist` 指定输出根目录。工具在独立进程中加载本次构建的动态库并读取声明，不调用 `apply`。只构建可信源码。
+`build` 只编译目标插件。按 `plugins/NAME/src/lib.rs` 或 `NAME/src/lib.rs` 组织源码时可直接执行 `kernel build NAME`。第一个参数指定构建名称，`--src` 指定包含 `apply` 的入口文件，`--dist` 指定输出根目录。工具在独立进程中加载本次构建的动态库并读取声明，不调用 `apply`。只构建可信源码。
 
-**仅构建 provider**：将 `api.rs` 和 `echo.rs` 放在 `sdk/interop/basic/` 下，执行以下命令。编译器根据 `echo.rs` 中的 `mod api;` 自动引入 `api.rs`。
+**仅构建服务提供方。** 将 `api.rs` 和 `echo.rs` 放在 `sdk/interop/basic/` 下，执行以下命令。编译器根据 `echo.rs` 中的 `mod api;` 自动引入 `api.rs`。
 
 ```sh
-python3 sdk/interop/lab.py build echo-v1 \
+kernel build echo-v1 \
   --src sdk/interop/basic/echo.rs --dist target/basic
 ```
 
-**运行完整示例**：第 7 节的控制台操作需要 `echo`、`caller` 和 `listener` 三个插件，可执行以下命令分别构建。`caller.rs` 和 `listener.rs` 还会引用同目录下的 `events.rs`。
+**运行完整示例。** 第 7 节的控制台操作需要 `echo`、`caller` 和 `listener` 三个插件，可执行以下命令分别构建。`caller.rs` 和 `listener.rs` 还会引用同目录下的 `events.rs`。
 
 ```sh
 for name in echo caller listener; do
-  python3 sdk/interop/lab.py build "$name-v1" \
+  kernel build "$name-v1" \
     --src "sdk/interop/basic/$name.rs" --dist target/basic || break
 done
 ```
@@ -107,24 +125,24 @@ echo-v1/
 
 ### 校验并安装插件
 
-在目标机上，`--dist` 指向包含各版本目录的接收目录。例如收到 `inbox/echo-v1/plugin.json` 和 `inbox/echo-v1/echo-v1.so` 后，将 `echo` 登记到 `basic` profile，并用独立审核记录中的 SHA-256 执行安装。
+在目标机上，`--dist` 指向接收目录。例如接收 `inbox/echo-v1/` 后，先将插件 ID 登记到 `basic` profile。`--sha256` 使用独立审核记录中的动态库摘要。若只需安装，可省略单独的 `check`。
 
-```sh
-python3 sdk/interop/lab.py --profile basic approve echo-v1 \
-  --dist inbox --sha256 "$APPROVED_SHA256"
-```
+~~~sh
+kernel check echo-v1 --profile basic --dist inbox --sha256 "$APPROVED_SHA256"
+kernel install echo-v1 --profile basic --dist inbox --sha256 "$APPROVED_SHA256"
+~~~
 
-`approve` 核对动态库与清单的摘要、SDK 兼容信息及插件 ID 授权，由本机宿主根据声明重新生成公开字段并逐项核对。通过后才安装并生成本机批准记录。安装期间不运行交付的插件。目标机已有配套运行目录时，查询标识和安装插件只需 Python 与本机宿主，无需 Rust 工具链。已启动的控制台可执行 `load echo-v1`，新启动的宿主按 profile 选择插件。
+两条命令都核对动态库摘要、清单绑定、SDK 兼容信息和插件 ID 授权，并根据声明核对公开字段。只有 `install` 写入本机安装记录。安装时不执行收到的插件代码。目标机已有配套运行目录时，校验、安装和运行管理均无需编译器或脚本解释器。
+
+默认使用独立执行线程。只有经过额外审核，确认插件符合共享线程的约束后，才可在安装时指定 `--shared`。外部制品不能自行授予这一权限。
 
 以下命令适用于已审阅并在本地构建的示例。若只安装 `echo`，请在配置文件中仅保留 `echo` 条目，并将循环中的 `echo caller listener` 改为 `echo`。
 
 ```sh
-profile="$PLUGIN_SDK_HOME/plugins/profiles/basic"
-mkdir -p "$profile"
-cp sdk/interop/profiles/basic/profile.json "$profile/profile.json"
+kernel profile basic --file sdk/interop/profiles/basic/profile.json
 for name in echo caller listener; do
   digest=$(sha256sum "target/basic/$name-v1/$name-v1.so") || break
-  python3 sdk/interop/lab.py --profile basic approve "$name-v1" \
+  kernel install "$name-v1" --profile basic \
     --dist target/basic --sha256 "${digest%% *}" || break
 done
 ```
@@ -133,10 +151,10 @@ done
 
 ## 7. 启动宿主并验证调用
 
-使用 `basic` 配置启动宿主控制台：
+使用 `basic` 配置启动宿主控制台。以下示例的 `action` 和 `stats` 仅在示例构建的控制台中可用。
 
 ```sh
-python3 sdk/interop/lab.py --profile basic console
+kernel console --profile basic
 ```
 
 宿主按服务依赖关系安排启动顺序，不要求开发者按顺序排列配置项。示例中，`caller` 声明了 `inject(EchoService)`，因此宿主会等到 `echo` 注册服务后再调用 `caller` 的 `apply`。
@@ -183,18 +201,18 @@ python3 sdk/interop/lab.py --profile basic console
 
 ### 只更新宿主程序
 
-仅当宿主程序本身需要更新时执行 `rebuild-host`。工具按已安装 SDK 的构建规则生成候选程序，保留现有插件和配置。常规插件换版只需 `build`、`approve` 和 `load`。
+仅当宿主程序本身需要更新时执行 `rebuild-host`。工具按已安装 SDK 的构建规则生成候选程序，保留现有插件和配置。常规插件换版只需 `build`、`install` 和 `load`。
 
 | 变量 | 默认路径 | 作用 |
 |---|---|---|
-| `PLUGIN_SDK_HOME` | `target/dylib-lab` | 指向已有的受信任运行目录，包含宿主、SDK、插件与审批记录。 |
+| `PLUGIN_SDK_HOME` | `target/kernel` | 指向已有的受信任运行目录，包含宿主、SDK、插件与审批记录。 |
 | `PLUGIN_SDK_TARGET` | `target/dylib-build` | 指定本机的 Cargo 构建缓存，可与插件开发机不同。 |
 
 ```sh
-python3 sdk/interop/lab.py rebuild-host
+kernel rebuild-host
 ```
 
-该命令核对已安装 SDK 的编译器、制品摘要和本次构建的 ABI 库、共享标准库。校验通过后只替换磁盘上的 `plugin-host`。运行中的宿主仍使用原程序，需按正常流程停机再启动。校验失败时保留原程序，不会自动修改审批记录。
+该命令核对已安装 SDK 的编译器、制品摘要和本次构建的 ABI 库、共享标准库。校验通过后只替换磁盘上的 `kernel`。运行中的宿主仍使用原程序，需按正常流程停机再启动。校验失败时保留原程序，不会自动修改审批记录。
 
 如确需升级底层 ABI，应在独立运行目录执行 `prepare` 并重新构建、审核插件。保留原环境以便回退。
 
@@ -204,18 +222,33 @@ python3 sdk/interop/lab.py rebuild-host
 
 `reader` 导入 `MemoryService` 和 `MemoryExt`，在 `#[plugin]` 中声明 `inject(MemoryService)`，即可在服务方法中写 `ctx.memory().search(query).await?`。`memory()` 由契约宏在编译 `reader` 时生成。撤下 `memory` 后，宿主暂停 `reader`，服务恢复时自动重新启用它。
 
-源码包中的 `sdk/interop/basic/` 包含 `memory_api.rs`、`memory.rs` 和 `reader.rs`。在源码根目录执行下列命令即可运行这个示例。`prepare --minimal` 只需在准备宿主环境时执行一次。
+使用 `sdk/interop/basic/` 下的 `memory.rs`、`reader.rs` 和 `memory_api.rs`。以下命令仅适用于已审阅的本地示例。先导入运行配置，两个插件都按需启用。
 
 ~~~sh
-export PLUGIN_SDK_HOME="$PWD/target/dylib-minimal"
-cargo fetch --locked
-python3 sdk/interop/lab.py prepare --minimal
-python3 sdk/interop/late_memory.py
+printf '%s\n' '[{"id":"memory","name":"memory","disabled":true},{"id":"reader","name":"reader","disabled":true}]' > target/memory.json
+kernel profile memory --file target/memory.json
+for name in memory reader; do
+  kernel build "$name" --src "sdk/interop/basic/$name.rs" || break
+  digest=$(sha256sum "dist/$name/$name.so") || break
+  kernel install "$name" --profile memory --sha256 "${digest%% *}" || break
+done
+kernel console --profile memory
 ~~~
+
+在控制台依次输入 `load memory`、`load reader` 和 `call reader run "project"`，返回 `AIOS`。输入 `stop` 后可继续下一节。
 
 ### 动态启停记忆召回
 
-沿用上一节的最小宿主。在同一终端运行 `python3 sdk/interop/scoped_memory.py`。这次先装入 `reader`，再装入、撤下并重新装入 `memory`。脚本在每一步都发起相同的查询，并检查宿主进程、`reader` 实例编号和动态库映射。
+沿用 `memory` 配置，将调用方改为含可选依赖的 `scoped_reader.rs`。
+
+~~~sh
+kernel build scoped-reader --src sdk/interop/basic/scoped_reader.rs
+digest=$(sha256sum dist/scoped-reader/scoped-reader.so)
+kernel install scoped-reader --profile memory --sha256 "${digest%% *}"
+kernel console --profile memory
+~~~
+
+在控制台依次执行 `load scoped-reader`、`load memory`、`remove memory`、`load memory`。每步执行后都用 `call reader run "project"` 查询一次。
 
 | 操作 | 查询结果 | 记忆召回 Hook |
 |---|---|---|
@@ -237,13 +270,14 @@ python3 sdk/interop/late_memory.py
 **第一步，准备独立的示例目录。** 下面的摘要计算只适用于已审核的本地示例源码。使用外部制品时应核对发布方经独立审核提供的摘要。
 
 ```sh
-export PLUGIN_SDK_HOME="$PWD/target/dylib-discovery"
+export PLUGIN_SDK_HOME="$PWD/target/kernel-discovery"
 cargo fetch --locked
-python3 sdk/interop/lab.py prepare --minimal
-python3 sdk/interop/lab.py build browser-v1 --src sdk/interop/basic/browser.rs --dist target/discovery
+cargo run --locked --bin kernel -- prepare
+export PATH="$PLUGIN_SDK_HOME:$PATH"
+kernel build browser-v1 --src sdk/interop/basic/browser.rs --dist target/discovery
 digest=$(sha256sum target/discovery/browser-v1/browser-v1.so)
-python3 sdk/interop/lab.py --profile discovery approve browser-v1 --dist target/discovery --sha256 "${digest%% *}"
-python3 sdk/interop/lab.py --profile discovery console
+kernel install browser-v1 --profile discovery --dist target/discovery --sha256 "${digest%% *}"
+kernel console --profile discovery
 ```
 
 `prepare` 已复制下列配置到 `$PLUGIN_SDK_HOME/plugins/profiles/discovery/profile.json`。`echo` 的配置只预留可手动加载的插件 ID，未提供服务契约。新插件 ID 也可以在宿主启动后写入当前 profile 再审批。
@@ -255,10 +289,11 @@ python3 sdk/interop/lab.py --profile discovery console
 **第二步，在另一终端新增服务。** 从同一源码根目录执行。`echo.rs` 中的 `mod api;` 会将服务契约编入新插件，无需更改宿主或 `browser`。
 
 ```sh
-export PLUGIN_SDK_HOME="$PWD/target/dylib-discovery"
-python3 sdk/interop/lab.py build echo-v1 --src sdk/interop/basic/echo.rs --dist target/discovery
+export PLUGIN_SDK_HOME="$PWD/target/kernel-discovery"
+export PATH="$PLUGIN_SDK_HOME:$PATH"
+kernel build echo-v1 --src sdk/interop/basic/echo.rs --dist target/discovery
 digest=$(sha256sum target/discovery/echo-v1/echo-v1.so)
-python3 sdk/interop/lab.py --profile discovery approve echo-v1 --dist target/discovery --sha256 "${digest%% *}"
+kernel install echo-v1 --profile discovery --dist target/discovery --sha256 "${digest%% *}"
 ```
 
 **第三步，回到原控制台逐行执行。**
@@ -291,17 +326,19 @@ python3 sdk/interop/lab.py --profile discovery approve echo-v1 --dist target/dis
 
 本节使用第 7 节的 `basic` 示例及其运行目录。只修改方法实现时，保持插件 ID 和接口声明不变，为每个版本指定独立的构建名称，便于回退。
 
-将 `sdk/interop/basic/echo.rs` 复制为同目录下的 `echo_v2.rs`，把 `Ok(text)` 改为 `Ok(text.to_uppercase())`。保持控制台运行，在另一终端进入 SDK 根目录，设置相同的 `PLUGIN_SDK_HOME`，然后构建并安装新版本：
+将 `sdk/interop/basic/echo.rs` 复制为同目录下的 `echo_v2.rs`，把 `Ok(text)` 改为 `Ok(text.to_uppercase())`。保持控制台运行，在另一终端进入 SDK 根目录，将相同的运行目录加入 PATH，然后构建并安装新版本。
 
 ```sh
-python3 sdk/interop/lab.py build echo-v2 \
+export PLUGIN_SDK_HOME="$PWD/target/kernel-basic"
+export PATH="$PLUGIN_SDK_HOME:$PATH"
+kernel build echo-v2 \
   --src sdk/interop/basic/echo_v2.rs --dist target/basic
 digest=$(sha256sum target/basic/echo-v2/echo-v2.so)
-python3 sdk/interop/lab.py --profile basic approve echo-v2 \
+kernel install echo-v2 --profile basic \
   --dist target/basic --sha256 "${digest%% *}"
 ```
 
-回到原控制台，执行以下命令：
+回到原控制台，执行以下命令。
 
 | 命令 | 预期结果 |
 |---|---|

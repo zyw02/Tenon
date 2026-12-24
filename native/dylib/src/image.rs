@@ -284,6 +284,45 @@ impl Handle {
         }
     }
 }
+/// Inspect the metadata export in a disposable build process. Do not unload
+/// a library whose initializers may still own TLS. The worker exits next.
+///
+/// # Safety
+/// Only for a trusted, freshly built local plugin with the SDK's exact export
+/// signature. Never pass an incoming package or a live host's plugin here.
+#[cfg(feature = "services")]
+#[doc(hidden)]
+pub unsafe fn describe_local_build(path: &std::path::Path) -> Result<()> {
+    use std::{io::Write, os::unix::ffi::OsStrExt};
+    extern "C" fn write(ptr: *const u8, size: usize) {
+        if ptr.is_null() || size == 0 || size > 4 * 1024 * 1024 {
+            return;
+        }
+        // SAFETY: the generated metadata export borrows a UTF-8 JSON buffer
+        // for exactly this synchronous callback. No pointers escape.
+        let bytes = unsafe { std::slice::from_raw_parts(ptr, size) };
+        if io::stdout().lock().write_all(bytes).is_err() {
+            std::process::exit(1);
+        }
+    }
+    let path = CString::new(path.as_os_str().as_bytes()).map_err(err)?;
+    // SAFETY: the caller controls the freshly compiled source and this worker.
+    let handle = unsafe { libc::dlopen(path.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
+    if handle.is_null() {
+        return Err(link_error("dlopen"));
+    }
+    // SAFETY: live handle and a static NUL-terminated symbol.
+    let symbol = unsafe { libc::dlsym(handle, c"aios_describe_v1".as_ptr()) };
+    if symbol.is_null() {
+        return Err(link_error("plugin metadata export"));
+    }
+    type Describe = extern "C" fn(extern "C" fn(*const u8, usize));
+    // SAFETY: the SDK macro exports exactly this C signature.
+    let describe = unsafe { std::mem::transmute::<*mut libc::c_void, Describe>(symbol) };
+    describe(write);
+    Ok(())
+}
+
 fn link_error(op: &str) -> String {
     // SAFETY: immediately copy this thread's valid loader error, if any.
     unsafe {
