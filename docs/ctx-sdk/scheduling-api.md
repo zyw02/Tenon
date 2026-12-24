@@ -156,7 +156,7 @@ Rust 插件需要将多项工作一并取消或等待时，可以调用 `ctx.tas
 
 ### 4.3 宿主执行配置
 
-以下字段属于 Agent 产品配置。`blocking_pool` 保留原名，提供有限任务的公共排队预算和阻塞线程上限。启用 `async-http` 构建时，可增加同级的 `async_runtime`。不填写该项时沿用原执行路径。插件 Manifest、ctx 信封和 DSH 的服务调用方式不变。
+以下为独立 Agent 应用的配置示例，字段由应用解释。`blocking_pool` 保留原名，提供有限任务的公共排队预算和阻塞线程上限。启用 `async-http` 构建时，可增加同级的 `async_runtime`。不填写该项时沿用原执行路径。插件 Manifest、ctx 信封和 DSH 的服务调用方式不变。
 
 | 字段路径 | 类型 | 必填 | 含义 |
 |---|---|---|---|
@@ -186,7 +186,7 @@ Rust 插件需要将多项工作一并取消或等待时，可以调用 `ctx.tas
 
 示例中的 4 个 Tokio 工作线程可轮流推进至多 64 项异步任务。等待的任务共用 256 条、8 MiB 的队列，先达到任一限制即拒绝新增等待。产品的 `maxInFlight` 仍限定目标服务的调用数。单独配置 `async_runtime` 而缺少 `blocking_pool` 时，Agent 拒绝启动。
 
-`cargo build --locked --manifest-path agent/Cargo.toml --features async-http` 构建带异步支持的 Agent。该构建包含 `async-ipc`。宿主在装配时检查实际绑定，选定整项任务的执行方式。缺少异步类型信息的服务仍保持串行。默认等待预算沿用宿主的任务排队配置，按 provider 分别计量。插件或宿主给出更小的额度时取较小值，显式零等待仍生效。
+以下说明示例应用开启 `async-http` 时的行为。该构建包含 `async-ipc`。宿主在装配时检查实际绑定，选定整项任务的执行方式。缺少异步类型信息的服务仍保持串行。默认等待预算沿用宿主的任务排队配置，按 provider 分别计量。插件或宿主给出更小的额度时取较小值，显式零等待仍生效。
 
 | 装配条件 | 执行方式 |
 |---|---|
@@ -198,7 +198,7 @@ Rust 服务可按需实现 `AsyncTool`。自定义异步 Hook 通过 `HookProvid
 
 **核对执行路径。** 提交任务后，查看 `inspect_scheduling` 返回的 `execution`。`active_async` 和 `active_blocking` 是两类执行中的任务数，`queued_async` 和 `queued_blocking` 是等待数，`peak_async` 和 `peak_blocking` 是执行峰值。`blocking_threads` 只统计按需启动的阻塞工作线程，不含 Tokio 线程。
 
-上例用于说明字段。跨生态组合的完整验证见[混合插件对照](../../research/concurrency/async-ecosystem.md)。复现原生[千会话对照](../../research/concurrency/async-runtime.md)时，等待预算为 4,096 条、32 MiB，无额外的任务超时限制。该测试固定在途上限，单独对照 1、2、4、8 个 Tokio 线程。选择线程数时应同时核对本机时延、CPU 时间和 provider 的承载能力。
+上例用于说明字段。跨生态组合的完整验证见[混合插件对照](https://git.xiling.dev/Tenon/benchmarks/src/branch/main/research/concurrency/async-ecosystem.md)。复现原生[千会话对照](https://git.xiling.dev/Tenon/benchmarks/src/branch/main/research/concurrency/async-runtime.md)时，等待预算为 4,096 条、32 MiB，无额外的任务超时限制。该测试固定在途上限，单独对照 1、2、4、8 个 Tokio 线程。选择线程数时应同时核对本机时延、CPU 时间和 provider 的承载能力。
 
 ## 5. 服务容器
 

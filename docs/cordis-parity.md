@@ -31,75 +31,7 @@ node sdk/cordis/examples/roundtrip.mjs "${CARGO_TARGET_DIR:-sdk/target}/debug/ex
 node sdk/cordis/examples/burst.mjs "${CARGO_TARGET_DIR:-sdk/target}/debug/examples/cordis_load" "$AIOS_DSH_ROOT"
 ~~~
 
-实际工具联调需要将 AIOS_DSH_ROOT 改为完整的 DSH 安装目录，并将 AIOS_NODE 指向 Node 可执行文件。
-
-~~~bash
-cargo +1.98.1 test --locked --manifest-path agent/Cargo.toml --features scheduling \
-  --test replica_channel --test s3_channel --test channel_composition -- --include-ignored
-~~~
-
-### 原版 DSH 多会话验证
-
-[会话驱动](../verification/concurrency/cordis-sdk/live/sessions.mjs)为每个 Agent 创建独立会话，在各自的作用域注册同名、内容不同的技能。官方 Agent Loop 驱动两步推理，官方 dsh-tool-skill 调用 dsh-skill。固定模型响应使每次任务都触发一次工具调用。逐会话核对调用标识、技能内容、最终答复和完成事件。原生路径和底座路径使用相同插件、输入与模型。
-
-[Rust 进程](../verification/concurrency/cordis-sdk/live/main.rs)使用公开 SDK 处理 skills 的 list、snapshot、get 三个异步方法的准入。JS 对象留在原进程。默认使用一次性标识逐次准入，专用通道可在 Rust 授权后由同一宿主执行并发计量。测试端点声明上限 8，产品预算 16，队列容量 1,024。统计从统一提交开始至各自 whenIdle 返回的时延，包含协议与进程间通信，排除进程启动、建会话和事后校验。
-
-~~~bash
-live=verification/concurrency/cordis-sdk/live
-export AIOS_DSH_ROOT="$PWD/verification/concurrency/experiment-one/dsh"
-export NODE_PATH="$AIOS_DSH_ROOT/node_modules"
-npm ci --prefix "$AIOS_DSH_ROOT" --ignore-scripts --no-audit --no-fund
-cargo +1.98.1 build --locked --manifest-path "$live/Cargo.toml" --release
-bridge="${CARGO_TARGET_DIR:-$live/target}/release/aios-cordis-live"
-for n in 1 1000; do
-  node "$live/sessions.mjs" "$n" direct
-  for mode in kernel wire-index local indexed; do
-    node "$live/sessions.mjs" "$n" "$bridge" "$mode"
-  done
-done
-~~~
-
-CI 对直接调用、Rust 逐次准入、本地委托三条路径分别开启和关闭作用域索引，每组运行 32 个会话。发布对照还加入上一版 SDK。[对照程序](../verification/concurrency/cordis-sdk/live/compare.py)轮换顺序，按轮比较。另用 --indexed-control 固定事件索引，只改变调用的准入方式。每个进程的峰值 RSS 单独记录。模型响应固定，结果仅代表该调用链，不能推算在线模型时延或生产容量。
-
-### 0.4.0 的测量结果
-
-在相同的 4 vCPU、7.44 GiB 环境下交替运行两个版本。开启作用域索引、每次调用均由 Rust 检查并发额度时，两版的执行上限均为 8，每轮 1,000 个会话全部正确完成。新版在 12 轮中每轮 P95 都更低，中位数从 4.029 秒降至 3.789 秒，降低 6.0%。最晚完成时间从 4.056 秒降至 3.818 秒，降低 5.9%。Rust 进程峰值 RSS 中位数从 6.93 MiB 降至 6.84 MiB。
-
-| 调用方式 | 单会话 ms | P50 秒 | P95 秒 | P99 秒 | 最晚完成 秒 | Node RSS 峰值 MiB | Rust RSS 峰值 MiB |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| 0.3.0 逐次准入 | 41.61 | 5.265 | 5.693 | 5.730 | 5.735 | 365.98 | 6.91 |
-| 0.4.0 逐次准入 | 40.03 | 5.213 | 5.632 | 5.668 | 5.678 | 353.23 | 6.86 |
-| 0.3.0 逐次准入＋作用域索引 | 41.10 | 3.742 | 4.029 | 4.053 | 4.056 | 367.02 | 6.93 |
-| 0.4.0 逐次准入＋作用域索引 | 40.21 | 3.519 | 3.789 | 3.815 | 3.818 | 356.37 | 6.84 |
-| 0.3.0 专用通道委托＋作用域索引 | 32.94 | 3.616 | 3.933 | 3.959 | 3.966 | 386.35 | 4.19 |
-| 0.4.0 专用通道委托＋作用域索引 | 33.03 | 3.537 | 3.834 | 3.864 | 3.871 | 386.77 | 4.18 |
-
-逐次准入路径的执行名额占用峰值为 8，等待峰值为 992。两版都逐轮核对 4,000 次请求、4,000 次回调和相应的应答，合计 16,000 条控制消息。1,000 个会话同时提交，不代表技能插件有 1,000 次同时执行的调用。
-
-另用 1,000 个独立作用域访问同一个 DSH 官方技能服务。每个作用域顺序执行 snapshot、list、get、snapshot，核对同名技能的不同内容。4,000 次请求均经过 Rust 逐次准入。最后一条完成时间从 749.02 ms 变为 574.18 ms，降低 23.3%。该项不含 Agent Loop、模型或工具编排。
-
-对 0.4.0 另做 6 轮固定索引的管控开关对照。千会话 P95 中位数为直接调用 3.628 秒、Rust 逐次准入 3.749 秒、专用通道委托 3.707 秒。逐次准入相对直接调用增加 121 ms，6 轮均有额外开销。专用通道委托增加 78 ms，4 轮较慢。委托只适用于可信且独占一条服务通道的宿主，授权后由宿主计量。需要逐次审计或共用额度时使用 Rust 逐次准入。
-
-在 Rust 本地测试中，4 个调用线程共享同一对 reader 和 store 插件。每轮 30 万次查询，吞吐中位数从 245.5 万次/秒提高到 319.5 万次/秒。安装 1,000 个监听组件、只有一个匹配目标主题时，4 线程事件分发吞吐从 148.0 万次/秒提高到 316.5 万次/秒。两项在 12 轮中均有提升。这些吞吐量不代表完整智能体任务的交付能力。
-
-在测试传输层暂缓交付首批回调，确保队列装满。新旧版均在 2,000 次 DSH 服务请求中占用 8 个执行位、1,024 个排队位，明确拒绝 968 个超额请求。主动取消 16 个仍在排队的请求后，原批次完成 1,016 个，再补入的 16 个全部完成。恢复探测成功。在途数、排队数和排队字节归零。此处使用确定性的等待屏障，只验证容量与回收。
-
-先统计每轮的分位数，再对各轮取中位数。记录范围和命令见[复测说明](../verification/concurrency/cordis-sdk/live/README.md)。固定响应模拟模型，不含网络或真实推理。服务调用按准入计量，执行上限保持不变。
-
-### 0.3.0 的测量结果
-
-在同一台 4 vCPU、7.4 GiB 的 Linux 虚拟机上，用 Node.js 24.16.0 和 Rust 1.98.1 对两份离线包各运行六轮。每轮 1,000 个会话均完成，逐次准入路径的 4,000 次服务请求均经 Rust 校验。下表为逐轮指标的中位数。单会话另起进程，每轮只提交一次。
-
-| 配置 | 单会话 | 千会话 P95 | 最后完成 | Node 峰值 RSS | Rust 峰值 RSS |
-|---|---:|---:|---:|---:|---:|
-| DSH 原生直调 | 34.93 ms | 5.267 s | 5.311 s | 382.98 MiB | — |
-| 0.2.0 逐次准入 | 40.02 ms | 5.464 s | 5.501 s | 366.22 MiB | 6.90 MiB |
-| 0.3.0 逐次准入 | 39.64 ms | 5.449 s | 5.490 s | 364.53 MiB | 6.92 MiB |
-| 0.3.0 逐次准入，开启作用域索引 | 40.68 ms | 3.826 s | 3.851 s | 367.88 MiB | 6.91 MiB |
-| 0.3.0 本地委托 | 32.94 ms | 5.316 s | 5.368 s | 383.19 MiB | 4.18 MiB |
-| 0.3.0 本地委托，开启作用域索引 | 31.83 ms | 3.696 s | 3.727 s | 385.99 MiB | 4.19 MiB |
-
-主要收益来自跳过无关作用域的通知检查。独立的第二组实验固定开启索引，六轮千会话 P95 中位数分别为直接调用 3.628 秒、逐次准入 3.849 秒、本地委托 3.652 秒。逐次准入保留逐调用审计。本地委托将每轮 16,000 条准入控制消息减至授权和回执各一次，仍在宿主内核对每次调用。完整条件和数据校验见[复测说明](../verification/concurrency/cordis-sdk/live/README.md)。
+带真实 DSH 工具的应用联调单独在 [Tenon/examples](https://git.xiling.dev/Tenon/examples) 仓库运行，需要该仓库的访问权限、完整的 DSH 安装目录和 Node 可执行文件。
 
 ### 作用域索引与通道委托
 
@@ -205,4 +137,4 @@ bwrap --unshare-all --die-with-parent --clearenv --uid 65534 --gid 65534 \
   -- /usr/bin/node --test cordis.test.mjs
 ```
 
-跨进程验证另见 [Agent 生态接入记录](agent-composition-probe.md)。
+跨进程验证另见 [Agent 生态接入记录](https://git.xiling.dev/Tenon/examples/src/branch/main/docs/agent-composition-probe.md)。

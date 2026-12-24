@@ -13,16 +13,17 @@
 | 局部启停 | SDK 注册入口开启可选依赖的局部跟踪，ctx.inject 返回 Fiber。隔离同名服务使用 ctx.isolate |
 | 同步通知 | SDK 的事件宏启用按序汇总同步错误。存量普通 Topic 保留原错误处理方式 |
 | 并发 | [声明与预算](channels.md)在接收端合并。存量宿主可继续通过 Manifest::scheduled 安装已解析的策略 |
-| 动态库 | [原有动态库 SDK](../../native/dylib/sdk/src/lib.rs)沿用 export! 与 start、call、stop。进程内 export_plugin! 不生成跨库 ABI |
+| 动态库 | [统一 SDK](dylib-api.md) 提供服务、事件和 Hook 的声明接口。宿主通过进程内的[动态库加载器](../../native/dylib/src/services.rs)装配插件 |
 
-内置服务的 Api 要求 Send 和 Sync，异步调用返回的 ServiceFuture 要求 Send。现有动态库入口以可变借用调用单个实例。宿主须分别核验这些约束，不能仅凭清单中的并发数把串行对象改为并发调用。
+内置服务的 Api 要求 Send 和 Sync，异步调用返回的 ServiceFuture 要求 Send。下文的文本工具 ABI 以可变借用调用单个实例。宿主须分别核验这些约束，不能仅凭清单中的并发数把串行对象改为并发调用。
 
 ### 原型复核方法
 
 先在仓库根目录校验 0.1 和 0.2 清单的读取与兼容规则，再核对普通服务、服务工厂与产品预算的组合。清单检查需要 Node.js 和 Ajv 8。
 
 ```sh
-node --test verification/concurrency/manifest.test.mjs
+npm ci --prefix verification/concurrency/cordis-sdk --ignore-scripts --no-audit --no-fund
+NODE_PATH="$PWD/verification/concurrency/cordis-sdk/node_modules" node --test verification/concurrency/manifest.test.mjs
 cargo +1.98.1 test --locked --manifest-path verification/concurrency/Cargo.toml \
   --all-features --test sdk_manifest
 ```
@@ -101,7 +102,7 @@ rustc --edition=2024 limits.rs \
 | [TaskContext](../../src/task.rs) | is_cancelled、wait、with_services_async。以任务所属实例的身份申请独立调用 |
 | [ComponentEvents](../../src/message.rs) | emit 同步执行监听器，publish 写入消息历史，subscribe 和 subscribe_lifecycle 分别订阅主题及生命周期变更 |
 
-宿主可通过 KernelBuilder 的 kernel_call_limit 和 scope_call_limit 设置顶层调用上限。达到上限时立即返回错误。沿本次调用访问依赖时沿用原有额度。异步后台任务需要宿主配置 async_task_executor。参见[共享执行器示例](../../examples/task_scheduling.rs)。
+宿主可通过 KernelBuilder 的 kernel_call_limit 和 scope_call_limit 设置顶层调用上限。达到上限时立即返回错误。沿本次调用访问依赖时沿用原有额度。异步后台任务需要宿主配置 async_task_executor。参见[任务调度测试](../../tests/scheduling.rs)。
 
 ### 内置插件的并发调度
 
@@ -165,7 +166,7 @@ rustc +1.98.1 --edition=2024 scheduled.rs \
 "$CARGO_TARGET_DIR/scheduled"
 ```
 
-上例只执行一次同步调用。可运行的[并发示例](../../verification/concurrency/src/scale.rs)会在同一服务已有请求排队时扩容，完成后缩回一个副本。每次进入服务时由宿主选择可用副本。业务代码不需要按用户数量创建线程。
+上例只执行一次同步调用。可运行的[并发示例](https://git.xiling.dev/Tenon/benchmarks/src/branch/main/verification/concurrency/src/scale.rs)会在同一服务已有请求排队时扩容，完成后缩回一个副本。每次进入服务时由宿主选择可用副本。业务代码不需要按用户数量创建线程。
 
 | 开发需求 | 使用方式 |
 |---|---|
@@ -177,7 +178,7 @@ rustc +1.98.1 --edition=2024 scheduled.rs \
 | 下游调用有自己的载荷与时限 | 用 `ctx.with_payload_bytes` 声明载荷大小，用 `ctx.with_timeout` 缩短时限。字节预算按声明值计量，未声明按 0 计。它不限制插件堆内存 |
 | 接收事件 | `ctx.emit` 同步调用监听器。监听器所属插件已声明并发策略时，先申请该插件的处理名额。忙时返回错误，尚未调用的一次性监听仍有效。已执行的其他监听不会回滚 |
 
-**宿主接入**　启用 `scheduling` 后，用 `KernelBuilder::with_service_channels()` 为全部服务和同步监听器开启并发控制，覆盖运行时新增的插件。AIOS Agent 命令行宿主采用该入口。含异步服务或异步监听的 SDK 插件默认自适应。只有同步入口、接收契约不完整或显式声明 `Scheduling::SINGLE` 时，默认保留一个名额。宿主未设置缓冲预算时，受管异步请求默认在发送端等待。旧嵌入程序使用 `KernelBuilder::new()` 且没有任何调度声明或预算时保留直接调用行为。
+**宿主接入**　启用 `scheduling` 后，用 `KernelBuilder::with_service_channels()` 为全部服务和同步监听器开启并发控制，覆盖运行时新增的插件。含异步服务或异步监听的 SDK 插件默认自适应。只有同步入口、接收契约不完整或显式声明 `Scheduling::SINGLE` 时，默认保留一个名额。宿主未设置缓冲预算时，受管异步请求默认在发送端等待。旧嵌入程序使用 `KernelBuilder::new()` 且没有任何调度声明或预算时保留直接调用行为。
 
 适配器可在构建前使用 `builder.declare_service_schedule(id, schedule)?` 为已经注册的插件补录原有并发声明。重复声明会被拒绝，产品上限仍然生效。DSH 共享宿主以 plugin_limits 中各插件自己的声明为准。Rust 插件可按需使用[任务组](scheduling-api.md#23-服务通道与任务组)。
 
@@ -214,27 +215,11 @@ rustc +1.98.1 --edition=2024 scheduled.rs \
 
 共享执行池供宿主安排耗时的同步工作，与插件通道的并发上限分别配置。外部插件无需访问执行池。
 
-在仓库根目录执行 `cargo build --locked --manifest-path agent/Cargo.toml --features provider-http,scheduling --bin aios-agent`。将以下字段合并到现有 Agent 配置的顶层。示例允许四个工作线程，等待队列最多容纳 256 个任务，声明载荷合计不超过 8 MiB。
+宿主可以在 `KernelBuilder` 上配置异步执行器和阻塞任务池。任务进入等待队列后仍受容量和取消规则约束。业务请求的身份、去重与持久化由应用自行处理。详见[共享线程池与有界队列](scheduling-api.md#61-共享线程池与有界队列)。
 
-```json
-{
-  "blocking_pool": {
-    "workers": 4,
-    "queue_capacity": 256,
-    "queue_bytes": 8388608
-  }
-}
-```
+## 2. 文本工具的底层 ABI
 
-可选的 `timeout_ms` 从提交到执行池时开始计时，包含排队。运行中的同步代码需要自行响应取消。`inspect_scheduling` 返回 `blocking_pool` 的运行数、排队数、积压字节、峰值及累计计数。未配置执行池时沿用原任务接口，调度查询返回 `unsupported`。`inspect` 继续只返回装配信息。
-
-需要异步等待模型或工具响应时，使用 `--features async-http` 构建 Agent，保留上述排队预算，按[宿主执行配置](scheduling-api.md#43-宿主执行配置)添加 `async_runtime`。宿主复用 Tokio，插件无需自行启动线程池。任务等待 I/O 时让出工作线程，继续占用在途名额。`inspect_scheduling.execution` 分别报告异步和阻塞任务。若装配包含同步 Hook、交互审批或同步适配器，宿主沿用有界阻塞池执行完整任务。
-
-通过 Rust 原生接口提交新请求时，可用 `submit_notified`，在入口调用返回后等待回执，再用 `follow` 读取最终结果。重复提交同一请求、提交即失败时不生成新回执，按原票据查询状态。命令行继续使用 `submit` 和 `follow`。取消或重置时，尚未执行的工作会从队列撤回。
-
-若登记请求会写入共享存储，可参考[入口服务示例](../../verification/concurrency/entry-policy/src/main.rs)，只对新任务的提交路径设置并发上限。等待入口名额时尚无票据，丢弃等待中的 Future 会移除排队项。提交成功后取消任务须显式请求取消。查询、取消和健康检查应能独立执行。该示例的排队状态仅在当前进程有效。
-
-## 2. Rust 动态库插件
+开发常规动态库插件请使用 [plugin-sdk](handbook-plugins.md) 编写 `apply`，按[构建与装配指南](handbook-runtime.md)生成插件。
 
 本节适用于 [plugin-abi](../../native/dylib/sdk/src/lib.rs) 和 [plugin-dylib-host](../../native/dylib/src/lib.rs) 的文本工具接口。将下列代码保存为仓库根目录的 echo.rs。
 
@@ -275,4 +260,4 @@ rustc --edition=2024 --crate-type=dylib --crate-name=echo \
 - 宿主使用 Host::register 登记插件。该示例登记了后置回调，宿主需启用对应的 After 服务并在调用链中执行它。单独调用工具只返回原文本。
 - 宿主核验制品、完成装配后才能调用。退出时先停止后台任务，执行 stop 并销毁实例。构建与加载必须使用相同的 SDK 二进制。
 
-宿主计时器使用与插件配套的 Rust ABI。Agent 命令行的 native-plugins 使用[独立的 C ABI 接口](../../native/sdk/src/lib.rs)。该接口传递方法名、字节缓冲区和取消标志，不能直接加载本节的 Rust 动态库。
+宿主计时器使用与插件配套的 Rust ABI。[C ABI 加载器](../../native/sdk/src/lib.rs)使用单独的接口。该接口传递方法名、字节缓冲区和取消标志，不能直接加载本节的 Rust 动态库。

@@ -1,10 +1,10 @@
 # Rust 原生动态库的装配与热替换
 
-该工作区是可信 Rust 插件的独立原型，使用真正的 Rust `dylib` 和 Rust 调用约定。宿主按插件加载与替换代码，按进程隔离故障。默认微内核没有引入新依赖。现有 Agent 命令行的 `native-plugins` 功能仍使用 [C ABI 加载器](../src/lib.rs)，两种动态库不能混装。
+`plugin-dylib-host` 是 [plugin-host](../../host/src/main.rs) 进程内的 Rust 动态库加载器。它校验并加载符合 SDK 与 ABI 约定的可信插件，管理调用和卸载期间的代码存活期。它没有独立的程序入口，也不依赖智能体应用。使用其他 ABI 的动态库需要对应的加载方式。
 
 ## 多单位交付的服务、事件与 Hook 插件
 
-插件作者统一从 `plugin_sdk::prelude::*` 导入接口。构建工具选择 dylib 模式，并链接底层 ABI。宿主集成方启用 `plugin-dylib-host` 的 `services` 特性。参见[完整联调步骤](../../sdk/interop/README.md)和[产品宿主示例](../../host/src/main.rs)。
+插件作者统一从 `plugin_sdk::prelude::*` 导入接口。构建工具选择 dylib 模式，并链接底层 ABI。随库提供的 `plugin-host` 已启用 `services` 特性。自建宿主在引用 `plugin-dylib-host` 时启用此特性。参见[完整联调步骤](../../sdk/interop/README.md)和[宿主入口](../../host/src/main.rs)。
 
 1. 产品通过 `with_incremental_services`、`with_incremental_events` 允许已批准的插件引入新契约。内置强类型契约仍可用 `add`、`add_event`、`add_hook_phase` 预先登记。示例宿主用 `staged` 复制契约目录，在候选上调用 `resolve` 校验版本、方法、类型、事件派发模式及阶段。通过 `allow_discovery` 为通用调用方授权。
 2. 用 `Plugin::register` 将工厂加入构建器或运行中的 PluginBatch。提交包含 `Registered::select` 结果的装配目标。依赖满足后，宿主进入相应库的 apply。通过 ctx 登记的服务由常驻代理转发，插件内部对象不交给其他库持有。
@@ -33,7 +33,7 @@
 
 [宿主](src/lib.rs)通过 `Host::register` 向 `KernelBuilder` 注册具名工具和可选回调。登记阶段不加载代码。装配配置为 `Artifact`，由宿主指定路径、审核过的 SHA-256 和配置。配置相同且绑定未变化时内核继续使用原实例。更换制品后按相同插件名提交新目标。回退需要重新选择保存的旧制品，旧实例私有内存与外部写入不会自动恢复。
 
-启用 `agent` 特性后，调用 [register_agent_text_tool](src/agent.rs) 可为一个文本工具同时提供工具目录、执行实现和可选的后置 Hook。它沿用 Agent 的调用标识、授权、取消和会话规则。[联调](tests/agent.rs)使用实际请求入口、Rust Agent Loop、工具执行器和会话管理，模型提供方为测试替身。这个接口仅覆盖文本工具，未开放任意原生服务对象跨库传递。
+应用需要把旧文本工具接入自有服务契约时，可通过 `Host::register_with_ports` 在上层绑定受管的调用和回调代理。动态库句柄、激活和回收仍由加载器管理。使用统一 SDK 的插件直接声明所提供的服务、事件和 Hook。
 
 ## 执行线程如何分配
 
@@ -47,7 +47,7 @@
 
 ## 装配边界
 
-- **构建一致性。** 宿主与插件使用同一目标平台、编译器、ABI 相关选项、共享标准库、分配器、异常处理策略及 SDK 二进制。插件引用本次宿主构建产生的 `libplugin_abi.so`。单独编译同一份 SDK 源码也可能产生不同的 Rust 符号。目标设备只需匹配的宿主、运行库和已编译插件。[编译示例](tests/support/mod.rs)和[独立构建脚本](../../research/assembly-budget/build.sh)展示了如何引用宿主的同一份 SDK。
+- **构建一致性。** 宿主与插件使用同一目标平台、编译器、ABI 相关选项、共享标准库、分配器、异常处理策略及 SDK 二进制。插件引用本次宿主构建产生的 `libplugin_abi.so`。单独编译同一份 SDK 源码也可能产生不同的 Rust 符号。目标设备只需匹配的宿主、运行库和已编译插件。[编译示例](tests/support/mod.rs)和[独立构建脚本](https://git.xiling.dev/Tenon/benchmarks/src/branch/main/research/assembly-budget/build.sh)展示了如何引用宿主的同一份 SDK。
 - **审核范围。** `unsafe Artifact::approved` 是发布方承诺。摘要需要来自可信清单。对原生插件、初始化函数、析构函数和所有依赖进行审核，固定运行库搜索路径，禁止绕过上下文遗留线程、线程局部对象、全局指针、信号处理器和回调。摘要与构建标记只能核对制品，无法证明任意原生代码安全。未经审核的候选代码应在另行限制权限的进程或沙箱中运行。
 - **平台范围。** 已在 x86_64 GNU/Linux 验证。要求可读的 procfs、可执行的封存 memfd 和 glibc 加载器。[加载器](src/image.rs)校验摘要、ELF 元数据、SDK 标记及允许的库依赖，拒绝固定驻留、非预期搜索路径与不支持的原生依赖。设备专用库需单独审核并明确加载策略。
 
@@ -82,9 +82,9 @@ python3 -B verification/runtime_mutations.py
 
 ## 验证结果与范围
 
-早期专用线程模式的[验证记录](results/verification.txt)单独保留。以下列出本地 Linux x86_64 环境的验证范围。优化构建和全功能构建包含相同用例，计数不相加。[两种模式的对照数据](../../research/concurrency/async-runtime.md#可信-rust-动态库)仅适用于所述工具链、平台和示例。
+早期专用线程模式的[验证记录](results/verification.txt)单独保留。下表记录仓库拆分前在 Linux x86_64 环境的验证结果。应用集成测试现由上层工程维护。优化构建和全功能构建包含相同用例，计数不相加。[两种模式的对照数据](https://git.xiling.dev/Tenon/benchmarks/src/branch/main/research/concurrency/async-runtime.md#可信-rust-动态库)仅适用于所述工具链、平台和示例。
 
-| 类型 | 本次结果 | 能说明什么 |
+| 类型 | 历史结果 | 验证范围 |
 | --- | --- | --- |
 | 源码与归纳证明 | Verus 通过 9 项，检出 12 项违规改动 | 检查[共享线程准入与关闭许可](src/gate.rs)、[三个共享判断](../src/rules.rs)及[卸载协议](verification/unload.rs)。协议允许任意有限计数，清理操作正常完成时存在有限的退出步骤 |
 | 有限状态检查 | 5 个调用方，专用线程 16,550 个状态，共享线程 16,358 个状态，共检出 9 项违规改动 | [时序模型](verification/RustUnload.tla)检查取消、执行方退出、旧版准入、一次关闭、超时和迟到确认。放开未经登记的回调时可构造反例 |
@@ -95,4 +95,4 @@ python3 -B verification/runtime_mutations.py
 | [规模验证](tests/scale.rs) | 32 个实例采用专用线程与共享两个线程分别换版 10,000 次，其余 31 个实例未重建 | 逐次核对旧调用和新请求的版本。全部停用后插件映射为零，线程数与文件描述符数恢复到装配前水平 |
 | [并行调用](tests/parallel.rs) | 每批同时提交 1,024 个调用，每项都执行工具和后置 Hook | 逐项校验调用标识、执行实例和返回结果，各实例并发峰值为 1，调用结束后不留排队项 |
 
-源码级检查覆盖调用放行及回收的关键判断，未证明 Rust ABI 稳定性、原生插件行为、系统加载器、全部并发实现或进程权限隔离。对照[轻量化与执行方式](../../research/assembly-budget/README.md)可复核空载产品口径和不同运行环境的成本。
+源码级检查覆盖调用放行及回收的关键判断，未证明 Rust ABI 稳定性、原生插件行为、系统加载器、全部并发实现或进程权限隔离。对照[轻量化与执行方式](https://git.xiling.dev/Tenon/benchmarks/src/branch/main/research/assembly-budget/README.md)可复核空载产品口径和不同运行环境的成本。

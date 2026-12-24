@@ -291,7 +291,7 @@ let output = ctx.waterfall_async::<Execute>(&id, || {
 | `Registered::select(scope, artifact)`、`Deployment::selection()` | 生成某个作用域的版本选择。用一组选择构造 `Target`，提交给 `Kernel::set_target` 或异步对应入口。 |
 | `Target::allow_child(owner, selection)` | 将非根插件授权给指定父实例。设置授权不会自动启动子插件。 |
 | `Deployment::bind_group(service, name, members)` | 绑定服务组及成员顺序。组内成员的直接调用权限另行声明。 |
-| `Deployment::replace_or_select(image).await` | 返回 `Replacement::Applied(changed)` 或 `Replacement::Target(next)`。后一种情况需将 `next.selection()` 纳入完整目标并提交。详见[宿主更新步骤](handbook-host.md#动态库宿主)。 |
+| `Deployment::replace_or_select(image).await` | 返回 `Replacement::Applied(changed)` 或 `Replacement::Target(next)`。后一种情况需将 `next.selection()` 纳入完整目标并提交。详见[宿主更新步骤](handbook-host.md#动态库加载器与契约登记)。 |
 | `Deployment::replace(image).await -> Result<bool>` | 仅用于已知只替换单服务实现的部署。涉及局部挂载、监听或多副本时需要更新完整目标。 |
 | `Registered::configuration(scope, artifact)` | 生成可用于宿主管理的装配配置。配置内容必须选择本地已批准的制品。 |
 | `Kernel::target_report`、`Kernel::collect_retired_async`、`Host::report` | 分别检查装配目标、退役清理与动态库状态。回收失败或进入隔离时不得报告卸载成功。 |

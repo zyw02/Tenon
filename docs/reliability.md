@@ -108,10 +108,10 @@ FMEA 条目按功能记录失效、影响、处理与证据。严重程度取决
 | K93 | 在途请求未看见撤回，或回收线程错过最后一次归还 | 撤回前先发布标识。已置位时在锁内检查提供方。关闭和归还共用准入锁，关闭时检查存量调用，退役后的最后一次归还唤醒等待者 | [Verus 判定](../verification/admissions.rs)、[GateDrain](../verification/GateDrain.tla)、[运行回归](../tests/inline_events.rs) |
 | K94 | 传输方重复使用帧对象，先发请求应答错配或关闭时残留在途记录 | 进入处理器前保存请求标识和契约版本，应答和清理使用同一份凭据。迟到回调还须匹配当前调用对象 | [JS 重叠调用和迟到回调测试](../sdk/cordis/tests/channel.test.mjs) |
 | K95 | 异步等待长期占用阻塞线程，或取消后名额提前释放 | 两类执行上限分别计量，共用等待预算。取消后先销毁任务和依赖引用，再交还名额并通知提交方 | Verus `finite_slot`、TLA+ `FiniteDispatch`、[混合任务与取消测试](../tests/scheduling.rs) |
-| K96 | 同一插件的包裹 Hook 与工具重复申请串行名额，或独立请求借用其他实例的名额 | 当前同步或异步调用链持有临时凭据。核对提供方、调用方、装配视图及请求来源，复查服务和时限，借用期间拒绝重复借用 | Verus `continuation_allowed`、[内核反例](../tests/scheduling.rs)、[模型与 Node 工具联调](../agent/tests/composition.rs) |
-| K97 | 多路请求在同一线程上执行时误用彼此的回调权限 | 同步调用保留原线程栈，异步调用只在经校验的回调轮询期间恢复父请求。拒绝重复调用 next，独立请求不得继承父请求 | [异步 IPC 回归](../agent/src/adapter/async_process_tests.rs)、[跨生态联调](../agent/tests/async_ecosystem.py) |
-| K98 | 查询工具目录时占用服务并等待连接，导致该连接上的 Hook 无法调用工具 | 共享连接的异步路径先取得对应的传输名额。嵌套调用仅在所有相关名额都等待彼此时拒绝，允许独立持有者完成后唤醒等待者 | [等待队列回归](../agent/src/adapter/channel_tests.rs)、[回调模型](../verification/CallbackQueue.tla) |
-| K99 | 远端尚未结束即归还连接名额，或在唯一的执行线程上等待清理而超时 | 取消后保留传输名额直至终态。卸载可协助处理取消回执。同一连接的子调用结束后再应答父回调。对端无响应则关闭连接 | [取消与卸载测试](../agent/src/adapter/async_process_tests.rs)、[异步收尾模型](../verification/AsyncCallback.tla) |
+| K96 | 同一插件的包裹 Hook 与工具重复申请串行名额，或独立请求借用其他实例的名额 | 当前同步或异步调用链持有临时凭据。核对提供方、调用方、装配视图及请求来源，复查服务和时限，借用期间拒绝重复借用 | Verus `continuation_allowed`、[内核反例](../tests/scheduling.rs)、[模型与 Node 工具联调](https://git.xiling.dev/Tenon/examples/src/branch/main/agent/tests/composition.rs) |
+| K97 | 多路请求在同一线程上执行时误用彼此的回调权限 | 同步调用保留原线程栈，异步调用只在经校验的回调轮询期间恢复父请求。拒绝重复调用 next，独立请求不得继承父请求 | [异步 IPC 回归](https://git.xiling.dev/Tenon/examples/src/branch/main/agent/src/adapter/async_process_tests.rs)、[跨生态联调](https://git.xiling.dev/Tenon/examples/src/branch/main/agent/tests/async_ecosystem.py) |
+| K98 | 查询工具目录时占用服务并等待连接，导致该连接上的 Hook 无法调用工具 | 共享连接的异步路径先取得对应的传输名额。嵌套调用仅在所有相关名额都等待彼此时拒绝，允许独立持有者完成后唤醒等待者 | [等待队列回归](https://git.xiling.dev/Tenon/examples/src/branch/main/agent/src/adapter/channel_tests.rs)、[回调模型](../verification/CallbackQueue.tla) |
+| K99 | 远端尚未结束即归还连接名额，或在唯一的执行线程上等待清理而超时 | 取消后保留传输名额直至终态。卸载可协助处理取消回执。同一连接的子调用结束后再应答父回调。对端无响应则关闭连接 | [取消与卸载测试](https://git.xiling.dev/Tenon/examples/src/branch/main/agent/src/adapter/async_process_tests.rs)、[异步收尾模型](../verification/AsyncCallback.tla) |
 | K100 | 预解析误用其他插件的依赖、覆盖隔离规则或保留已撤销的调用资格 | 各装配版本独立索引，按调用实例、Rust 服务类型和声明名称查找。局部覆盖优先。索引仅存登记的弱引用，执行前检查双方状态 | [索引](../src/service/imports.rs)、[作用域与换绑](../tests/ctx.rs)、[排队后撤回](../tests/scheduling.rs)、[原版对照](../verification/concurrency/cordis-sdk/compare.test.mjs) |
 | K101 | 服务从分片转入排队或委托时，已授名额被重复使用或遗漏 | 在提供方锁内回收全部分片或原子取走位图。旧持有者归还时检查当前归属。等待及在途归零后才恢复 | [交接模型](../verification/CreditHandoff.tla)、[跨线程交接测试](../tests/scheduling.rs)、[委托测试](../tests/local_channel.rs) |
 | K102 | 总额度比副本容量小，仅向归还方交接造成其他可用实例长期等待 | 仅在无扩缩、无未绑定队首且可证明只有本实例新增机会时局部交接。其他情形执行全局匹配 | [交接条件](../src/rules.rs)、[整数模型](../verification/concurrency/theory/credit_return.smt2)、[跨副本唤醒测试](../tests/replica_routing.rs) |
@@ -145,12 +145,12 @@ FMEA 条目按功能记录失效、影响、处理与证据。严重程度取决
 | 共享文件改变，只重载部分依赖者 | 按入口计算完整导入集合，受影响的服务和 Hook 一次提交 | Verus `reachable`、TLA+ `WholeRelease`、共享依赖联合换版测试 |
 | 文件复制不完整、能力握手失败或装配修订过期 | 私有候选校验内容和声明，提交前检查基准修订。失败保持旧版及回退记录 | TLA+ `ApprovedOnly`、`NoAdvanceOnFailure`、实际启动失败和旧修订测试 |
 | 旧调用尚未返回时删除代码 | 由实例清理回调持有代码副本。缓存额度不足时拒绝新候选 | TLA+ `ImagesHeld`、`DiscardedImagesDrain`、同一调用跨越两次换版的实测 |
-| 版本已通过启动检查，运行时发生故障 | 撤下故障服务，保留可恢复版本。操作方使用当前修订发起回退 | [工作进程异常退出与显式回退](../agent/tests/hot_update.py) |
+| 版本已通过启动检查，运行时发生故障 | 撤下故障服务，保留可恢复版本。操作方使用当前修订发起回退 | [工作进程异常退出与显式回退](https://git.xiling.dev/Tenon/examples/src/branch/main/agent/tests/hot_update.py) |
 | 旧调用尚需执行 Hook，或插件线程、后台任务还在运行 | 保留原调用绑定，待内核允许回收后关闭入口。SDK 等待任务退出，宿主等执行线程和线程局部变量析构结束 | [动态库测试](../native/tests/lifecycle.rs)、TLA+ `ReachableCode` 和 `SafeClose` |
-| 同一库反复换版、回退，加载器误用旧代码或提前释放额度 | 为每次加载创建独立的封存文件，检查入口属于这次加载的可执行映射。额度按同时保留的实例和文件大小计算，容量不足时自动监测可重试 | [同版并存、回退及容量恢复测试](../agent/tests/native_libraries.py) |
+| 同一库反复换版、回退，加载器误用旧代码或提前释放额度 | 为每次加载创建独立的封存文件，检查入口属于这次加载的可执行映射。额度按同时保留的实例和文件大小计算，容量不足时自动监测可重试 | [同版并存、回退及容量恢复测试](https://git.xiling.dev/Tenon/examples/src/branch/main/agent/tests/native_libraries.py) |
 | 清理、线程退出或系统卸载超时，或系统调用成功但库仍在进程内 | 未取得清理确认和线程退出证据时禁止关闭。已发起的关闭最多一次。未能确认库已释放时保留文件和额度，拒绝同 ID 再次加载，报告 `restart_required` | 额外加载引用、启动失败、任务异常、线程析构和系统析构超时测试，TLA+ `EvidenceRequired` 和 `NoRetry` |
 
-[生产代码的导入遍历](../agent/src/code_update/reachable.rs)与 Verus 使用同一函数。对任意有效有限图，返回集合包含全部入口，对导入关系封闭，且包含于每个满足前两项的集合。队列中的模块索引互不重复，长度不超过模块总数，循环导入也能终止。文件到索引的转换、文件完整性检查、进程通信和回收由集成测试覆盖。依赖分析的输入是发布方声明的图，加载器不推断运行时拼接的文件名。
+[生产代码的导入遍历](https://git.xiling.dev/Tenon/examples/src/branch/main/agent/src/code_update/reachable.rs)与 Verus 使用同一函数。对任意有效有限图，返回集合包含全部入口，对导入关系封闭，且包含于每个满足前两项的集合。队列中的模块索引互不重复，长度不超过模块总数，循环导入也能终止。文件到索引的转换、文件完整性检查、进程通信和回收由集成测试覆盖。依赖分析的输入是发布方声明的图，加载器不推断运行时拼接的文件名。
 
 Verus 直接验证[动态库加载器的三个判断函数](../native/src/rules.rs)。`may_reserve` 校验隔离状态和容量，`may_close` 校验最后一个持有者、线程退出和清理确认，`released` 要求系统调用成功且观测到映射已消失。[卸载协议证明](../verification/native_unload.rs)对任意自然数规模的调用和任务计数做归纳，证明清理未完成时不能关闭、隔离后不能转为成功、关闭后不能重新接纳调用。还给出了正常退出和映射观测成功时完成清理的有限步骤。
 
@@ -245,9 +245,9 @@ Verus 对 [probe_width 与 growth_room](../src/rules.rs) 核验增幅不超过�
 | 在途访问与退役唤醒 | [GateDrain](../verification/GateDrain.tla) 包含一个装配版本、一个可撤回的提供方、至多两个在途调用和一个回收等待者。检查 30 个状态，检出 3 个错误变体。假设撤回标识在更新集合前发布，只增不减。读取空标识或持锁判断为本次访问的判定点。回收要求关闭、撤回提交、在途返回和等待者复查获得执行机会。模型未覆盖弱内存硬件重排。Verus 检查抽象判定与归还条件，未验证 Rust 原子与锁的具体实现。|
 | 数学边界和实现 | Verus 检查 [covered_slot_allowed、prefer_pressure、advance_phase、pacing_limit 和 can_pace](../src/rules.rs) 的判定与整数边界。[Z3](../verification/concurrency/theory/README.md) 检查 77 组代数关系，包括单次分配是否保留可达到的并发数、调度期限及服务量约束。[共享宿主队列测试](../tests/dispatch.rs)独立枚举完成期限并与实际出队顺序对照。[持续到达测试](../tests/dispatch_refill.rs)跟踪同一组请求和各目标的积压。等长批次证明不适用于任意在线时延 |
 | 多个服务共享执行额度 | [JointAdmission](../verification/JointAdmission.tla) 在四个提供方分别有一个队首、两个下游各有一个名额的条件下检查互斥、等待登记、交接计费和顺序。假定持续可用的名额最终交付，获准的调用最终归还名额，检查等待能结束。共 4,637 个状态，检出 5 个违规变体。[公开接口测试](../tests/joint_scheduling.rs)另核对实际唤醒、并发归还、嵌套调用、换版与撤销。模型未覆盖任意规模的锁实现、跨进程联合提交或耗时预测准确率 |
-| 撤回与实例隔离 | 等待记录同时核对队列身份、票号和目标链表。旧连接或已回收的记录不能取消新请求。[适配层测试](../agent/tests/replica_channel.rs)通过原版 DSH 工具验证不同挂载共享一个进程，两个保序标识可以同时获得名额，回收时分别卸载 |
+| 撤回与实例隔离 | 等待记录同时核对队列身份、票号和目标链表。旧连接或已回收的记录不能取消新请求。[适配层测试](https://git.xiling.dev/Tenon/examples/src/branch/main/agent/tests/replica_channel.rs)通过原版 DSH 工具验证不同挂载共享一个进程，两个保序标识可以同时获得名额，回收时分别卸载 |
 | 多路请求与应答 | [RequestChannel](../verification/RequestChannel.tla) 用两个串行目标、三个独立请求和两个连接名额检查乱序应答、单请求取消、停止前计量和断连。共检查 229 个不同状态，检出 4 个违规变体。模型假定已受理的处理最终结束或连接关闭，不覆盖任意插件代码和传输实现 |
-| 跨生态并发 | [有界队列](../tests/transport.rs)检查字节和条数上限、撤回与轮转。[适配器准入](../agent/src/adapter/channel_tests.rs)检查不同目标并行、同一目标串行及满队列时的卸载等待。[连接测试](../agent/src/adapter/process_tests.rs)检查取消后执行名额的回收和断连。通过[宿主公开入口](../agent/tests/channel_composition.rs)装配 Claude Code 命令 Hook 与原版 DSH 超时插件，验证并发期间的参数、回调及取消归属 |
+| 跨生态并发 | [有界队列](../tests/transport.rs)检查字节和条数上限、撤回与轮转。[适配器准入](https://git.xiling.dev/Tenon/examples/src/branch/main/agent/src/adapter/channel_tests.rs)检查不同目标并行、同一目标串行及满队列时的卸载等待。[连接测试](https://git.xiling.dev/Tenon/examples/src/branch/main/agent/src/adapter/process_tests.rs)检查取消后执行名额的回收和断连。通过[宿主公开入口](https://git.xiling.dev/Tenon/examples/src/branch/main/agent/tests/channel_composition.rs)装配 Claude Code 命令 Hook 与原版 DSH 超时插件，验证并发期间的参数、回调及取消归属 |
 | 清理交接 | [CollectorHandoff](../verification/CollectorHandoff.tla) 检查一个自动清理方与一个显式回收方。完成登记移除后再通知等待方。清理中断时归还原任务。共检查 27 个不同状态，检出 3 个违规变体 |
 | 运行时接线 | [公开接口测试](../tests/scheduling.rs)覆盖后注册插件自动受限、同一作用域按调用插件轮转、预算合并、别名和继承授权、一次性监听、被取消的 Future、扩缩回滚、阻塞任务、回执和热替换。[回收竞争测试](../tests/composability.rs)检查等待预算与唯一清理权。另用反例分别移除来源区分、跳过激活时绑定、忽略产品上限，要求对应测试失败 |
 
@@ -263,7 +263,7 @@ Verus 对 [probe_width 与 growth_room](../src/rules.rs) 核验增幅不超过�
 
 [原型的独立验证](../native/dylib/README.md)覆盖单个插件版本。Verus 直接检查[共享线程准入、计数和关闭许可](../native/dylib/src/gate.rs)及[共享的三个判断函数](../native/src/rules.rs)，另对[抽象卸载协议](../native/dylib/verification/unload.rs)给出归纳证明与正常清理的递减度量。共通过 9 项验证，检出 12 项违规改动。实际代码须保证清理顺序、等待执行方退出并准确观测映射，源码证明未覆盖系统调用、Tokio 调度或原生插件代码。
 
-[动态库宿主](../native/dylib/src/host.rs)向执行线程交接命令时不复制发送端。受管异步请求已取得名额后，若上一条命令尚未取走，调用方在原 Future 中保留未发出的命令。先订阅空位通知，再复查实例与交接状态。专用线程和共享线程在取走命令后唤醒一名发送者，实例撤销或接收端退出时唤醒所有发送者。等待结束依赖线程继续运行、实例退出或调用被取消。阻塞中的原生代码不能被安全强制中断。这一路径由实际动态库测试覆盖，下面的卸载模型不模拟 Tokio 的通知实现。
+[动态库加载器](../native/dylib/src/host.rs)向执行线程交接命令时不复制发送端。受管异步请求已取得名额后，若上一条命令尚未取走，调用方在原 Future 中保留未发出的命令。先订阅空位通知，再复查实例与交接状态。专用线程和共享线程在取走命令后唤醒一名发送者，实例撤销或接收端退出时唤醒所有发送者。等待结束依赖线程继续运行、实例退出或调用被取消。阻塞中的原生代码不能被安全强制中断。这一路径由实际动态库测试覆盖，下面的卸载模型不模拟 Tokio 的通知实现。
 
 [时序模型](../native/dylib/verification/RustUnload.tla)按 5 个调用方分别检查专用线程 16,550 个状态、共享线程 16,358 个状态，共检出 9 项违规改动。专用模式等待线程退出和线程局部析构完成。共享模式需要额外审核，禁止代码遗留线程局部状态或回调，必须等待该版本的本地任务退出。放开未登记回调后，模型即使观察到所有已知计数归零，也能产生旧库关闭后回调仍可达的反例。另有 17 项可编译的[运行时违规改动](../native/dylib/verification/runtime_mutations.py)由指定行为测试检出，包含交接暂满时误拒绝、错误阶段准入、遗漏回调注册和漏计在途 Hook。三类证据单列，保留原有十一项准则的验收范围。
 
@@ -372,7 +372,7 @@ GitHub Actions 使用 `sh verification/check.sh --mutations` 执行[模型清单
 
 ### 运行时与跨包验证
 
-[SDK 多会话示例](../sdk/agent-loop/README.md)使用固定的只读脚本和受控模型流。[工作流测试](../sdk/agent-loop/tests/workflow.rs)检查会话归属、取消回收、队列拒绝及重复装配。[调用顺序测试](../sdk/agent-loop/tests/ordered.rs)让第一个读取等待第三个读取启动，并在另一轮让后续读取等待第一个结果交付，分别检查窗口能否及时复用和结果能否及时交付。[waterfall 反例](../sdk/tests/waterfall_control.rs)区分嵌套的底座调度错误和内容相同的插件错误。检查范围为受管调用，假设宿主执行器能继续调度且本地文件操作可结束。这里没有变更装配规则。上述集成测试不构成对脚本引擎、操作系统 I/O 或任务时延的形式化证明。
+[SDK 多会话示例](https://git.xiling.dev/Tenon/examples/src/branch/main/sdk/agent-loop/README.md)使用固定的只读脚本和受控模型流。[工作流测试](https://git.xiling.dev/Tenon/examples/src/branch/main/sdk/agent-loop/tests/workflow.rs)检查会话归属、取消回收、队列拒绝及重复装配。[调用顺序测试](https://git.xiling.dev/Tenon/examples/src/branch/main/sdk/agent-loop/tests/ordered.rs)让第一个读取等待第三个读取启动，并在另一轮让后续读取等待第一个结果交付，分别检查窗口能否及时复用和结果能否及时交付。[waterfall 反例](../sdk/tests/waterfall_control.rs)区分嵌套的底座调度错误和内容相同的插件错误。检查范围为受管调用，假设宿主执行器能继续调度且本地文件操作可结束。这里没有变更装配规则。上述集成测试不构成对脚本引擎、操作系统 I/O 或任务时延的形式化证明。
 
 [十一项联合测试](../tests/extension_contract.rs)通过公开接口核对递归挂载、局部失败回滚、调用中换绑与分支撤回，最后将有效服务、归属、使用方配置与另一作用域的直接装配结果进行比较。
 
@@ -386,4 +386,4 @@ Linux x64 与 arm64 的 GitHub Actions 从交付压缩包中解出标准版、�
 
 同一批二进制还通过正常的文件配置入口执行 17 次在线替换。CI 验证格式错误、缺少提供者和启动失败都保留当前服务与修订，相同配置再次提交也保持原修订。精简参考程序在本轮替换前后的最大 RSS 同样要求低于 10,000,000 字节。
 
-受管任务样例用同一个可执行文件比较每任务独立线程与宿主主线程共享执行器。两种模式都让 32 个任务读取相同的已声明服务，等待关停。CI 在全部任务就绪时采集线程数、RSS 和 PSS，每种模式各测 15 次。每一轮都校验任务排空、无回收失败及作用域释放。结果衡量该空闲负载的调度成本，目标产品还需按真实任务、执行器配置和设备验收。[调度样例](../examples/task_scheduling.rs)
+受管任务样例用同一个可执行文件比较每任务独立线程与宿主主线程共享执行器。两种模式都让 32 个任务读取相同的已声明服务，等待关停。CI 在全部任务就绪时采集线程数、RSS 和 PSS，每种模式各测 15 次。每一轮都校验任务排空、无回收失败及作用域释放。结果衡量该空闲负载的调度成本，目标产品还需按真实任务、执行器配置和设备验收。[调度样例](https://git.xiling.dev/Tenon/benchmarks/src/branch/main/examples/task_scheduling.rs)
