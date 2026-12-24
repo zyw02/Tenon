@@ -45,6 +45,7 @@ struct Registry {
     bytes: u64,
 }
 
+/// In-process dynamic library loader. Clones share the same image registry.
 #[derive(Clone)]
 pub struct Host {
     registry: Arc<Mutex<Registry>>,

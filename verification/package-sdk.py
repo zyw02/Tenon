@@ -148,7 +148,7 @@ cargo +1.98.1 run --locked --manifest-path bridge/Cargo.toml --no-default-featur
 
 ## 启动底座
 
-底座进程 `plugin-host` 的唯一入口是 [host/src/main.rs](host/src/main.rs)。[src/lib.rs](src/lib.rs) 提供核心库。插件只实现 `apply`，由底座按 profile 加载。独立示例、测试和跨进程工具按需运行。
+底座进程 `plugin-host` 的唯一入口是 [host/src/main.rs](host/src/main.rs)。[src/lib.rs](src/lib.rs) 提供核心库。`plugin-dylib-host` 是进程内的动态库加载器，无需另行启动。插件只实现 `apply`，由底座按 profile 加载。独立示例、测试和跨进程工具按需运行。
 
 在 Linux x86_64 GNU 环境的包根目录启动空底座，无需配置模型或智能体。
 
@@ -322,7 +322,7 @@ if __name__ == "__main__":
     parser.add_argument("--source-only", action="store_true",
                         help="ship only UTF-8 source files, guides, tests and dependency locks")
     parser.add_argument("--with-dylib", action="store_true",
-                        help="include the native Rust dylib host and examples in the source archive")
+                        help="include the plugin runtime, its Rust dylib loader and examples in the source archive")
     args = parser.parse_args()
     package(args.output, bridge=args.with_bridge or args.with_compat5,
             compat5=args.with_compat5, source_only=args.source_only, dylib=args.with_dylib)

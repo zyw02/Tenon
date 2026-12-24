@@ -16,7 +16,10 @@ def main() -> None:
         raise SystemExit(f"expected only {ENTRY}, found {entries}")
     # Cargo can also create executables via [[bin]] or src/bin/<name>.rs.
     # The bridge tools and the independent SDK consumer are separate packages.
-    for manifest in ("Cargo.toml", "sdk/Cargo.toml", "native/dylib/Cargo.toml", "host/Cargo.toml"):
+    for manifest in (
+        "Cargo.toml", "sdk/Cargo.toml", "native/Cargo.toml",
+        "native/dylib/Cargo.toml", "host/Cargo.toml",
+    ):
         metadata = json.loads(subprocess.check_output([
             "cargo", "metadata", "--no-deps", "--locked", "--offline",
             "--format-version", "1", "--manifest-path", manifest,

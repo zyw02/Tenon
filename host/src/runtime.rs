@@ -1,7 +1,7 @@
 pub(crate) mod console;
 pub(crate) mod profile;
 use plugin_dylib_host::{
-    Artifact, Host,
+    Artifact, Host as DylibLoader,
     services::{Contracts, Deployment, Description, Registered, Replacement},
 };
 use plugin_sdk::{
@@ -32,14 +32,19 @@ struct Enrollment {
 }
 pub(crate) struct Runtime<'profile> {
     kernel: Kernel,
-    loader: Host,
+    loader: DylibLoader,
     contracts: Contracts,
     scope: &'profile str,
     registered: BTreeMap<&'static str, Enrollment>,
     active: BTreeMap<&'static str, Selected>,
 }
 impl<'profile> Runtime<'profile> {
-    fn new(kernel: Kernel, loader: Host, contracts: Contracts, scope: &'profile str) -> Self {
+    fn new(
+        kernel: Kernel,
+        loader: DylibLoader,
+        contracts: Contracts,
+        scope: &'profile str,
+    ) -> Self {
         Self {
             kernel,
             loader,
@@ -58,7 +63,8 @@ impl<'profile> Runtime<'profile> {
         let contracts = contracts
             .with_incremental_services()
             .with_incremental_events();
-        let loader = Host::new(64 * 1024 * 1024, 4, LIMIT)?.with_shared_runtime(1.try_into()?);
+        let loader =
+            DylibLoader::new(64 * 1024 * 1024, 4, LIMIT)?.with_shared_runtime(1.try_into()?);
         let mut builder = host::builder();
         // Use the application's executor. Timers share the plugin's existing
         // limits and are cancelled along with its other tasks.

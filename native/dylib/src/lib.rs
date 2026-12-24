@@ -1,5 +1,5 @@
-//! Experimental typed Rust plugin host. The microkernel itself still has no
-//! runtime dependencies. See README.md for the trust and build requirements.
+//! In-process loader for trusted Rust plugin images. The executable lives in
+//! `host/`. See README.md for the trust, ABI and build requirements.
 #![deny(unsafe_op_in_unsafe_fn)]
 #[cfg(not(all(
     target_os = "linux",
