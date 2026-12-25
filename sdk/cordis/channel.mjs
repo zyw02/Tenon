@@ -465,13 +465,16 @@ async function delegateServices(ctx, options) {
 
 function nativeProxy(provider, binding, invoke, gate) {
   const proxy = Object.create(null)
+  const root = provider[Context.root]
+  // Cordis binds the get mixin to this provider. Reuse the lookup across calls.
+  const lookup = provider.get
   Object.defineProperty(proxy, symbols.tracker, { value: { property: 'ctx', noShadow: true } })
   for (const method of binding.methods) {
     ensure(method !== 'ctx', 'reserved local method')
     function run(caller, args) {
       // Resolve the service only after admission. This preserves rebinding
       // and the caller's Cordis intercepts without caching an old target.
-      const offered = provider.get(binding.key)
+      const offered = lookup(binding.key)
       ensure(offered, 'unavailable service')
       const service = getTraceable(caller, offered[symbols.original] ?? offered)
       const fn = service[method]
@@ -480,11 +483,15 @@ function nativeProxy(provider, binding, invoke, gate) {
     }
     proxy[method] = function (...args) {
       try {
-        const caller = this?.ctx ?? provider
-        ensure(
-          Context.is(caller) && caller[Context.root] === provider[Context.root],
-          'invalid method receiver'
-        )
+        let caller = this?.ctx ?? provider
+        ensure(Context.is(caller) && caller[Context.root] === root, 'invalid method receiver')
+        // getTraceable reads the declaration from symbols.shadow and the
+        // use site from its prototype. Keep that pair local to this call.
+        const declaredBy = this?.[symbols.caller]
+        if (declaredBy !== undefined && declaredBy !== caller) {
+          ensure(Context.is(declaredBy) && declaredBy[Context.root] === root, 'invalid method receiver')
+          caller = { __proto__: caller, [symbols.shadow]: declaredBy }
+        }
         // Optional AbortSignal stays local and retains its original identity.
         const last = args.at(-1)
         const signal =
