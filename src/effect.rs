@@ -65,7 +65,7 @@ impl TaskCleanup for TaskEffect {
 impl TaskEffect {
     /// Consume a one-shot handle without cancelling the admitted callback.
     pub fn claim(&self) -> bool {
-        !self.disposed.swap(true, Ordering::AcqRel)
+        self.scope.strong_count() != 0 && !self.disposed.swap(true, Ordering::AcqRel)
     }
     pub fn dispose(&self) -> bool {
         self.scope
@@ -73,7 +73,9 @@ impl TaskEffect {
             .is_some_and(|scope| scope.cancel_effect())
     }
     pub fn is_disposed(&self) -> bool {
-        self.disposed.load(Ordering::Acquire)
+        // The last strong decrement precedes TaskScope::drop, which may
+        // still be waiting for the tree lock to publish closure.
+        self.disposed.load(Ordering::Acquire) || self.scope.strong_count() == 0
     }
 }
 

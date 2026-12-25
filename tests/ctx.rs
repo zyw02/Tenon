@@ -831,6 +831,53 @@ fn closing_a_scope_hides_its_effect_while_the_job_still_holds_it() {
 
 #[cfg(feature = "scheduling")]
 #[test]
+fn losing_the_last_scope_reference_hides_the_effect_before_drop_can_close_it() {
+    use std::sync::mpsc::channel;
+
+    let mut b = KernelBuilder::new();
+    let (submit, jobs) = channel();
+    let (started, handles) = channel();
+    b.async_task_executor(move |job| submit.send(job).unwrap());
+    b.register(Manifest::new("clock").provide::<Value>(0), move |ctx| {
+        let started = started.clone();
+        ctx.spawn_scoped_effect("timer", move |scope, handle| async move {
+            started.send((scope, handle)).unwrap();
+            Ok(())
+        })?;
+        ctx.provide::<Value>(Box::new(1))
+    })
+    .unwrap();
+    let k = b.build();
+    k.set_target("s", Target::from_ids(&["clock"])).unwrap();
+    ready(jobs.recv_timeout(Duration::from_secs(3)).unwrap());
+    let (scope, handle) = handles.try_recv().unwrap();
+    let service = k.service::<Value>("s").unwrap();
+    let effects = || service.call(|_, ctx| ctx.get_effects()).unwrap();
+    assert_eq!(effects()[0].label, "timer");
+    std::thread::scope(|threads| {
+        let (released, wait) = channel();
+        let (resume, paused) = channel();
+        threads.spawn(move || {
+            // Separate the last strong decrement from TaskScope::drop
+            // deterministically, without a timing loop or a scheduler hook.
+            let inner = Arc::into_inner(scope).expect("only one owner");
+            released.send(inner.status()).unwrap();
+            let _ = paused.recv();
+            drop(inner);
+        });
+        assert!(!wait.recv_timeout(Duration::from_secs(3)).unwrap().closed);
+        assert!(!handle.dispose());
+        assert!(handle.is_disposed());
+        assert!(effects().is_empty());
+        assert!(!handle.claim());
+        resume.send(()).unwrap();
+    });
+    assert!(handle.is_disposed());
+    k.set_target("s", Target::default()).unwrap();
+}
+
+#[cfg(feature = "scheduling")]
+#[test]
 fn claiming_a_task_hides_its_effect_before_the_body_finishes() {
     use std::task::{Context, Poll, Waker};
     let mut b = KernelBuilder::new();
