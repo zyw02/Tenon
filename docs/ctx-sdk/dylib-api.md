@@ -212,7 +212,7 @@ pub struct Deny;
 ### 3.2 筛选、回调快照和历史
 
 - `with_receiver(value)` 派生携带接收对象的调用上下文，回调通过 `receiver::<T>() -> Option<&T>` 读取。`filter(|identity| …)` 按监听方身份筛选，可查 `component()`、`scope()` 和 `activation_revision()`。这些是事件派发视图，不改变服务访问授权。
-- `ctx.events().dispatch::<E>() -> Result<Vec<Callback<'_, E>>>` 提供当前回调快照。`Callback::component()` 返回所属插件。已撤销和已经触发的 `once` 监听不会出现在新快照中。执行旧快照时再次检查撤销状态。
+- `ctx.events().dispatch::<E>() -> Result<Vec<Callback<'_, E>>>` 向宿主请求当前回调快照。`Callback::component()` 返回所属插件。宿主在枚举时过滤已撤销和已领取的 `once` 监听。旧快照保留原来的候选项，执行时仍由宿主检查登记是否有效。保存快照不能锁定回调的执行权。
 - `publish::<E>(payload) -> Result<u64>` 与 `subscribe::<E>() -> Result<MessageSubscription<E>>` 只用于 `emit` 契约的有界消息历史。`emit` 自身不向历史写入。订阅者调用 `poll()`、`wait(duration)` 或 `wait_async().await` 得到 `MessageBatch`；处理 `lagged` 标记，不要假定消息历史无损。消息含 `sequence`、`revision`、`publisher`、`payload`。在异步服务或监听中优先使用 `wait_async`。
 
 示例：[事件监听与 Hook 处理](../../sdk/interop/unit-guard/src/lib.rs)。
