@@ -395,6 +395,28 @@ GitHub Actions 使用 `sh verification/check.sh --mutations` 执行[模型清单
 
 [`Binding::invocation`](https://git.xiling.dev/Tenon/kernel/src/commit/4ca0ca6678909979c1926898cc1ebe912a9f9630/src/service.rs#L267)在切换到提供者视图前从同一成员读取 `member.map(|m| (m.consumer, m.requested()))` 和 `member.map(|m| &m.layers)`。宿主直接入口没有依赖成员。[局部注入测试](https://git.xiling.dev/Tenon/kernel/src/commit/4ca0ca6678909979c1926898cc1ebe912a9f9630/tests/ctx.rs#L813)核对异步读取、同步调用中撤销前后和延迟清理的配置，四次都得到局部值 2。Verus 在给定声明键快照的前提下证明策略筛选规则，快照的传递与寿命由运行时用例检查。
 
+**启动监听与运行中登记**
+
+内置 SDK 的两个入口分别核对。[`impl Ctx<'_, Setup>`](https://git.xiling.dev/Tenon/kernel/src/commit/4ca0ca6678909979c1926898cc1ebe912a9f9630/sdk/src/events.rs#L156) 中，`on_with_options` 通过 `&mut self` 接收 `options: impl Into<EventOptions>`，把原选项交给 [`on_with_ctx_options`](https://git.xiling.dev/Tenon/kernel/src/commit/4ca0ca6678909979c1926898cc1ebe912a9f9630/sdk/src/events.rs#L578)。[`impl From<bool> for EventOptions`](https://git.xiling.dev/Tenon/kernel/src/commit/4ca0ca6678909979c1926898cc1ebe912a9f9630/sdk/src/events.rs#L548) 只设置 `prepend`，`once` 和 `global` 保持默认值。[启动示例](https://git.xiling.dev/Tenon/kernel/src/commit/4ca0ca6678909979c1926898cc1ebe912a9f9630/sdk/examples/contract_trace.rs#L162)实际向 `c.on_with_options::<Note>` 传入 `true`，与 Cordis 前置监听的调用顺序对照。
+
+[运行中的异步入口](https://git.xiling.dev/Tenon/kernel/src/commit/4ca0ca6678909979c1926898cc1ebe912a9f9630/sdk/src/events.rs#L797)通过 `&self` 接收同一种选项，返回 `Result<crate::Fiber>`。动态库的[布尔转换](https://git.xiling.dev/Tenon/kernel/src/commit/4ca0ca6678909979c1926898cc1ebe912a9f9630/native/dylib/sdk/src/events.rs#L86)和[两个阶段的登记入口](https://git.xiling.dev/Tenon/kernel/src/commit/4ca0ca6678909979c1926898cc1ebe912a9f9630/native/dylib/sdk/src/events.rs#L444)在独立 SDK 中实现。
+
+**隔离实现与重新声明依赖**
+
+[`inject_configuration_precedes_intercepts_and_never_crosses_consumers`](https://git.xiling.dev/Tenon/kernel/src/commit/4ca0ca6678909979c1926898cc1ebe912a9f9630/tests/ctx.rs#L707)为同一个 `Value` 导入同时提供公开实现 7 和隔离实现 11。它在[同一次调用](https://git.xiling.dev/Tenon/kernel/src/commit/4ca0ca6678909979c1926898cc1ebe912a9f9630/tests/ctx.rs#L773)内比较切换前后的值与策略。
+
+```rust
+let (public, policy) = read(&branch);
+assert_eq!(public, 7);
+let (isolated, inherited) = read(&branch.isolate::<Value>(Some(private)));
+assert_eq!(isolated, 11);
+assert_eq!(inherited, policy);
+```
+
+加上作用域和调用方拦截后，[预期结果](https://git.xiling.dev/Tenon/kernel/src/commit/4ca0ca6678909979c1926898cc1ebe912a9f9630/tests/ctx.rs#L792)分别为 `left/scope/direct/branch` 和 `right/scope/branch`。局部重新声明同一服务后，结果分别为 `scope/direct/branch` 和 `scope/branch`。这组断言覆盖 Rust 沿用导入键时的策略。Cordis 隔离标签下查询未命中的用例只检查服务可见性。
+
+[内置 SDK](https://git.xiling.dev/Tenon/kernel/src/commit/4ca0ca6678909979c1926898cc1ebe912a9f9630/sdk/src/ctx.rs#L33)和[动态库 SDK](https://git.xiling.dev/Tenon/kernel/src/commit/4ca0ca6678909979c1926898cc1ebe912a9f9630/native/dylib/sdk/src/scope.rs#L49)都为 `()` 返回空依赖列表，并分别为单个服务和一至八项的元组实现依赖声明。空依赖子插件不会重新声明 `Value`。
+
 **定时任务如何撤销**
 
 [定时任务](../src/effect.rs)获准执行后，回调和手动撤销只有一方能领取一次性句柄。[作用域](../src/scheduling/scope.rs)在任务树锁内同步撤销与新成员准入，已排队的重复回调在获得名额后再次检查登记状态。任务结束会独立注销，避免临时引用延长登记寿命。繁忙重试仍依赖宿主持续调度和服务最终释放名额。[上下文测试](../tests/ctx.rs)和[定时器测试](../sdk/tests/timers.rs)覆盖这些竞争窗口。现有证明和有限模型未覆盖引用计数、析构顺序与资源列表的全部交错。
