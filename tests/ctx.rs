@@ -729,8 +729,11 @@ fn inject_configuration_precedes_intercepts_and_never_crosses_consumers() {
         };
     }
     let mut b = KernelBuilder::new();
-    b.register(Manifest::new("store").provide::<Value>(0), |c| {
-        c.provide::<Value>(Box::new(7))
+    let private = kernel::ScopeLabel::new();
+    b.register(Manifest::new("store").provide::<Value>(0), move |c| {
+        c.provide::<Value>(Box::new(7))?;
+        c.isolate::<Value>(Some(private))
+            .provide::<Value>(Box::new(11))
     })
     .unwrap();
     let nested = Arc::new(Mutex::new(std::collections::BTreeMap::new()));
@@ -766,9 +769,19 @@ fn inject_configuration_precedes_intercepts_and_never_crosses_consumers() {
         k.service_named::<View>("s", name)
             .unwrap()
             .call(|_, c| {
-                c.intercept::<Policy>("branch".into())
-                    .with_dependency::<Value, _>(|_, c| c.interception::<Policy>().unwrap())
-                    .unwrap()
+                let branch = c.intercept::<Policy>("branch".into());
+                let read = |c: &kernel::CallContext<'_>| {
+                    c.with_dependency::<Value, _>(|v, c| (*v, c.interception::<Policy>().unwrap()))
+                        .unwrap()
+                };
+                let (public, policy) = read(&branch);
+                assert_eq!(public, 7);
+                // Only the selected implementation changes. The manifest
+                // import is still the closest declaration for this caller.
+                let (isolated, inherited) = read(&branch.isolate::<Value>(Some(private)));
+                assert_eq!(isolated, 11);
+                assert_eq!(inherited, policy);
+                policy
             })
             .unwrap()
     };

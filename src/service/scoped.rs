@@ -143,8 +143,9 @@ impl Labels {
         }
     }
     pub(crate) fn shadows_injection(&self, key: ServiceKey) -> bool {
+        // Isolation selects a binding. Only a branch that declares the
+        // import replaces the manifest's injection for that service key.
         self.iter().any(|entry| match entry {
-            Attribute::Isolation(k, _) => *k == key,
             Attribute::Branch(fiber, ..) => fiber
                 .0
                 .upgrade()
