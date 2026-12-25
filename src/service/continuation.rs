@@ -115,9 +115,7 @@ impl<S: Service> DependencyMember<'_, S> {
                     self.bindings,
                     self.access,
                     self.target,
-                    Some((self.consumer, self.requested())),
-                    #[cfg(feature = "ctx")]
-                    Some(&self.layers),
+                    Some(self),
                     request,
                 )?;
                 return binding

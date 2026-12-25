@@ -289,7 +289,7 @@ Verus 对 [probe_width 与 growth_room](../src/rules.rs) 核验增幅不超过�
 | 递归组装 | `may_edit_child` 校验当前实例及直接授权。`keep_child_request` 只保留同一实例的有效请求。 | [扩展协议](../verification/extensions.rs)中 `recursive_withdrawal` 证明任意有限归属路径上，后代可运行就意味着全部祖先可运行。`resolve_and_withdraw` 直接调用生产求解器，证明上级不可用时后代的登记从可见集合中移除，其他作用域和仍在运行的登记保持不变。`prune_progress` 证明丢弃无效请求后剩余数量严格减少。 |
 | 局部启停 | `wants_child` 解析父插件的登记、默认值和运行时选择。`runnable` 分别用于求挂载集合和可运行集合。 | `local_activation` 证明在依赖图固定时，一个分支及其全部前驱的输入都不变，该分支的可运行状态也不变。实例是否留用另由装配差异测试检查。 |
 | 依赖访问约束 | `import_allowed` 校验接口和单项、组的声明形式。`may_enter` 与 `handle_authorized` 校验调用资格。 | `denied` 证明针对指定调用关系，删除声明、服务路由或任一方的存活资格都会使准入条件失效。 |
-| 按使用方配置服务 | `inherit_policy` 校验服务是否来自上级以及配置是否隔离。 | `dispatch_isolation` 证明修改或删除另一个调用关系的配置不改变当前配置。追加任意长度的专用配置序列时，各项在作用域配置之后保持原顺序。`pinned_invocation` 证明在途调用经过任意次提交、故障和回收后，只能读到原提供者和原配置，或被拒绝。 |
+| 按使用方配置服务 | `inherit_policy` 校验服务是否来自上级以及配置是否隔离。`keep_policy_layer` 仅在局部重新声明同一请求键时过滤清单注入值。 | [作用域证明](../verification/scope_proof.rs)以调用方的声明键快照为前提，证明其他键不受影响，作用域和使用方拦截层的顺序与重复次数均保持。`dispatch_isolation` 证明另一调用关系的变动不影响当前配置，专用配置按原顺序追加。`pinned_invocation` 证明在途调用经过任意次提交、故障和回收后，只能读到原提供者和原配置，或被拒绝。 |
 | 激活一致性 | `activation_fault` 排除上级、目录、健康或修订过期的准备。`publication_fault` 在提交时重新验证。 | `no_stale_activation` 证明受监视输入的逻辑版本单调递增时，变更后即使值恢复也不会重新等于原版本。撤回与回滚过程另由时序模型和挂起启动测试检查。 |
 
 ### 证明边界

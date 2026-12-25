@@ -450,11 +450,11 @@ impl CallContext<'_> {
         // It hides only the manifest's injection for this import. Ordinary
         // child plugins and all intercept layers keep their inherited view.
         #[cfg(feature = "ctx")]
-        let layers = layers.filter(|item| {
-            !item.injected
-                || !matches!((call.derived, call.caller),
-                (Some(labels), Some((_, key))) if labels.shadows_injection(key))
-        });
+        let redeclared = matches!((call.derived, call.caller),
+            (Some(labels), Some((_, requested))) if labels.shadows_injection(requested));
+        #[cfg(feature = "ctx")]
+        let layers =
+            layers.filter(|item| crate::rules::keep_policy_layer(item.injected, redeclared));
         let inputs: Vec<_> = layers
             .map(|item| item.value.get::<P::Value>().expect("typed service policy"))
             .collect();

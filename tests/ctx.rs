@@ -851,6 +851,10 @@ fn local_injection_stays_shadowed_during_withdrawal_and_cleanup() {
             ctx.intercept::<Policy>(2).inject::<Value>(move |child| {
                 let seen = record.clone();
                 child.on_scoped::<Trigger>(Default::default(), move |call, _| {
+                    let policy = ready(call.with_dependency_async::<Value, _>(|_, service| {
+                        Box::pin(async move { service.interception::<Policy>() })
+                    }))??;
+                    seen.send(("async", policy))?;
                     call.with_dependency::<Value, _>(|_, service| -> kernel::StartResult {
                         seen.send(("before", service.interception::<Policy>()?))?;
                         assert!(call.fiber().unwrap().dispose()?);
@@ -880,7 +884,7 @@ fn local_injection_stays_shadowed_during_withdrawal_and_cleanup() {
     events.emit::<Trigger>(&()).unwrap();
     assert_eq!(
         observed.try_iter().collect::<Vec<_>>(),
-        [("before", 2), ("after", 2), ("cleanup", 2)]
+        [("async", 2), ("before", 2), ("after", 2), ("cleanup", 2)]
     );
 }
 

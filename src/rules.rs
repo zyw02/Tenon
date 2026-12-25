@@ -14,6 +14,9 @@ pub open spec fn drained(calls: int, tasks_idle: bool, leases: int, held: bool) 
 pub open spec fn inherit_allowed(isolated: bool, offered: bool, withdrawn: bool) -> bool {
     !isolated && offered && !withdrawn
 }
+pub open spec fn visible_policy(injected: bool, redeclared: bool) -> bool {
+    !(injected && redeclared)
+}
 pub open spec fn same_access(same_provider: bool, same_parent_grant: bool) -> bool {
     same_provider && same_parent_grant
 }
@@ -205,6 +208,15 @@ pub(crate) fn discovery_allowed(committed: bool, granted: bool, declared: bool, 
 ))]
 pub(crate) fn inherit_policy(inherited_provider: bool, isolated: bool) -> bool {
     inherited_provider && !isolated
+}
+
+/// A local declaration replaces the import's metadata, never an intercept.
+#[cfg(any(feature = "ctx", verus_keep_ghost))]
+#[cfg_attr(verus_keep_ghost, verus_spec(keep =>
+    ensures keep == visible_policy(injected, redeclared),
+))]
+pub(crate) fn keep_policy_layer(injected: bool, redeclared: bool) -> bool {
+    !injected || !redeclared
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(keep =>
