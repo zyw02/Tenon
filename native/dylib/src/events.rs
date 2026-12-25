@@ -371,6 +371,8 @@ fn fiber_state(state: plugin_sdk::FiberState) -> plugin_abi::FiberState {
 }
 impl Subscription for Local {
     fn effects(&self) -> Vec<plugin_abi::EffectInfo> {
+        // Query the resident Fiber each time. A calling Frame can still
+        // pin an older assembly after this registration was withdrawn.
         self.0
             .get_effects()
             .into_iter()

@@ -58,8 +58,14 @@ impl SignalProbe for Recorder {
                     .unwrap()
                     .take()
                     .ok_or("no active listener")?;
+                assert_eq!(listeners(fiber.get_effects()), [AUDIT]);
                 assert!(fiber.dispose_async().await?);
-                assert!(listeners(fiber.get_effects()).is_empty());
+                assert!(fiber.get_effects().is_empty());
+                // This call still owns the old routes. The next run (6)
+                // must reach only the global listener, in both SDKs.
+                attached.emit::<Audit>(&id)?;
+                assert_eq!(std::mem::take(&mut *self.trace.lock().unwrap()), "PG");
+                assert!(fiber.get_effects().is_empty());
                 assert!(!fiber.dispose()?);
             }
             7 => {

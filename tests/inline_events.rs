@@ -133,11 +133,17 @@ fn cached_fiber_routes_change_only_for_new_calls_after_transactional_disposal() 
         .unwrap()
         .call(|_, ctx| {
             ctx.emit::<Signal>(&1).unwrap();
-            assert!(branch.lock().unwrap().take().unwrap().dispose().unwrap());
-            // The admitted call retains its old snapshot. A new call must
-            // already use the view without this branch.
+            let fiber = branch.lock().unwrap().take().unwrap();
+            let effects = fiber.get_effects();
+            assert_eq!(effects.len(), 1);
+            assert_eq!(effects[0].label, r#"ctx.on("test.inline")"#);
+            assert!(fiber.dispose().unwrap());
+            // The handle follows the current assembly even while this call
+            // keeps the withdrawn mount alive and can still deliver to it.
+            assert!(fiber.get_effects().is_empty());
             events(&k, "app").emit::<Signal>(&3).unwrap();
             ctx.emit::<Signal>(&2).unwrap();
+            assert!(fiber.get_effects().is_empty());
         })
         .unwrap();
     events(&k, "app").emit::<Signal>(&4).unwrap();

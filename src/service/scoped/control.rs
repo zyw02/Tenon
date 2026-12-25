@@ -438,6 +438,9 @@ impl Fiber {
     pub fn last_error(&self) -> Option<String> {
         self.1.0.lock().expect("fiber monitor").failure.clone()
     }
+    /// Inspect this registration in the owner's current assembly. After a
+    /// successful withdrawal the list is empty, even if an admitted call
+    /// still holds the old assembly and can invoke its listeners.
     pub fn get_effects(&self) -> Vec<crate::EffectInfo> {
         let Some(reg) = self.0.upgrade() else {
             return Vec::new();
