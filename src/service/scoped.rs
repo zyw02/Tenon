@@ -142,6 +142,16 @@ impl Labels {
             None => self.clone(),
         }
     }
+    pub(crate) fn shadows_injection(&self, key: ServiceKey) -> bool {
+        self.iter().any(|entry| match entry {
+            Attribute::Isolation(k, _) => *k == key,
+            Attribute::Branch(fiber, ..) => fiber
+                .0
+                .upgrade()
+                .is_some_and(|reg| reg.required.iter().any(|dep| dep.key() == key)),
+            _ => false,
+        })
+    }
     pub(crate) fn policies<'a, P: crate::ServicePolicy>(&'a self, into: &mut Vec<&'a P::Value>) {
         let start = into.len();
         for e in self.iter() {

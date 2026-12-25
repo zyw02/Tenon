@@ -733,12 +733,29 @@ fn inject_configuration_precedes_intercepts_and_never_crosses_consumers() {
         c.provide::<Value>(Box::new(7))
     })
     .unwrap();
+    let nested = Arc::new(Mutex::new(std::collections::BTreeMap::new()));
     for (name, value) in [("one", "left"), ("two", "right")] {
+        let seen = nested.clone();
         b.register(
             Manifest::new(name)
                 .inject_policy::<Policy>(0, value.into())
                 .provide_named::<View>(name, 0),
-            move |ctx| ctx.provide_named::<View>(name, Box::new(())),
+            move |ctx| {
+                let seen = seen.clone();
+                ctx.intercept::<Policy>("branch".into())
+                    .inject::<Value>(move |child| {
+                        let seen = seen.clone();
+                        // A plain grandchild inherits the closest declaration.
+                        child.inject_imports(Vec::new(), move |nested| {
+                            let merged = nested
+                                .with_dependency::<Value, _>(|_, c| c.interception::<Policy>())??;
+                            seen.lock().unwrap().insert(name, merged);
+                            Ok(())
+                        })?;
+                        Ok(())
+                    })?;
+                ctx.provide_named::<View>(name, Box::new(()))
+            },
         )
         .unwrap();
     }
@@ -757,6 +774,8 @@ fn inject_configuration_precedes_intercepts_and_never_crosses_consumers() {
     };
     assert_eq!(read("one"), "left/branch");
     assert_eq!(read("two"), "right/branch");
+    assert_eq!(nested.lock().unwrap()["one"], "branch");
+    assert_eq!(nested.lock().unwrap()["two"], "branch");
     k.set_target(
         "s",
         all()
@@ -766,6 +785,8 @@ fn inject_configuration_precedes_intercepts_and_never_crosses_consumers() {
     .unwrap();
     assert_eq!(read("one"), "left/scope/direct/branch");
     assert_eq!(read("two"), "right/scope/branch");
+    assert_eq!(nested.lock().unwrap()["one"], "scope/direct/branch");
+    assert_eq!(nested.lock().unwrap()["two"], "scope/branch");
     assert_eq!(
         k.service::<Value>("s")
             .unwrap()

@@ -181,7 +181,7 @@ impl Feature for Probe {
 pub fn apply(ctx: &mut Ctx<'_, Setup>) -> StartResult {
     let counts = Arc::new(Counts::default());
     let sibling = counts.clone();
-    ctx.plugin(move |child| {
+    ctx.inject::<()>(move |child| {
         sibling.sibling.fetch_add(1, Ordering::SeqCst);
         let cancelled = child.plugin(|_| Err("cancelled child activated".into()))?;
         assert!(cancelled.dispose()?);
@@ -198,7 +198,7 @@ pub fn apply(ctx: &mut Ctx<'_, Setup>) -> StartResult {
         );
         private.set::<MemoryService>(Private("private"))?;
         let counter = counts.clone();
-        private.inject::<MemoryService>(move |_| {
+        private.inject::<(MemoryService,)>(move |_| {
             counter.private.fetch_add(1, Ordering::SeqCst);
             Ok(())
         })?;

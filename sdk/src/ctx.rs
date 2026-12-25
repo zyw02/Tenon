@@ -24,10 +24,16 @@ impl EffectDisposer {
     }
 }
 
-/// One service contract or a tuple of contracts, all required in a local body.
+/// One service contract or a tuple of required contracts. An empty tuple
+/// mounts unconditionally, like Cordis inject([]).
 pub trait Dependencies {
     #[doc(hidden)]
     fn requirements() -> Vec<kernel::Import>;
+}
+impl Dependencies for () {
+    fn requirements() -> Vec<kernel::Import> {
+        Vec::new()
+    }
 }
 impl<S: crate::Contract> Dependencies for S {
     fn requirements() -> Vec<kernel::Import> {
@@ -41,6 +47,7 @@ macro_rules! dependencies {
         }
     }
 }
+dependencies!(A);
 dependencies!(A, B);
 dependencies!(A, B, C);
 dependencies!(A, B, C, D);
