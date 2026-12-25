@@ -10,7 +10,9 @@
 
 [原版行为测试](../verification/concurrency/cordis-sdk/contract.test.mjs)对原生 Context 和包装后的宿主各运行同一组 14 项检查。[差分测试](../verification/concurrency/cordis-sdk/compare.test.mjs)分别执行原版插件和 [Rust 插件](../sdk/examples/contract_trace.rs)，比较服务返回、隔离查询、前置监听顺序、`once` 前后的快照长度、回调内可见的监听登记、裁决结果、异步 Hook 跳过 `next()` 时的执行次数和清理记录。另两组核对配置更新、重启与保存通知，以及[对象式注入](../sdk/examples/injection_trace.rs)对 `false`、`0`、空字符串和 `null` 的处理。普通子插件和空依赖挂载继承父级的注入值，局部重新声明同一服务时保留各层拦截配置。
 
-[同宿主调用](../sdk/cordis/tests/local.test.mjs)将 Cordis 直接调用与逐次准入、通道委托对照。两个调用方同时通过中间服务访问同一提供者时，注入配置取自中间服务的声明，每次调用各自携带拦截配置。官方 DSH 技能服务和文件工具另经实际通道联调。上述检查只覆盖各自执行的契约。
+[同宿主调用](../sdk/cordis/tests/local.test.mjs)将 Cordis 直接调用与逐次准入、通道委托对照。同一调用方通过两个派生上下文并发调用中间服务。两个请求都使用中间服务声明的注入配置，各自携带自己的拦截配置。官方 DSH 技能服务和文件工具另经实际通道联调。上述检查只覆盖各自执行的契约。
+
+监听器失败由各运行时的用例分别核对。[Cordis 4.2.1 契约测试](../verification/concurrency/cordis-sdk/contract.test.mjs)让首尾监听器同步抛错，核对中间的 `once` 仍执行且只执行一次。另一个用例让第二个异步监听器先失败，再释放第一个，核对 `parallel` 的错误仍按派发顺序排列。[Rust 的通知测试](../sdk/tests/events.rs)核对首尾失败与中间的单次监听，[快照测试](../sdk/tests/receivers.rs)核对单个回调的错误类型。
 
 [公开接口检查](../verification/concurrency/cordis-sdk/exports.test.mjs)将原包和 SDK 作为同一工程的依赖加载，逐项检查 26 个运行时导出是否指向相同的值，并通过 TypeScript 编译器检查全部 49 个导出符号的声明身份。后者包含运行时名称和纯类型，不与前者相加。源码工程和离线安装的独立工程均已通过。这项检查适用于 JS/TS 的包入口，Rust 通过类型化接口和执行记录单独核对。
 

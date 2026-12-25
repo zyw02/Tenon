@@ -8503,7 +8503,7 @@ pub fn apply(ctx: &amp;mut Ctx&lt;'_, Setup&gt;) -&gt; StartResult {
 <li>替换 provider 后，新请求使用新的 provider，已经开始处理的调用继续使用原绑定。</li>
 <li>撤回 provider 后，依赖该服务的插件暂停，而不是继续调用失效对象。</li>
 <li>监听器默认按登记顺序执行。布尔选项 <code>true</code> 表示前置。<code>bail</code> 和 <code>serial</code> 在取得有效决定后停止。<code>waterfall</code> 处理器跳过 <code>next()</code> 时，下一层和最终操作都不会启动。</li>
-<li><code>events.dispatch</code> 只列出有效监听。触发 <code>once</code> 后即使回调尚未结束，新快照也不再列出它。单独调用快照中的回调可以逐个处理错误，整组 <code>emit</code> 和 <code>parallel</code> 则按监听顺序汇总错误。</li>
+<li><code>events.dispatch</code> 只列出有效监听。触发 <code>once</code> 后即使回调尚未结束，新快照也不再列出它。</li>
 <li><code>inject([])</code> 无需等待依赖。局部重新声明同一服务时，只遮蔽父级对该服务的注入值，保留外层和当前分支的拦截配置。</li>
 <li>一次性定时回调开始前即撤销自身。此后资源列表不再列出该项，重复撤销不会再次取消任务。</li>
 <li><code>ctx.isolate</code> 只影响指定的服务和派生作用域，不改变其他调用方的绑定。</li>
@@ -8526,6 +8526,10 @@ pub fn apply(ctx: &amp;mut Ctx&lt;'_, Setup&gt;) -&gt; StartResult {
 <tr>
 <td>隔离视图中的依赖</td>
 <td>内置 Rust 插件在同一导入键上切换隔离实现时保留清单注入值。Cordis 4.2.1 插件在内部调用 <code>isolate</code> 后，访问同名服务属性需要隔离视图中的依赖声明。</td>
+</tr>
+<tr>
+<td>监听器错误</td>
+<td>内置 Rust 插件可以逐个处理快照回调的错误。整组 <code>emit</code> 和 <code>parallel</code> 按派发顺序汇总监听器失败，返回 <code>EmitError::Aggregate</code>。Cordis 4.2.1 的 <code>emit</code> 只汇总同步抛出的异常。它不等待返回的 Promise，拒绝原因由监听器的日志记录器处理。需要等待异步监听器结束时用 <code>parallel</code>。</td>
 </tr>
 <tr>
 <td><code>this</code> 与动态属性</td>
