@@ -4913,7 +4913,7 @@ pub fn isolate&lt;S: Service&gt;(&amp;mut self, label: Option&lt;ScopeLabel&gt;)
 // Call
 pub fn isolate&lt;S: Service&gt;(&amp;self, label: Option&lt;ScopeLabel&gt;) -&gt; Ctx&lt;'_, Call&gt;
 </code></pre></div>
-<p>隔离单项服务。隔离视图不向父级回退查找该服务。</p>
+<p>隔离单项服务。隔离视图不向父级回退查找该服务。内置 Rust 插件通过原有导入键选择隔离实现时，仍保留该导入的注入值和拦截配置。只有局部 <code>ctx.inject</code> 重新声明该服务时，才会遮蔽父级注入值。</p>
 <p><strong>参数</strong></p>
 <ul>
 <li><code>S</code> — 服务契约标记类型。</li>
@@ -4944,7 +4944,7 @@ pub fn intercept&lt;P: ServicePolicy&gt;(&amp;self, value: P::Value) -&gt; Ctx&l
 <div class="snippet"><div class="code-head">RUST<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-rust">// Call
 pub fn resolve_intercept&lt;P: ServicePolicy&gt;(&amp;self) -&gt; Result&lt;P::Value, CallError&gt;
 </code></pre></div>
-<p>解析本次调用的策略。策略按由外到内的顺序合并。</p>
+<p>解析本次调用的策略。内置插件通过 <code>Manifest::inject_with</code> 声明的非空注入值排在最前，随后按由外到内的顺序合并各层拦截配置。<code>false</code>、<code>0</code> 和空字符串都参与合并，<code>null</code> 只声明依赖。普通子插件继承注入值。子级 <code>ctx.inject</code> 再次声明同一服务时，父级的注入值被遮蔽，各层 <code>intercept</code> 仍然生效。</p>
 <p><strong>参数</strong></p>
 <ul>
 <li><code>P</code> — 实现 <code>ServicePolicy</code> 的策略类型。</li>
@@ -5546,10 +5546,10 @@ pub async fn inject&lt;S: Dependencies&gt;(
     apply: impl Fn(&amp;mut Ctx&lt;'_, Setup&gt;) -&gt; StartResult + Send + Sync + 'static,
 ) -&gt; Result&lt;Fiber&gt;
 </code></pre></div>
-<p>按依赖启停同步局部插件。</p>
+<p>按依赖启停同步局部插件。<code>ctx.inject::&lt;()&gt;(apply)</code> 对应 Cordis 的 <code>ctx.inject([], apply)</code>，无需等待服务。单个服务可以写成 <code>MemoryService</code> 或 <code>(MemoryService,)</code>。</p>
 <p><strong>参数</strong></p>
 <ul>
-<li><code>S</code> — 单个依赖契约或 2 至 8 个契约组成的元组。</li>
+<li><code>S</code> — 单个依赖契约或最多 8 个契约组成的元组。空元组表示无依赖。</li>
 <li><code>apply</code> — 同步启动函数，接收可变启动上下文并返回 <code>StartResult</code>。</li>
 </ul>
 <p><strong>返回值</strong>　局部登记的 <code>Fiber</code>。依赖未就绪时状态可为 <code>Pending</code>。</p>
@@ -5578,7 +5578,7 @@ pub async fn inject_configured&lt;S: Dependencies, C: Send + Sync + 'static&gt;(
 <p>按依赖启停带配置的同步局部插件。</p>
 <p><strong>参数</strong></p>
 <ul>
-<li><code>S</code> — 单个依赖契约或 2 至 8 个契约组成的元组。</li>
+<li><code>S</code> — 单个依赖契约或最多 8 个契约组成的元组。空元组表示无依赖。</li>
 <li><code>C</code> — 插件配置类型。</li>
 <li><code>config</code> — 局部插件的配置与更新策略。</li>
 <li><code>apply</code> — 同步启动函数，接收可变启动上下文并返回 <code>StartResult</code>。</li>
@@ -5610,7 +5610,7 @@ pub async fn inject_async&lt;S: Dependencies&gt;(
 <p>按依赖启停异步局部插件。</p>
 <p><strong>参数</strong></p>
 <ul>
-<li><code>S</code> — 单个依赖契约或 2 至 8 个契约组成的元组。</li>
+<li><code>S</code> — 单个依赖契约或最多 8 个契约组成的元组。空元组表示无依赖。</li>
 <li><code>apply</code> — 异步启动函数，接收按值传入的上下文并返回装箱 Future。</li>
 </ul>
 <p><strong>返回值</strong>　局部登记的 <code>Fiber</code>。依赖未就绪时状态可为 <code>Pending</code>。</p>
@@ -5648,7 +5648,7 @@ pub async fn inject_configured_async&lt;S: Dependencies, C: Send + Sync + 'stati
 <p>按依赖启停带配置的异步局部插件。</p>
 <p><strong>参数</strong></p>
 <ul>
-<li><code>S</code> — 单个依赖契约或 2 至 8 个契约组成的元组。</li>
+<li><code>S</code> — 单个依赖契约或最多 8 个契约组成的元组。空元组表示无依赖。</li>
 <li><code>C</code> — 插件配置类型。</li>
 <li><code>config</code> — 局部插件的配置与更新策略。</li>
 <li><code>apply</code> — 异步启动函数，接收按值传入的上下文并返回装箱 Future。</li>
@@ -5881,7 +5881,7 @@ let sub = ctx.once::&lt;Changed&gt;(|_| Ok(())).await?;
 <div class="snippet"><div class="code-head">RUST<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-rust">// Setup
 pub fn on_with_options&lt;E: Event&gt;(
     &amp;mut self,
-    options: ListenerOptions,
+    options: impl Into&lt;EventOptions&gt;,
     handler: impl for&lt;'a&gt; Fn(&amp;'a Input&lt;'a, E&gt;) -&gt; Output&lt;'a, E&gt; + Send + Sync + 'static,
 ) -&gt; Registration
 
@@ -5892,18 +5892,18 @@ pub async fn on_with_options&lt;E: Event&gt;(
     handler: impl for&lt;'a&gt; Fn(&amp;'a Input&lt;'a, E&gt;) -&gt; Output&lt;'a, E&gt; + Send + Sync + 'static,
 ) -&gt; Result&lt;Fiber&gt;
 </code></pre></div>
-<p>指定监听顺序与次数。启动阶段需要全局监听时使用 <code>on_global</code> 或 <code>on_with_ctx_options</code>。</p>
+<p>指定监听顺序、次数和筛选范围。两种阶段都支持布尔简写，<code>true</code> 表示前置，<code>false</code> 表示追加。</p>
 <p><strong>参数</strong></p>
 <ul>
 <li><code>E</code> — 事件契约，限定载荷、派发模式和返回类型。</li>
-<li><code>options</code> — 启动时为 <code>ListenerOptions</code>，调用时接受可转换为 <code>EventOptions</code> 的值。</li>
+<li><code>options</code> — 可传入 <code>bool</code>、<code>ListenerOptions</code> 或 <code>EventOptions</code>。</li>
 <li><code>handler</code> — 事件处理器，输入和输出由 <code>E</code> 约束。</li>
 </ul>
 <p><strong>返回值</strong>　<code>Setup</code> 返回 <code>ListenerDisposer</code>。<code>Call</code> 异步返回 <code>Fiber</code>。</p>
 <p><strong>错误</strong>　启动登记失败返回 <code>MessageError</code>。运行期登记失败通过 <code>ComponentError</code> 传播。</p>
 <p><strong>示例</strong></p>
 <div class="snippet"><div class="code-head">RUST<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-rust">// Setup
-let sub = ctx.on_with_options::&lt;Changed&gt;(ListenerOptions::default(), handler)?;
+let sub = ctx.on_with_options::&lt;Changed&gt;(true, handler)?;
 // Call
 let sub = ctx.on_with_options::&lt;Changed&gt;(ListenerOptions::default(), handler).await?;
 </code></pre></div>
@@ -5998,7 +5998,7 @@ pub async fn on_with_ctx_options&lt;E: Event&gt;(
 <p><strong>参数</strong></p>
 <ul>
 <li><code>E</code> — 事件契约，限定载荷、派发模式和返回类型。</li>
-<li><code>options</code> — 监听选项，控制执行次数、顺序及适用范围。</li>
+<li><code>options</code> — 可传入布尔值指定是否前置，或用 <code>ListenerOptions</code>、<code>EventOptions</code> 控制执行次数、顺序及适用范围。</li>
 <li><code>handler</code> — 接收监听方调用上下文和契约输入的处理器。</li>
 </ul>
 <p><strong>返回值</strong>　<code>Setup</code> 返回 <code>ListenerDisposer</code>。<code>Call</code> 异步返回 <code>Fiber</code>。</p>
@@ -6222,7 +6222,8 @@ pub fn filter(
 <div class="snippet"><div class="code-head">RUST<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-rust">// Call
 pub fn events(&amp;self) -&gt; Events&lt;'_&gt;
 </code></pre></div>
-<p>读取可分发回调。调用时仍检查登记和执行额度。撤销的回调不能借助旧快照重新执行。</p>
+<p>读取可分发回调。取快照不会消耗 <code>once</code> 或占用监听方的执行名额。一次性回调开始执行前就会从新快照消失。旧快照调用时仍检查撤销状态和执行额度。已经撤销的 <code>waterfall</code> 回调直接转入下一层。</p>
+<p>单独执行 <code>Callback::emit</code> 时可逐个处理错误。<code>ctx.emit</code> 会继续执行其余监听器并按顺序汇总错误。异步 <code>waterfall</code> 处理器可以直接返回，此时连创建下一层 Future 的闭包也不会调用。</p>
 <p><strong>返回值</strong>　绑定到本次调用的 <code>Events</code> 视图。</p>
 <p><strong>示例</strong></p>
 <div class="snippet"><div class="code-head">RUST<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-rust">let items = ctx.events().dispatch::&lt;Changed&gt;()?;
@@ -6386,7 +6387,7 @@ pub fn timeout(
 // Call
 pub async fn timeout(&amp;self, delay: Duration) -&gt; Result&lt;()&gt;
 </code></pre></div>
-<p>安排一次回调或等待一段时间。启动阶段的定时回调需要宿主异步执行器。</p>
+<p>安排一次回调或等待一段时间。启动阶段的定时回调需要宿主异步执行器。到期后等待准入期间仍可撤销。进入回调前句柄即标记为已撤销，回调内调用 <code>dispose()</code> 返回 <code>false</code>。执行名额保留到回调结束。</p>
 <p><strong>参数</strong></p>
 <ul>
 <li><code>callback</code> — 仅 <code>Setup</code> 接收此参数。定时触发后执行的函数。</li>
@@ -6656,7 +6657,10 @@ pub fn get_effects(&amp;self) -&gt; Vec&lt;EffectInfo&gt;
 // Call
 pub fn get_effects(&amp;self) -&gt; Vec&lt;EffectInfo&gt;
 </code></pre></div>
-<p>读取资源登记信息。读取不执行清理。后续变更需重新读取。</p>
+<p>读取当前挂载的资源登记信息。读取不执行清理，后续变更需重新读取。</p>
+<p>监听器按登记顺序显示为 <code>ctx.on("事件名")</code>，包括 <code>once</code> 和前置监听。主动撤销或取得一次性回调后，该项立即从新列表消失。运行时通过 <code>ctx.on(...).await?</code> 新建的挂载使用返回的 <code>fiber.get_effects()</code> 查看。</p>
+<p>有效的定时回调分别显示为 <code>ctx.timeout()</code>、<code>ctx.interval()</code>、<code>ctx.debounce()</code> 和 <code>ctx.throttle()</code>。一次性回调在获得执行资格后、进入回调前从列表消失。手动撤销、作用域关闭或任务结束也会移除对应项。即使仍持有句柄，已结束的任务也不会再次出现。</p>
+<p>重复定时器在等待执行名额时仍可撤销。撤销成功后，排队中的回调不能再启动。已经开始的回调可以完成，执行名额在结束时释放。</p>
 <p><strong>返回值</strong>　当前登记的资源信息列表。</p>
 <p><strong>示例</strong></p>
 <div class="snippet"><div class="code-head">RUST<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-rust">let entries = ctx.get_effects();
@@ -6799,7 +6803,8 @@ mixin&lt;K extends string &amp; keyof this&gt;(name: K, mixins: (keyof this &amp
 mixin&lt;T extends {}&gt;(source: T, mixins: (keyof this &amp; keyof T)[] | Dict&lt;string&gt;): void;
 </code></pre></div>
 <h4 id="ctx--继承隔离与策略">继承、隔离与策略</h4>
-<p><code>extend</code> 返回携带元数据的子上下文。<code>isolate</code> 只隔离给定名称，传入相同 Symbol 可共享标签。<code>intercept</code> 将服务元数据添加到派生上下文。三者均保留父级视图。</p>
+<p><code>extend</code> 返回携带元数据的子上下文。<code>isolate</code> 只隔离给定名称，传入相同 Symbol 可共享标签。<code>intercept</code> 将服务元数据添加到派生上下文。三者都不会修改父级视图。</p>
+<p>在 Cordis 4.2.1 中，插件内部派生的隔离视图不会把外层对同名服务的依赖声明带到新标签下。要通过 <code>ctx.memory</code> 访问隔离的 <code>memory</code>，可先选择隔离视图，再在该视图中挂载声明了 <code>memory</code> 依赖的插件。</p>
 <div class="snippet"><div class="code-head">TS<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-ts">extend(meta?: {}): this;
 isolate(name: string, label?: symbol): this;
 intercept&lt;K extends InjectKey&gt;(name: K, config: Context[K] extends {
@@ -7087,7 +7092,7 @@ pub fn apply(ctx: &amp;mut Ctx&lt;'_, Setup&gt;) -&gt; StartResult {
 <tr>
 <td><code>ctx.inject::&lt;D&gt;(apply)</code></td>
 <td>启动、调用</td>
-<td>按依赖启停局部功能。<code>D</code> 可为单个服务或 2 至 8 个服务的元组，返回方式同 <code>ctx.plugin</code>。</td>
+<td>按依赖启停局部功能。<code>D</code> 可为单个服务或最多 8 个服务的元组。空元组表示无需等待，返回方式同 <code>ctx.plugin</code>。</td>
 </tr>
 <tr>
 <td><code>ctx.on</code>、<code>ctx.once</code>、<code>ctx.on_with_options</code></td>
@@ -7259,7 +7264,7 @@ pub fn apply(ctx: &amp;mut Ctx&lt;'_, Setup&gt;) -&gt; StartResult {
 </tr>
 <tr>
 <td><code>ctx.effect_group(label)</code>、<code>ctx.get_effects()</code>、<code>fiber.get_effects()</code></td>
-<td>创建清理组或查看资源登记。启动阶段直接返回组句柄，调用阶段用 <code>?</code> 取出。通过 <code>group.defer</code> 和 <code>defer_async</code> 登记，各项按逆序执行一次。</td>
+<td>创建清理组或查看资源登记。有效监听项按事件名显示为 <code>ctx.on("事件名")</code>，一次性监听在执行前移除。启动阶段直接返回组句柄，调用阶段用 <code>?</code> 取出。通过 <code>group.defer</code> 和 <code>defer_async</code> 登记，各项按逆序执行一次。</td>
 </tr>
 <tr>
 <td><code>group.info()</code>、<code>group.dispose().await</code></td>
@@ -7297,7 +7302,7 @@ let decision = ctx.bail::&lt;Check&gt;(&amp;text)?;
 </code></pre></div>
 <p>发布方和监听方分别通过 <code>Manifest::emits</code> 和 <code>Manifest::observes</code> 声明权限。异步处理器返回 <code>Box::pin(async move { ... })</code>。包裹型 Hook 的 <code>step.payload</code> 提供原输入，<code>step.next()</code> 每层只能调用一次；不调用 <code>next()</code> 时，本层返回值直接返回给调用方。</p>
 <p>通过 <code>ctx.with_receiver(value)</code> 传入事件接收对象，监听方用 <code>ctx.receiver::&lt;T&gt;()</code> 读取。<code>ctx.filter(predicate)</code> 可筛选监听方，<code>EventOptions</code> 支持 <code>prepend</code>、<code>once</code> 和 <code>global</code>。<code>ctx.on_global</code> 跳过接收方筛选，但仍须满足授权和并发限制。<code>ctx.events().dispatch::&lt;E&gt;()</code> 返回当前回调的快照，已撤销的回调不会恢复。</p>
-<p>启动时和运行中调用 <code>ctx.on_with_options</code> 均可传入 <code>ListenerOptions</code> 或包含 <code>global</code> 的 <code>EventOptions</code>。使用默认配置时可直接调用 <code>ctx.on</code>。若原代码传入无类型的 <code>Default::default()</code>，应明确写为 <code>ListenerOptions::default()</code> 或 <code>EventOptions::default()</code>。</p>
+<p>启动时和运行中调用 <code>ctx.on_with_options</code> 或 <code>ctx.on_with_ctx_options</code> 均可传入布尔值、<code>ListenerOptions</code> 或包含 <code>global</code> 的 <code>EventOptions</code>。布尔值只设置 <code>prepend</code>。使用默认配置时可直接调用 <code>ctx.on</code>。若原代码传入无类型的 <code>Default::default()</code>，应明确写为 <code>ListenerOptions::default()</code> 或 <code>EventOptions::default()</code>。</p>
 <h3 id="release-api--5-构建与互操作">5. 构建与互操作</h3>
 <p>默认使用类型化调用，不需要 JSON。启用 Cargo 特性 <code>wire</code> 后开放以下接口：</p>
 <div class="table-wrap" tabindex="0"><table>
@@ -7889,11 +7894,11 @@ pub struct Deny;
 </tr>
 <tr>
 <td><code>on_with_options</code>、<code>on_with_ctx_options</code>、<code>on_global</code></td>
-<td><code>EventOptions</code> 可设置 <code>prepend</code>、<code>once</code>、<code>global</code>。全局监听只放宽接收方筛选，不放宽契约准入。</td>
+<td>前两种方法可用布尔值指定 <code>prepend</code>，也可用 <code>EventOptions</code> 设置 <code>prepend</code>、<code>once</code>、<code>global</code>。全局监听只放宽接收方筛选，不放宽契约准入。</td>
 </tr>
 <tr>
 <td><code>ListenerDisposer::dispose(&amp;self) -&gt; bool</code></td>
-<td>提前撤销启动登记；<code>bool</code> 表示是否实际触发首次撤销。</td>
+<td>提前撤销启动登记，返回是否首次撤销。启动时 <code>ctx.get_effects()</code> 只列出仍有效的监听项，例如 <code>ctx.on("signals/audit")</code>。</td>
 </tr>
 <tr>
 <td><code>Fiber::dispose()</code>、<code>dispose_async().await</code></td>
@@ -7904,7 +7909,7 @@ pub struct Deny;
 <h4 id="dylib-api--32-筛选回调快照和历史">3.2 筛选、回调快照和历史</h4>
 <ul>
 <li><code>with_receiver(value)</code> 派生携带接收对象的调用上下文，回调通过 <code>receiver::&lt;T&gt;() -&gt; Option&lt;&amp;T&gt;</code> 读取。<code>filter(|identity| …)</code> 按监听方身份筛选，可查 <code>component()</code>、<code>scope()</code> 和 <code>activation_revision()</code>。这些是事件派发视图，不改变服务访问授权。</li>
-<li><code>ctx.events().dispatch::&lt;E&gt;() -&gt; Result&lt;Vec&lt;Callback&lt;'_, E&gt;&gt;&gt;</code> 提供当前回调快照。<code>Callback::component()</code> 返回所属插件；执行时调用匹配模式的方法。快照不会恢复已经撤销的监听。</li>
+<li><code>ctx.events().dispatch::&lt;E&gt;() -&gt; Result&lt;Vec&lt;Callback&lt;'_, E&gt;&gt;&gt;</code> 提供当前回调快照。<code>Callback::component()</code> 返回所属插件。已撤销和已经触发的 <code>once</code> 监听不会出现在新快照中。执行旧快照时再次检查撤销状态。</li>
 <li><code>publish::&lt;E&gt;(payload) -&gt; Result&lt;u64&gt;</code> 与 <code>subscribe::&lt;E&gt;() -&gt; Result&lt;MessageSubscription&lt;E&gt;&gt;</code> 只用于 <code>emit</code> 契约的有界消息历史。<code>emit</code> 自身不向历史写入。订阅者调用 <code>poll()</code>、<code>wait(duration)</code> 或 <code>wait_async().await</code> 得到 <code>MessageBatch</code>；处理 <code>lagged</code> 标记，不要假定消息历史无损。消息含 <code>sequence</code>、<code>revision</code>、<code>publisher</code>、<code>payload</code>。在异步服务或监听中优先使用 <code>wait_async</code>。</li>
 </ul>
 <p>示例：<span class="repo-ref">事件监听与 Hook 处理（<code>sdk/interop/unit-guard/src/lib.rs</code>）</span>。</p>
@@ -8497,8 +8502,10 @@ pub fn apply(ctx: &amp;mut Ctx&lt;'_, Setup&gt;) -&gt; StartResult {
 <li>服务依赖未满足时暂不启动插件，依赖恢复后重新激活。</li>
 <li>替换 provider 后，新请求使用新的 provider，已经开始处理的调用继续使用原绑定。</li>
 <li>撤回 provider 后，依赖该服务的插件暂停，而不是继续调用失效对象。</li>
-<li>事件监听器按登记顺序执行；<code>bail</code> 和 <code>serial</code> 在取得有效决定后停止，<code>waterfall</code> 由处理器决定是否调用 <code>next()</code>。</li>
-<li>撤销监听器后，后续派发不再调用它；已取得的回调快照不能恢复已撤销的监听。</li>
+<li>监听器默认按登记顺序执行。布尔选项 <code>true</code> 表示前置。<code>bail</code> 和 <code>serial</code> 在取得有效决定后停止。<code>waterfall</code> 处理器跳过 <code>next()</code> 时，下一层和最终操作都不会启动。</li>
+<li><code>events.dispatch</code> 只列出有效监听。触发 <code>once</code> 后即使回调尚未结束，新快照也不再列出它。单独调用快照中的回调可以逐个处理错误，整组 <code>emit</code> 和 <code>parallel</code> 则按监听顺序汇总错误。</li>
+<li><code>inject([])</code> 无需等待依赖。局部重新声明同一服务时，只遮蔽父级对该服务的注入值，保留外层和当前分支的拦截配置。</li>
+<li>一次性定时回调开始前即撤销自身。此后资源列表不再列出该项，重复撤销不会再次取消任务。</li>
 <li><code>ctx.isolate</code> 只影响指定的服务和派生作用域，不改变其他调用方的绑定。</li>
 </ul>
 <p>这些约定描述的是可观察行为，不代表两套运行环境共用同一个对象、线程或执行器。</p>
@@ -8517,6 +8524,10 @@ pub fn apply(ctx: &amp;mut Ctx&lt;'_, Setup&gt;) -&gt; StartResult {
 <td>Cordis 可以直接访问同一 JS 环境中的对象实例、动态属性和代理。跨语言接口传递 JSON 数据，不能保留对象引用。</td>
 </tr>
 <tr>
+<td>隔离视图中的依赖</td>
+<td>内置 Rust 插件在同一导入键上切换隔离实现时保留清单注入值。Cordis 4.2.1 插件在内部调用 <code>isolate</code> 后，访问同名服务属性需要隔离视图中的依赖声明。</td>
+</tr>
+<tr>
 <td><code>this</code> 与动态属性</td>
 <td>依赖调用对象、<code>arguments</code> 或运行期添加属性的 JS 插件需要保留 JS 执行环境。</td>
 </tr>
@@ -8527,6 +8538,10 @@ pub fn apply(ctx: &amp;mut Ctx&lt;'_, Setup&gt;) -&gt; StartResult {
 <tr>
 <td><code>next()</code> 生命周期</td>
 <td>跨进程的 <code>waterfall</code> 通过一次性回调继续下一层。处理器不能保存 <code>next()</code> 到原调用结束之后，也不能重复调用。</td>
+</tr>
+<tr>
+<td>定时器调度</td>
+<td>Rust 启动阶段登记的回调在提交后开始计时，执行时共享实例额度。一次性回调到期后可能等待准入。周期回调跳过错过的时刻，避免重叠执行。</td>
 </tr>
 <tr>
 <td>原生插件与文件加载</td>

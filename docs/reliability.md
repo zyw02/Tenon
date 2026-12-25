@@ -377,6 +377,12 @@ GitHub Actions 使用 `sh verification/check.sh --mutations` 执行[模型清单
 
 ### 运行时与跨包验证
 
+[依赖调用入口](../src/service.rs)从同一个依赖成员读取调用方、请求键和派生上下文，再进入提供者的绑定视图。同步、异步和[续调](../src/service/continuation.rs)都走这个入口。宿主直接调用没有插件调用方。[局部注入测试](../tests/ctx.rs)核对异步调用、同步调用中撤销前后以及延迟清理读取的配置。这里检查了声明快照的传递和寿命，Verus 则在给定快照的前提下证明策略层的筛选规则。
+
+[监听槽](../src/inline_event.rs)在原有互斥区内领取一次性回调并标记为已移除。索引只持有回调的弱引用。枚举时跳过已移除的监听，执行旧快照时重新检查有效性。[监听测试](../tests/inline_events.rs)覆盖撤销和并发枚举。
+
+[定时任务](../src/effect.rs)获准执行后，回调和手动撤销只有一方能领取一次性句柄。[作用域](../src/scheduling/scope.rs)在任务树锁内同步撤销与新成员准入，已排队的重复回调在获得名额后再次检查登记状态。任务结束会独立注销，避免临时引用延长登记寿命。繁忙重试仍依赖宿主持续调度和服务最终释放名额。[上下文测试](../tests/ctx.rs)和[定时器测试](../sdk/tests/timers.rs)覆盖这些竞争窗口。现有证明和有限模型未覆盖引用计数、析构顺序与资源列表的全部交错。
+
 [SDK 多会话示例](https://git.xiling.dev/Tenon/examples/src/branch/main/sdk/agent-loop/README.md)使用固定的只读脚本和受控模型流。[工作流测试](https://git.xiling.dev/Tenon/examples/src/branch/main/sdk/agent-loop/tests/workflow.rs)检查会话归属、取消回收、队列拒绝及重复装配。[调用顺序测试](https://git.xiling.dev/Tenon/examples/src/branch/main/sdk/agent-loop/tests/ordered.rs)让第一个读取等待第三个读取启动，并在另一轮让后续读取等待第一个结果交付，分别检查窗口能否及时复用和结果能否及时交付。[waterfall 反例](../sdk/tests/waterfall_control.rs)区分嵌套的底座调度错误和内容相同的插件错误。检查范围为受管调用，假设宿主执行器能继续调度且本地文件操作可结束。这里没有变更装配规则。上述集成测试不构成对脚本引擎、操作系统 I/O 或任务时延的形式化证明。
 
 [十一项联合测试](../tests/extension_contract.rs)通过公开接口核对递归挂载、局部失败回滚、调用中换绑与分支撤回，最后将有效服务、归属、使用方配置与另一作用域的直接装配结果进行比较。

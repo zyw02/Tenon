@@ -205,14 +205,14 @@ pub struct Deny;
 |---|---|
 | `on::<E>(handler)`、`once::<E>(handler)` | `Setup` 同步返回 `Result<ListenerDisposer>`；`Call` 使用 `.await` 返回 `Result<Fiber>`。`once` 在实际进入回调时消耗。 |
 | `on_with_ctx::<E>(handler)`、`once_with_ctx::<E>(handler)` | 同上。回调接收监听方自己的 `Ctx<Call>`，使用监听方权限，不继承发布方授权。 |
-| `on_with_options`、`on_with_ctx_options`、`on_global` | `EventOptions` 可设置 `prepend`、`once`、`global`。全局监听只放宽接收方筛选，不放宽契约准入。 |
-| `ListenerDisposer::dispose(&self) -> bool` | 提前撤销启动登记；`bool` 表示是否实际触发首次撤销。 |
+| `on_with_options`、`on_with_ctx_options`、`on_global` | 前两种方法可用布尔值指定 `prepend`，也可用 `EventOptions` 设置 `prepend`、`once`、`global`。全局监听只放宽接收方筛选，不放宽契约准入。 |
+| `ListenerDisposer::dispose(&self) -> bool` | 提前撤销启动登记，返回是否首次撤销。启动时 `ctx.get_effects()` 只列出仍有效的监听项，例如 `ctx.on("signals/audit")`。 |
 | `Fiber::dispose()`、`dispose_async().await` | 撤销运行期间的监听或局部挂载，返回 `Result<bool>`。插件退役时相应登记随之回收。 |
 
 ### 3.2 筛选、回调快照和历史
 
 - `with_receiver(value)` 派生携带接收对象的调用上下文，回调通过 `receiver::<T>() -> Option<&T>` 读取。`filter(|identity| …)` 按监听方身份筛选，可查 `component()`、`scope()` 和 `activation_revision()`。这些是事件派发视图，不改变服务访问授权。
-- `ctx.events().dispatch::<E>() -> Result<Vec<Callback<'_, E>>>` 提供当前回调快照。`Callback::component()` 返回所属插件；执行时调用匹配模式的方法。快照不会恢复已经撤销的监听。
+- `ctx.events().dispatch::<E>() -> Result<Vec<Callback<'_, E>>>` 提供当前回调快照。`Callback::component()` 返回所属插件。已撤销和已经触发的 `once` 监听不会出现在新快照中。执行旧快照时再次检查撤销状态。
 - `publish::<E>(payload) -> Result<u64>` 与 `subscribe::<E>() -> Result<MessageSubscription<E>>` 只用于 `emit` 契约的有界消息历史。`emit` 自身不向历史写入。订阅者调用 `poll()`、`wait(duration)` 或 `wait_async().await` 得到 `MessageBatch`；处理 `lagged` 标记，不要假定消息历史无损。消息含 `sequence`、`revision`、`publisher`、`payload`。在异步服务或监听中优先使用 `wait_async`。
 
 示例：[事件监听与 Hook 处理](../../sdk/interop/unit-guard/src/lib.rs)。

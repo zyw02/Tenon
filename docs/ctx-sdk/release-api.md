@@ -107,7 +107,7 @@ pub fn apply(ctx: &mut Ctx<'_, Setup>) -> StartResult {
 | `ctx.provide_factory::<S>(name, factory)` | 启动 | 由工厂按副本编号创建独立处理对象。单个服务对象不会自动复制为多个副本。 |
 | `ctx.plugin(apply)` | 启动、调用 | 在当前实例下挂载局部函数，继承当前权限和并发预算。启动阶段直接返回登记结果，调用阶段用 `.await?` 取得 `Fiber`。 |
 | `ctx.child(id)` | 启动 | 保存获准的子插件位置。父插件在本次调用中通过 `slot.mount(ctx).await` 或 `slot.unmount(ctx).await` 提交变更。 |
-| `ctx.inject::<D>(apply)` | 启动、调用 | 按依赖启停局部功能。`D` 可为单个服务或 2 至 8 个服务的元组，返回方式同 `ctx.plugin`。 |
+| `ctx.inject::<D>(apply)` | 启动、调用 | 按依赖启停局部功能。`D` 可为单个服务或最多 8 个服务的元组。空元组表示无需等待，返回方式同 `ctx.plugin`。 |
 | `ctx.on`、`ctx.once`、`ctx.on_with_options` | 启动、调用 | 接收载荷或中间件参数。启动阶段返回 `ListenerDisposer`，调用阶段返回 `.await?` 取得的 `Fiber`。 |
 | `ctx.on_with_ctx`、`ctx.once_with_ctx`、`ctx.on_with_ctx_options` | 启动、调用 | 回调额外接收监听方上下文，使用监听方自己的权限和隔离标签。 |
 | `ctx.emit::<E>(&payload)` | 调用 | 按顺序同步通知，继续执行其余有效监听器，最后按派发顺序报告错误。 |
@@ -165,7 +165,7 @@ pub fn apply(ctx: &mut Ctx<'_, Setup>) -> StartResult {
 | 接口 | 行为 |
 |---|---|
 | `ctx.effect_async(label, install).await` | 等待安装并登记异步清理动作。失败或取消不会留下空登记；安装函数应保证返回清理函数前的中间步骤可取消。 |
-| `ctx.effect_group(label)`、`ctx.get_effects()`、`fiber.get_effects()` | 创建清理组或查看资源登记。启动阶段直接返回组句柄，调用阶段用 `?` 取出。通过 `group.defer` 和 `defer_async` 登记，各项按逆序执行一次。 |
+| `ctx.effect_group(label)`、`ctx.get_effects()`、`fiber.get_effects()` | 创建清理组或查看资源登记。有效监听项按事件名显示为 `ctx.on("事件名")`，一次性监听在执行前移除。启动阶段直接返回组句柄，调用阶段用 `?` 取出。通过 `group.defer` 和 `defer_async` 登记，各项按逆序执行一次。 |
 | `group.info()`、`group.dispose().await` | 查看清理项或提前释放。放弃等待后，后续清理继续原操作。 |
 | `ctx.timeout(callback, delay)`、`interval(callback, delay)` | 启动阶段按 `Duration` 安排一次或重复执行，通过 `Timer::dispose` 撤销。宿主须先设置 `builder.async_task_executor`。等待时不占服务执行名额。 |
 | `ctx.debounce(callback, delay)`、`throttle(callback, delay, no_trailing)` | 启动阶段登记，通过返回对象的 `trigger(value)` 触发，`dispose()` 停止。 |
@@ -196,7 +196,7 @@ let decision = ctx.bail::<Check>(&text)?;
 
 通过 `ctx.with_receiver(value)` 传入事件接收对象，监听方用 `ctx.receiver::<T>()` 读取。`ctx.filter(predicate)` 可筛选监听方，`EventOptions` 支持 `prepend`、`once` 和 `global`。`ctx.on_global` 跳过接收方筛选，但仍须满足授权和并发限制。`ctx.events().dispatch::<E>()` 返回当前回调的快照，已撤销的回调不会恢复。
 
-启动时和运行中调用 `ctx.on_with_options` 均可传入 `ListenerOptions` 或包含 `global` 的 `EventOptions`。使用默认配置时可直接调用 `ctx.on`。若原代码传入无类型的 `Default::default()`，应明确写为 `ListenerOptions::default()` 或 `EventOptions::default()`。
+启动时和运行中调用 `ctx.on_with_options` 或 `ctx.on_with_ctx_options` 均可传入布尔值、`ListenerOptions` 或包含 `global` 的 `EventOptions`。布尔值只设置 `prepend`。使用默认配置时可直接调用 `ctx.on`。若原代码传入无类型的 `Default::default()`，应明确写为 `ListenerOptions::default()` 或 `EventOptions::default()`。
 
 ## 5. 构建与互操作
 
