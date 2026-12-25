@@ -377,6 +377,50 @@ GitHub Actions 使用 `sh verification/check.sh --mutations` 执行[模型清单
 
 ### 运行时与跨包验证
 
+**宿主如何处理监听快照**
+
+获取快照和实际执行是两个时点。以下链接固定在 `4ca0ca6`，可对照手册中的动态库行为。
+
+| 时点 | 宿主和内核的检查 |
+|---|---|
+| 枚举 | 动态库的[宿主端口](https://git.xiling.dev/Tenon/kernel/src/commit/4ca0ca6678909979c1926898cc1ebe912a9f9630/native/dylib/src/events.rs#L579)调用 `(d.snapshot)(self.view(), d.topic.id())`。[描述符](https://git.xiling.dev/Tenon/kernel/src/commit/4ca0ca6678909979c1926898cc1ebe912a9f9630/native/dylib/src/events.rs#L53)用 `ctx.events().dispatch_at::<E>(topic)?` 取出回调，逐项包装为 `Route::One`。[内核枚举](https://git.xiling.dev/Tenon/kernel/src/commit/4ca0ca6678909979c1926898cc1ebe912a9f9630/src/service/dispatch.rs#L182)在筛选之后再次要求 `entry.visibility.available() && generation.provider_available(entry.component).is_ok()`。 |
+| 执行已保存的通知 | [单条路由](https://git.xiling.dev/Tenon/kernel/src/commit/4ca0ca6678909979c1926898cc1ebe912a9f9630/native/dylib/src/events.rs#L733)执行 `Route::One(f) => f.emit(&p)`。[SDK](https://git.xiling.dev/Tenon/kernel/src/commit/4ca0ca6678909979c1926898cc1ebe912a9f9630/sdk/src/events.rs#L673)转入 [`invoke_notification`](https://git.xiling.dev/Tenon/kernel/src/commit/4ca0ca6678909979c1926898cc1ebe912a9f9630/src/service/dispatch.rs#L230)，只传入 `std::iter::once(self.entry)`。[`deliver`](https://git.xiling.dev/Tenon/kernel/src/commit/4ca0ca6678909979c1926898cc1ebe912a9f9630/src/inline_event.rs#L399)跳过不可见项或无法升级的弱引用，获准后还需 [`slot.claim()`](https://git.xiling.dev/Tenon/kernel/src/commit/4ca0ca6678909979c1926898cc1ebe912a9f9630/src/inline_event.rs#L467) 成功。 |
+| 领取单次监听 | [`claim` 与 `remove`](https://git.xiling.dev/Tenon/kernel/src/commit/4ca0ca6678909979c1926898cc1ebe912a9f9630/src/inline_event.rs#L221)在持有回调槽互斥锁时取走登记并执行 `self.visibility.remove()`，随后才释放锁、通知撤销、返回回调。另一份旧快照无法再次领取。类型化回调通过 [`claim_typed`](https://git.xiling.dev/Tenon/kernel/src/commit/4ca0ca6678909979c1926898cc1ebe912a9f9630/src/inline_event.rs#L262) 使用同一移除操作。 |
+
+[动态库用例](https://git.xiling.dev/Tenon/kernel/src/commit/4ca0ca6678909979c1926898cc1ebe912a9f9630/sdk/interop/tests/listeners.rs#L35)断言单次通知前后快照长度从 2 变为 1。[内核并发用例](https://git.xiling.dev/Tenon/kernel/src/commit/4ca0ca6678909979c1926898cc1ebe912a9f9630/tests/inline_events.rs#L549)先保存回调，再让另一个线程进入并暂停单次监听，此时重新枚举得到 0，重放旧项也不会第二次进入回调。两个用例分别验证跨库调用和领取期间的竞争窗口。
+
+**依赖续调如何取得调用视图**
+
+借用执行名额时，[同步续调](https://git.xiling.dev/Tenon/kernel/src/commit/4ca0ca6678909979c1926898cc1ebe912a9f9630/src/service.rs#L1303)和[异步续调](https://git.xiling.dev/Tenon/kernel/src/commit/4ca0ca6678909979c1926898cc1ebe912a9f9630/src/service/continuation.rs#L103)都先执行 `self.binding()?`，再把当前依赖成员交给 `binding.invocation::<S>(self.bindings, self.access, self.target, Some(self), request)`。未借用时分别回到 `self.call(run)` 和 `self.call_operation(run).await`。
+
+[`Binding::invocation`](https://git.xiling.dev/Tenon/kernel/src/commit/4ca0ca6678909979c1926898cc1ebe912a9f9630/src/service.rs#L267)在切换到提供者视图前从同一成员读取 `member.map(|m| (m.consumer, m.requested()))` 和 `member.map(|m| &m.layers)`。宿主直接入口没有依赖成员。[局部注入测试](https://git.xiling.dev/Tenon/kernel/src/commit/4ca0ca6678909979c1926898cc1ebe912a9f9630/tests/ctx.rs#L813)核对异步读取、同步调用中撤销前后和延迟清理的配置，四次都得到局部值 2。Verus 在给定声明键快照的前提下证明策略筛选规则，快照的传递与寿命由运行时用例检查。
+
+**启动监听与运行中登记**
+
+内置 SDK 的两个入口分别核对。[`impl Ctx<'_, Setup>`](https://git.xiling.dev/Tenon/kernel/src/commit/4ca0ca6678909979c1926898cc1ebe912a9f9630/sdk/src/events.rs#L156) 中，`on_with_options` 通过 `&mut self` 接收 `options: impl Into<EventOptions>`，把原选项交给 [`on_with_ctx_options`](https://git.xiling.dev/Tenon/kernel/src/commit/4ca0ca6678909979c1926898cc1ebe912a9f9630/sdk/src/events.rs#L578)。[`impl From<bool> for EventOptions`](https://git.xiling.dev/Tenon/kernel/src/commit/4ca0ca6678909979c1926898cc1ebe912a9f9630/sdk/src/events.rs#L548) 只设置 `prepend`，`once` 和 `global` 保持默认值。[启动示例](https://git.xiling.dev/Tenon/kernel/src/commit/4ca0ca6678909979c1926898cc1ebe912a9f9630/sdk/examples/contract_trace.rs#L162)实际向 `c.on_with_options::<Note>` 传入 `true`，与 Cordis 前置监听的调用顺序对照。
+
+[运行中的异步入口](https://git.xiling.dev/Tenon/kernel/src/commit/4ca0ca6678909979c1926898cc1ebe912a9f9630/sdk/src/events.rs#L797)通过 `&self` 接收同一种选项，返回 `Result<crate::Fiber>`。动态库的[布尔转换](https://git.xiling.dev/Tenon/kernel/src/commit/4ca0ca6678909979c1926898cc1ebe912a9f9630/native/dylib/sdk/src/events.rs#L86)和[两个阶段的登记入口](https://git.xiling.dev/Tenon/kernel/src/commit/4ca0ca6678909979c1926898cc1ebe912a9f9630/native/dylib/sdk/src/events.rs#L444)在独立 SDK 中实现。
+
+**隔离实现与重新声明依赖**
+
+[`inject_configuration_precedes_intercepts_and_never_crosses_consumers`](https://git.xiling.dev/Tenon/kernel/src/commit/4ca0ca6678909979c1926898cc1ebe912a9f9630/tests/ctx.rs#L707)为同一个 `Value` 导入同时提供公开实现 7 和隔离实现 11。它在[同一次调用](https://git.xiling.dev/Tenon/kernel/src/commit/4ca0ca6678909979c1926898cc1ebe912a9f9630/tests/ctx.rs#L773)内比较切换前后的值与策略。
+
+```rust
+let (public, policy) = read(&branch);
+assert_eq!(public, 7);
+let (isolated, inherited) = read(&branch.isolate::<Value>(Some(private)));
+assert_eq!(isolated, 11);
+assert_eq!(inherited, policy);
+```
+
+加上作用域和调用方拦截后，[预期结果](https://git.xiling.dev/Tenon/kernel/src/commit/4ca0ca6678909979c1926898cc1ebe912a9f9630/tests/ctx.rs#L792)分别为 `left/scope/direct/branch` 和 `right/scope/branch`。局部重新声明同一服务后，结果分别为 `scope/direct/branch` 和 `scope/branch`。这组断言覆盖 Rust 沿用导入键时的策略。Cordis 隔离标签下查询未命中的用例只检查服务可见性。
+
+[内置 SDK](https://git.xiling.dev/Tenon/kernel/src/commit/4ca0ca6678909979c1926898cc1ebe912a9f9630/sdk/src/ctx.rs#L33)和[动态库 SDK](https://git.xiling.dev/Tenon/kernel/src/commit/4ca0ca6678909979c1926898cc1ebe912a9f9630/native/dylib/sdk/src/scope.rs#L49)都为 `()` 返回空依赖列表，并分别为单个服务和一至八项的元组实现依赖声明。空依赖子插件不会重新声明 `Value`。
+
+**定时任务如何撤销**
+
+[定时任务](../src/effect.rs)获准执行后，回调和手动撤销只有一方能领取一次性句柄。[作用域](../src/scheduling/scope.rs)在任务树锁内同步撤销与新成员准入，已排队的重复回调在获得名额后再次检查登记状态。任务结束会独立注销，避免临时引用延长登记寿命。繁忙重试仍依赖宿主持续调度和服务最终释放名额。[上下文测试](../tests/ctx.rs)和[定时器测试](../sdk/tests/timers.rs)覆盖这些竞争窗口。现有证明和有限模型未覆盖引用计数、析构顺序与资源列表的全部交错。
+
 [SDK 多会话示例](https://git.xiling.dev/Tenon/examples/src/branch/main/sdk/agent-loop/README.md)使用固定的只读脚本和受控模型流。[工作流测试](https://git.xiling.dev/Tenon/examples/src/branch/main/sdk/agent-loop/tests/workflow.rs)检查会话归属、取消回收、队列拒绝及重复装配。[调用顺序测试](https://git.xiling.dev/Tenon/examples/src/branch/main/sdk/agent-loop/tests/ordered.rs)让第一个读取等待第三个读取启动，并在另一轮让后续读取等待第一个结果交付，分别检查窗口能否及时复用和结果能否及时交付。[waterfall 反例](../sdk/tests/waterfall_control.rs)区分嵌套的底座调度错误和内容相同的插件错误。检查范围为受管调用，假设宿主执行器能继续调度且本地文件操作可结束。这里没有变更装配规则。上述集成测试不构成对脚本引擎、操作系统 I/O 或任务时延的形式化证明。
 
 [十一项联合测试](../tests/extension_contract.rs)通过公开接口核对递归挂载、局部失败回滚、调用中换绑与分支撤回，最后将有效服务、归属、使用方配置与另一作用域的直接装配结果进行比较。

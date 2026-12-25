@@ -332,7 +332,7 @@ pub fn isolate<S: Service>(&mut self, label: Option<ScopeLabel>) -> Ctx<'_, Setu
 pub fn isolate<S: Service>(&self, label: Option<ScopeLabel>) -> Ctx<'_, Call>
 ~~~
 
-隔离单项服务。隔离视图不向父级回退查找该服务。
+隔离单项服务。隔离视图不向父级回退查找该服务。内置 Rust 插件通过原有导入键选择隔离实现时，仍保留该导入的注入值和拦截配置。只有局部 `ctx.inject` 重新声明该服务时，才会遮蔽父级注入值。
 
 **参数**
 
@@ -383,7 +383,7 @@ let child = ctx.intercept::<SearchPolicy>(limits);
 pub fn resolve_intercept<P: ServicePolicy>(&self) -> Result<P::Value, CallError>
 ~~~
 
-解析本次调用的策略。策略按由外到内的顺序合并。
+解析本次调用的策略。内置插件通过 `Manifest::inject_with` 声明的非空注入值排在最前，随后按由外到内的顺序合并各层拦截配置。`false`、`0` 和空字符串都参与合并，`null` 只声明依赖。普通子插件继承注入值。子级 `ctx.inject` 再次声明同一服务时，父级的注入值被遮蔽，各层 `intercept` 仍然生效。
 
 **参数**
 
@@ -1096,11 +1096,11 @@ pub async fn inject<S: Dependencies>(
 ) -> Result<Fiber>
 ~~~
 
-按依赖启停同步局部插件。
+按依赖启停同步局部插件。`ctx.inject::<()>(apply)` 对应 Cordis 的 `ctx.inject([], apply)`，无需等待服务。单个服务可以写成 `MemoryService` 或 `(MemoryService,)`。
 
 **参数**
 
-- `S` — 单个依赖契约或 2 至 8 个契约组成的元组。
+- `S` — 单个依赖契约或最多 8 个契约组成的元组。空元组表示无依赖。
 - `apply` — 同步启动函数，接收可变启动上下文并返回 `StartResult`。
 
 **返回值**　局部登记的 `Fiber`。依赖未就绪时状态可为 `Pending`。
@@ -1140,7 +1140,7 @@ pub async fn inject_configured<S: Dependencies, C: Send + Sync + 'static>(
 
 **参数**
 
-- `S` — 单个依赖契约或 2 至 8 个契约组成的元组。
+- `S` — 单个依赖契约或最多 8 个契约组成的元组。空元组表示无依赖。
 - `C` — 插件配置类型。
 - `config` — 局部插件的配置与更新策略。
 - `apply` — 同步启动函数，接收可变启动上下文并返回 `StartResult`。
@@ -1183,7 +1183,7 @@ pub async fn inject_async<S: Dependencies>(
 
 **参数**
 
-- `S` — 单个依赖契约或 2 至 8 个契约组成的元组。
+- `S` — 单个依赖契约或最多 8 个契约组成的元组。空元组表示无依赖。
 - `apply` — 异步启动函数，接收按值传入的上下文并返回装箱 Future。
 
 **返回值**　局部登记的 `Fiber`。依赖未就绪时状态可为 `Pending`。
@@ -1232,7 +1232,7 @@ pub async fn inject_configured_async<S: Dependencies, C: Send + Sync + 'static>(
 
 **参数**
 
-- `S` — 单个依赖契约或 2 至 8 个契约组成的元组。
+- `S` — 单个依赖契约或最多 8 个契约组成的元组。空元组表示无依赖。
 - `C` — 插件配置类型。
 - `config` — 局部插件的配置与更新策略。
 - `apply` — 异步启动函数，接收按值传入的上下文并返回装箱 Future。
@@ -1374,7 +1374,7 @@ let sub = ctx.once::<Changed>(|_| Ok(())).await?;
 // Setup
 pub fn on_with_options<E: Event>(
     &mut self,
-    options: ListenerOptions,
+    options: impl Into<EventOptions>,
     handler: impl for<'a> Fn(&'a Input<'a, E>) -> Output<'a, E> + Send + Sync + 'static,
 ) -> Registration
 
@@ -1386,12 +1386,12 @@ pub async fn on_with_options<E: Event>(
 ) -> Result<Fiber>
 ~~~
 
-指定监听顺序与次数。启动阶段需要全局监听时使用 `on_global` 或 `on_with_ctx_options`。
+指定监听顺序、次数和筛选范围。两种阶段都支持布尔简写，`true` 表示前置，`false` 表示追加。
 
 **参数**
 
 - `E` — 事件契约，限定载荷、派发模式和返回类型。
-- `options` — 启动时为 `ListenerOptions`，调用时接受可转换为 `EventOptions` 的值。
+- `options` — 可传入 `bool`、`ListenerOptions` 或 `EventOptions`。
 - `handler` — 事件处理器，输入和输出由 `E` 约束。
 
 **返回值**　`Setup` 返回 `ListenerDisposer`。`Call` 异步返回 `Fiber`。
@@ -1402,7 +1402,7 @@ pub async fn on_with_options<E: Event>(
 
 ~~~rust
 // Setup
-let sub = ctx.on_with_options::<Changed>(ListenerOptions::default(), handler)?;
+let sub = ctx.on_with_options::<Changed>(true, handler)?;
 // Call
 let sub = ctx.on_with_options::<Changed>(ListenerOptions::default(), handler).await?;
 ~~~
@@ -1526,7 +1526,7 @@ pub async fn on_with_ctx_options<E: Event>(
 **参数**
 
 - `E` — 事件契约，限定载荷、派发模式和返回类型。
-- `options` — 监听选项，控制执行次数、顺序及适用范围。
+- `options` — 可传入布尔值指定是否前置，或用 `ListenerOptions`、`EventOptions` 控制执行次数、顺序及适用范围。
 - `handler` — 接收监听方调用上下文和契约输入的处理器。
 
 **返回值**　`Setup` 返回 `ListenerDisposer`。`Call` 异步返回 `Fiber`。
@@ -1893,7 +1893,9 @@ ctx.filter(allow).emit::<Changed>(&value)?;
 pub fn events(&self) -> Events<'_>
 ~~~
 
-读取可分发回调。调用时仍检查登记和执行额度。撤销的回调不能借助旧快照重新执行。
+读取可分发回调。取快照不会消耗 `once` 或占用监听方的执行名额。一次性回调开始执行前就会从新快照消失。旧快照调用时仍检查撤销状态和执行额度。已经撤销的 `waterfall` 回调直接转入下一层。
+
+单独执行 `Callback::emit` 时可逐个处理错误。`ctx.emit` 会继续执行其余监听器并按顺序汇总错误。异步 `waterfall` 处理器可以直接返回，此时连创建下一层 Future 的闭包也不会调用。
 
 **返回值**　绑定到本次调用的 `Events` 视图。
 
@@ -2086,7 +2088,7 @@ pub fn timeout(
 pub async fn timeout(&self, delay: Duration) -> Result<()>
 ~~~
 
-安排一次回调或等待一段时间。启动阶段的定时回调需要宿主异步执行器。
+安排一次回调或等待一段时间。启动阶段的定时回调需要宿主异步执行器。到期后等待准入期间仍可撤销。进入回调前句柄即标记为已撤销，回调内调用 `dispose()` 返回 `false`。执行名额保留到回调结束。
 
 **参数**
 
@@ -2427,7 +2429,13 @@ pub fn get_effects(&self) -> Vec<EffectInfo>
 pub fn get_effects(&self) -> Vec<EffectInfo>
 ~~~
 
-读取资源登记信息。读取不执行清理。后续变更需重新读取。
+读取当前挂载的资源登记信息。读取不执行清理，后续变更需重新读取。
+
+监听器按登记顺序显示为 `ctx.on("事件名")`，包括 `once` 和前置监听。主动撤销或取得一次性回调后，该项立即从新列表消失。运行时通过 `ctx.on(...).await?` 新建的挂载使用返回的 `fiber.get_effects()` 查看。
+
+有效的定时回调分别显示为 `ctx.timeout()`、`ctx.interval()`、`ctx.debounce()` 和 `ctx.throttle()`。一次性回调在获得执行资格后、进入回调前从列表消失。手动撤销、作用域关闭或任务结束也会移除对应项。即使仍持有句柄，已结束的任务也不会再次出现。
+
+重复定时器在等待执行名额时仍可撤销。撤销成功后，排队中的回调不能再启动。已经开始的回调可以完成，执行名额在结束时释放。
 
 **返回值**　当前登记的资源信息列表。
 
@@ -2540,7 +2548,9 @@ mixin<T extends {}>(source: T, mixins: (keyof this & keyof T)[] | Dict<string>):
 
 ### 继承、隔离与策略
 
-`extend` 返回携带元数据的子上下文。`isolate` 只隔离给定名称，传入相同 Symbol 可共享标签。`intercept` 将服务元数据添加到派生上下文。三者均保留父级视图。
+`extend` 返回携带元数据的子上下文。`isolate` 只隔离给定名称，传入相同 Symbol 可共享标签。`intercept` 将服务元数据添加到派生上下文。三者都不会修改父级视图。
+
+在 Cordis 4.2.1 中，插件内部派生的隔离视图不会把外层对同名服务的依赖声明带到新标签下。要通过 `ctx.memory` 访问隔离的 `memory`，可先选择隔离视图，再在该视图中挂载声明了 `memory` 依赖的插件。
 
 ~~~ts
 extend(meta?: {}): this;
