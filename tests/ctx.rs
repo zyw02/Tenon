@@ -809,6 +809,81 @@ fn inject_configuration_precedes_intercepts_and_never_crosses_consumers() {
     );
 }
 
+#[test]
+fn local_injection_stays_shadowed_during_withdrawal_and_cleanup() {
+    struct Policy;
+    impl kernel::Setting for Policy {
+        type Value = u32;
+        fn merge(values: &[&u32]) -> u32 {
+            values.iter().map(|&&n| n).sum()
+        }
+    }
+    impl kernel::ServicePolicy for Policy {
+        type Service = Value;
+    }
+    struct Trigger;
+    impl kernel::Topic for Trigger {
+        const ID: kernel::TopicId = kernel::TopicId {
+            name: "withdraw",
+            major: 1,
+        };
+        type Payload = ();
+    }
+    let mut b = KernelBuilder::new();
+    let (emit, bus) = std::sync::mpsc::channel();
+    let (record, observed) = std::sync::mpsc::channel();
+    b.register(
+        Manifest::new("store")
+            .provide::<Value>(0)
+            .emits::<Trigger>(),
+        move |ctx| {
+            emit.send(ctx.events())?;
+            ctx.provide::<Value>(Box::new(7))
+        },
+    )
+    .unwrap();
+    b.register(
+        Manifest::new("reader")
+            .inject_policy::<Policy>(0, 100)
+            .observes::<Trigger>(),
+        move |ctx| {
+            let record = record.clone();
+            ctx.intercept::<Policy>(2).inject::<Value>(move |child| {
+                let seen = record.clone();
+                child.on_scoped::<Trigger>(Default::default(), move |call, _| {
+                    call.with_dependency::<Value, _>(|_, service| -> kernel::StartResult {
+                        seen.send(("before", service.interception::<Policy>()?))?;
+                        assert!(call.fiber().unwrap().dispose()?);
+                        seen.send(("after", service.interception::<Policy>()?))?;
+                        Ok(())
+                    })?
+                })?;
+                let seen = record.clone();
+                child.defer(move |cleanup| {
+                    let policy = cleanup
+                        .with_dependency::<Value, _>(|_, c| c.interception::<Policy>())??;
+                    seen.send(("cleanup", policy))?;
+                    Ok(())
+                });
+                Ok(())
+            })?;
+            Ok(())
+        },
+    )
+    .unwrap();
+    let k = b.build();
+    k.set_target("s", Target::from_ids(&["store", "reader"]))
+        .unwrap();
+    let events = bus.try_recv().unwrap();
+    events.emit::<Trigger>(&()).unwrap();
+    assert_eq!(k.collect_retired(Duration::from_secs(1)).pending, 0);
+    events.emit::<Trigger>(&()).unwrap();
+    assert_eq!(
+        observed.try_iter().collect::<Vec<_>>(),
+        [("before", 2), ("after", 2), ("cleanup", 2)]
+    );
+}
+
 #[cfg(feature = "scheduling")]
 mod task_effects {
     use super::*;

@@ -34,7 +34,12 @@ enum Attribute {
     Isolation(ServiceKey, ScopeLabel),
     Metadata(Arc<dyn Any + Send + Sync>),
     Policy(std::any::TypeId, Arc<dyn Any + Send + Sync>),
-    Branch(Fiber, #[cfg(feature = "scheduling")] Arc<BranchTasks>),
+    Branch {
+        fiber: Fiber,
+        imports: Box<[ServiceKey]>,
+        #[cfg(feature = "scheduling")]
+        tasks: Arc<BranchTasks>,
+    },
     Configuration(Config),
 }
 impl Labels {
@@ -67,7 +72,7 @@ impl Labels {
     #[cfg(feature = "scheduling")]
     fn tasks(&self) -> Option<&Arc<BranchTasks>> {
         self.iter().find_map(|e| match e {
-            Attribute::Branch(_, tasks) => Some(tasks),
+            Attribute::Branch { tasks, .. } => Some(tasks),
             _ => None,
         })
     }
@@ -76,7 +81,7 @@ impl Labels {
     // holds this layer alive, so its address cannot be recycled before exit.
     fn parent_key(&self) -> usize {
         self.iter()
-            .find(|v| matches!(v, Attribute::Branch(..)))
+            .find(|v| matches!(v, Attribute::Branch { .. }))
             .map_or(0, |v| std::ptr::from_ref(v).addr())
     }
     // A new registration keeps explicit extensions, constraints and isolation
@@ -90,7 +95,7 @@ impl Labels {
         };
         let Some(last) = self
             .iter()
-            .take_while(|e| !matches!(e, Attribute::Branch(..)))
+            .take_while(|e| !matches!(e, Attribute::Branch { .. }))
             .enumerate()
             .filter(|(_, v)| transient(v))
             .map(|(i, _)| i)
@@ -117,8 +122,8 @@ impl Labels {
     }
     fn branch(&self) -> Option<&Fiber> {
         self.iter().find_map(|e| {
-            if let Attribute::Branch(b, ..) = e {
-                Some(b)
+            if let Attribute::Branch { fiber, .. } = e {
+                Some(fiber)
             } else {
                 None
             }
@@ -145,13 +150,9 @@ impl Labels {
     pub(crate) fn shadows_injection(&self, key: ServiceKey) -> bool {
         // Isolation selects a binding. Only a branch that declares the
         // import replaces the manifest's injection for that service key.
-        self.iter().any(|entry| match entry {
-            Attribute::Branch(fiber, ..) => fiber
-                .0
-                .upgrade()
-                .is_some_and(|reg| reg.required.iter().any(|dep| dep.key() == key)),
-            _ => false,
-        })
+        self.iter().any(
+            |entry| matches!(entry, Attribute::Branch { imports, .. } if imports.contains(&key)),
+        )
     }
     pub(crate) fn policies<'a, P: crate::ServicePolicy>(&'a self, into: &mut Vec<&'a P::Value>) {
         let start = into.len();
@@ -666,7 +667,7 @@ impl Activations {
         self.active.iter().any(|mount| {
             let release = &mount.active.release;
             release.labels.iter().any(
-                |attr| matches!(attr,Attribute::Branch(parent,..) if parent.0.ptr_eq(&fiber.0)),
+                |attr| matches!(attr, Attribute::Branch { fiber: parent, .. } if parent.0.ptr_eq(&fiber.0)),
             ) && release
                 .entries
                 .lock()
@@ -792,11 +793,14 @@ impl Activations {
                 let labels = reg
                     .labels
                     .configured(effective.clone())
-                    .push(Attribute::Branch(
-                        fiber.clone(),
+                    .push(Attribute::Branch {
+                        fiber: fiber.clone(),
+                        // Calls and cleanup share this immutable activation view.
+                        // Keep only the keys, never the registration or its body.
+                        imports: reg.required.iter().map(|dep| dep.key()).collect(),
                         #[cfg(feature = "scheduling")]
-                        Arc::default(),
-                    ));
+                        tasks: Arc::default(),
+                    });
                 part.local.branch = Some(fiber);
                 let events = ComponentEvents {
                     owner: owner.clone(),
