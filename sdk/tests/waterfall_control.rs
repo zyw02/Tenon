@@ -36,13 +36,18 @@ impl Control for Driver {
         }
     }
     async fn async_call(&self, ctx: &Ctx<'_, Call>, mode: String, snapshot: bool) -> Result<u32> {
+        let next = || -> ServiceFuture<'_, Result<u32>> {
+            // The factory itself may start work before the returned future
+            // is polled. Skipping next() must suppress that work too.
+            assert_ne!(mode, "veto");
+            Box::pin(async { terminal(&mode) })
+        };
         if snapshot {
             ctx.events().dispatch::<Async>()?[0]
-                .waterfall_async(&mode, || Box::pin(async { terminal(&mode) }))
+                .waterfall_async(&mode, next)
                 .await
         } else {
-            ctx.waterfall_async::<Async>(&mode, || Box::pin(async { terminal(&mode) }))
-                .await
+            ctx.waterfall_async::<Async>(&mode, next).await
         }
     }
 }
@@ -66,7 +71,14 @@ async fn transparent_hooks_preserve_control_errors_and_identify_bad_handlers() -
                 .observes::<Async>(),
             |c| {
                 c.on::<SyncEvent>(|s| Ok(s.next()? + 1))?;
-                c.on::<Async>(|s| Box::pin(async move { Ok(s.next().await? + 1) }))?;
+                c.on::<Async>(|s| {
+                    Box::pin(async move {
+                        if s.payload == "veto" {
+                            return Ok(0);
+                        }
+                        Ok(s.next().await? + 1)
+                    })
+                })?;
                 Ok(())
             },
         )?;
@@ -76,6 +88,7 @@ async fn transparent_hooks_preserve_control_errors_and_identify_bad_handlers() -
     let h = k.service::<ControlService>("app").unwrap();
     let client = ControlService::bind(&h);
     for snapshot in [false, true] {
+        assert_eq!(client.async_call("veto".into(), snapshot).await?, 0);
         for mode in ["full", "timeout", "admission", "text", "panic", "ok"] {
             for reply in [
                 client.sync_call(mode.into(), snapshot),

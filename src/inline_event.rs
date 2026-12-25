@@ -2,6 +2,7 @@ use std::any::Any;
 use std::cell::Cell;
 use std::error::Error;
 use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
 use crate::runtime::{Admission, Generation, run_component};
@@ -119,14 +120,44 @@ pub struct ListenerOptions {
     pub prepend: bool,
 }
 
-pub(crate) struct Listener {
+// Cached routes can read visibility without promoting the weak callback
+// reference. Only removal changes after publication.
+#[derive(Default)]
+pub(crate) struct Visibility {
+    removed: AtomicBool,
     #[cfg(all(feature = "ctx", feature = "scheduling"))]
     pub(crate) global: bool,
+}
+impl Visibility {
+    fn remove(&self) {
+        self.removed.store(true, Ordering::Release);
+    }
+    #[inline]
+    pub(crate) fn available(&self) -> bool {
+        !self.removed.load(Ordering::Acquire)
+    }
+}
+
+pub(crate) struct Listener {
     pub(crate) topic: TopicId,
     #[cfg(all(feature = "contract-metadata", feature = "ctx", feature = "scheduling"))]
     withdrawn: std::sync::OnceLock<std::task::Waker>,
     callback: Mutex<Option<Registered>>,
+    #[cfg(all(feature = "ctx", feature = "scheduling"))]
+    pub(crate) visibility: Arc<Visibility>,
+    // No filtered dispatch or public snapshots in the smaller builds.
+    #[cfg(not(all(feature = "ctx", feature = "scheduling")))]
+    visibility: Visibility,
     options: ListenerOptions,
+}
+
+// A cached route can outlive its owner. Publish final removal here as well
+// so that enumeration never has to read a contended callback refcount.
+#[cfg(all(feature = "ctx", feature = "scheduling"))]
+impl Drop for Listener {
+    fn drop(&mut self) {
+        self.visibility.remove();
+    }
 }
 
 impl Listener {
@@ -136,10 +167,9 @@ impl Listener {
     ) -> Arc<Self> {
         Arc::new(Self {
             topic: T::ID,
-            #[cfg(all(feature = "ctx", feature = "scheduling"))]
-            global: false,
             #[cfg(all(feature = "contract-metadata", feature = "ctx", feature = "scheduling"))]
             withdrawn: Default::default(),
+            visibility: Default::default(),
             options,
             callback: Mutex::new(Some(Registered::Inline(Arc::new(move |_, payload| {
                 // The catalog and manifest checks establish the topic type.
@@ -156,10 +186,9 @@ impl Listener {
     ) -> Arc<Self> {
         Arc::new(Self {
             topic,
-            #[cfg(all(feature = "ctx", feature = "scheduling"))]
-            global: false,
             #[cfg(all(feature = "contract-metadata", feature = "ctx", feature = "scheduling"))]
             withdrawn: Default::default(),
+            visibility: Default::default(),
             options,
             callback: Mutex::new(Some(Registered::Inline(Arc::new(
                 move |generation, payload| {
@@ -185,13 +214,25 @@ impl Listener {
             w.wake_by_ref()
         }
     }
+    #[inline]
+    pub(crate) fn available(&self) -> bool {
+        self.visibility.available()
+    }
+    // The mutex still decides who wins. Publish removal before releasing
+    // it, and never call a waker or drop the last callback under this lock.
+    fn remove(&self, slot: &mut Option<Registered>) -> Option<Registered> {
+        let callback = crate::rules::claim(slot)?;
+        self.visibility.remove();
+        Some(callback)
+    }
+    #[inline]
     fn claim(&self) -> Option<Arc<Callback>> {
         let mut slot = self.callback.lock().expect("event listener");
         match slot.as_ref()? {
             Registered::Inline(callback) => {
                 let selected = callback.clone();
                 if self.options.once {
-                    crate::rules::claim(&mut slot);
+                    self.remove(&mut slot);
                     drop(slot);
                     self.notify_withdrawn();
                 }
@@ -210,17 +251,12 @@ impl Listener {
     ) -> Arc<Self> {
         Arc::new(Self {
             topic,
-            #[cfg(all(feature = "ctx", feature = "scheduling"))]
-            global: false,
             #[cfg(all(feature = "contract-metadata", feature = "ctx", feature = "scheduling"))]
             withdrawn: Default::default(),
+            visibility: Default::default(),
             options,
             callback: Mutex::new(Some(Registered::Typed(Arc::new(Typed { labels, handler })))),
         })
-    }
-    #[cfg(all(feature = "ctx", feature = "scheduling"))]
-    pub(crate) fn available(&self) -> bool {
-        self.callback.lock().expect("event listener").is_some()
     }
     #[cfg(all(feature = "ctx", feature = "scheduling"))]
     pub(crate) fn claim_typed<H: 'static>(&self) -> Result<Option<Arc<Typed>>, EmitError> {
@@ -230,7 +266,7 @@ impl Listener {
             Some(Registered::Typed(listener)) if listener.handler.is::<H>() => {
                 let selected = listener.clone();
                 if self.options.once {
-                    crate::rules::claim(&mut slot);
+                    self.remove(&mut slot);
                     drop(slot);
                     self.notify_withdrawn();
                 }
@@ -241,7 +277,7 @@ impl Listener {
     }
     pub(crate) fn dispose(&self) -> bool {
         // A callback capture can run arbitrary code when dropped.
-        let callback = crate::rules::claim(&mut self.callback.lock().expect("event listener"));
+        let callback = self.remove(&mut self.callback.lock().expect("event listener"));
         if callback.is_some() {
             self.notify_withdrawn();
         }
@@ -264,6 +300,8 @@ pub(crate) struct ListenerEntry {
     pub(crate) owner: Option<crate::service::scoped::ListenerOwner>,
     pub(crate) component: &'static str,
     pub(crate) slot: Weak<Listener>,
+    #[cfg(all(feature = "ctx", feature = "scheduling"))]
+    pub(crate) visibility: Arc<Visibility>,
 }
 
 pub(crate) struct Listeners {
@@ -282,6 +320,7 @@ pub(crate) enum Snapshot<'a> {
 
 impl<'a> Iterator for Snapshot<'a> {
     type Item = &'a ListenerEntry;
+    #[inline]
     fn next(&mut self) -> Option<Self::Item> {
         match self {
             Self::Shared(iter) => iter.next(),
@@ -317,6 +356,7 @@ pub(crate) fn dispatch<T: Topic>(
         admission.generation(),
         T::ID,
         listeners,
+        T::COLLECT_LISTENER_ERRORS,
         #[cfg(all(feature = "ctx", feature = "scheduling"))]
         None,
     )
@@ -339,24 +379,35 @@ pub(crate) fn dispatch_admitted<T: Topic>(
         generation,
         topic,
         entries,
+        T::COLLECT_LISTENER_ERRORS,
         #[cfg(all(feature = "ctx", feature = "scheduling"))]
         Some(caller),
     )
 }
 
+#[inline]
 pub(crate) fn deliver<'a, T: Topic>(
     payload: &T::Payload,
     generation: &Arc<Generation>,
     topic: TopicId,
     listeners: impl Iterator<Item = &'a ListenerEntry>,
+    collect_errors: bool,
     #[cfg(all(feature = "ctx", feature = "scheduling"))] caller: Option<&crate::CallContext<'_>>,
 ) -> Result<(), EmitError> {
     let mut errors = Vec::new();
     for entry in listeners {
+        #[cfg(all(feature = "ctx", feature = "scheduling"))]
+        if !entry.visibility.available() {
+            continue;
+        }
         let Some(slot) = entry.slot.upgrade() else {
             continue;
         };
         // Check withdrawal before consuming a one-shot registration.
+        #[cfg(not(all(feature = "ctx", feature = "scheduling")))]
+        if !slot.available() {
+            continue;
+        }
         if generation.provider_available(entry.component).is_err() {
             continue;
         }
@@ -368,7 +419,7 @@ pub(crate) fn deliver<'a, T: Topic>(
         {
             if flag.swap(true, std::sync::atomic::Ordering::AcqRel) {
                 let err = CallError::from(crate::ScheduleError::WouldDeadlock);
-                if !T::COLLECT_LISTENER_ERRORS {
+                if !collect_errors {
                     return Err(err.into());
                 }
                 errors.push(err.into());
@@ -406,8 +457,8 @@ pub(crate) fn deliver<'a, T: Topic>(
         {
             Ok(permit) => permit,
             // The listener may already have run once or been disposed.
-            Err(_) if slot.callback.lock().expect("event listener").is_none() => continue,
-            Err(error) if T::COLLECT_LISTENER_ERRORS => {
+            Err(_) if !slot.available() => continue,
+            Err(error) if collect_errors => {
                 errors.push(CallError::from(error).into());
                 continue;
             }
@@ -452,7 +503,7 @@ pub(crate) fn deliver<'a, T: Topic>(
                 topic,
                 reason,
             };
-            if !T::COLLECT_LISTENER_ERRORS {
+            if !collect_errors {
                 return Err(error);
             }
             errors.push(error);

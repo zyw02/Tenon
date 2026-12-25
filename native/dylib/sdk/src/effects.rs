@@ -135,6 +135,13 @@ impl Ctx<'_, Setup> {
             .iter()
             .filter_map(|(_, action)| match action {
                 Action::Group(_, g) => g.info(),
+                Action::Listen(entry) if !entry.disposer.is_disposed() => Some(EffectInfo {
+                    label: format!(
+                        "ctx.on({})",
+                        serde_json::to_string(&entry.event.topic).expect("string")
+                    ),
+                    children: vec![],
+                }),
                 Action::Alarm(plan) => plan.live_label().map(|label| EffectInfo {
                     label: label.into(),
                     children: vec![],

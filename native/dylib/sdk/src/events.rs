@@ -83,6 +83,14 @@ pub struct EventOptions {
     pub prepend: bool,
     pub global: bool,
 }
+impl From<bool> for EventOptions {
+    fn from(prepend: bool) -> Self {
+        Self {
+            prepend,
+            ..Self::default()
+        }
+    }
+}
 impl From<ListenerOptions> for EventOptions {
     fn from(value: ListenerOptions) -> Self {
         Self {
@@ -192,6 +200,9 @@ enum Disposition {
 #[derive(Default, Clone)]
 pub struct ListenerDisposer(Arc<Mutex<Disposition>>);
 impl ListenerDisposer {
+    pub(crate) fn is_disposed(&self) -> bool {
+        matches!(*self.0.lock().unwrap(), Disposition::Disposed)
+    }
     pub fn dispose(&self) -> bool {
         let token = std::mem::replace(&mut *self.0.lock().unwrap(), Disposition::Disposed);
         match token {

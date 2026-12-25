@@ -13,16 +13,41 @@ pub struct EffectInfo {
     pub children: Vec<EffectInfo>,
 }
 impl EffectInfo {
-    fn leaf(label: &str) -> Self {
+    fn leaf(label: impl Into<String>) -> Self {
         Self {
             label: label.into(),
             children: Vec::new(),
         }
     }
+    // Cordis uses JSON.stringify for string event names. Escape only
+    // while rendering diagnostics, including in builds without a codec.
+    fn listener(name: &str) -> Self {
+        use std::fmt::Write;
+        let mut label = String::with_capacity(name.len() + 10);
+        label.push_str("ctx.on(\"");
+        for ch in name.chars() {
+            match ch {
+                '"' => label.push_str("\\\""),
+                '\\' => label.push_str("\\\\"),
+                '\n' => label.push_str("\\n"),
+                '\t' => label.push_str("\\t"),
+                '\r' => label.push_str("\\r"),
+                '\x08' => label.push_str("\\b"),
+                '\x0c' => label.push_str("\\f"),
+                '\0'..='\x1f' => write!(label, "\\u{:04x}", ch as u32).unwrap(),
+                _ => label.push(ch),
+            }
+        }
+        label.push_str("\")");
+        Self::leaf(label)
+    }
     pub(crate) fn list(entries: &[Cleanup]) -> Vec<Self> {
         entries
             .iter()
             .filter_map(|entry| match entry {
+                Cleanup::Listener(slot) => {
+                    slot.available().then(|| Self::listener(slot.topic.name))
+                }
                 Cleanup::Group(entry) => entry.info(),
                 #[cfg(feature = "scheduling")]
                 Cleanup::Task(task) => task.live_label().map(Self::leaf),

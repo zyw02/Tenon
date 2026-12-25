@@ -47,10 +47,10 @@ impl CallContext<'_> {
             return run_component(|| {
                 let kept: Vec<_> = entries
                     .filter(|entry| {
-                        entry.slot.upgrade().is_some_and(|item| {
-                            item.global
-                                || (filter.0)(&generation.task_origin(entry.component).0.context)
-                        })
+                        entry.visibility.available()
+                            && generation.provider_available(entry.component).is_ok()
+                            && (entry.visibility.global
+                                || (filter.0)(&generation.task_origin(entry.component).0.context))
                     })
                     .collect();
                 Ok(Snapshot::Selected(kept.into_iter()))
@@ -149,13 +149,12 @@ impl StartContext<'_> {
 
 /// A snapshot entry borrows its dispatching call. The callback cannot be
 /// detached from its permit, caller or original assembly generation.
+/// Read the request from the emitter instead of copying it per listener.
 #[doc(hidden)]
 pub struct Delivery<'a, T: Topic> {
     generation: &'a Arc<Generation>,
     entry: &'a ListenerEntry,
     emitter: &'a CallContext<'a>,
-    request: Request<'a>,
-    source: &'static str,
     id: TopicId,
     topic: std::marker::PhantomData<fn() -> T>,
 }
@@ -180,15 +179,18 @@ impl CallContext<'_> {
             .events_for(source)
             .allow_at::<T>(topic, &self.owner.emits)?;
         generation.provider_available(source)?;
-        let request = self.request;
         Ok(self
             .listeners(topic, generation)?
+            // A filter can itself dispose a registration. Recheck before
+            // exposing it, and again on invocation of a saved callback.
+            .filter(move |entry| {
+                entry.visibility.available()
+                    && generation.provider_available(entry.component).is_ok()
+            })
             .map(move |entry| Delivery {
                 generation,
                 entry,
                 emitter: self,
-                request,
-                source,
                 id: topic,
                 topic: std::marker::PhantomData,
             }))
@@ -233,14 +235,16 @@ impl<T: Topic> Delivery<'_, T> {
             self.generation,
             self.id,
             std::iter::once(self.entry),
+            // DSH contains errors per bound callback. Only broadcasts aggregate.
+            false,
             Some(self.emitter),
         )
     }
     fn check(&self) -> Result<(), CallError> {
-        if self.request.signal.is_some_and(|s| s.cancelled()) {
+        if self.emitter.request.signal.is_some_and(|s| s.cancelled()) {
             return Err(ScheduleError::Cancelled.into());
         }
-        self.generation.provider_available(self.source)?;
+        self.generation.provider_available(self.emitter.owner.id)?;
         self.generation.provider_available(self.entry.component)
     }
     fn error(&self, reason: String) -> EmitError {
@@ -302,8 +306,8 @@ impl<T: Topic> Delivery<'_, T> {
         let (prior, from) = match parent {
             Some(frame) => (frame.request, &frame.owner.context),
             None => (
-                self.request,
-                &self.generation.task_origin(self.source).0.context,
+                self.emitter.request,
+                &self.generation.task_origin(self.emitter.owner.id).0.context,
             ),
         };
         let caller = prior.caller(from);
@@ -312,7 +316,7 @@ impl<T: Topic> Delivery<'_, T> {
         if request.options.expired() {
             return Err(ScheduleError::DeadlineExceeded.into());
         }
-        let loan = borrow_slot(self.request, self.source, owner, parent)?;
+        let loan = borrow_slot(self.emitter.request, self.emitter.owner.id, owner, parent)?;
         let permit = if loan.is_some() {
             None
         } else {
@@ -383,8 +387,8 @@ impl<T: Topic> Delivery<'_, T> {
         let (prior, from) = match parent {
             Some(frame) => (frame.request, &frame.owner.context),
             None => (
-                self.request,
-                &self.generation.task_origin(self.source).0.context,
+                self.emitter.request,
+                &self.generation.task_origin(self.emitter.owner.id).0.context,
             ),
         };
         let caller = prior.caller(from);
@@ -399,7 +403,7 @@ impl<T: Topic> Delivery<'_, T> {
             if depth > crate::inline_event::MAX_EMIT_DEPTH {
                 return Err(EmitError::DepthLimit(crate::inline_event::MAX_EMIT_DEPTH));
             }
-            let loan = borrow_slot(self.request, self.source, owner, parent)?;
+            let loan = borrow_slot(self.emitter.request, self.emitter.owner.id, owner, parent)?;
             let permit: Option<Permit<'_>> = match pool {
                 _ if loan.is_some() => None,
                 None => None,
@@ -412,7 +416,7 @@ impl<T: Topic> Delivery<'_, T> {
                 })?),
                 // An inline re-entry cannot wait for its own caller to return.
                 Some(p)
-                    if self.source == self.entry.component
+                    if self.emitter.owner.id == self.entry.component
                         || p.policy.replication == crate::Replication::Keyed =>
                 {
                     Some(p.try_enter()?)
@@ -423,7 +427,7 @@ impl<T: Topic> Delivery<'_, T> {
                             name: request.scope.unwrap_or(self.generation.scope()),
                             grant: None,
                         },
-                        self.source,
+                        self.emitter.owner.id,
                         request.options,
                         request.callers,
                         || self.check(),

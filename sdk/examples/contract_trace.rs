@@ -29,6 +29,8 @@ struct Check;
 struct Vote;
 #[event(topic="trace/wrap",version="1.0",dispatch="waterfall",payload=String,result=usize)]
 struct Wrap;
+#[event(topic="trace/async-wrap",version="1.0",dispatch="waterfall",asynchronous=true,payload=String,result=usize)]
+struct AsyncWrap;
 #[service(key = "probe", version = "1.0")]
 trait Probe {
     async fn snapshot(&self, ctx: &Ctx<'_, Call>, input: String) -> Result<Value>;
@@ -48,13 +50,28 @@ impl Probe for Driver {
         let isolated = c.isolate::<MemoryService>(None);
         let shadow = isolated.get("memory")?.is_some();
         assert_eq!(shadow, isolated.get(MemoryService)?.is_some());
+        let before = c.events().dispatch::<Note>()?.len();
         c.emit::<Note>(&input)?;
+        let listeners = [before, c.events().dispatch::<Note>()?.len()];
         let check = c.bail::<Check>(&input)?;
         let vote = c.serial::<Vote>(&input).await?;
         let wrap = c.waterfall::<Wrap>(&input, || Ok(2))?;
-        Ok(
-            json!({"input":input,"memory":service,"shadow":shadow,"check":check,"vote":vote,"wrap":wrap}),
-        )
+        let mut runs = 0;
+        let snapshot = match c.events().dispatch::<AsyncWrap>()?.first() {
+            Some(outer) => Some(
+                outer
+                    .waterfall_async(&input, || {
+                        runs += 1;
+                        Box::pin(async { Ok(2) })
+                    })
+                    .await?,
+            ),
+            None => None,
+        };
+        Ok(json!({
+            "input": input, "memory": service, "shadow": shadow, "listeners": listeners,
+            "check": check, "vote": vote, "wrap": wrap, "snapshot": snapshot, "runs": runs
+        }))
     }
 }
 
@@ -76,6 +93,7 @@ async fn main() -> Result<()> {
             .emits::<Note>()
             .emits::<Check>()
             .emits::<Vote>()
+            .emits::<AsyncWrap>()
             .emits::<Wrap>(),
         |c| c.provide::<ProbeService>(Driver),
     )?;
@@ -106,6 +124,8 @@ async fn main() -> Result<()> {
     )?;
     let log = Arc::new(Mutex::new(Vec::<String>::new()));
     let capture = log.clone();
+    let effects = Arc::new(Mutex::new(Vec::new()));
+    let observed = effects.clone();
     host::register(
         &mut builder,
         Manifest::new("observer")
@@ -113,9 +133,11 @@ async fn main() -> Result<()> {
             .observes::<Note>()
             .observes::<Check>()
             .observes::<Vote>()
+            .observes::<AsyncWrap>()
             .observes::<Wrap>(),
         move |c| {
             let capture = capture.clone();
+            let observed = observed.clone();
             c.inject::<MemoryService>(move |c| {
                 capture.lock().unwrap().push(c.memory().search("start")?);
                 let seen = capture.clone();
@@ -124,21 +146,23 @@ async fn main() -> Result<()> {
                     Ok(())
                 })?;
                 let seen = capture.clone();
-                c.once::<Note>(move |text| {
+                let observed = observed.clone();
+                c.once_with_ctx::<Note>(move |ctx, text| {
+                    let live: Vec<_> = ctx
+                        .get_effects()
+                        .into_iter()
+                        .map(|e| e.label)
+                        .filter(|label| label.starts_with("ctx.on("))
+                        .collect();
+                    observed.lock().unwrap().push(live);
                     seen.lock().unwrap().push(format!("once:{text}"));
                     Ok(())
                 })?;
                 let seen = capture.clone();
-                c.on_with_options::<Note>(
-                    ListenerOptions {
-                        prepend: true,
-                        once: false,
-                    },
-                    move |text| {
-                        seen.lock().unwrap().push(format!("first:{text}"));
-                        Ok(())
-                    },
-                )?;
+                c.on_with_options::<Note>(true, move |text| {
+                    seen.lock().unwrap().push(format!("first:{text}"));
+                    Ok(())
+                })?;
                 c.on::<Check>(|_| Ok(None))?;
                 c.on::<Check>(|_| Ok(Some(0)))?;
                 c.on::<Check>(|_| Ok(Some(7)))?;
@@ -152,6 +176,15 @@ async fn main() -> Result<()> {
                     }
                 })?;
                 c.on::<Wrap>(|step| Ok(20 + step.next()?))?;
+                c.on::<AsyncWrap>(|step| {
+                    Box::pin(async move {
+                        if step.payload == "stop" {
+                            Ok(12)
+                        } else {
+                            Ok(10 + step.next().await?)
+                        }
+                    })
+                })?;
                 let end = capture.clone();
                 c.effect(move || {
                     Ok(move || {
@@ -193,7 +226,8 @@ async fn main() -> Result<()> {
     assert_eq!(kernel.collect_retired(Duration::from_secs(1)).pending, 0);
     println!(
         "{}",
-        json!({"samples":samples,"log":&*log.lock().unwrap(),"reads":&*reads.lock().unwrap()})
+        json!({"samples":samples,"log":&*log.lock().unwrap(),"reads":&*reads.lock().unwrap(),
+               "effects":&*effects.lock().unwrap()})
     );
     Ok(())
 }
