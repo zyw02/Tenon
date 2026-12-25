@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { createHost, routeLocalServices, currentCall, Service, ChannelError } from '../index.mjs'
+import { createHost, routeLocalServices, currentCall, Service, ChannelError, symbols } from '../index.mjs'
 
 const local = { source: 'js', scopeId: 'app', revision: 1 }
 const peer = { source: 'kernel', scopeId: 'app', revision: 1 }
@@ -17,6 +17,98 @@ const reply = (frame, payload = null) => ({
 function callback(frame) {
   return { ...frame, ...peer, parentRequestId: frame.requestId, requestId: 'return-' + frame.requestId }
 }
+
+test('nested calls keep the declaring fiber and per-call intercepts across admission', async (t) => {
+  class Reader extends Service {
+    constructor(c) {
+      super(c, 'reader')
+    }
+    [Service.mergeIntercept](...values) {
+      return values
+    }
+    async read() {
+      await Promise.resolve()
+      return this[Service.resolveIntercept]()
+    }
+  }
+  class Facade extends Service {
+    static inject = { reader: 'facade' }
+    constructor(c) {
+      super(c, 'facade')
+    }
+    read() {
+      return this.ctx.intercept('reader', 'method').reader.read()
+    }
+  }
+  const other = createHost()
+  t.after(() => other.close())
+  async function trace(mode) {
+    const h = createHost()
+    t.after(() => h.close())
+    await h.activate(Reader)
+    let route
+    if (mode === 'ticket') {
+      route = await routeLocalServices(h.ctx, {
+        local,
+        peer,
+        inject,
+        async send(frame) {
+          assert.equal((await route.receive(callback(frame))).status, 'ok')
+          return reply(frame)
+        },
+      })
+    } else if (mode === 'delegated') {
+      route = await routeLocalServices(h.ctx, {
+        local,
+        peer,
+        signal: new AbortController().signal,
+        release() {},
+        grant: {
+          kind: 'local-grant',
+          leaseId: '77-1',
+          issuer: peer,
+          holder: local,
+          component: 'reader',
+          scopeId: 'app',
+          revision: 1,
+          service: inject[0],
+          maxInFlight: 1,
+          queueCapacity: 2,
+          queueBytes: 200,
+          entryBytes: 100,
+          timeoutMs: null,
+        },
+      })
+    }
+    await (route?.ctx ?? h.ctx).plugin(Facade)
+    const result = []
+    await h.activate({
+      inject: { reader: 'unrelated', facade: null },
+      async apply(c) {
+        const calls = ['a', 'b'].map((id) => c.intercept('reader', id).facade.read())
+        result.push(...(await Promise.all(calls)))
+      },
+    })
+    result.push(await h.ctx.get('facade').read())
+    if (route) {
+      const foreign = { ctx: route.ctx, [symbols.caller]: other.ctx }
+      await assert.rejects(route.ctx.get('reader').read.call(foreign), /receiver/)
+      if (mode === 'delegated') {
+        assert.equal(route.load().peakQueued, 1)
+        assert.equal(route.load().admitted, 3)
+      }
+      await route.close()
+    }
+    return result
+  }
+  const reference = await trace('native')
+  assert.deepEqual(reference, [
+    ['facade', 'a', 'method'],
+    ['facade', 'b', 'method'],
+    ['facade', 'method'],
+  ])
+  for (const mode of ['ticket', 'delegated']) assert.deepEqual(await trace(mode), reference, mode)
+})
 
 test('native admission retains references, optional arguments, exceptions, missing values and Cordis caller metadata', async (t) => {
   const host = createHost()

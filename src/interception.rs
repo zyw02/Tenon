@@ -11,8 +11,8 @@ use crate::{
     Target,
 };
 
-/// Typed metadata for one service interface. Merge receives outer-to-inner
-/// scope values followed by the immediate consumer's value (if any).
+/// Typed metadata for one service interface. Merge receives the admitting
+/// injection (if any), outer-to-inner scope policies and consumer intercepts.
 /// The empty slice defines the service's default. Merge must be deterministic.
 pub trait ServicePolicy: Setting {
     type Service: Service;
@@ -24,6 +24,8 @@ pub trait ServicePolicy: Setting {
 struct Layer {
     service_type: TypeId,
     value: Configuration,
+    #[cfg(feature = "ctx")]
+    injected: bool,
 }
 
 // Value comparisons may execute component code. Normalize outside runtime
@@ -126,7 +128,10 @@ impl crate::Manifest {
         data.injection
             .entry(Key::of::<P>(None))
             .or_default()
-            .push(Layer::new::<P>(value));
+            .push(Layer {
+                injected: true,
+                ..Layer::new::<P>(value)
+            });
         self.inject::<P::Service>(minor)
     }
 
@@ -217,6 +222,8 @@ impl Layer {
         Self {
             service_type: TypeId::of::<P::Service>(),
             value: Configuration::comparable(value),
+            #[cfg(feature = "ctx")]
+            injected: false,
         }
     }
 }
@@ -436,10 +443,19 @@ impl CallContext<'_> {
                     p.imports(caller.component())?.0.get(&(requested, call.key))
                 }
             })
-            .and_then(|v| v.get(&TypeId::of::<P>()));
-        let inputs: Vec<_> = layers
+            .and_then(|v| v.get(&TypeId::of::<P>()))
             .into_iter()
-            .flatten()
+            .flatten();
+        // A local inject([service]) is a fresh, metadata-free declaration.
+        // It hides only the manifest's injection for this import. Ordinary
+        // child plugins and all intercept layers keep their inherited view.
+        #[cfg(feature = "ctx")]
+        let redeclared = matches!((call.derived, call.caller),
+            (Some(labels), Some((_, requested))) if labels.shadows_injection(requested));
+        #[cfg(feature = "ctx")]
+        let layers =
+            layers.filter(|item| crate::rules::keep_policy_layer(item.injected, redeclared));
+        let inputs: Vec<_> = layers
             .map(|item| item.value.get::<P::Value>().expect("typed service policy"))
             .collect();
         #[cfg(feature = "ctx")]

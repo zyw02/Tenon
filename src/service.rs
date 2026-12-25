@@ -261,17 +261,18 @@ impl Binding {
         bindings: &'call Bindings,
         access: ServiceAccess<'call>,
         key: ServiceKey,
-        caller: Option<(&'call crate::Context, ServiceKey)>,
-        #[cfg(feature = "ctx")] derived: Option<&'call scoped::Labels>,
+        member: Option<&'call DependencyMember<'_, S>>,
         #[cfg(feature = "scheduling")] request: Request<'call>,
     ) -> Result<(ApiRef<'call, S::Api>, CallContext<'call>), CallError> {
-        // Capture the consumer's view before crossing into a parent provider.
+        // All dependency paths carry the requested key and its labels together.
+        // Only host entry has no member. Capture before crossing into a parent.
+        let caller = member.map(|m| (m.consumer, m.requested()));
         let invocation = crate::interception::Invocation {
             caller,
             key,
             policies: bindings.policies.as_deref(),
             #[cfg(feature = "ctx")]
-            derived,
+            derived: member.map(|m| &m.layers),
         };
         let (bindings, access) = self.checked_view::<S>(bindings, access, key, caller)?;
         let api = self
@@ -1314,9 +1315,7 @@ impl<S: Service> DependencyMember<'_, S> {
                     self.bindings,
                     self.access,
                     self.target,
-                    Some((self.consumer, self.requested())),
-                    #[cfg(feature = "ctx")]
-                    Some(&self.layers),
+                    Some(self),
                     request,
                 )?;
                 return Ok(run(api.as_ref(), ctx));
@@ -1366,9 +1365,7 @@ impl<S: Service> DependencyMember<'_, S> {
                 self.bindings,
                 self.access,
                 self.target,
-                Some((self.consumer, self.requested())),
-                #[cfg(feature = "ctx")]
-                Some(&self.layers),
+                Some(self),
                 self.request,
             )?;
             return Ok(run(api.as_ref(), ctx));
@@ -1382,9 +1379,7 @@ impl<S: Service> DependencyMember<'_, S> {
             self.bindings,
             self.access,
             self.target,
-            Some((self.consumer, self.requested())),
-            #[cfg(feature = "ctx")]
-            Some(&self.layers),
+            Some(self),
             #[cfg(feature = "scheduling")]
             request.enter(permit.as_ref()),
         )?;
@@ -1415,9 +1410,7 @@ impl<S: Service> DependencyMember<'_, S> {
                 self.bindings,
                 self.access,
                 self.target,
-                Some((self.consumer, self.requested())),
-                #[cfg(feature = "ctx")]
-                Some(&self.layers),
+                Some(self),
                 self.request,
             )?;
             return binding
@@ -1481,9 +1474,7 @@ impl<S: Service> DependencyMember<'_, S> {
                     self.bindings,
                     self.access,
                     self.target,
-                    Some((self.consumer, self.requested())),
-                    #[cfg(feature = "ctx")]
-                    Some(&self.layers),
+                    Some(self),
                     request.enter(permit.as_ref()),
                 )?;
                 let result = crate::scheduling::Permit::run(
@@ -1505,9 +1496,7 @@ impl<S: Service> DependencyMember<'_, S> {
             self.bindings,
             self.access,
             self.target,
-            Some((self.consumer, self.requested())),
-            #[cfg(feature = "ctx")]
-            Some(&self.layers),
+            Some(self),
             #[cfg(feature = "scheduling")]
             request.enter(None),
         )?;
@@ -1667,8 +1656,6 @@ impl<S: Service> ServiceHandle<S> {
             ServiceAccess::Committed(generation),
             self.key,
             None,
-            #[cfg(feature = "ctx")]
-            None,
             #[cfg(feature = "scheduling")]
             request.enter(permit.as_ref()),
         )?;
@@ -1785,8 +1772,6 @@ impl<S: Service> ServiceHandle<S> {
             &generation.bindings,
             ServiceAccess::Committed(generation),
             self.key,
-            None,
-            #[cfg(feature = "ctx")]
             None,
             #[cfg(feature = "scheduling")]
             request,

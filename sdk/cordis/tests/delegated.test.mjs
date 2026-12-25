@@ -278,6 +278,20 @@ test('recursive entry with one permit returns promptly and leaves the queue unto
   assert.equal(r.load().peakQueued, 0)
   assert.equal(await api.list(), 42)
 })
+test('a queued call resolves the current service when it gets a slot', async (t) => {
+  const hold = Promise.withResolvers()
+  const { h, r, api } = await setup(t, { get: () => hold.promise }, { maxInFlight: 1 })
+  const first = api.get()
+  const second = api.get()
+  try {
+    assert.equal(r.load().queued, 1)
+    h.ctx.set('reader', { get: () => 'new' })
+  } finally {
+    hold.resolve('old')
+  }
+  assert.deepEqual(await Promise.all([first, second]), ['old', 'new'])
+  assert.equal(r.load().settled, 2)
+})
 test('provider removal stops this grant and a replacement needs fresh authority', async (t) => {
   const h = createHost(),
     stop = new AbortController(),

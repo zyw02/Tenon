@@ -46,6 +46,11 @@ pub trait Dependencies {
     #[doc(hidden)]
     fn requirements() -> Vec<Shape>;
 }
+impl Dependencies for () {
+    fn requirements() -> Vec<Shape> {
+        Vec::new()
+    }
+}
 impl<S: Contract> Dependencies for S {
     fn requirements() -> Vec<Shape> {
         vec![Shape::of::<S>()]
@@ -58,6 +63,7 @@ macro_rules! dependencies {
         }
     }
 }
+dependencies!(A);
 dependencies!(A, B);
 dependencies!(A, B, C);
 dependencies!(A, B, C, D);

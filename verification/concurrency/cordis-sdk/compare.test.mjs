@@ -175,7 +175,7 @@ test('live config, vetoed restart, noSave, explicit restart and disposal agree w
   assert.deepEqual(JSON.parse(output), ref)
 })
 
-test('typed injected metadata preserves null, false, 0 and empty strings in Cordis order', async () => {
+test('the closest inject controls metadata without dropping outer intercepts or falsy values', async () => {
   const { Service } = require('@deepseek-ai/cordis')
   class Store extends Service {
     constructor(ctx) {
@@ -196,9 +196,19 @@ test('typed injected metadata preserves null, false, 0 and empty strings in Cord
       const inject = { memory: metadata }
       const mounted = await root.intercept('memory', 'outer').plugin({
         inject,
-        apply(ctx) {
-          const result = ctx.intercept('memory', 'branch').memory.get()
-          expected.push({ declaration: inject, result })
+        async apply(ctx) {
+          const branch = ctx.intercept('memory', 'branch')
+          const nested = {}
+          await branch.plugin((child) => {
+            nested.plugin = child.memory.get()
+          })
+          await branch.inject([], (child) => {
+            nested.empty = child.memory.get()
+          })
+          await branch.inject(['memory'], (child) => {
+            nested.inject = child.memory.get()
+          })
+          expected.push({ declaration: inject, result: branch.memory.get(), nested })
         },
       })
       await mounted.dispose()
@@ -207,6 +217,11 @@ test('typed injected metadata preserves null, false, 0 and empty strings in Cord
     await root.fiber.dispose()
   }
   assert.equal(expected.length, 5)
+  for (const { result, nested } of expected) {
+    assert.deepEqual(nested.plugin, result)
+    assert.deepEqual(nested.empty, result)
+    assert.deepEqual(nested.inject, ['outer', 'branch'])
+  }
   const output = execFileSync(
     'cargo',
     [

@@ -729,16 +729,36 @@ fn inject_configuration_precedes_intercepts_and_never_crosses_consumers() {
         };
     }
     let mut b = KernelBuilder::new();
-    b.register(Manifest::new("store").provide::<Value>(0), |c| {
-        c.provide::<Value>(Box::new(7))
+    let private = kernel::ScopeLabel::new();
+    b.register(Manifest::new("store").provide::<Value>(0), move |c| {
+        c.provide::<Value>(Box::new(7))?;
+        c.isolate::<Value>(Some(private))
+            .provide::<Value>(Box::new(11))
     })
     .unwrap();
+    let nested = Arc::new(Mutex::new(std::collections::BTreeMap::new()));
     for (name, value) in [("one", "left"), ("two", "right")] {
+        let seen = nested.clone();
         b.register(
             Manifest::new(name)
                 .inject_policy::<Policy>(0, value.into())
                 .provide_named::<View>(name, 0),
-            move |ctx| ctx.provide_named::<View>(name, Box::new(())),
+            move |ctx| {
+                let seen = seen.clone();
+                ctx.intercept::<Policy>("branch".into())
+                    .inject::<Value>(move |child| {
+                        let seen = seen.clone();
+                        // A plain grandchild inherits the closest declaration.
+                        child.inject_imports(Vec::new(), move |nested| {
+                            let merged = nested
+                                .with_dependency::<Value, _>(|_, c| c.interception::<Policy>())??;
+                            seen.lock().unwrap().insert(name, merged);
+                            Ok(())
+                        })?;
+                        Ok(())
+                    })?;
+                ctx.provide_named::<View>(name, Box::new(()))
+            },
         )
         .unwrap();
     }
@@ -749,14 +769,26 @@ fn inject_configuration_precedes_intercepts_and_never_crosses_consumers() {
         k.service_named::<View>("s", name)
             .unwrap()
             .call(|_, c| {
-                c.intercept::<Policy>("branch".into())
-                    .with_dependency::<Value, _>(|_, c| c.interception::<Policy>().unwrap())
-                    .unwrap()
+                let branch = c.intercept::<Policy>("branch".into());
+                let read = |c: &kernel::CallContext<'_>| {
+                    c.with_dependency::<Value, _>(|v, c| (*v, c.interception::<Policy>().unwrap()))
+                        .unwrap()
+                };
+                let (public, policy) = read(&branch);
+                assert_eq!(public, 7);
+                // Only the selected implementation changes. The manifest
+                // import is still the closest declaration for this caller.
+                let (isolated, inherited) = read(&branch.isolate::<Value>(Some(private)));
+                assert_eq!(isolated, 11);
+                assert_eq!(inherited, policy);
+                policy
             })
             .unwrap()
     };
     assert_eq!(read("one"), "left/branch");
     assert_eq!(read("two"), "right/branch");
+    assert_eq!(nested.lock().unwrap()["one"], "branch");
+    assert_eq!(nested.lock().unwrap()["two"], "branch");
     k.set_target(
         "s",
         all()
@@ -766,12 +798,93 @@ fn inject_configuration_precedes_intercepts_and_never_crosses_consumers() {
     .unwrap();
     assert_eq!(read("one"), "left/scope/direct/branch");
     assert_eq!(read("two"), "right/scope/branch");
+    assert_eq!(nested.lock().unwrap()["one"], "scope/direct/branch");
+    assert_eq!(nested.lock().unwrap()["two"], "scope/branch");
     assert_eq!(
         k.service::<Value>("s")
             .unwrap()
             .call(|_, ctx| ctx.interception::<Policy>().unwrap())
             .unwrap(),
         "scope"
+    );
+}
+
+#[test]
+fn local_injection_stays_shadowed_during_withdrawal_and_cleanup() {
+    struct Policy;
+    impl kernel::Setting for Policy {
+        type Value = u32;
+        fn merge(values: &[&u32]) -> u32 {
+            values.iter().map(|&&n| n).sum()
+        }
+    }
+    impl kernel::ServicePolicy for Policy {
+        type Service = Value;
+    }
+    struct Trigger;
+    impl kernel::Topic for Trigger {
+        const ID: kernel::TopicId = kernel::TopicId {
+            name: "withdraw",
+            major: 1,
+        };
+        type Payload = ();
+    }
+    let mut b = KernelBuilder::new();
+    let (emit, bus) = std::sync::mpsc::channel();
+    let (record, observed) = std::sync::mpsc::channel();
+    b.register(
+        Manifest::new("store")
+            .provide::<Value>(0)
+            .emits::<Trigger>(),
+        move |ctx| {
+            emit.send(ctx.events())?;
+            ctx.provide::<Value>(Box::new(7))
+        },
+    )
+    .unwrap();
+    b.register(
+        Manifest::new("reader")
+            .inject_policy::<Policy>(0, 100)
+            .observes::<Trigger>(),
+        move |ctx| {
+            let record = record.clone();
+            ctx.intercept::<Policy>(2).inject::<Value>(move |child| {
+                let seen = record.clone();
+                child.on_scoped::<Trigger>(Default::default(), move |call, _| {
+                    let policy = ready(call.with_dependency_async::<Value, _>(|_, service| {
+                        Box::pin(async move { service.interception::<Policy>() })
+                    }))??;
+                    seen.send(("async", policy))?;
+                    call.with_dependency::<Value, _>(|_, service| -> kernel::StartResult {
+                        seen.send(("before", service.interception::<Policy>()?))?;
+                        assert!(call.fiber().unwrap().dispose()?);
+                        seen.send(("after", service.interception::<Policy>()?))?;
+                        Ok(())
+                    })?
+                })?;
+                let seen = record.clone();
+                child.defer(move |cleanup| {
+                    let policy = cleanup
+                        .with_dependency::<Value, _>(|_, c| c.interception::<Policy>())??;
+                    seen.send(("cleanup", policy))?;
+                    Ok(())
+                });
+                Ok(())
+            })?;
+            Ok(())
+        },
+    )
+    .unwrap();
+    let k = b.build();
+    k.set_target("s", Target::from_ids(&["store", "reader"]))
+        .unwrap();
+    let events = bus.try_recv().unwrap();
+    events.emit::<Trigger>(&()).unwrap();
+    assert_eq!(k.collect_retired(Duration::from_secs(1)).pending, 0);
+    events.emit::<Trigger>(&()).unwrap();
+    assert_eq!(
+        observed.try_iter().collect::<Vec<_>>(),
+        [("async", 2), ("before", 2), ("after", 2), ("cleanup", 2)]
     );
 }
 

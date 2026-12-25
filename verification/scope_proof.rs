@@ -1,5 +1,5 @@
 use vstd::prelude::*;
-use crate::rules::inherit_allowed;
+use crate::rules::{inherit_allowed, visible_policy};
 use crate::rules::{authorized, same_access};
 
 verus! {
@@ -53,6 +53,44 @@ pub proof fn inheritance(chain: Seq<Layer>, local: nat, blocked: bool)
         resolve(chain.push(Layer { local: Some(local), blocked })) == Some(local),
 {
     assert(chain.push(Layer { local: None, blocked: false }).drop_last() =~= chain);
+}
+
+/// Tokens distinguish even equal-valued layers from different intercepts.
+pub struct PolicyLayer {
+    pub injected: bool,
+    pub token: int,
+}
+
+/// The declaration snapshot contains requested service keys, not provider
+/// addresses. A binding change alone cannot change this selection.
+pub open spec fn policy_view(layers: Seq<PolicyLayer>, requested: nat, declared: Set<nat>)
+    -> Seq<PolicyLayer>
+{
+    layers.filter(|layer: PolicyLayer| visible_policy(layer.injected, declared.contains(requested)))
+}
+
+/// For arbitrary layer order and multiplicity, only injection metadata may
+/// disappear. All scope and consumer intercepts survive in the original order.
+pub proof fn injection_shadowing(layers: Seq<PolicyLayer>, requested: nat, declared: Set<nat>)
+    ensures
+        !declared.contains(requested) ==> policy_view(layers, requested, declared) == layers,
+        declared.contains(requested) ==> policy_view(layers, requested, declared) ==
+            layers.filter(|layer: PolicyLayer| !layer.injected),
+    decreases layers.len(),
+{
+    reveal(Seq::filter);
+    if layers.len() > 0 {
+        injection_shadowing(layers.drop_last(), requested, declared);
+        assert(layers.drop_last().push(layers.last()) =~= layers);
+    }
+}
+
+pub proof fn unrelated_declaration(layers: Seq<PolicyLayer>, requested: nat, other: nat, declared: Set<nat>)
+    requires requested != other,
+    ensures policy_view(layers, requested, declared.insert(other)) == policy_view(layers, requested, declared),
+{
+    injection_shadowing(layers, requested, declared);
+    injection_shadowing(layers, requested, declared.insert(other));
 }
 
 /// Registration identity includes the scope lifetime, the activation instance

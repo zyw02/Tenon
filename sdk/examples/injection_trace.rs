@@ -4,6 +4,7 @@ use plugin_sdk::{
     prelude::*,
 };
 use serde_json::{Value, json};
+use std::sync::{Arc, Mutex};
 #[service(key = "memory", version = "1.0")]
 trait Memory {
     fn get(&self, c: &Ctx<'_, Call>) -> Result<Value>;
@@ -53,14 +54,42 @@ fn main() -> Result<()> {
             .inject_with::<Policy>(0, value)
             .provide::<ReaderService>(0);
         let descriptor = plugin_sdk::plugin_json(&manifest, "consumer", "1.0.0")?;
-        host::register(&mut b, manifest, |c| c.provide::<ReaderService>(Client))?;
+        let nested = Arc::new(Mutex::new(json!({})));
+        let seen = nested.clone();
+        host::register(&mut b, manifest, move |c| {
+            let mut branch = c.intercept::<Policy>(json!("branch"));
+            let inherited = seen.clone();
+            branch.plugin(move |child| {
+                let value = child.memory().get()?;
+                inherited.lock().unwrap()["plugin"] = value;
+                Ok(())
+            })?;
+            let empty = seen.clone();
+            branch.inject::<()>(move |child| {
+                let value = child.memory().get()?;
+                empty.lock().unwrap()["empty"] = value;
+                Ok(())
+            })?;
+            let local = seen.clone();
+            branch.inject::<(MemoryService,)>(move |child| {
+                let value = child.memory().get()?;
+                local.lock().unwrap()["inject"] = value;
+                Ok(())
+            })?;
+            c.provide::<ReaderService>(Client)
+        })?;
         let k = b.build();
         k.set_target(
             "s",
             Target::from_ids(&["store", "consumer"]).intercept::<Policy>(None, json!("outer")),
         )?;
         let reader = k.service::<ReaderService>("s").ok_or("reader missing")?;
-        samples.push(json!({"declaration":descriptor["inject"],"result":ReaderService::bind(&reader).inspect()?}));
+        let result = ReaderService::bind(&reader).inspect()?;
+        samples.push(json!({
+            "declaration": descriptor["inject"],
+            "result": result,
+            "nested": *nested.lock().unwrap(),
+        }));
         k.set_target("s", Target::default())?;
     }
     println!("{}", serde_json::to_string(&samples)?);
