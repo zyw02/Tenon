@@ -102,7 +102,7 @@ AIOS 按插件所用的执行环境确定更新范围。可信 Rust 动态库可
 
 ## 复跑早期 4.1.0 对照
 
-在 AIOS Kernel 仓库根目录执行 Rust 测试。
+在底座源码根目录执行 Rust 测试。
 
 ```sh
 cargo +1.98.1 test --locked --offline --test behavior_compare --test composability --test extension_contract --test inline_events

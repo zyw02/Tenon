@@ -1,4 +1,4 @@
-# AIOS Kernel
+# Kernel
 
 一个用 Rust 实现的插件运行时。插件声明自己提供和依赖的服务，底座依据 profile 装配插件。运行中可以加入新的服务、事件和 Hook，也可以替换已经上线的实现。
 
@@ -40,7 +40,7 @@ kernel --help
 |---|---|
 | 独立运行 | [kernel](host/src/main.rs) 负责进程启动、控制台和退出信号，支持[按 profile 启动](docs/ctx-sdk/handbook-host.md#使用-profile-启动)。 |
 | 嵌入现有应用 | [plugin_host::Host](host/src/lib.rs) 在应用提供的 Tokio 运行时中装配插件，使用与命令行相同的加载和清理逻辑。见[嵌入示例](docs/ctx-sdk/handbook-host.md#在应用中嵌入宿主)。 |
-| 仅使用内核 | [aios-kernel](src/lib.rs) 提供依赖解析、生命周期、事件、服务和资源管理。可通过 `cargo build --locked -p aios-kernel` 独立构建，无第三方运行依赖。 |
+| 仅嵌入内核 | 应用通过 [KernelBuilder](src/lib.rs) 注册组件并管理装配。内核库不依赖宿主和第三方运行库。见[接入示例](docs/ctx-sdk/native-guide.md#1-内置组件)。 |
 
 ## 仓库结构
 

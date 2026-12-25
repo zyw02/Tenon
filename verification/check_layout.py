@@ -1,6 +1,7 @@
 """Keep the public checkout free of alternate host entries and application code."""
 import json
 from pathlib import Path
+import re
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -30,6 +31,16 @@ def main() -> None:
         raise SystemExit("Keep application sources and experiments in the companion repositories")
     if entries != [ENTRY]:
         raise SystemExit(f"expected only {ENTRY}, found {entries}")
+
+    # Keep the product-specific Cargo package out of user-facing instructions.
+    for name in files:
+        path = ROOT / name
+        if path.name != "README.md" and not (
+            name.startswith("docs/ctx-sdk/") and path.suffix in {".md", ".html"}
+        ):
+            continue
+        if path.is_file() and re.search(r"\baios[-_ ]kernel\b", path.read_text(), re.I):
+            raise SystemExit(f"{name}: use the public CLI or SDK name, not the internal crate")
 
     root = metadata("Cargo.toml")
     packages = {p["name"]: p for p in root["packages"]}

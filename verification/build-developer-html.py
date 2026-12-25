@@ -286,7 +286,7 @@ TEMPLATE = """<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>AIOS 插件开发手册</title>
+<title>插件开发手册</title>
 <style>
 :root{color-scheme:light;--paper:#f5f6f2;--panel:#fff;--ink:#152723;--dim:#4d615b;--edge:#d2dbd4;--accent:#0d634c;--dark:#102921;--code:#102720;--soft:#e9f3ed}
 *{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font:16px/1.68 system-ui,sans-serif}a{color:var(--accent);text-underline-offset:.2em;overflow-wrap:anywhere}button,input{font:inherit}button,a,input,summary{touch-action:manipulation}:focus-visible{outline:3px solid #b45117;outline-offset:3px}[hidden]{display:none!important}
@@ -337,11 +337,11 @@ article{margin:1rem 0;padding:clamp(1rem,3vw,2.1rem)}[id]{scroll-margin-top:1rem
 </style>
 </head>
 <body id="top">
-<header><div class="bar"><span class="brand">AIOS KERNEL</span></div></header>
+<header><div class="bar"><span class="brand">Kernel</span></div></header>
 <div class="frame">
 <details class="rail" open><summary>文档目录</summary><nav aria-label="文档目录"><a class="ctx-shortcut" href="#ctx--ctx-methods">ctx 方法总表（@@METHODS@@）</a>@@NAV@@</nav></details>
 <main>
-<div class="hero"><h1>AIOS 插件开发手册</h1>
+<div class="hero"><h1>插件开发手册</h1>
 <p>使用 plugin-sdk 声明服务、事件和 Hook。插件可随宿主编译，也可独立构建为动态库，运行期间按需装入。</p>
 <div class="quicklinks"><a href="#handbook-plugins">插件开发</a><a href="#handbook-plugins--运行随附示例">运行示例</a><a href="#handbook-runtime">构建、加载与更新</a><a href="#handbook-runtime--已运行的插件如何调用新服务">运行时发现新服务</a><a href="#handbook-host--底座进程入口">启动底座</a><a href="#handbook-host--在应用中嵌入宿主">嵌入宿主</a><a href="#handbook-host--跨进程装配">跨进程接入</a><a href="#sdk">SDK 接口</a><a href="#ctx--ctx-methods">ctx 方法总表（@@METHODS@@）</a></div></div>
 <div class="search" hidden><label for="search">全文搜索</label><input id="search" type="search" placeholder="例如：ctx.provide、scheduling、waterfall" aria-controls="results"><p id="search-status" role="status"></p><ol class="results" id="results" hidden></ol></div>

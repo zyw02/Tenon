@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>AIOS 插件开发手册</title>
+<title>插件开发手册</title>
 <style>
 :root{color-scheme:light;--paper:#f5f6f2;--panel:#fff;--ink:#152723;--dim:#4d615b;--edge:#d2dbd4;--accent:#0d634c;--dark:#102921;--code:#102720;--soft:#e9f3ed}
 *{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font:16px/1.68 system-ui,sans-serif}a{color:var(--accent);text-underline-offset:.2em;overflow-wrap:anywhere}button,input{font:inherit}button,a,input,summary{touch-action:manipulation}:focus-visible{outline:3px solid #b45117;outline-offset:3px}[hidden]{display:none!important}
@@ -54,11 +54,11 @@ article{margin:1rem 0;padding:clamp(1rem,3vw,2.1rem)}[id]{scroll-margin-top:1rem
 </style>
 </head>
 <body id="top">
-<header><div class="bar"><span class="brand">AIOS KERNEL</span></div></header>
+<header><div class="bar"><span class="brand">Kernel</span></div></header>
 <div class="frame">
 <details class="rail" open><summary>文档目录</summary><nav aria-label="文档目录"><a class="ctx-shortcut" href="#ctx--ctx-methods">ctx 方法总表（80）</a><div class="nav-group"><p>开发手册</p><details open><summary><a href="#handbook-plugins">使用 plugin-sdk 开发 Rust 插件</a></summary><ul><li><a href="#handbook-plugins--运行随附示例">运行随附示例</a></li><li><a href="#handbook-plugins--1-选择或定义服务接口">1. 选择或定义服务接口</a></li><li><a href="#handbook-plugins--2-实现并注册服务">2. 实现并注册服务</a></li><li><a href="#handbook-plugins--3-从另一个插件调用服务">3. 从另一个插件调用服务</a></li><li><a href="#handbook-plugins--4-发布事件与调用-hook">4. 发布事件与调用 Hook</a></li></ul></details><details open><summary><a href="#handbook-runtime">构建、加载与更新插件</a></summary><ul><li><a href="#handbook-runtime--5-构建插件">5. 构建插件</a></li><li><a href="#handbook-runtime--6-配置并安装插件">6. 配置并安装插件</a></li><li><a href="#handbook-runtime--7-启动宿主并验证调用">7. 启动宿主并验证调用</a></li><li><a href="#handbook-runtime--8-在运行期间新增服务或替换实现">8. 在运行期间新增服务或替换实现</a></li></ul></details><details open><summary><a href="#handbook-host">宿主与跨进程接入</a></summary><ul><li><a href="#handbook-host--源码与构建范围">源码与构建范围</a></li><li><a href="#handbook-host--底座进程入口">底座进程入口</a></li><li><a href="#handbook-host--在应用中嵌入宿主">在应用中嵌入宿主</a></li><li><a href="#handbook-host--内置-rust-插件">内置 Rust 插件</a></li><li><a href="#handbook-host--动态库加载器与契约登记">动态库加载器与契约登记</a></li><li><a href="#handbook-host--跨进程装配">跨进程装配</a></li><li><a href="#handbook-host--跨进程-hook">跨进程 Hook</a></li><li><a href="#handbook-host--cordis-插件">Cordis 插件</a></li></ul></details></div><div class="nav-group"><p>SDK 接口</p><details open><summary><a href="#sdk">SDK 接口参考</a></summary><ul><li><a href="#sdk--01　接口索引">01　接口索引</a></li><li><a href="#sdk--02　基础类型与返回值">02　基础类型与返回值</a></li><li><a href="#sdk--03　服务与事件契约">03　服务与事件契约</a></li><li><a href="#sdk--04　插件入口与声明">04　插件入口与声明</a></li><li><a href="#sdk--05　宿主装配">05　宿主装配</a></li><li><a href="#sdk--06　实例生命周期与资源">06　实例生命周期与资源</a></li><li><a href="#sdk--07　并发与资源">07　并发与资源</a></li><li><a href="#sdk--08　服务调用与通信">08　服务调用与通信</a></li><li><a href="#sdk--09　错误处理">09　错误处理</a></li><li><a href="#sdk--10　js--ts-接口">10　JS / TS 接口</a></li><li><a href="#sdk--11　节点连接与远程装配">11　节点连接与远程装配</a></li><li><a href="#sdk--12　节点间事件与-hook">12　节点间事件与 Hook</a></li></ul></details><details open><summary><a href="#ctx">ctx 运行时上下文</a></summary><ul><li><a href="#ctx--ctx-方法总表">ctx 方法总表</a></li><li><a href="#ctx--01　接口索引">01　接口索引</a></li><li><a href="#ctx--02　实例配置与作用域">02　实例、配置与作用域</a></li><li><a href="#ctx--03　服务与属性">03　服务与属性</a></li><li><a href="#ctx--04　局部挂载与依赖注入">04　局部挂载与依赖注入</a></li><li><a href="#ctx--05　事件与-hook">05　事件与 Hook</a></li><li><a href="#ctx--06　任务与定时器">06　任务与定时器</a></li><li><a href="#ctx--07　清理与日志">07　清理与日志</a></li><li><a href="#ctx--08　上下文错误类型">08　上下文错误类型</a></li><li><a href="#ctx--09　js--ts-上下文">09　JS / TS 上下文</a></li></ul></details><details open><summary><a href="#release-api">内置构建与接口范围</a></summary><ul><li><a href="#release-api--1-从契约到一次调用">1. 从契约到一次调用</a></li><li><a href="#release-api--2-插件入口与声明">2. 插件入口与声明</a></li><li><a href="#release-api--3-ctx-的阶段与权限">3. ctx 的阶段与权限</a></li><li><a href="#release-api--4-事件与-hook">4. 事件与 Hook</a></li><li><a href="#release-api--5-构建与互操作">5. 构建与互操作</a></li><li><a href="#release-api--6-支持边界">6. 支持边界</a></li></ul></details><details open><summary><a href="#dylib-api">动态库构建与接口边界</a></summary><ul><li><a href="#dylib-api--1-插件入口与声明">1. 插件入口与声明</a></li><li><a href="#dylib-api--2-服务契约与调用">2. 服务契约与调用</a></li><li><a href="#dylib-api--3-事件与-hook">3. 事件与 Hook</a></li><li><a href="#dylib-api--4-宿主装载与生命周期">4. 宿主装载与生命周期</a></li><li><a href="#dylib-api--5-能力边界与完整签名">5. 能力边界与完整签名</a></li></ul></details></div><div class="nav-group"><p>专题参考</p><details open><summary><a href="#protocol">跨进程服务调用与错误处理</a></summary><ul><li><a href="#protocol--1-调用方式">1. 调用方式</a></li><li><a href="#protocol--2-超时与取消">2. 超时与取消</a></li><li><a href="#protocol--3-错误处理">3. 错误处理</a></li><li><a href="#protocol--4-消息信封">4. 消息信封</a></li><li><a href="#protocol--5-校验规则">5. 校验规则</a></li></ul></details><details open><summary><a href="#channels">插件并发控制</a></summary><ul><li><a href="#channels--1-声明-provider-能力">1. 声明 provider 能力</a></li><li><a href="#channels--2-配置产品额度">2. 配置产品额度</a></li><li><a href="#channels--3-调用如何取得执行名额">3. 调用如何取得执行名额</a></li><li><a href="#channels--4-排队取消与重试">4. 排队、取消与重试</a></li><li><a href="#channels--5-查看运行状态">5. 查看运行状态</a></li><li><a href="#channels--6-js-与-rust-混合运行">6. JS 与 Rust 混合运行</a></li></ul></details><details open><summary><a href="#compatibility">Cordis 兼容范围</a></summary><ul><li><a href="#compatibility--1-接口对应关系">1. 接口对应关系</a></li><li><a href="#compatibility--2-可以保持的语义">2. 可以保持的语义</a></li><li><a href="#compatibility--3-跨语言调用的限制">3. 跨语言调用的限制</a></li><li><a href="#compatibility--4-跨语言部署">4. 跨语言部署</a></li></ul></details><details open><summary><a href="#quickstart">Rust 插件快速入门</a></summary><ul><li><a href="#quickstart--1-定义契约并实现服务">1. 定义契约并实现服务</a></li><li><a href="#quickstart--2-选择依赖的生效范围">2. 选择依赖的生效范围</a></li><li><a href="#quickstart--3-隔离同名服务">3. 隔离同名服务</a></li><li><a href="#quickstart--4-控制服务并发">4. 控制服务并发</a></li><li><a href="#quickstart--5-与-cordis-插件协作">5. 与 Cordis 插件协作</a></li></ul></details><details open><summary><a href="#manifest">插件清单与运行配置</a></summary><ul><li><a href="#manifest--1-插件声明与清单字段">1. 插件声明与清单字段</a></li><li><a href="#manifest--2-从-rust-声明生成清单">2. 从 Rust 声明生成清单</a></li><li><a href="#manifest--3-插件并发声明">3. 插件并发声明</a></li><li><a href="#manifest--4-产品运行配置">4. 产品运行配置</a></li><li><a href="#manifest--5-格式与组合校验">5. 格式与组合校验</a></li></ul></details></div></nav></details>
 <main>
-<div class="hero"><h1>AIOS 插件开发手册</h1>
+<div class="hero"><h1>插件开发手册</h1>
 <p>使用 plugin-sdk 声明服务、事件和 Hook。插件可随宿主编译，也可独立构建为动态库，运行期间按需装入。</p>
 <div class="quicklinks"><a href="#handbook-plugins">插件开发</a><a href="#handbook-plugins--运行随附示例">运行示例</a><a href="#handbook-runtime">构建、加载与更新</a><a href="#handbook-runtime--已运行的插件如何调用新服务">运行时发现新服务</a><a href="#handbook-host--底座进程入口">启动底座</a><a href="#handbook-host--在应用中嵌入宿主">嵌入宿主</a><a href="#handbook-host--跨进程装配">跨进程接入</a><a href="#sdk">SDK 接口</a><a href="#ctx--ctx-methods">ctx 方法总表（80）</a></div></div>
 <div class="search" hidden><label for="search">全文搜索</label><input id="search" type="search" placeholder="例如：ctx.provide、scheduling、waterfall" aria-controls="results"><p id="search-status" role="status"></p><ol class="results" id="results" hidden></ol></div>
@@ -1160,8 +1160,8 @@ kernel install echo-v2 --profile basic \
 </tr>
 <tr>
 <td>仅嵌入内核</td>
-<td><code>aios-kernel</code></td>
-<td>应用自行注册组件和提交装配目标</td>
+<td><code>KernelBuilder</code></td>
+<td>应用自行注册组件并提交装配目标</td>
 </tr>
 </tbody>
 </table></div>
@@ -1177,7 +1177,7 @@ kernel install echo-v2 --profile basic \
 <tbody>
 <tr>
 <td><code>src/</code></td>
-<td>内核。单独执行 <code>cargo build --locked -p aios-kernel</code>，不引入宿主和第三方运行依赖。</td>
+<td>内核库负责依赖解析、生命周期、事件、服务和资源管理，可独立于宿主构建。</td>
 </tr>
 <tr>
 <td><code>host/src/</code></td>
