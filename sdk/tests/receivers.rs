@@ -38,6 +38,17 @@ impl Source for Runner {
         for callback in callbacks {
             callback.emit(&text)?;
         }
+        // Once is consumed before the handler runs. A fresh snapshot must
+        // neither enumerate its slot nor ask the receiver to filter it.
+        let remaining = attached.events().dispatch::<Audit>()?;
+        assert_eq!(remaining.len(), 2);
+        // Calling one bound function propagates *its* error. Only a
+        // broadcast collects multiple listener failures into Aggregate.
+        assert!(matches!(
+            remaining[1].emit(&text),
+            Err(EmitError::Listener { component: "b", reason, .. }) if reason == "individual"
+        ));
+        assert_eq!(only.events().dispatch::<Audit>()?.len(), 1);
         only.emit::<Audit>(&text)?;
         assert_eq!(only.events().dispatch::<Check>()?[0].bail(&text)?, Some(0));
         assert_eq!(
@@ -49,6 +60,10 @@ impl Source for Runner {
         assert_eq!(saved[0].waterfall(&text, || Ok(2))?, 10);
         assert!(self.0.lock().unwrap().take().unwrap().dispose());
         assert_eq!(saved[0].waterfall(&text, || Ok(2))?, 2);
+        assert!(c.events().dispatch::<Wrap>()?.is_empty());
+        let removed = c.filter(|_| panic!("filter visited a removed listener"));
+        assert!(removed.events().dispatch::<Wrap>()?.is_empty());
+        assert_eq!(removed.waterfall::<Wrap>(&text, || Ok(3))?, 3);
         assert_eq!(
             only.events().dispatch::<Around>()?[0]
                 .waterfall_async(&text, || Box::pin(async { Ok(2) }))
@@ -120,7 +135,7 @@ async fn filtering_is_before_once_and_bound_callbacks_recheck_revocation_and_rec
             log.lock().unwrap().push("all".into());
             Ok(())
         })?;
-        ctx.on::<Audit>(|_| panic!("filtered listener called"))?;
+        ctx.on::<Audit>(|_| Err("individual".into()))?;
         Ok(())
     })
     .unwrap();

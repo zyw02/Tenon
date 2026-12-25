@@ -154,8 +154,7 @@ mode!(Parallel, E::Payload, ServiceFuture<'a, StartResult>, true);
 mode!(Waterfall, Step<'a, E>, Result<E::Value>, false);
 
 impl Ctx<'_, Setup> {
-    /// Accept the original two-field ListenerOptions and the full EventOptions,
-    /// just like runtime registration and registration from a Rust dylib.
+    /// Accept a boolean prepend flag, ListenerOptions or EventOptions.
     pub fn on_with_options<E: Event>(
         &mut self,
         options: impl Into<EventOptions>,
@@ -437,12 +436,30 @@ mode!(
 trait Proceed<R>: Sync {
     fn call(&self) -> ServiceFuture<'_, Result<R>>;
 }
-impl<R: Send + 'static> Proceed<R> for std::sync::Mutex<Option<ServiceFuture<'_, Result<R>>>> {
+struct Continuation<'a, F> {
+    factory: std::sync::Mutex<Option<F>>,
+    lifetime: std::marker::PhantomData<&'a ()>,
+}
+impl<F> Continuation<'_, F> {
+    fn new(factory: F) -> Self {
+        Self {
+            factory: std::sync::Mutex::new(Some(factory)),
+            lifetime: std::marker::PhantomData,
+        }
+    }
+}
+impl<'a, R: Send + 'static, F> Proceed<R> for Continuation<'a, F>
+where
+    F: FnOnce() -> ServiceFuture<'a, Result<R>> + Send,
+{
     fn call(&self) -> ServiceFuture<'_, Result<R>> {
-        self.lock()
-            .expect("hook continuation")
-            .take()
-            .unwrap_or_else(|| Box::pin(async { Err("next() called multiple times".into()) }))
+        // The factory may have side effects even before its future is
+        // polled. Invoke it only on next(), outside the claim lock.
+        let next = self.factory.lock().expect("hook continuation").take();
+        match next {
+            Some(next) => next(),
+            None => Box::pin(async { Err("next() called multiple times".into()) }),
+        }
     }
 }
 pub struct AsyncStep<'a, E: Event> {
@@ -491,8 +508,10 @@ impl Ctx<'_, Call> {
                             parent,
                             |handler, c, p, s, here| {
                                 Box::pin(async move {
-                                    let job = run::<E, _, _>(s, p, Some(here));
-                                    let next = std::sync::Mutex::new(Some(job));
+                                    let next = Continuation::new(move || {
+                                        let state = s;
+                                        run::<E, _, _>(state, p, Some(here))
+                                    });
                                     let step = AsyncStep {
                                         payload: p,
                                         next: &next,
@@ -525,6 +544,14 @@ pub struct EventOptions {
     pub global: bool,
     pub once: bool,
     pub prepend: bool,
+}
+impl From<bool> for EventOptions {
+    fn from(prepend: bool) -> Self {
+        Self {
+            prepend,
+            ..Self::default()
+        }
+    }
 }
 impl From<ListenerOptions> for EventOptions {
     fn from(opts: ListenerOptions) -> Self {
@@ -712,10 +739,8 @@ impl<E: Event<Mode = AsyncWaterfall>> Callback<'_, E> {
                 None,
                 |handler, c, p, state, _| {
                     Box::pin(async move {
-                        let next = std::sync::Mutex::new(Some(state
-                            .take()
-                            .ok_or("next() called multiple times")?(
-                        )));
+                        let next =
+                            Continuation::new(state.take().ok_or("next() called multiple times")?);
                         let step = AsyncStep {
                             payload: p,
                             next: &next,

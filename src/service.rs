@@ -46,6 +46,7 @@ where
     }
 }
 pub(crate) enum Cleanup {
+    Listener(Arc<Listener>),
     #[cfg(feature = "ctx")]
     Group(Arc<crate::effect::Group>),
     #[cfg(all(feature = "ctx", feature = "scheduling"))]
@@ -428,17 +429,20 @@ impl StartContext<'_> {
         #[cfg(all(feature = "ctx", feature = "scheduling"))]
         let listener = {
             let mut listener = listener;
-            Arc::get_mut(&mut listener)
-                .expect("unpublished listener")
-                .global = self.meta::<dispatch::Global>().is_some();
+            if self.meta::<dispatch::Global>().is_some() {
+                let slot = Arc::get_mut(&mut listener).expect("unpublished listener");
+                Arc::get_mut(&mut slot.visibility)
+                    .expect("unpublished visibility")
+                    .global = true;
+            }
             listener
         };
         let token = ListenerDisposer(Arc::downgrade(&listener));
-        let owned = ListenerDisposer(Arc::downgrade(&listener));
-        self.defer(move |_| {
-            owned.dispose();
-            Ok(())
-        });
+        // The owner already holds this registration. Keep its cleanup in
+        // order without allocating a closure or capturing another context.
+        self.component
+            .cleanup
+            .push(Cleanup::Listener(listener.clone()));
         self.component.listeners.push(listener);
         token
     }

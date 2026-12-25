@@ -15,6 +15,7 @@ async function cordisTrace() {
   const root = new Context()
   const log = [],
     samples = [],
+    effects = [],
     reads = []
   // Exercise an injected service inside an active invocation, distinct from
   // the root's optional get() and the observer's activation-time lookup.
@@ -30,8 +31,11 @@ async function cordisTrace() {
   const observer = root.inject(['memory'], (c) => {
     log.push(c.memory.search('start'))
     c.on('trace/note', (text) => log.push('on:' + text))
-    c.once('trace/note', (text) => log.push('once:' + text))
-    c.on('trace/note', (text) => log.push('first:' + text), { prepend: true })
+    c.once('trace/note', (text) => {
+      effects.push(c.fiber.getEffects().map((e) => e.label).filter((s) => s.startsWith('ctx.on(')))
+      log.push('once:' + text)
+    })
+    c.on('trace/note', (text) => log.push('first:' + text), true)
     c.on('trace/check', () => undefined)
     c.on('trace/check', () => 0)
     c.on('trace/check', () => 7)
@@ -39,6 +43,7 @@ async function cordisTrace() {
     c.on('trace/vote', async () => 'later')
     c.on('trace/wrap', (text, next) => (text === 'stop' ? 12 : 10 + next()))
     c.on('trace/wrap', (_, next) => 20 + next())
+    c.on('trace/async-wrap', async (text, next) => (text === 'stop' ? 12 : 10 + (await next())))
     c.effect(() => () => {
       log.push('cleanup')
     })
@@ -48,11 +53,21 @@ async function cordisTrace() {
     await reader
     const memory = root.get('memory')?.search(input) ?? null
     const shadow = !!root.isolate('memory').get('memory')
+    const count = () => root.events.dispatch('emit', ['trace/note']).length
+    const before = count()
     root.emit('trace/note', input)
+    const listeners = [before, count()]
     const check = root.bail('trace/check', input) ?? null
     const vote = (await root.serial('trace/vote', input)) ?? null
     const wrap = root.waterfall('trace/wrap', input, () => 2)
-    samples.push({ input, memory, shadow, check, vote, wrap })
+    const [outer] = root.events.dispatch('waterfall', ['trace/async-wrap'])
+    let runs = 0
+    const next = () => {
+      ++runs
+      return 2
+    }
+    const snapshot = (await outer?.(input, next)) ?? null
+    samples.push({ input, memory, shadow, listeners, check, vote, wrap, snapshot, runs })
   }
   await sample('missing')
   const remove = root.provide('memory', { search: (q) => 'v1:' + q })
@@ -66,12 +81,24 @@ async function cordisTrace() {
   await reader.dispose()
   await observer.dispose()
   await removeNext()
-  return { samples, log, reads }
+  return { samples, log, reads, effects }
 }
 
 test('Cordis and SDK preserve the same observable calls, decisions and cleanup across rebinding', async () => {
   const reference = await cordisTrace()
   assert.equal(reference.samples.length, 5)
+  assert.deepEqual(
+    reference.effects.map((labels) => labels.filter((s) => s === 'ctx.on("trace/note")').length),
+    [2, 2]
+  )
+  assert.deepEqual(
+    reference.samples.map((s) => s.listeners),
+    [[0, 0], [4, 3], [3, 3], [0, 0], [4, 3]]
+  )
+  assert.deepEqual(
+    reference.samples.map((s) => s.runs),
+    [0, 1, 0, 0, 1]
+  )
   assert.equal(reference.log.filter((x) => x === 'cleanup').length, 2)
   assert.deepEqual(reference.reads, [
     ['v1:ok', 'v1:ok', false],

@@ -133,11 +133,17 @@ fn cached_fiber_routes_change_only_for_new_calls_after_transactional_disposal() 
         .unwrap()
         .call(|_, ctx| {
             ctx.emit::<Signal>(&1).unwrap();
-            assert!(branch.lock().unwrap().take().unwrap().dispose().unwrap());
-            // The admitted call retains its old snapshot. A new call must
-            // already use the view without this branch.
+            let fiber = branch.lock().unwrap().take().unwrap();
+            let effects = fiber.get_effects();
+            assert_eq!(effects.len(), 1);
+            assert_eq!(effects[0].label, r#"ctx.on("test.inline")"#);
+            assert!(fiber.dispose().unwrap());
+            // The handle follows the current assembly even while this call
+            // keeps the withdrawn mount alive and can still deliver to it.
+            assert!(fiber.get_effects().is_empty());
             events(&k, "app").emit::<Signal>(&3).unwrap();
             ctx.emit::<Signal>(&2).unwrap();
+            assert!(fiber.get_effects().is_empty());
         })
         .unwrap();
     events(&k, "app").emit::<Signal>(&4).unwrap();
@@ -476,6 +482,106 @@ fn a_once_listener_is_removed_before_it_can_reenter() {
     sender.emit::<Signal>(&0).unwrap();
     sender.emit::<Signal>(&2).unwrap();
     assert_eq!(hits.load(std::sync::atomic::Ordering::Relaxed), 1);
+}
+
+#[cfg(all(feature = "ctx", feature = "scheduling"))]
+#[test]
+fn listener_effects_use_the_event_name_and_disappear_on_disposal() {
+    struct Escape;
+    impl Topic for Escape {
+        const ID: TopicId = TopicId {
+            name: "日志/\"a\"\\b\n\0",
+            major: 1,
+        };
+        type Payload = ();
+    }
+    let mut b = builder();
+    b.register(Manifest::new("sink").observes::<Escape>(), |ctx| {
+        let token = ctx.on::<Escape>(|_| Ok(()))?;
+        let effects = ctx.get_effects();
+        assert_eq!(effects.len(), 1);
+        assert_eq!(effects[0].label, r#"ctx.on("日志/\"a\"\\b\n\u0000")"#);
+        assert!(token.dispose());
+        assert!(ctx.get_effects().is_empty());
+        Ok(())
+    })
+    .unwrap();
+    assemble(&b.build(), "app", &["sink"]);
+}
+
+#[cfg(all(feature = "ctx", feature = "scheduling"))]
+#[test]
+fn disposing_in_a_filter_releases_the_capture_even_with_a_saved_callback() {
+    let mut b = builder();
+    let (registered, handles) = mpsc::channel();
+    b.register(Manifest::new("sink").observes::<Signal>(), move |ctx| {
+        let capture = Arc::new(());
+        let weak = Arc::downgrade(&capture);
+        let token = ctx.on::<Signal>(move |_| {
+            let _ = &capture;
+            panic!("disposed listener ran")
+        })?;
+        registered.send((token, weak))?;
+        Ok(())
+    })
+    .unwrap();
+    let k = b.build();
+    assemble(&k, "app", &["sender", "sink"]);
+    let (token, capture) = handles.recv().unwrap();
+    k.service::<Sender>("app")
+        .unwrap()
+        .call(|_, ctx| {
+            let saved = ctx.dispatch::<Signal>().unwrap().next().unwrap();
+            assert!(capture.upgrade().is_some());
+            let filtered = ctx.filter(move |_| {
+                assert!(token.dispose());
+                true
+            });
+            assert_eq!(filtered.dispatch::<Signal>().unwrap().count(), 0);
+            assert!(capture.upgrade().is_none());
+            saved.invoke_notification(&0).unwrap();
+        })
+        .unwrap();
+}
+
+#[cfg(all(feature = "ctx", feature = "scheduling"))]
+#[test]
+fn a_claimed_once_is_missing_from_fresh_snapshots_even_while_running() {
+    let mut b = builder();
+    let (entered, started) = mpsc::channel();
+    let (resume, wait) = mpsc::channel();
+    let wait = Arc::new(Mutex::new(wait));
+    b.register(Manifest::new("once").observes::<Signal>(), move |ctx| {
+        let (entered, wait) = (entered.clone(), wait.clone());
+        ctx.once::<Signal>(move |_| {
+            entered.send(())?;
+            wait.lock().unwrap().recv_timeout(Duration::from_secs(5))?;
+            Ok(())
+        })?;
+        Ok(())
+    })
+    .unwrap();
+    let k = b.build();
+    assemble(&k, "app", &["sender", "once"]);
+    let bus = events(&k, "app");
+    k.service::<Sender>("app")
+        .unwrap()
+        .call(|_, ctx| {
+            let saved = ctx.dispatch::<Signal>().unwrap().next().unwrap();
+            let running = thread::spawn(move || bus.emit::<Signal>(&1));
+            started.recv_timeout(Duration::from_secs(5)).unwrap();
+            let count = ctx.dispatch::<Signal>().unwrap().count();
+            let filtered = ctx
+                .filter(|_| panic!("filtered a spent listener"))
+                .emit::<Signal>(&2);
+            let replay = saved.invoke_notification(&3);
+            resume.send(()).unwrap();
+            running.join().unwrap().unwrap();
+            assert_eq!(count, 0);
+            filtered.unwrap();
+            replay.unwrap();
+        })
+        .unwrap();
 }
 
 #[test]

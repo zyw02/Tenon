@@ -372,6 +372,8 @@ impl Resources {
                         owner: _branch,
                         component: instance.manifest.id,
                         slot: Arc::downgrade(slot),
+                        #[cfg(all(feature = "ctx", feature = "scheduling"))]
+                        visibility: slot.visibility.clone(),
                     },
                 ));
             }
@@ -526,6 +528,14 @@ pub(crate) async fn cleanup_entries(
             })
         };
         match cleanup {
+            Cleanup::Listener(listener) => {
+                if let Err(reason) = run_component(|| {
+                    listener.dispose();
+                    Ok(())
+                }) {
+                    record(reason);
+                }
+            }
             #[cfg(all(feature = "ctx", feature = "scheduling"))]
             Cleanup::Task(task) => {
                 if let Err(reason) = run_component(|| {

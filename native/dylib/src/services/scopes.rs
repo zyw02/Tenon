@@ -640,6 +640,8 @@ impl Control for Worker {
         }
     }
     fn effects(&self) -> Vec<plugin_abi::EffectInfo> {
+        // The edit handle rechecks the invocation lease and its branch when
+        // it reacquires the worker's admitted view.
         self.edits
             .get_effects()
             .unwrap_or_default()
@@ -729,6 +731,8 @@ impl<'c, C: Borrow<CallCtx<'c>> + Send + Sync> Control for events::Frame<'_, 'c,
         }
     }
     fn effects(&self) -> Vec<plugin_abi::EffectInfo> {
+        // Ctx<Call> is bound to the admitted view, unlike a Fiber queried
+        // through events::Local, which follows the current registration.
         self.view()
             .get_effects()
             .into_iter()
