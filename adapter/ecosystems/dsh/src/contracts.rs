@@ -1,0 +1,196 @@
+//! Rust kernel contracts for the DSH services used by the read-only tool-fs M0.
+//!
+//! These contracts deliberately expose named methods instead of a generic
+//! service-and-method forwarding operation. JSON values carry DSH's tagged
+//! object references without making those references part of the Rust API.
+
+use plugin_sdk::prelude::*;
+use serde::Serialize;
+use serde_json::Value;
+
+/// The interop major version shared by the DSH M0 contracts.
+pub const CONTRACT_VERSION: u16 = 1;
+
+/// The component ids selected by [`crate::DshHost`].
+pub const STANDIN_COMPONENT: &str = "adapter.dsh.standin";
+pub const TOOL_FS_COMPONENT: &str = "adapter.dsh.tool-fs";
+pub const WORKER_MOUNT_CONTRACT: &str = "adapter.dsh.worker";
+
+/// A method in an explicitly authorized DSH contract.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+pub struct MethodDescriptor {
+    pub name: &'static str,
+    pub sync: bool,
+}
+
+/// A versioned allowlist sent to the plugin worker during mount.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+pub struct ContractDescriptor {
+    pub service: &'static str,
+    pub version: u16,
+    pub methods: &'static [MethodDescriptor],
+}
+
+pub const FS_METHODS: &[MethodDescriptor] = &[
+    MethodDescriptor {
+        name: "resolve",
+        sync: false,
+    },
+    MethodDescriptor {
+        name: "stat",
+        sync: false,
+    },
+    MethodDescriptor {
+        name: "readText",
+        sync: false,
+    },
+    MethodDescriptor {
+        name: "processPath",
+        sync: true,
+    },
+];
+
+pub const TOOLS_METHODS: &[MethodDescriptor] = &[MethodDescriptor {
+    name: "register",
+    sync: true,
+}];
+
+pub const SYSTEM_PROMPT_METHODS: &[MethodDescriptor] = &[
+    MethodDescriptor {
+        name: "section",
+        sync: true,
+    },
+    MethodDescriptor {
+        name: "getSectionOrder",
+        sync: true,
+    },
+];
+
+pub const WORKING_DIRECTORY_METHODS: &[MethodDescriptor] = &[MethodDescriptor {
+    name: "ensure",
+    sync: false,
+}];
+
+pub const FS_CONTRACT: ContractDescriptor = ContractDescriptor {
+    service: "dsh.fs",
+    version: CONTRACT_VERSION,
+    methods: FS_METHODS,
+};
+
+pub const TOOLS_CONTRACT: ContractDescriptor = ContractDescriptor {
+    service: "dsh.tools",
+    version: CONTRACT_VERSION,
+    methods: TOOLS_METHODS,
+};
+
+pub const SYSTEM_PROMPT_CONTRACT: ContractDescriptor = ContractDescriptor {
+    service: "dsh.systemPrompt",
+    version: CONTRACT_VERSION,
+    methods: SYSTEM_PROMPT_METHODS,
+};
+
+pub const WORKING_DIRECTORY_CONTRACT: ContractDescriptor = ContractDescriptor {
+    service: "dsh.workingDirectory",
+    version: CONTRACT_VERSION,
+    methods: WORKING_DIRECTORY_METHODS,
+};
+
+pub const TOOL_FS_CONTRACTS: &[ContractDescriptor] = &[
+    FS_CONTRACT,
+    TOOLS_CONTRACT,
+    SYSTEM_PROMPT_CONTRACT,
+    WORKING_DIRECTORY_CONTRACT,
+];
+
+/// Filesystem operations required by the read-only tool-fs configuration.
+#[service(
+    key = "dsh.fs",
+    version = "1.0",
+    accessor = "dsh_fs",
+    rename_all = "camelCase"
+)]
+pub trait DshFs {
+    async fn resolve(&self, path: String, options: Value) -> Result<Value>;
+    async fn stat(&self, target: Value, signal: Option<Value>) -> Result<Value>;
+    async fn read_text(&self, target: Value, signal: Option<Value>) -> Result<String>;
+    async fn process_path(&self, target: Value) -> Result<String>;
+}
+
+/// Tool registration, including tagged callback and disposer references.
+#[service(
+    key = "dsh.tools",
+    version = "1.0",
+    accessor = "dsh_tools",
+    rename_all = "camelCase"
+)]
+pub trait DshTools {
+    async fn register(&self, tool: Value) -> Result<Value>;
+}
+
+/// System-prompt contributions and their centrally owned ordering.
+#[service(
+    key = "dsh.systemPrompt",
+    version = "1.0",
+    accessor = "dsh_system_prompt",
+    rename_all = "camelCase"
+)]
+pub trait DshSystemPrompt {
+    async fn section(&self, section: Value) -> Result<Value>;
+    async fn get_section_order(&self, name: String) -> Result<f64>;
+}
+
+/// Working-directory recovery used before a tool execution.
+#[service(
+    key = "dsh.workingDirectory",
+    version = "1.0",
+    accessor = "dsh_working_directory",
+    rename_all = "camelCase"
+)]
+pub trait DshWorkingDirectory {
+    async fn ensure(&self, agent: Value, signal: Option<Value>) -> Result<String>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mount_descriptors_are_specific_and_mark_only_native_sync_methods() {
+        assert_eq!(TOOL_FS_CONTRACTS.len(), 4);
+        assert_eq!(FS_CONTRACT.methods[3].name, "processPath");
+        assert!(FS_CONTRACT.methods[3].sync);
+        assert!(FS_CONTRACT.methods[..3].iter().all(|method| !method.sync));
+        assert!(TOOLS_CONTRACT.methods.iter().all(|method| method.sync));
+        assert!(
+            SYSTEM_PROMPT_CONTRACT
+                .methods
+                .iter()
+                .all(|method| method.sync)
+        );
+        assert!(
+            WORKING_DIRECTORY_CONTRACT
+                .methods
+                .iter()
+                .all(|method| !method.sync)
+        );
+        assert!(TOOL_FS_CONTRACTS.iter().all(|contract| {
+            !contract.methods.is_empty()
+                && contract.methods.iter().all(|method| method.name != "call")
+                && contract.service != "remote"
+        }));
+    }
+
+    #[test]
+    fn rust_contract_method_names_match_the_worker_descriptors() {
+        assert_eq!(
+            DshFsService::METHODS,
+            &["resolve", "stat", "readText", "processPath"]
+        );
+        assert_eq!(DshToolsService::METHODS, &["register"]);
+        assert_eq!(
+            DshSystemPromptService::METHODS,
+            &["section", "getSectionOrder"]
+        );
+        assert_eq!(DshWorkingDirectoryService::METHODS, &["ensure"]);
+    }
+}

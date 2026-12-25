@@ -1,0 +1,241 @@
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
+
+use crate::{InteropError, Result};
+
+pub const MAX_FRAME_LEN: usize = 1024 * 1024;
+pub const WRITER_CAPACITY: usize = 64;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Frame {
+    Hello(Hello),
+    Request(Request),
+    Response(Response),
+    Cancel(Cancel),
+    Bye(Common),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Common {
+    pub v: u32,
+    pub worker: String,
+    pub epoch: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Hello {
+    pub v: u32,
+    pub worker: String,
+    pub epoch: u64,
+    pub token: String,
+    pub pid: u32,
+    pub channel: Channel,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Channel {
+    Control,
+    Sync,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Request {
+    pub v: u32,
+    pub worker: String,
+    pub epoch: u64,
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+    #[serde(rename = "parentRequestId", skip_serializing_if = "Option::is_none")]
+    pub parent_request_id: Option<String>,
+    pub service: String,
+    pub method: String,
+    pub version: String,
+    #[serde(default)]
+    pub payload: Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub deadline: Option<u64>,
+    #[serde(default)]
+    pub sync: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Cancel {
+    pub v: u32,
+    pub worker: String,
+    pub epoch: u64,
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Response {
+    pub v: u32,
+    pub worker: String,
+    pub epoch: u64,
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+    pub status: ResponseStatus,
+    #[serde(default)]
+    pub payload: Option<Value>,
+    #[serde(default)]
+    pub error: Option<WireError>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResponseStatus {
+    Ok,
+    Error,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WireError {
+    pub code: String,
+    pub message: String,
+    pub stage: String,
+    #[serde(default)]
+    pub started: bool,
+}
+
+impl WireError {
+    pub fn from_error(error: &InteropError) -> Self {
+        Self {
+            code: error.code().into(),
+            message: error.message().into(),
+            stage: error.stage().into(),
+            started: error.started(),
+        }
+    }
+
+    pub fn into_error(self) -> InteropError {
+        InteropError::new(self.code, self.message)
+            .with_stage(self.stage)
+            .with_started(self.started)
+    }
+}
+
+impl Request {
+    pub fn routed_contract(&self) -> crate::Contract {
+        crate::Contract {
+            service: self.service.clone(),
+            version: self.version.clone(),
+            methods: Vec::new(),
+        }
+    }
+}
+
+pub fn response(worker: &str, epoch: u64, request_id: String, result: Result<Value>) -> Frame {
+    match result {
+        Ok(payload) => Frame::Response(Response {
+            v: 1,
+            worker: worker.into(),
+            epoch,
+            request_id,
+            status: ResponseStatus::Ok,
+            payload: Some(payload),
+            error: None,
+        }),
+        Err(error) => Frame::Response(Response {
+            v: 1,
+            worker: worker.into(),
+            epoch,
+            request_id,
+            status: ResponseStatus::Error,
+            payload: None,
+            error: Some(WireError::from_error(&error)),
+        }),
+    }
+}
+
+/// Read one bounded UTF-8 JSON line, matching LinesCodec's delimiter and size
+/// behavior without pulling an additional transport feature into this leaf crate.
+pub async fn read_frame<R: AsyncBufRead + Unpin>(reader: &mut R) -> Result<Option<Frame>> {
+    let mut bytes = Vec::new();
+    loop {
+        let available = reader.fill_buf().await?;
+        if available.is_empty() {
+            if bytes.is_empty() {
+                return Ok(None);
+            }
+            return Err(InteropError::invalid("EOF in the middle of a frame"));
+        }
+        let (consumed, complete) = match available.iter().position(|byte| *byte == b'\n') {
+            Some(position) => {
+                if bytes.len() + position > MAX_FRAME_LEN {
+                    return Err(InteropError::new("too_large", "frame exceeds 1 MiB"));
+                }
+                bytes.extend_from_slice(&available[..position]);
+                (position + 1, true)
+            }
+            None => {
+                if bytes.len() + available.len() > MAX_FRAME_LEN {
+                    return Err(InteropError::new("too_large", "frame exceeds 1 MiB"));
+                }
+                bytes.extend_from_slice(available);
+                (available.len(), false)
+            }
+        };
+        reader.consume(consumed);
+        if complete {
+            return finish_frame(bytes).map(Some);
+        }
+    }
+}
+
+fn finish_frame(mut bytes: Vec<u8>) -> Result<Frame> {
+    if bytes.last() == Some(&b'\r') {
+        bytes.pop();
+    }
+    serde_json::from_slice(&bytes)
+        .map_err(|error| InteropError::invalid(format!("malformed JSON frame: {error}")))
+}
+
+pub fn validate_frame(frame: &Frame) -> Result<()> {
+    let bytes = serde_json::to_vec(frame)
+        .map_err(|error| InteropError::internal(format!("cannot encode frame: {error}")))?;
+    if bytes.len() > MAX_FRAME_LEN {
+        Err(InteropError::new("too_large", "frame exceeds 1 MiB"))
+    } else {
+        Ok(())
+    }
+}
+
+pub async fn write_frame<W: AsyncWrite + Unpin>(writer: &mut W, frame: &Frame) -> Result<()> {
+    let mut bytes = serde_json::to_vec(frame)
+        .map_err(|error| InteropError::internal(format!("cannot encode frame: {error}")))?;
+    if bytes.len() > MAX_FRAME_LEN {
+        return Err(InteropError::new("too_large", "frame exceeds 1 MiB"));
+    }
+    bytes.push(b'\n');
+    writer.write_all(&bytes).await?;
+    writer.flush().await?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn absent_optional_request_fields_are_omitted() {
+        let frame = Frame::Request(Request {
+            v: 1,
+            worker: "a".into(),
+            epoch: 1,
+            request_id: uuid::Uuid::new_v4().to_string(),
+            parent_request_id: None,
+            service: "fixture.rpc".into(),
+            method: "echo".into(),
+            version: "1".into(),
+            payload: Value::Null,
+            deadline: None,
+            sync: false,
+        });
+        let value = serde_json::to_value(frame).unwrap();
+        assert!(value.get("parentRequestId").is_none());
+        assert!(value.get("deadline").is_none());
+    }
+}

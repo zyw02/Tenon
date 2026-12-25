@@ -5,6 +5,7 @@
 /bridge/compat5/target/
 /bridge/**/__pycache__/
 /native/target/
+/adapter/target/
 /verification/__pycache__/
 /verification/native-composition/target/
 /verification/concurrency/target/

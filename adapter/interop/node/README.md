@@ -1,0 +1,141 @@
+# JavaScript interop endpoint and value proxies
+
+This directory implements the worker side of `adapter/docs/interop-protocol.md`.
+It does not implement host routing, contract admission, reference grants, or
+authorization. The host must route each request to the appropriate endpoint and
+rewrite the common `worker`/`epoch` fields for the receiving worker.
+
+## Endpoint
+
+```js
+import { connectEndpoint } from "./endpoint.mjs";
+
+const endpoint = await connectEndpoint({
+  worker: "renderer",
+  socketPath: "/run/product/renderer/control.sock",
+  syncSocketPath: "/run/product/renderer/sync.sock", // Optional for async-only workers.
+  token: process.env.AIOS_INTEROP_TOKEN,
+  handlers: new Map([
+    ["documents.read", async (payload, context) => ({ id: payload.id })],
+  ]),
+  onClose(error) {},
+});
+```
+
+`AIOS_INTEROP_EPOCH` must contain a positive safe integer. `endpoint.identity`
+is a frozen `{ worker, epoch }` object. A handler key is exactly
+`${service}.${method}`. Its context contains `requestId`, `parentRequestId`,
+`service`, `method`, `version`, `deadline`, `sync`, `signal`, `worker`, and
+`epoch`. Incoming cancellation and deadlines abort `context.signal`; completion
+still comes from the handler's eventual response.
+
+The asynchronous and synchronous call forms are:
+
+```js
+await endpoint.request(service, method, payload, options, version);
+endpoint.requestSync(service, method, payload, options, version);
+```
+
+Both `options` and `version` are optional. The fourth argument can instead be a
+version string, so these are equivalent:
+
+```js
+await endpoint.request("documents", "read", { id: 7 }, "2.0");
+await endpoint.request("documents", "read", { id: 7 }, {}, "2.0");
+await endpoint.request("documents", "read", { id: 7 }, { timeoutMs: 500 }, "2.0");
+```
+
+The fifth argument is only needed when the fourth argument is an options
+object. Do not put `version` inside that object. The default version is `1.0`.
+Options are `signal`, `timeoutMs` (default 30000, or `Infinity` for no local
+deadline), and `parentRequestId`. A timeout or abort removes the local pending
+entry and sends an advisory `cancel`; a later response is ignored. Inside a
+handler, an `AsyncLocalStorage` scope makes nested `request` and `requestSync`
+calls inherit the current `requestId` as `parentRequestId`. Their absolute
+deadline is the earlier of the parent deadline and the newly requested timeout;
+an explicit `parentRequestId` still takes precedence. Synchronous signals are
+checked before and during message pumping, but JavaScript cannot run an abort
+event listener on a thread blocked in `Atomics.wait`.
+
+`requestSync` requires `syncSocketPath`. Its I/O worker owns the sync UDS while
+the calling thread waits on a `SharedArrayBuffer`. Every call has a fresh UUID.
+While waiting, the calling thread pumps sync requests from the I/O worker, so a
+nested synchronous callback can run and return without an event-loop turn.
+Synchronous handlers and synchronous local references must not return Promises.
+`close()` is idempotent and returns a Promise after transport and pending-call
+cleanup.
+
+## Values and service proxies
+
+```js
+import {
+  createValueCodec,
+  createServiceProxy,
+  describeService,
+} from "./proxy.mjs";
+
+const codec = createValueCodec(endpoint); // Exported callbacks are asynchronous.
+const syncCodec = createValueCodec(endpoint, { isSync: true });
+```
+
+The codec automatically installs the three reserved handlers
+`interop.reference.invoke`, `interop.reference.release`, and
+`interop.reference.signalAbort` when used with `connectEndpoint`. Multiple
+codecs share a dispatcher and are selected by their reference token. They
+also share remote proxy identity, WeakRefs, and remote-signal ownership across
+service boundaries; a reference decoded by one service codec can therefore be
+passed through another without becoming an empty plain object. Local objects
+remain owned by the codec that exported their token. An explicit
+`{ references: [...] }` release removes only the caller's grant; the owning
+codec destroys its local object after the last grantee is gone, or when the
+owner revokes the whole reference. New exports are rejected while that last
+release is in flight and after the tag is destroyed. An owner-side signal
+abort is attempted to every current grantee before errors are returned;
+ignored responses do not overwrite a successful abort. Business handlers
+remain responsible for decoding arguments and encoding results:
+
+```js
+handlers.set("callbacks.run", payload => {
+  const callback = codec.decode(payload);
+  return Promise.resolve(callback("ready")).then(result => codec.encode(result));
+});
+```
+
+`encode`/`decode` support BigInt, callbacks, handles, symbols, AbortSignals,
+arrays, and plain objects. Symbols are exported as handles. Object properties
+whose value is `undefined` are omitted, while array entries and a top-level
+`undefined` remain `null`. Local reference tags contain the current `worker` and `epoch`.
+Remote proxies and signals are recorded in a `WeakMap`; encoding a decoded
+reference again returns its original tag. A reference returned to its owner is
+decoded to the original local object. Reserved-tag collisions and non-plain
+objects become handles. `invokeLocal` and `invokeLocalSync` accept
+`{ reference, method, args }`; `method: null` invokes a callback, while a string
+invokes a handle method. With the reserved handler context they also implement
+release and signal-abort operations.
+
+`describeService(service, object, { version = "1.0", syncMethods = [] })`
+returns `{ service, version, methods, props }`. Methods found on the object or
+its prototype are described as `{ name, sync }`; JSON-serializable own data
+properties are copied to `props`.
+
+```js
+const descriptor = describeService("output", outputImplementation, {
+  version: "1.0",
+  syncMethods: ["render"],
+});
+const output = createServiceProxy(endpoint, descriptor); // Optional { version, isSync }.
+const text = output.render(value => String(value)); // Synchronous, not a Promise.
+```
+
+Service method payloads have the shape `{ args: [...] }`, and results use the
+same value codec. A codec created with `isSync: true` exports callbacks and
+handles tagged `sync: true`. For path-sensitive behavior, pass
+`isSync(path, value)`. Direct codec paths start at the value root; object keys
+are strings and array indices are numbers. `createServiceProxy` prefixes these
+paths with `[service, method]`, so a tool callback is at a path such as
+`["tools", "register", "args", 0, "execute"]`. Without an `isSync` override,
+service proxies retain the descriptor's per-method `sync` behavior. The
+predicate can therefore keep `tools.register` synchronous while tagging its
+nested `execute` callback asynchronous, and independently mark the native
+`output` methods synchronous. Decoded synchronous references always use
+`requestSync`, independent of which codec decoded them.

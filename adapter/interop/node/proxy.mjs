@@ -1,0 +1,502 @@
+import { randomUUID } from "node:crypto";
+import { kEndpointState } from "./endpoint.mjs";
+import { hasOwn, protocolError } from "./protocol.mjs";
+
+const REF_KEY = "$aiosRef";
+const BIGINT_KEY = "$aiosBigInt";
+const REFERENCE_SERVICE = "interop.reference";
+const REFERENCE_VERSION = "1.0";
+const codecRegistries = new WeakMap();
+
+function isPlainObject(value) {
+  if (value === null || typeof value !== "object") return false;
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+}
+
+function isAbortSignal(value) {
+  return value !== null && typeof value === "object"
+    && typeof value.aborted === "boolean"
+    && typeof value.addEventListener === "function"
+    && typeof value.removeEventListener === "function";
+}
+
+function invalid(message) {
+  return protocolError("invalid_request", message, {
+    stage: "admission",
+    started: false,
+  });
+}
+
+function referenceKey(tag) {
+  return `${tag.owner}\0${tag.ownerEpoch}\0${tag.token}`;
+}
+
+function validateTag(tag) {
+  if (!isPlainObject(tag) || !["callback", "handle", "signal"].includes(tag.kind)
+    || typeof tag.owner !== "string" || tag.owner.length === 0
+    || !Number.isSafeInteger(tag.ownerEpoch) || tag.ownerEpoch < 1
+    || typeof tag.token !== "string" || tag.token.length === 0
+    || typeof tag.sync !== "boolean") {
+    throw invalid("Malformed $aiosRef tag");
+  }
+  return Object.freeze({
+    kind: tag.kind,
+    owner: tag.owner,
+    ownerEpoch: tag.ownerEpoch,
+    token: tag.token,
+    sync: tag.sync,
+  });
+}
+
+function remoteRegistry(endpoint) {
+  let registry = codecRegistries.get(endpoint);
+  if (!registry) {
+    registry = {
+      codecs: new Set(),
+      remoteTags: new WeakMap(),
+      remotes: new Map(),
+      remoteSignals: new Map(),
+    };
+    codecRegistries.set(endpoint, registry);
+  }
+  return registry;
+}
+
+function installCodec(endpoint, codec) {
+  const state = endpoint[kEndpointState];
+  if (!state) return;
+  const registry = remoteRegistry(endpoint);
+  const dispatch = (payload, context) => {
+    const candidates = [...registry.codecs];
+    const invoke = (reference, body) => {
+      const selected = candidates.find(candidate => candidate.ownsReference(reference)) ?? candidates[0];
+      if (!selected) throw protocolError("binding_retired", "Reference codec is closed", {
+        stage: "execution",
+        started: true,
+      });
+      return selected.invokeLocal(body, context);
+    };
+    if (context.method === "release" && Array.isArray(payload?.references)) {
+      const released = payload.references.map(reference => invoke(reference, { reference }));
+      return { released: released.filter(item => item?.released).length };
+    }
+    return invoke(payload?.reference, payload);
+  };
+  state.handlers.set("interop.reference.invoke", dispatch);
+  state.handlers.set("interop.reference.release", dispatch);
+  state.handlers.set("interop.reference.signalAbort", dispatch);
+  registry.codecs.add(codec);
+  state.addCloseListener(() => {
+    registry.codecs.delete(codec);
+    codec.dispose();
+  });
+}
+
+export function createValueCodec(endpoint, { isSync = false } = {}) {
+  if (!endpoint?.identity || typeof endpoint.request !== "function"
+    || typeof endpoint.requestSync !== "function") {
+    throw new TypeError("endpoint must provide identity, request, and requestSync");
+  }
+  if (typeof isSync !== "function" && typeof isSync !== "boolean") {
+    throw new TypeError("isSync must be a boolean or a (path, value) function");
+  }
+  const { worker, epoch } = endpoint.identity;
+  const prefix = randomUUID();
+  const syncFor = typeof isSync === "function" ? isSync : () => isSync;
+  let sequence = 0;
+  let localTags = new WeakMap();
+  const localSymbolTags = new Map();
+  const { remoteTags, remotes, remoteSignals } = remoteRegistry(endpoint);
+  const locals = new Map();
+  let disposed = false;
+
+  function notifyAbort(tag) {
+    endpoint.request(REFERENCE_SERVICE, "signalAbort", { reference: tag }, {
+      timeoutMs: 10_000,
+    }, REFERENCE_VERSION).catch(() => {});
+  }
+
+  function exportReference(value, kind, path) {
+    const synchronous = kind === "signal" ? false : Boolean(syncFor(path, value));
+    const registry = typeof value === "symbol" ? localSymbolTags : localTags;
+    let tags = registry.get(value);
+    const existing = tags?.get(synchronous);
+    if (existing) {
+      if (kind === "signal" && value.aborted) queueMicrotask(() => notifyAbort(existing));
+      return existing;
+    }
+    if (!tags) {
+      tags = new Map();
+      registry.set(value, tags);
+    }
+    const tag = Object.freeze({
+      kind,
+      owner: worker,
+      ownerEpoch: epoch,
+      token: `${prefix}:${++sequence}`,
+      sync: synchronous,
+    });
+    const entry = { tag, value, onAbort: undefined };
+    locals.set(tag.token, entry);
+    tags.set(synchronous, tag);
+    if (kind === "signal") {
+      entry.onAbort = () => notifyAbort(tag);
+      if (value.aborted) queueMicrotask(entry.onAbort);
+      else value.addEventListener("abort", entry.onAbort, { once: true });
+    }
+    return tag;
+  }
+
+  function encode(value, path = []) {
+    if (value === null || value === undefined) return null;
+    const type = typeof value;
+    if (type === "string" || type === "number" || type === "boolean") return value;
+    if (type === "bigint") return { [BIGINT_KEY]: String(value) };
+    if (type === "symbol") return { [REF_KEY]: exportReference(value, "handle", path) };
+    if (type !== "object" && type !== "function") {
+      throw invalid(`Cannot encode a ${type} value`);
+    }
+    const returnedTag = remoteTags.get(value);
+    if (returnedTag) return { [REF_KEY]: returnedTag };
+    if (type === "function") return { [REF_KEY]: exportReference(value, "callback", path) };
+    if (isAbortSignal(value)) return { [REF_KEY]: exportReference(value, "signal", path) };
+    if (!Array.isArray(value) && !isPlainObject(value)) {
+      return { [REF_KEY]: exportReference(value, "handle", path) };
+    }
+    if (isPlainObject(value) && (hasOwn(value, REF_KEY) || hasOwn(value, BIGINT_KEY))) {
+      return { [REF_KEY]: exportReference(value, "handle", path) };
+    }
+    if (Array.isArray(value)) {
+      return value.map((item, index) => encode(item, [...path, index]));
+    }
+    return Object.fromEntries(Object.entries(value)
+      .filter(([, item]) => item !== undefined)
+      .map(([key, item]) => [key, encode(item, [...path, key])]));
+  }
+
+  function localReference(tag) {
+    if (tag.owner !== worker) throw invalid("Reference invocation reached the wrong owner");
+    if (tag.ownerEpoch !== epoch || tag.ownerEpoch !== endpoint.identity.epoch) {
+      throw protocolError("binding_retired", "Reference belongs to a retired owner epoch", {
+        stage: "admission",
+        started: false,
+      });
+    }
+    const entry = locals.get(tag.token);
+    if (!entry || entry.tag.kind !== tag.kind || entry.tag.sync !== tag.sync) {
+      throw protocolError("binding_retired", `Unknown local reference ${tag.token}`, {
+        stage: "execution",
+        started: true,
+      });
+    }
+    return entry;
+  }
+
+  function remoteSignal(tag) {
+    const key = referenceKey(tag);
+    const previous = remotes.get(key)?.deref();
+    if (previous) return previous;
+    const controller = new AbortController();
+    remoteSignals.set(key, controller);
+    remotes.set(key, new WeakRef(controller.signal));
+    remoteTags.set(controller.signal, tag);
+    return controller.signal;
+  }
+
+  function invokeRemote(tag, method, args) {
+    if (disposed) {
+      throw protocolError("binding_retired", "Reference codec is closed", {
+        stage: "execution",
+        started: false,
+      });
+    }
+    const payload = {
+      reference: tag,
+      method,
+      args: args.map((item, index) => encode(item, ["args", index])),
+    };
+    if (tag.sync) {
+      return decode(endpoint.requestSync(REFERENCE_SERVICE, "invoke", payload, {
+        timeoutMs: 30_000,
+      }, REFERENCE_VERSION));
+    }
+    return endpoint.request(REFERENCE_SERVICE, "invoke", payload, {
+      timeoutMs: 30_000,
+    }, REFERENCE_VERSION).then(result => decode(result));
+  }
+
+  function remoteHandle(tag) {
+    const target = Object.create(null);
+    const proxy = new Proxy(target, {
+      get(_target, property) {
+        if (property === "then" || property === "toJSON" || property === "valueOf") return undefined;
+        if (property === "toString") return () => "[object RemoteHandle]";
+        if (property === Symbol.toStringTag) return "RemoteHandle";
+        if (property === Symbol.for("nodejs.util.inspect.custom")) return () => `[RemoteHandle ${tag.owner}:${tag.token}]`;
+        if (typeof property !== "string") return undefined;
+        return (...args) => invokeRemote(tag, property, args);
+      },
+    });
+    remoteTags.set(proxy, tag);
+    return proxy;
+  }
+
+  function decodeReference(wireTag) {
+    const tag = validateTag(wireTag);
+    if (tag.owner === worker) {
+      if (tag.ownerEpoch !== epoch) {
+        throw protocolError("binding_retired", "Reference belongs to a retired local epoch", {
+          stage: "admission",
+          started: false,
+        });
+      }
+      const registry = codecRegistries.get(endpoint);
+      if (registry) {
+        const owner = [...registry.codecs].find(candidate => candidate.ownsReference(tag));
+        if (owner) return owner.decodeLocalReference(tag);
+      }
+      return localReference(tag).value;
+    }
+    if (tag.kind === "signal") return remoteSignal(tag);
+    const key = referenceKey(tag);
+    const previous = remotes.get(key)?.deref();
+    if (previous) return previous;
+    let proxy;
+    if (tag.kind === "callback") {
+      proxy = (...args) => invokeRemote(tag, null, args);
+    } else {
+      proxy = remoteHandle(tag);
+    }
+    remoteTags.set(proxy, tag);
+    remotes.set(key, new WeakRef(proxy));
+    return proxy;
+  }
+
+  function decode(value) {
+    if (value === null || value === undefined) return null;
+    if (typeof value !== "object") return value;
+    if (Array.isArray(value)) return value.map(item => decode(item));
+    if (!isPlainObject(value)) throw invalid("Decoded wire objects must be plain objects");
+    if (hasOwn(value, BIGINT_KEY)) {
+      if (Object.keys(value).length !== 1 || typeof value[BIGINT_KEY] !== "string") {
+        throw invalid("Malformed $aiosBigInt value");
+      }
+      try {
+        return BigInt(value[BIGINT_KEY]);
+      } catch (error) {
+        throw invalid(`Malformed $aiosBigInt value: ${error.message}`);
+      }
+    }
+    if (hasOwn(value, REF_KEY)) {
+      if (Object.keys(value).length !== 1) throw invalid("Malformed $aiosRef value");
+      return decodeReference(value[REF_KEY]);
+    }
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, decode(item)]));
+  }
+
+  function operationFor(context) {
+    return context?.method ?? "invoke";
+  }
+
+  function releaseLocal(payload) {
+    const tag = validateTag(payload?.reference);
+    if (tag.owner !== worker || tag.ownerEpoch !== epoch) return { released: false };
+    const entry = locals.get(tag.token);
+    if (!entry) return { released: false };
+    if (entry.tag.kind === "signal" && entry.onAbort) {
+      entry.value.removeEventListener("abort", entry.onAbort);
+    }
+    locals.delete(tag.token);
+    const registry = typeof entry.value === "symbol" ? localSymbolTags : localTags;
+    const tags = registry.get(entry.value);
+    tags?.delete(entry.tag.sync);
+    if (tags?.size === 0) registry.delete(entry.value);
+    return { released: true };
+  }
+
+  function abortRemote(payload) {
+    const tag = validateTag(payload?.reference);
+    const key = referenceKey(tag);
+    const controller = remoteSignals.get(key);
+    if (!controller) return { handled: "ignored" };
+    remoteSignals.delete(key);
+    controller.abort();
+    return { handled: "aborted" };
+  }
+
+  function decodeInvocation(payload, synchronous) {
+    if (disposed) {
+      throw protocolError("binding_retired", "Reference codec is closed", {
+        stage: "execution",
+        started: false,
+      });
+    }
+    const tag = validateTag(payload?.reference);
+    const entry = localReference(tag);
+    if (synchronous && !tag.sync) {
+      throw protocolError("unsupported", "An asynchronous reference cannot be invoked synchronously", {
+        stage: "admission",
+        started: false,
+      });
+    }
+    if (!Array.isArray(payload.args)) throw invalid("Reference args must be an array");
+    const args = payload.args.map(item => decode(item));
+    const method = payload.method;
+    if (method === null) {
+      if (tag.kind !== "callback" || typeof entry.value !== "function") {
+        throw invalid("Local reference is not callable");
+      }
+      return { entry, args, invoke: () => Reflect.apply(entry.value, undefined, args) };
+    }
+    if (typeof method !== "string" || method.length === 0 || tag.kind === "callback" || tag.kind === "signal") {
+      throw invalid("Handle invocation requires a method name");
+    }
+    const target = entry.value?.[method];
+    if (typeof target !== "function") {
+      throw protocolError("unsupported", `Local reference has no method ${method}`, {
+        stage: "execution",
+        started: true,
+      });
+    }
+    return { entry, args, invoke: () => Reflect.apply(target, entry.value, args) };
+  }
+
+  function invokeLocal(payload, context) {
+    const operation = operationFor(context);
+    if (operation === "release") return releaseLocal(payload);
+    if (operation === "signalAbort") return abortRemote(payload);
+    if (context?.sync) return invokeLocalSync(payload, context);
+    const { invoke } = decodeInvocation(payload, false);
+    return Promise.resolve().then(invoke).then(result => encode(result));
+  }
+
+  function invokeLocalSync(payload, context) {
+    const operation = operationFor(context);
+    if (operation === "release") return releaseLocal(payload);
+    if (operation === "signalAbort") return abortRemote(payload);
+    const { invoke } = decodeInvocation(payload, true);
+    const result = invoke();
+    if (result !== null && (typeof result === "object" || typeof result === "function")
+      && typeof result.then === "function") {
+      Promise.resolve(result).catch(() => {});
+      throw invalid("A synchronous local reference returned a Promise");
+    }
+    return encode(result);
+  }
+
+  function ownsReference(tag) {
+    if (!tag || typeof tag !== "object") return false;
+    if (tag.owner === worker && locals.has(tag.token)) return true;
+    try {
+      return remoteSignals.has(referenceKey(tag));
+    } catch {
+      return false;
+    }
+  }
+
+  function dispose() {
+    if (disposed) return;
+    disposed = true;
+    for (const entry of locals.values()) {
+      if (entry.tag.kind === "signal" && entry.onAbort) {
+        entry.value.removeEventListener("abort", entry.onAbort);
+      }
+    }
+    locals.clear();
+    localSymbolTags.clear();
+    const registry = codecRegistries.get(endpoint);
+    if (!registry || registry.codecs.size === 0) {
+      for (const controller of remoteSignals.values()) {
+        controller.abort(protocolError("outcome_unknown", "Endpoint closed", {
+          stage: "transport",
+          started: null,
+          name: "AbortError",
+        }));
+      }
+      remoteSignals.clear();
+      remotes.clear();
+    }
+    localTags = new WeakMap();
+  }
+
+  const codec = {
+    encode,
+    decode,
+    invokeLocal,
+    invokeLocalSync,
+    ownsReference,
+    decodeLocalReference: tag => localReference(tag).value,
+    dispose,
+  };
+  installCodec(endpoint, codec);
+  return codec;
+}
+
+export function createServiceProxy(endpoint, descriptor, { version, isSync } = {}) {
+  if (!descriptor || typeof descriptor.service !== "string" || !Array.isArray(descriptor.methods)) {
+    throw new TypeError("descriptor must contain service and methods");
+  }
+  if (isSync !== undefined && typeof isSync !== "function" && typeof isSync !== "boolean") {
+    throw new TypeError("isSync must be a boolean or a (path, value) function");
+  }
+  const proxy = Object.create(null);
+  for (const [key, value] of Object.entries(descriptor.props ?? {})) proxy[key] = value;
+  for (const method of descriptor.methods) {
+    if (!method || typeof method.name !== "string") throw new TypeError("Invalid service method descriptor");
+    const basePath = [descriptor.service, method.name];
+    const codec = createValueCodec(endpoint, {
+      isSync(path, value) {
+        if (typeof isSync === "function") return isSync([...basePath, ...path], value);
+        return isSync === undefined ? method.sync === true : isSync;
+      },
+    });
+    const call = method.sync ? endpoint.requestSync : endpoint.request;
+    proxy[method.name] = (...args) => {
+      const payload = { args: args.map((item, index) => codec.encode(item, ["args", index])) };
+      const result = call.call(
+        endpoint,
+        descriptor.service,
+        method.name,
+        payload,
+        { timeoutMs: 30_000 },
+        version ?? descriptor.version ?? "1.0",
+      );
+      return method.sync ? codec.decode(result) : result.then(value => codec.decode(value));
+    };
+  }
+  return proxy;
+}
+
+export function describeService(service, object, { version = "1.0", syncMethods = [] } = {}) {
+  if (typeof service !== "string" || service.length === 0) throw new TypeError("service is required");
+  const synchronous = syncMethods instanceof Set ? syncMethods : new Set(syncMethods);
+  const methods = [];
+  const props = {};
+  const seen = new Set();
+  for (const key of Object.keys(object ?? {})) {
+    const value = object[key];
+    if (typeof value === "function") {
+      seen.add(key);
+      methods.push({ name: key, sync: synchronous.has(key) });
+      continue;
+    }
+    try {
+      if (JSON.stringify(value) !== undefined) props[key] = value;
+    } catch {
+      // Non-JSON properties are exposed through explicit references instead.
+    }
+  }
+  const prototype = Object.getPrototypeOf(object ?? {});
+  if (prototype && prototype !== Object.prototype) {
+    for (const key of Object.getOwnPropertyNames(prototype)) {
+      if (key === "constructor" || seen.has(key)) continue;
+      const property = Object.getOwnPropertyDescriptor(prototype, key);
+      if (typeof property?.value === "function") {
+        seen.add(key);
+        methods.push({ name: key, sync: synchronous.has(key) });
+      }
+    }
+  }
+  return { service, version, methods, props };
+}

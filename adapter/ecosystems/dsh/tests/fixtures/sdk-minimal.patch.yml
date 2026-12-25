@@ -1,0 +1,31 @@
+# Read-only DSH M0 composition: the standalone SDK supplies native services
+# in process B, while the separate worker mounts the original tool-fs plugin.
+- id: tool-fs
+  disabled: true
+
+- id: tool-registry-native
+  config:
+    allow:
+      - read
+      - bash
+
+- insert:
+    - id: dsh-standin
+      name: '../../node/standin-plugin.mjs'
+      config:
+        worker: !!js process.env.AIOS_INTEROP_WORKER
+        socketPath: !!js process.env.AIOS_INTEROP_CONTROL
+        syncSocketPath: !!js process.env.AIOS_INTEROP_SYNC
+        token: !!js process.env.AIOS_INTEROP_TOKEN
+        version: '1'
+
+    - id: mock-llm
+      name: './mock-llm.mjs'
+      config:
+        dshRoot: !!js process.env.AIOS_DSH_ROOT
+        requestsFile: !!js process.env.AIOS_DSH_MOCK_REQUESTS_FILE
+        script:
+          filePath: !!js process.env.AIOS_DSH_MOCK_READ_PATH ?? process.cwd()
+          offset: 1
+          limit: 2000
+          finalText: !!js process.env.AIOS_DSH_MOCK_FINAL_TEXT ?? 'Read tool completed.'

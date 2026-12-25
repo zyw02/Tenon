@@ -1,0 +1,340 @@
+import assert from "node:assert/strict";
+import { once } from "node:events";
+import { setTimeout as delay } from "node:timers/promises";
+import test from "node:test";
+import { createValueCodec, createServiceProxy, describeService } from "../proxy.mjs";
+import { createEndpointPair, createSyncProviderPair } from "./host.mjs";
+
+const TEST_OPTIONS = { timeout: 5_000, concurrency: false };
+
+test("async and sync calls carry versions, deadlines, and BigInt values", TEST_OPTIONS, async t => {
+  const { host, a } = await createSyncProviderPair(t);
+  await host.provide("meta", "b");
+
+  const short = await a.request("meta", "inspect", { value: 1 }, "2.0");
+  assert.equal(short.version, "2.0");
+  assert.equal(short.sync, false);
+  const full = await a.request("meta", "inspect", { value: 2 }, {
+    timeoutMs: 1_000,
+    parentRequestId: "parent-request",
+  }, "3.0");
+  assert.deepEqual(full, {
+    payload: { value: 2 },
+    version: "3.0",
+    parentRequestId: "parent-request",
+    hasDeadline: true,
+    sync: false,
+  });
+  const sync = a.requestSync("meta", "inspect", null, { timeoutMs: 1_000 }, "4.0");
+  assert.equal(sync.version, "4.0");
+  assert.equal(sync.sync, true);
+
+  await host.provide("math", "b");
+  const descriptor = describeService("math", {
+    double() {},
+  }, { syncMethods: ["double"] });
+  const math = createServiceProxy(a, descriptor);
+  assert.equal(math.double(4n), 8n);
+});
+
+test("async nested requests inherit their parent id and earliest deadline", TEST_OPTIONS, async t => {
+  const { host, a, b, handlersA, handlersB } = await createEndpointPair(t);
+  handlersA.set("leaf.async", (payload, context) => ({
+    parentRequestId: context.parentRequestId,
+    deadline: context.deadline,
+  }));
+  handlersB.set("nested.async", async (payload, context) => {
+    await delay(0);
+    return {
+      outerRequestId: context.requestId,
+      outerDeadline: context.deadline,
+      nested: await b.request("leaf", "async", null, { timeoutMs: 5_000 }),
+      shortNested: await b.request("leaf", "async", null, { timeoutMs: 50 }),
+    };
+  });
+  host.provide("nested", "b");
+  host.provide("leaf", "a");
+  const result = await a.request("nested", "async", null, { timeoutMs: 1_000 });
+  assert.equal(result.nested.parentRequestId, result.outerRequestId);
+  assert.equal(result.nested.deadline, result.outerDeadline);
+  assert.equal(result.shortNested.parentRequestId, result.outerRequestId);
+  assert.ok(result.shortNested.deadline < result.outerDeadline);
+});
+
+test("references return to their owner and remote proxies retain their tags", TEST_OPTIONS, async t => {
+  const { host, a, b, handlersB } = await createEndpointPair(t);
+  const aCodec = createValueCodec(a);
+  const bCodec = createValueCodec(b);
+  let originalCallback;
+  handlersB.set("refs.roundtrip", payload => {
+    const decoded = bCodec.decode(payload);
+    assert.deepEqual(bCodec.encode(decoded.callback), payload.callback);
+    return bCodec.encode(decoded);
+  });
+  handlersB.set("refs.call", async payload => {
+    const callback = bCodec.decode(payload);
+    return bCodec.encode(await callback(3n));
+  });
+  handlersB.set("refs.echo", payload => bCodec.encode(bCodec.decode(payload)));
+  class Counter {
+    value = 0n;
+    add(amount) {
+      this.value += amount;
+      return this.value;
+    }
+  }
+  handlersB.set("refs.makeCounter", () => bCodec.encode(new Counter()));
+  host.provide("refs", "b");
+
+  originalCallback = async value => value * 2n;
+  const encoded = aCodec.encode({ callback: originalCallback });
+  assert.equal(encoded.callback.$aiosRef.owner, "a");
+  assert.equal(encoded.callback.$aiosRef.ownerEpoch, 11);
+  const roundtrip = aCodec.decode(await a.request("refs", "roundtrip", encoded));
+  assert.strictEqual(roundtrip.callback, originalCallback);
+  assert.equal(aCodec.decode(await a.request("refs", "call", aCodec.encode(originalCallback))), 6n);
+
+  const counter = aCodec.decode(await a.request("refs", "makeCounter", null));
+  assert.equal(await counter.add(4n), 4n);
+  assert.equal(await counter.add(3n), 7n);
+  const returnedTag = aCodec.encode(counter);
+  assert.equal(returnedTag.$aiosRef.owner, "b");
+  assert.equal(returnedTag.$aiosRef.ownerEpoch, 22);
+  assert.strictEqual(aCodec.decode(returnedTag), counter);
+
+  const collision = { $aiosBigInt: "not-a-wire-bigint" };
+  const encodedCollision = aCodec.encode(collision);
+  assert.equal(encodedCollision.$aiosRef.kind, "handle");
+  const returnedCollision = aCodec.decode(await a.request("refs", "echo", encodedCollision));
+  assert.strictEqual(returnedCollision, collision);
+});
+
+test("path-sensitive sync tags preserve async execute and encode ToolExecution values", TEST_OPTIONS, () => {
+  const calls = [];
+  const endpoint = {
+    identity: { worker: "local", epoch: 1 },
+    request() { return Promise.resolve(null); },
+    requestSync(service, method, payload) {
+      calls.push({ service, method, payload });
+      return null;
+    },
+  };
+  const directCodec = createValueCodec(endpoint, {
+    isSync: path => path.at(-1) !== "execute",
+  });
+  const sharedCallback = () => {};
+  const direct = directCodec.encode({ execute: sharedCallback, render: sharedCallback });
+  assert.equal(direct.execute.$aiosRef.sync, false);
+  assert.equal(direct.render.$aiosRef.sync, true);
+  assert.notEqual(direct.execute.$aiosRef.token, direct.render.$aiosRef.token);
+  const plain = directCodec.decode(directCodec.encode({ host: undefined, items: [undefined] }));
+  assert.equal(Object.hasOwn(plain, "host"), false);
+  assert.equal(plain.host, undefined);
+  assert.deepEqual(plain.items, [null]);
+
+  const outputMethods = [
+    "render",
+    "presentationMeta",
+    "presentCall",
+    "presentResult",
+    "isConcurrencySafe",
+    "projectContent",
+    "finalizeContent",
+    "resolveHost",
+  ];
+  const isSync = path => {
+    if (path[0] === "tools") return path.at(-1) !== "execute";
+    return path[0] === "output" && outputMethods.includes(path[1]);
+  };
+  const tools = createServiceProxy(endpoint, describeService("tools", {
+    register() {},
+  }, { syncMethods: ["register"] }), { isSync });
+  const execute = () => {};
+  const marker = Symbol("execution-marker");
+  assert.strictEqual(directCodec.decode(directCodec.encode(marker)), marker);
+  tools.register({ execute, host: undefined, items: [undefined], marker });
+  const registration = calls[0].payload.args[0];
+  assert.equal(registration.execute.$aiosRef.sync, false);
+  assert.equal(registration.marker.$aiosRef.kind, "handle");
+  assert.equal(registration.marker.$aiosRef.sync, true);
+  assert.equal(Object.hasOwn(registration, "host"), false);
+  assert.deepEqual(registration.items, [null]);
+
+  const output = createServiceProxy(endpoint, describeService("output",
+    Object.fromEntries(outputMethods.map(name => [name, () => {}])),
+    { syncMethods: outputMethods }), { isSync });
+  for (const method of outputMethods) output[method](() => {});
+  const outputCalls = calls.filter(call => call.service === "output");
+  assert.deepEqual(outputCalls.map(call => call.method), outputMethods);
+  for (const call of outputCalls) assert.equal(call.payload.args[0].$aiosRef.sync, true);
+});
+
+test("sync render executes a nested sync callback while the caller waits", TEST_OPTIONS, async t => {
+  const { host, a, provider } = await createSyncProviderPair(t);
+  const requestIds = [];
+  provider.on("message", message => {
+    if (message?.type === "requestId") requestIds.push(message.value);
+  });
+  await host.provide("output", "b");
+  const output = createServiceProxy(a, describeService("output", {
+    render() {},
+  }, { syncMethods: ["render"] }));
+
+  const first = output.render(value => value, "ok");
+  assert.equal(first, "rendered:ok");
+  assert.equal(output.render(value => value.toUpperCase(), "again"), "rendered:AGAIN");
+  await delay(0);
+  assert.notEqual(requestIds[0], requestIds[1]);
+  assert.throws(
+    () => output.render(async value => value, "bad"),
+    error => error.code === "invalid_request" && /Promise/.test(error.message),
+  );
+});
+
+test("sync nested requests inherit their parent id and earliest deadline", TEST_OPTIONS, async t => {
+  const handlersA = new Map();
+  const { host, a } = await createSyncProviderPair(t, { handlersA });
+  handlersA.set("leaf.sync", (payload, context) => ({
+    parentRequestId: context.parentRequestId,
+    deadline: context.deadline,
+  }));
+  await host.provide("outer", "b");
+  await host.provide("leaf", "a");
+  const result = a.requestSync("outer", "sync", null, { timeoutMs: 1_000 });
+  assert.equal(result.nested.parentRequestId, result.outerRequestId);
+  assert.equal(result.nested.deadline, result.outerDeadline);
+});
+
+test("sync timeout ignores a late response and keeps subsequent ids independent", TEST_OPTIONS, async t => {
+  const { host, a } = await createSyncProviderPair(t);
+  await host.provide("meta", "b");
+  assert.throws(
+    () => a.requestSync("meta", "delayed", null, { timeoutMs: 10 }),
+    error => error.code === "deadline_exceeded",
+  );
+  await delay(100);
+  const healthy = a.requestSync("meta", "inspect", null, { timeoutMs: 1_000 }, "5.0");
+  assert.equal(healthy.version, "5.0");
+  assert.equal(healthy.sync, true);
+});
+
+test("timeout sends cancel and a late response does not poison the channel", TEST_OPTIONS, async t => {
+  const { host, a, handlersB } = await createEndpointPair(t);
+  let observeCancel;
+  const cancelled = new Promise(resolve => { observeCancel = resolve; });
+  handlersB.set("slow.reply", (payload, context) => new Promise(resolve => {
+    context.signal.addEventListener("abort", () => observeCancel(context.signal.reason.code), { once: true });
+    setTimeout(() => resolve({ late: true }), 60);
+  }));
+  handlersB.set("slow.healthy", payload => payload);
+  host.provide("slow", "b");
+
+  await assert.rejects(
+    a.request("slow", "reply", null, { timeoutMs: 10 }),
+    error => error.code === "deadline_exceeded",
+  );
+  assert.equal(await cancelled, "deadline_exceeded");
+  await delay(90);
+  assert.deepEqual(await a.request("slow", "healthy", { still: "open" }), { still: "open" });
+});
+
+test("AbortSignal cancellation settles locally and aborts the remote handler", TEST_OPTIONS, async t => {
+  const { host, a, handlersB } = await createEndpointPair(t);
+  let observeCancel;
+  const cancelled = new Promise(resolve => { observeCancel = resolve; });
+  handlersB.set("work.wait", (payload, context) => new Promise((resolve, reject) => {
+    context.signal.addEventListener("abort", () => {
+      observeCancel(context.signal.reason.code);
+      reject(context.signal.reason);
+    }, { once: true });
+  }));
+  handlersB.set("work.healthy", () => "healthy");
+  host.provide("work", "b");
+  const controller = new AbortController();
+  const pending = a.request("work", "wait", null, {
+    signal: controller.signal,
+    timeoutMs: 1_000,
+  });
+  setTimeout(() => controller.abort(), 10);
+  await assert.rejects(pending, error => error.name === "AbortError" && error.code === "cancelled");
+  assert.equal(await cancelled, "cancelled");
+  await delay(20);
+  assert.equal(await a.request("work", "healthy", null), "healthy");
+});
+
+test("AbortSignal references propagate abort and ignore duplicate notification", TEST_OPTIONS, async t => {
+  const { host, a, b, handlersB } = await createEndpointPair(t);
+  const aCodec = createValueCodec(a);
+  const bCodec = createValueCodec(b);
+  let remoteSignal;
+  handlersB.set("signals.capture", payload => {
+    remoteSignal = bCodec.decode(payload).signal;
+    return null;
+  });
+  host.provide("signals", "b");
+  const controller = new AbortController();
+  await a.request("signals", "capture", aCodec.encode({ signal: controller.signal }));
+  assert.equal(remoteSignal.aborted, false);
+  const aborted = once(remoteSignal, "abort");
+  controller.abort();
+  await aborted;
+  assert.equal(remoteSignal.aborted, true);
+  assert.deepEqual(bCodec.invokeLocal({
+    reference: aCodec.encode(controller.signal).$aiosRef,
+  }, { method: "signalAbort" }), { handled: "ignored" });
+});
+
+test("release revokes both the owner object and its remote grant", TEST_OPTIONS, async t => {
+  const { host, a, b, handlersB } = await createEndpointPair(t);
+  const aCodec = createValueCodec(a);
+  const bCodec = createValueCodec(b);
+  const callback = value => value + 1;
+  const reference = aCodec.encode(callback).$aiosRef;
+  handlersB.set("refs.register", () => bCodec.encode({ registered: true }));
+  host.provide("refs", "b");
+  await a.request("refs", "register", reference);
+  await b.request("interop.reference", "invoke", {
+    reference,
+    method: null,
+    args: [1],
+  });
+  await b.request("interop.reference", "release", { references: [reference] });
+  await assert.rejects(b.request("interop.reference", "invoke", {
+    reference,
+    method: null,
+    args: [2],
+  }), error => error.code === "binding_retired");
+});
+
+test("close rejects pending work, runs cleanup once, and prevents new calls", TEST_OPTIONS, async t => {
+  let closeCount = 0;
+  const { host, a, handlersB } = await createEndpointPair(t, {
+    onCloseA: () => { closeCount += 1; },
+  });
+  handlersB.set("pending.wait", () => new Promise(() => {}));
+  host.provide("pending", "b");
+  const pending = a.request("pending", "wait", null, { timeoutMs: 1_000 });
+  const rejection = assert.rejects(pending, error => error.code === "outcome_unknown");
+  await delay(10);
+  await a.close();
+  await rejection;
+  await a.close();
+  assert.equal(closeCount, 1);
+  await assert.rejects(a.request("pending", "wait", null), error => error.code === "binding_retired");
+});
+
+test("endpoint codecs preserve identity across service boundaries", TEST_OPTIONS, async t => {
+  const { a, b } = await createEndpointPair(t);
+  const ownerCodec = createValueCodec(b);
+  const toolsCodec = createValueCodec(a);
+  const directoryCodec = createValueCodec(a);
+  const agent = new (class ReactLoopAgentFixture {
+    ensureDirectory() { return "/workspace"; }
+  })();
+  const exported = ownerCodec.encode(agent);
+  const remoteAgent = directoryCodec.decode(exported);
+  assert.notStrictEqual(remoteAgent, agent);
+  assert.deepEqual(toolsCodec.encode(remoteAgent), exported);
+  assert.strictEqual(ownerCodec.decode(toolsCodec.encode(remoteAgent)), agent);
+  assert.strictEqual(agent.ensureDirectory(), "/workspace");
+});

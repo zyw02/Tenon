@@ -1,0 +1,135 @@
+# Adapter interop protocol 1
+
+Status: M0 implementation contract. This is an adapter-internal transport, not
+`aios-bridge/1`, S3, or Rutis protocol 5. The existing kernel bridge remains the
+node-to-node transport; this small leaf protocol fills its documented JS object
+reference and synchronous-return gap. Do not call the two protocols compatible.
+
+## Topology and channels
+
+The Rust host creates one private directory per product and two Unix sockets
+per worker: `control.sock` and `sync.sock`. A worker connects to both and sends
+`hello` on each. The host authenticates the peer UID, worker id, process epoch,
+and a per-spawn token. stdout/stderr never carry these frames. A and B never
+connect to each other.
+
+Every connection uses UTF-8 JSON, one frame per line, at most 1 MiB per frame.
+Writers are bounded. EOF, oversize input, malformed frames, or a bad hello close
+that connection and revoke its epoch. A late response or cancel for an unknown
+request is ignored; it does not close a healthy replacement connection.
+
+## Frames
+
+Common fields:
+
+- `v`: integer `1`.
+- `kind`: `hello`, `request`, `response`, `cancel`, or `bye`.
+- `worker`: host-assigned worker id.
+- `epoch`: positive host-assigned process epoch.
+
+`hello` also has `token`, `pid`, and `channel` (`control` or `sync`). `request`
+has:
+
+- `requestId`: a UUID string unique in the worker epoch;
+- optional `parentRequestId`;
+- `service`, `method`, and contract `version`;
+- JSON `payload` (tagged references are still JSON);
+- optional absolute Unix-millisecond `deadline`;
+- `sync: true` only on the sync channel.
+
+`response` has `requestId` and either `status: "ok", payload` or
+`status: "error", error`. Errors have `code`, `message`, `stage`, and `started`.
+M0 codes include `invalid_request`, `unsupported`, `permission_denied`,
+`dependency_unavailable`, `binding_retired`, `would_deadlock`,
+`deadline_exceeded`, `cancelled`, `outcome_unknown`, `queue_full`, `too_large`,
+and `internal`.
+
+`cancel` has only the common fields and `requestId`. Cancellation is advisory;
+a response still determines completion. A cancel for an already completed or
+unknown request is ignored.
+
+## Contracts, not arbitrary forwarding
+
+The host registers bindings of `(consumer worker, service, version, method,
+provider worker)`. DSH M0 contracts use the string `"1"`; `interop.reference`
+uses `"1.0"` (the host also accepts its earlier `"1"` spelling for migration).
+The integer frame field `v:1` is a separate protocol version. Method metadata
+includes `sync`. DSH bindings are distinct
+contracts such as `dsh.fs`, `dsh.tools`, `dsh.systemPrompt`, and
+`dsh.workingDirectory`. There is no public `remote.call(service, method, args)`
+operation. Host lifecycle contracts are similarly explicit. A request that is
+not present in the consumer's binding is rejected before execution.
+
+An async contract method is rejected on the sync channel and a synchronous
+method is rejected on the control channel. The synchronous channel uses an I/O
+worker plus `Atomics.wait`; the Cordis event loop never attempts to wait for its
+own response. Every sync request has its own request id and deadline.
+
+`interop.reference` is a reserved lifecycle contract with `invoke`, `release`,
+and `signalAbort`. It is not a business service slot. `invoke` has payload
+`{ reference: <tag>, method: string|null, args: [...] }`; `release` has
+`{ references: [<tag>, ...] }`; `signalAbort` has `{ reference: <tag> }`.
+The target tag and every tag nested in `args` are authorized separately.
+
+## Tagged values and ownership
+
+The JS codec represents values outside lossless JSON as:
+
+```json
+{ "$aiosRef": {
+    "kind": "callback | handle | signal",
+    "owner": "a",
+    "ownerEpoch": 1,
+    "token": "owner-random-id",
+    "sync": false
+} }
+```
+
+A remote proxy is registered in a local `WeakMap`; encoding it again returns the
+original tag instead of an empty object or a new local reference. BigInt uses
+`{"$aiosBigInt":"123"}`. Reserved-tag collisions become handles.
+
+For every routed payload the host walks tags:
+
+- a new export must belong to the sending worker and its current epoch;
+- the host grants that exact reference only to the receiving worker;
+- returning an existing reference to its owner requires an existing grant;
+- M0 rejects re-export to a third worker;
+- invocation requires a live `(owner, epoch, token, grantee)` grant;
+- explicit release removes the caller's grant and asks the owning codec to
+  destroy its local object only when no other grantee remains (or when the
+  owner explicitly revokes the whole reference). A release in flight rejects
+  new exports, and a destroyed or outcome-unknown release retires the tag; only
+  a failure known not to have dispatched may reopen it;
+- an owner-side signal abort is attempted to every current grantee before any
+  error is returned; a grantee-side abort returns to the owner. A disconnected
+  recipient does not block the others, and an ignored response cannot hide a
+  successful abort;
+- disconnect or owner retirement revokes associated grants without allowing
+  an old reference to enter a later epoch.
+
+Sync callback metadata is explicit. DSH marks `execute` asynchronous and native
+sync callbacks (`output.render`, `output.presentationMeta`, `presentCall`,
+`presentResult`, `isConcurrencySafe`, `projectContent`, `finalizeContent`, and
+`resolveHost`) synchronous. A sync local invocation that returns a Promise is
+rejected rather than silently changing the native signature.
+
+## Calls, cancellation, and failure
+
+The host validates request ids, current epochs, method grants, parent deadline,
+and reference grants before execution. A nested deadline cannot exceed its
+parent. The host keeps active requests bounded and fails overflow with
+`queue_full`.
+
+A failure before dispatch is `dependency_unavailable` or `binding_retired`.
+Once a request may have executed, loss of its provider connection returns
+`outcome_unknown`; the host never replays it. Provider restart creates a new
+epoch and new references. Existing persistent components are reassembled by the
+kernel, not by replaying an in-flight request.
+
+M0 implements same-host sync-wait cycle detection for independent synchronous
+calls: a worker already blocked in a synchronous wait cannot synchronously
+re-enter its own wait chain. Such a request fails with `would_deadlock`. A
+nested reference callback may return to the ancestor that is actively pumping
+it; ordinary business calls retain the strict cycle rule. This is not a claim
+to detect every cross-process or thread-pool deadlock.
