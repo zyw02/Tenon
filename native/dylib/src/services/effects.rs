@@ -132,7 +132,7 @@ impl Group for Handle {
     }
 }
 struct Plan {
-    prepared: Option<aios_kernel::PreparedEffects>,
+    prepared: Option<kernel::PreparedEffects>,
     api: Arc<Handle>,
     status: CleanupStatus,
 }
@@ -144,7 +144,7 @@ impl Drop for Plan {
     }
 }
 pub(crate) fn prepare_group(label: String, status: CleanupStatus) -> (Token, EffectGroup) {
-    let (owner, group) = aios_kernel::PreparedEffects::new(label);
+    let (owner, group) = kernel::PreparedEffects::new(label);
     let api = Handle::new(group, &status);
     let plan = Plan {
         prepared: Some(owner),

@@ -1,7 +1,7 @@
 //! Translate approved ABI descriptors into the same kernel registrations as
 //! resident plugins. No image-owned type or borrowed plugin key is interned.
 use super::*;
-use aios_kernel::{Import as Requirement, InvocationEdits, ScopeLabel, ServiceKey};
+use kernel::{Import as Requirement, InvocationEdits, ScopeLabel, ServiceKey};
 use plugin_abi::{
     scope::{
         Action, Batch, Child, CleanupStatus, Control, ScopeLabel as Label, Scopes, Token, Undo,
@@ -36,7 +36,7 @@ enum Edit<'a, 'c> {
     Owner(&'a InvocationEdits, &'a [(ServiceKey, ScopeLabel)]),
 }
 impl Edit<'_, '_> {
-    fn set<S: aios_kernel::Service>(
+    fn set<S: kernel::Service>(
         &self,
         name: Option<&'static str>,
         value: Box<S::Api>,

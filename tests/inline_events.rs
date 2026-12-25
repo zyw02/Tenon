@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::Duration;
 
-use aios_kernel::{
+use kernel::{
     CallError, ComponentEvents, EmitError, Kernel, KernelBuilder, ListenerDisposer, Manifest,
     MessageError, Service, ServiceId, Topic, TopicId,
 };
@@ -127,11 +127,8 @@ fn cached_fiber_routes_change_only_for_new_calls_after_transactional_disposal() 
     )
     .unwrap();
     let k = b.build();
-    k.set_target(
-        "app",
-        aios_kernel::Target::from_ids(&["sender", "receiver"]),
-    )
-    .unwrap();
+    k.set_target("app", kernel::Target::from_ids(&["sender", "receiver"]))
+        .unwrap();
     k.service::<Sender>("app")
         .unwrap()
         .call(|_, ctx| {
@@ -499,7 +496,7 @@ fn prepended_once_listener_runs_first_and_ordinary_listeners_keep_their_order() 
                 })?;
                 let prepended = log.clone();
                 ctx.on_with_options::<Signal>(
-                    aios_kernel::ListenerOptions {
+                    kernel::ListenerOptions {
                         once: true,
                         prepend: true,
                     },

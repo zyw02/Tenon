@@ -188,7 +188,7 @@ impl Gate for GateImpl {
 
 fn install(
     c: &Contracts,
-    k: &aios_kernel::Kernel,
+    k: &kernel::Kernel,
     h: &Host,
     id: &'static str,
     d: Description,

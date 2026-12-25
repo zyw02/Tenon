@@ -1,7 +1,5 @@
 //! Host extensions of a product target must keep the original restrictions.
-use aios_kernel::{
-    ComponentSelection, KernelBuilder, Manifest, Service, ServiceId, ServiceKey, Target,
-};
+use kernel::{ComponentSelection, KernelBuilder, Manifest, Service, ServiceId, ServiceKey, Target};
 
 struct Data;
 impl Service for Data {

@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
-use aios_kernel::{
+use kernel::{
     CallError, ComponentEvents, Kernel, KernelBuilder, Manifest, Service, ServiceId, Topic, TopicId,
 };
 

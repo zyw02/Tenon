@@ -147,7 +147,7 @@ impl Host {
         name: &'static str,
         binary: &Artifact,
         direct_dispatch: bool,
-        origin: Option<(&aios_kernel::Context, usize)>,
+        origin: Option<(&kernel::Context, usize)>,
     ) -> Result<(Arc<Instance>, Declared)> {
         let (ready, status) = mpsc::sync_channel(1);
         let instance = self.begin_image(
@@ -167,7 +167,7 @@ impl Host {
         &self,
         name: &'static str,
         binary: &Artifact,
-        origin: &aios_kernel::Context,
+        origin: &kernel::Context,
         startup: Option<Box<plugin_abi::services::ReturnPath>>,
     ) -> Result<(Arc<Instance>, Declared)> {
         // A host may poll a replacement future on a non-Tokio executor.
@@ -196,7 +196,7 @@ impl Host {
         binary: &Artifact,
         direct_dispatch: bool,
         output: owner::Signal,
-        _origin: Option<(&aios_kernel::Context, usize)>,
+        _origin: Option<(&kernel::Context, usize)>,
     ) -> Result<Arc<Instance>> {
         let file = File::open(&binary.path).map_err(|e| e.to_string())?;
         let meta = file.metadata().map_err(|e| e.to_string())?;

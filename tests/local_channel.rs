@@ -1,5 +1,5 @@
 #![cfg(all(feature = "scheduling", feature = "contract-metadata"))]
-use aios_kernel::{
+use kernel::{
     CallError, ChannelLimits, Concurrency, Kernel, KernelBuilder, Load, Manifest, QueueLimits,
     Replication, ScheduleError, Service, ServiceHandle, ServiceId, ServiceSchedule, Target,
 };
@@ -18,7 +18,7 @@ struct Store;
 #[cfg(feature = "ctx")]
 #[test]
 fn worker_callbacks_and_private_services_share_one_slot() {
-    use aios_kernel::{ScopeLabel, ServiceKey};
+    use kernel::{ScopeLabel, ServiceKey};
     let mut b = KernelBuilder::with_service_channels();
     let labels = [(ServiceKey::named(Store::ID, "private"), ScopeLabel::new())];
     b.register(

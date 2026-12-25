@@ -1,9 +1,9 @@
 #![cfg(feature = "scheduled")]
 //! A host can translate the scheduling sections of the published S3 examples
-//! without introducing JSON, Tokio or business types into aios-kernel.
+//! without introducing JSON, Tokio or business types into kernel.
 //! This fixture runs one allow-listed async plugin. Packaging and signature
 //! validation are intentionally outside this scheduling test.
-use aios_kernel::{
+use kernel::{
     CallOptions, ChannelLimits, Concurrency, KernelBuilder, Manifest, QueueLimits, Replication,
     ScheduleError, Service, ServiceId, ServiceSchedule,
 };

@@ -1,7 +1,7 @@
 //! This file has its own test process so procfs counts never include another
 //! test. Compilers exit before the baseline. All 32 builds share one SONAME.
 mod support;
-use aios_kernel::{CallError, ComponentSelection, KernelBuilder, Target};
+use kernel::{CallError, ComponentSelection, KernelBuilder, Target};
 use plugin_dylib_host::{Host, Tool};
 use std::{collections::BTreeSet, fs, time::Instant};
 use support::*;

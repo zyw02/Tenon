@@ -7,7 +7,7 @@ use plugin_abi::{
 use plugin_sdk::{Call, Ctx};
 use std::{sync::Arc, time::Instant};
 
-pub(crate) fn identity(c: &aios_kernel::Context) -> InstanceId {
+pub(crate) fn identity(c: &kernel::Context) -> InstanceId {
     let (scope, token) = c.identity_parts();
     InstanceId {
         owner: c.component(),

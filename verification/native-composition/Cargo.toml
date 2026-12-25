@@ -13,7 +13,7 @@ version = "0.0.0"
 edition = "2024"
 
 [workspace.dependencies]
-aios-kernel = { path = "../.." }
+kernel = { path = "../.." }
 composition-contracts = { path = "contracts" }
 composition-formatter = { path = "formatter" }
 composition-expanded-source = { path = "expanded-source" }
@@ -23,7 +23,7 @@ standard = ["dep:composition-expanded-source"]
 enhanced = ["standard"]
 
 [dependencies]
-aios-kernel.workspace = true
+kernel.workspace = true
 composition-contracts.workspace = true
 composition-formatter.workspace = true
 composition-expanded-source = { workspace = true, optional = true }

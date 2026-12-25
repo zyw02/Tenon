@@ -5,8 +5,8 @@ use crate::{
     catalog::Inbound,
     protocol::{Frame, Tag},
 };
-use aios_kernel::ScheduleError;
 use futures_util::{StreamExt, stream::FuturesUnordered};
+use kernel::ScheduleError;
 use plugin_sdk::{
     ServiceFuture,
     channel::{Exchange, Identity, Parent},

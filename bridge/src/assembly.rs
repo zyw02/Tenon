@@ -7,7 +7,7 @@ use crate::{
     link::Port,
     protocol::{Catalog, Key, Offer},
 };
-use aios_kernel::{ComponentState, ReconcileError, ServiceKey};
+use kernel::{ComponentState, ReconcileError, ServiceKey};
 use tokio::sync::{Mutex as AsyncMutex, watch};
 
 pub struct NodeBuilder {
@@ -454,8 +454,8 @@ impl Core {
                 };
                 match self.kernel.revoke_components_at(&snapshot, &roots) {
                     Ok(_) => break,
-                    Err(aios_kernel::AvailabilityError::StaleScope)
-                        if snapshot.phase == aios_kernel::ScopePhase::Open
+                    Err(kernel::AvailabilityError::StaleScope)
+                        if snapshot.phase == kernel::ScopePhase::Open
                             && self
                                 .kernel
                                 .registry(&self.scope)
@@ -529,7 +529,7 @@ impl Core {
         for _ in 0..4 {
             let snapshot = self.kernel.registry(&self.scope).ok_or("scope closed")?;
             match publisher.publish(self, wire, policy, &snapshot, &state.routes, &state.base) {
-                Err(e) if e.is::<aios_kernel::StaleRegistry>() => continue,
+                Err(e) if e.is::<kernel::StaleRegistry>() => continue,
                 result => return result,
             }
         }
@@ -675,7 +675,7 @@ fn retirement_busy(e: &(dyn std::error::Error + Send + Sync + 'static)) -> bool 
     matches!(
         e.downcast_ref::<ReconcileError>(),
         Some(ReconcileError::Commit(
-            aios_kernel::CommitError::RetirementBacklog { .. }
+            kernel::CommitError::RetirementBacklog { .. }
         ))
     )
 }

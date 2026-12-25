@@ -2,8 +2,8 @@
 //! never a source of service permits. The parent owns all child futures so
 //! cancelling it also removes in-flight return calls from their channels.
 use super::{Call, Ctx, Invocation, Operation, Proxy, child, mpsc, request};
-use aios_kernel::InvocationLease;
 use futures_util::{StreamExt, stream::FuturesUnordered};
+use kernel::InvocationLease;
 
 pub(super) fn borrowed(method: &Operation<String>) -> Operation<&str> {
     match method {

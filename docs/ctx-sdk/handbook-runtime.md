@@ -44,7 +44,7 @@ kernel sdk-id
 | 开发自有插件 | `cargo run --locked --bin kernel -- prepare` | 底座和 SDK。业务契约随插件交付。 |
 | 运行 `basic` 等示例 | `cargo run --locked --bin kernel -- prepare --examples` | 额外编译示例契约库。`basic` 中的 `caller` 使用库中的 `Flow` 契约。插件仍需分别构建和安装。 |
 
-各自在本机执行 `kernel sdk-id`。工具会核对本机库文件并输出兼容标识。标识相同即可继续交付，插件的服务契约、授权及系统依赖仍需在目标机核验。两种构建模式共存时，用不同的 `PLUGIN_SDK_HOME` 分开存放。
+双方各自在本机执行 `kernel sdk-id`，比对 SDK 兼容标识。即使 `kernel --version` 输出相同，构建所用的 ABI 库也可能不同。若 `kernel check` 报告 ABI 不匹配，请用与目标底座配套的 SDK 重新构建插件，并重新审核动态库摘要。标识一致时，仍需在目标机核验服务契约、授权及系统依赖。两种构建模式共存时，用不同的 `PLUGIN_SDK_HOME` 分开存放。
 
 | 环节 | 插件开发机 | 底座所在机器 |
 |---|---|---|

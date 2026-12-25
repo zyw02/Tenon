@@ -1,5 +1,5 @@
 mod support;
-use aios_kernel::CallError;
+use kernel::CallError;
 use plugin_dylib_host::{After, Tool};
 use support::*;
 
@@ -36,9 +36,7 @@ fn independent_upgrade_while_process_is_live() {
     assert_eq!(retained.text, "prefix-v1:hello/v1");
 }
 
-use aios_kernel::{
-    ComponentSelection, Kernel, KernelBuilder, Manifest, Service, ServiceId, Target,
-};
+use kernel::{ComponentSelection, Kernel, KernelBuilder, Manifest, Service, ServiceId, Target};
 use plugin_dylib_host::Host;
 use std::{path::Path, thread};
 

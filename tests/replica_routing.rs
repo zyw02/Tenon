@@ -1,6 +1,6 @@
 #![cfg(feature = "scheduling")]
 //! Deterministic service-level tests. No sleeps or assumptions about OS scheduling.
-use aios_kernel::{
+use kernel::{
     CallError, CallOptions, Concurrency, Kernel, KernelBuilder, Manifest, QueueLimits, Replication,
     RouteGrant, ScheduleError, Service, ServiceHandle, ServiceId, ServiceSchedule, Target,
 };

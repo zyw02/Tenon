@@ -26,7 +26,7 @@ cli = ["process", "tokio/signal", "tokio/io-std"]
 frame-codec = []
 
 [dependencies]
-aios-kernel = { path = "..", features = ["scheduling", "ctx", "contract-metadata"] }
+kernel = { path = "..", features = ["scheduling", "ctx", "contract-metadata"] }
 plugin-sdk = { path = "../sdk", features = ["wire"] }
 tokio = { version = "1", features = ["io-util", "net", "time", "rt-multi-thread", "sync", "macros"] }
 tokio-util = { version = "0.7", features = ["rt"] }

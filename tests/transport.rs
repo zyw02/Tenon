@@ -1,5 +1,5 @@
 #![cfg(feature = "transport")]
-use aios_kernel::transport::RequestQueue;
+use kernel::transport::RequestQueue;
 
 #[test]
 fn blocked_target_does_not_prevent_another_target_from_progressing() {

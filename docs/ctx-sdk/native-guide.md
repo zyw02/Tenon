@@ -1,8 +1,8 @@
 # 现有 Rust 接口使用指南
 
-[AIOS 插件开发规范](README.md)　/　仓库接口
+[插件开发规范](README.md)　/　仓库接口
 
-插件开发统一使用 [plugin-sdk](handbook-plugins.md)。本页面向宿主开发者，说明 aios-kernel 的底层接口与动态库 ABI。插件作者无需直接引用这些底层模块。
+插件开发统一使用 [plugin-sdk](handbook-plugins.md)。本页面向宿主开发者，说明内核接口与动态库 ABI。插件作者无需直接引用这些底层模块。
 
 ## 接入对照
 
@@ -38,10 +38,16 @@ cargo +1.98.1 test --locked --manifest-path verification/concurrency/Cargo.toml 
 
 ## 1. 内置组件
 
-在宿主项目中引用 [aios-kernel](../../Cargo.toml)。定义服务类型与版本，通过 Manifest 声明服务并注册工厂。调用方只能借用已声明且获授权的依赖。
+仅嵌入内核的 Rust 应用可使用 `KernelBuilder` 注册组件。以下示例采用 Rust 1.98.1，假设应用与底座源码目录 `kernel` 同级。在应用根目录执行以下命令，按实际位置调整 `--path`。Cargo 将直接引入 `kernel` 库。
+
+```sh
+cargo add --path ../kernel
+```
+
+在应用目录下新建 `examples/limits.rs`。下面的 `limits` 组件提供服务，`reader` 组件声明依赖并读取服务值。
 
 ```rust
-use aios_kernel::{AssemblyError, KernelBuilder, Manifest, Service, ServiceId};
+use kernel::{AssemblyError, KernelBuilder, Manifest, Service, ServiceId};
 
 struct Limit;
 impl Service for Limit {
@@ -61,7 +67,7 @@ fn register(builder: &mut KernelBuilder) -> Result<(), AssemblyError> {
 }
 ```
 
-将上述代码保存为 limits.rs，并在文件末尾添加以下入口。
+在同一文件中加入入口，装配两个组件并输出服务值。
 
 ```rust
 fn main() {
@@ -76,16 +82,10 @@ fn main() {
 }
 ```
 
-在仓库根目录执行以下命令。示例使用 Rust 1.98.1。成功时输出 32。
+在应用根目录执行以下命令，预期输出 `32`。
 
 ```sh
-export RUSTUP_TOOLCHAIN=1.98.1
-export CARGO_TARGET_DIR="$PWD/target/ctx-guide"
-cargo build --locked --lib
-rustc --edition=2024 limits.rs \
-  --extern aios_kernel="$CARGO_TARGET_DIR/debug/libaios_kernel.rlib" \
-  -o "$CARGO_TARGET_DIR/limits"
-"$CARGO_TARGET_DIR/limits"
+cargo run --locked --example limits
 ```
 
 ### 现有 ctx 接口
@@ -106,22 +106,28 @@ rustc --edition=2024 limits.rs \
 
 ### 内置插件的并发调度
 
-宿主在 aios-kernel 依赖中启用 `scheduling` 后，可为 provider 配置有界调用通道。普通插件原样登记对象。示例只需在上文 main 函数内、builder.build() 之前加入以下宿主配置。
+在应用根目录启用内核的 `scheduling` 特性。
+
+```sh
+cargo add --path ../kernel --features scheduling
+```
+
+要为 `limits` 服务配置有界调用通道，在上例的 `builder.build()` 之前加入以下代码。
 
 ```rust
-let limits = aios_kernel::ChannelLimits::new(
+let limits = kernel::ChannelLimits::new(
     std::num::NonZeroUsize::new(8).unwrap(),
-    aios_kernel::QueueLimits::new(64, 1_048_576).unwrap(),
+    kernel::QueueLimits::new(64, 1_048_576).unwrap(),
 );
 builder.service_channel("limits", limits);
 ```
 
 宿主也可用 `builder.default_service_channel(limits)` 设置未指定专用规则的 provider。服务方法仍使用 `call`、`call_async` 或 `with_dependency_async`。内核按 provider 共享名额，自动区分调用插件。上例没有声明可重入，单个处理对象每次只接收一项工作，8 是产品上限。
 
-多副本服务另行声明可复制性并登记工厂。下面的示例可独立保存为 scheduled.rs。
+多副本服务另行声明可复制性并登记工厂。将以下代码保存为 `examples/scheduled.rs`。
 
 ```rust
-use aios_kernel::{Concurrency, KernelBuilder, Manifest,
+use kernel::{Concurrency, KernelBuilder, Manifest,
     QueueLimits, Replication, Service, ServiceId, ServiceSchedule};
 use std::{num::NonZeroUsize, time::Duration};
 
@@ -158,12 +164,7 @@ fn main() {
 ```
 
 ```sh
-export CARGO_TARGET_DIR="$PWD/target/ctx-guide"
-cargo +1.98.1 build --locked --lib --features scheduling
-rustc +1.98.1 --edition=2024 scheduled.rs \
-  --extern aios_kernel="$CARGO_TARGET_DIR/debug/libaios_kernel.rlib" \
-  -o "$CARGO_TARGET_DIR/scheduled"
-"$CARGO_TARGET_DIR/scheduled"
+cargo run --locked --example scheduled
 ```
 
 上例只执行一次同步调用。可运行的[并发示例](https://git.xiling.dev/Tenon/benchmarks/src/branch/main/verification/concurrency/src/scale.rs)会在同一服务已有请求排队时扩容，完成后缩回一个副本。每次进入服务时由宿主选择可用副本。业务代码不需要按用户数量创建线程。

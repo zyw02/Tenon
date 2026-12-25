@@ -1,6 +1,6 @@
 #![cfg(feature = "joint-scheduling")]
 //! Deterministic checks at the public service boundary, no sleeps.
-use aios_kernel::{
+use kernel::{
     CallError, Concurrency, ExecutionLanes, Kernel, KernelBuilder, Manifest, QueueLimits,
     Replication, ScheduleError, Service, ServiceHandle, ServiceId, ServiceSchedule, Target,
 };
@@ -341,7 +341,7 @@ fn keyed_and_resizable_providers_keep_their_original_routing_contract() {
         b.service_lanes("work", &g, &[0]).unwrap();
         let k = b.build();
         assert!(
-            matches!(k.prepare("s",&["work"]),Err(aios_kernel::PrepareError::Component {reason,..}) if reason=="unsupported")
+            matches!(k.prepare("s",&["work"]),Err(kernel::PrepareError::Component {reason,..}) if reason=="unsupported")
         );
     }
 }

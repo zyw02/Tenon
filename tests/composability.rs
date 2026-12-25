@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::task::Poll;
 use std::time::Duration;
 
-use aios_kernel::{
+use kernel::{
     ComponentSelection, Kernel, KernelBuilder, Manifest, PrepareError, Service, ServiceId, Setting,
     SettingError, Topic, TopicId,
 };
@@ -264,7 +264,7 @@ fn async_cleanup_waits_in_reverse_order_and_reports_every_error_even_on_rollback
     assert_eq!(*trace.lock().unwrap(), [3, 2, 1].repeat(3));
 }
 
-use aios_kernel::{
+use kernel::{
     AvailabilityError, CallError, ComponentBatch, ReconcileError, ServiceKey, SuspensionReason,
     Target,
 };
@@ -332,7 +332,7 @@ fn read_source(kernel: &Kernel, scope: &str) -> usize {
         .unwrap()
 }
 
-fn read_leaf(ctx: &aios_kernel::CallContext<'_>) -> (usize, usize) {
+fn read_leaf(ctx: &kernel::CallContext<'_>) -> (usize, usize) {
     let local = ctx.with_dependency::<Source, _>(|value, _| *value).unwrap();
     let parent = ctx
         .with_dependency::<Parent, _>(|_, ctx| {
@@ -1629,7 +1629,7 @@ fn inherited_handles_cannot_revive_after_scope_reuse_or_interrupted_access() {
 #[test]
 fn all_composed_histories_preserve_grants_views_and_cleanup_ownership() {
     use std::sync::atomic::{AtomicUsize, Ordering};
-    let observe = |ctx: &aios_kernel::CallContext<'_>, id: &'static str| {
+    let observe = |ctx: &kernel::CallContext<'_>, id: &'static str| {
         assert_eq!(ctx.setting::<Policy>().unwrap(), format!("c,{id}"));
         let log = Mutex::new(Vec::new());
         ctx.emit::<Notice>(&log).unwrap();

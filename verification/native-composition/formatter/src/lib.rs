@@ -1,5 +1,5 @@
-use aios_kernel::{AssemblyError, CallContext, CallError, ComponentBatch, Manifest};
 use composition_contracts::{RenderReport, Report, TextSource};
+use kernel::{AssemblyError, CallContext, CallError, ComponentBatch, Manifest};
 
 pub const ID: &str = "formatter";
 

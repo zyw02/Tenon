@@ -1,6 +1,6 @@
 #![cfg(feature = "transport")]
 //! Unit-time waves exercise the actual queues, not a replica of their policy.
-use aios_kernel::transport::{DispatchQueue, RequestQueue};
+use kernel::transport::{DispatchQueue, RequestQueue};
 use std::num::NonZeroUsize;
 
 fn n(x: usize) -> NonZeroUsize {
@@ -316,7 +316,7 @@ fn mixed_promotion_demotion_return_and_withdrawal_match_a_scanning_reference() {
     const WIDTH: usize = 4;
     let mut q = DispatchQueue::new(n(WIDTH), 128, 256);
     let mut turns: VecDeque<usize> = VecDeque::new();
-    let mut slots: Vec<VecDeque<(usize, aios_kernel::transport::QueueTicket)>> =
+    let mut slots: Vec<VecDeque<(usize, kernel::transport::QueueTicket)>> =
         (0..GROUPS).map(|_| VecDeque::new()).collect();
     let mut free = [true; GROUPS];
     let caps = [1, 2, 4, 3, 1, 2, 1, 1];

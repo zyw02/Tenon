@@ -27,7 +27,7 @@ extern crate self as plugin_dylib_host;
 #[path = "../tests/support/mod.rs"]
 mod support;
 
-use aios_kernel::{AssemblyError, KernelBuilder, Manifest, Service, ServiceId};
+use kernel::{AssemblyError, KernelBuilder, Manifest, Service, ServiceId};
 use owner::Op;
 use std::{path::PathBuf, sync::Arc};
 
@@ -149,10 +149,10 @@ impl HookPort {
 impl Host {
     fn prepare(
         &self,
-        ctx: &mut aios_kernel::StartContext<'_>,
+        ctx: &mut kernel::StartContext<'_>,
         binary: &Artifact,
         after: bool,
-    ) -> std::result::Result<Arc<host::Instance>, aios_kernel::ComponentError> {
+    ) -> std::result::Result<Arc<host::Instance>, kernel::ComponentError> {
         let (instance, declared) = self.load(ctx.plugin().component(), binary)?;
         let cleanup = instance.clone();
         ctx.defer(move |_| Ok(cleanup.shutdown()?));
@@ -204,10 +204,10 @@ impl Host {
         manifest: Manifest,
         after: bool,
         publish: impl Fn(
-            &mut aios_kernel::StartContext<'_>,
+            &mut kernel::StartContext<'_>,
             ToolPort,
             Option<HookPort>,
-        ) -> aios_kernel::StartResult
+        ) -> kernel::StartResult
         + Send
         + Sync
         + 'static,

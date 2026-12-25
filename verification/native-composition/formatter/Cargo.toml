@@ -5,5 +5,5 @@ edition.workspace = true
 publish = false
 
 [dependencies]
-aios-kernel.workspace = true
+kernel.workspace = true
 composition-contracts.workspace = true

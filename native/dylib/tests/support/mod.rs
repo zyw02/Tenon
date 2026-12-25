@@ -1,5 +1,5 @@
 #![allow(dead_code)]
-use aios_kernel::{ComponentSelection, Kernel, KernelBuilder, Target};
+use kernel::{ComponentSelection, Kernel, KernelBuilder, Target};
 use plugin_dylib_host::{Artifact, Host, Request, Tool};
 use ring::digest::{SHA256, digest};
 use std::{

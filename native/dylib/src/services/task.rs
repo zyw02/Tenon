@@ -9,7 +9,7 @@ use plugin_abi::{
 };
 use std::time::{Duration, Instant};
 
-struct SignalView(aios_kernel::TaskSignal);
+struct SignalView(kernel::TaskSignal);
 impl Signal for SignalView {
     fn cancelled(&self) -> bool {
         self.0.is_cancelled()
@@ -18,7 +18,7 @@ impl Signal for SignalView {
         self.0.deadline()
     }
 }
-struct TaskView<'a>(aios_kernel::TaskContext<'a>);
+struct TaskView<'a>(kernel::TaskContext<'a>);
 impl Blocking for TaskView<'_> {
     fn cancelled(&self) -> bool {
         self.0.is_cancelled()
@@ -32,7 +32,7 @@ struct Pinned {
     owner: Arc<Instance>,
 }
 impl Pinned {
-    fn invoke(self, c: aios_kernel::TaskContext<'_>) -> plugin_sdk::StartResult {
+    fn invoke(self, c: kernel::TaskContext<'_>) -> plugin_sdk::StartResult {
         let _flight = self.owner.enter_image(true)?;
         Ok((self.callback)(TaskContext(&TaskView(c)))?)
     }
@@ -49,7 +49,7 @@ macro_rules! bridge {
                 self.0.cancel()
             }
             fn load(&self) -> Load {
-                let aios_kernel::Load {
+                let kernel::Load {
                     ready_replicas,
                     draining_replicas,
                     running,
@@ -87,7 +87,7 @@ macro_rules! bridge {
                 }
             }
             fn status(&self) -> TaskScopeStatus {
-                let aios_kernel::TaskScopeStatus {
+                let kernel::TaskScopeStatus {
                     closed,
                     cancelled,
                     outstanding,
@@ -127,5 +127,5 @@ macro_rules! bridge {
 fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
-bridge!(aios_kernel::TaskScope<'_>);
-bridge!(aios_kernel::InvocationScope);
+bridge!(kernel::TaskScope<'_>);
+bridge!(kernel::InvocationScope);

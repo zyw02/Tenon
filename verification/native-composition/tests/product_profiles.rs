@@ -5,13 +5,13 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::task::{Context, Poll, Wake, Waker};
 use std::time::Duration;
 
-use aios_kernel::{
-    CallError, CapacityBlocker, CommitEvent, ComponentBatch, ComponentSelection, EventBatch,
-    PrepareError, ScopeChange, ScopeLimits, Service, ServiceKey, UnregisterError,
-};
 use composition_contracts::{Report, TextSource};
 use composition_expanded_source as expanded_source;
 use composition_formatter as formatter;
+use kernel::{
+    CallError, CapacityBlocker, CommitEvent, ComponentBatch, ComponentSelection, EventBatch,
+    PrepareError, ScopeChange, ScopeLimits, Service, ServiceKey, UnregisterError,
+};
 use native_composition_check::{
     LOCAL_SOURCE, compact_limits, formatter_route, reference_kernel, render,
 };
@@ -408,7 +408,7 @@ fn enhanced_recovers_asynchronously_while_standard_and_compact_keep_serving() {
 
 #[test]
 fn managed_product_profiles_use_the_same_kernel_and_preserve_their_selected_boundaries() {
-    use aios_kernel::Target;
+    use kernel::Target;
 
     let kernel = reference_kernel().unwrap();
     kernel.open_scope("compact", compact_limits()).unwrap();

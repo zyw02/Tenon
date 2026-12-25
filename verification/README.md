@@ -8,14 +8,14 @@
 python3 -B verification/check_layout.py
 cargo fmt --all --check
 cargo clippy --workspace --locked --all-features --all-targets -- -D warnings
-cargo test --locked -p aios-kernel --all-targets
+cargo test --locked -p kernel --all-targets
 cargo test --locked --workspace --all-targets
 cargo test --locked --workspace --all-features --all-targets
 cargo test --locked --workspace --all-features --doc
 cargo run --locked --example assembly_order -- --check
 ```
 
-入口检查区分默认宿主、库、示例和可选工具。装配顺序检查比较不同启停路径在相同目标配置下的服务、设置和监听器。另用[独立消费者](../sdk/consumer/)验证插件只需依赖公开 SDK。
+`-p kernel` 单独测试内核库，`--workspace` 覆盖整个工作区。入口检查区分默认宿主、库、示例和可选工具。装配顺序检查比较不同启停路径在相同目标配置下的服务、设置和监听器。另用[独立消费者](../sdk/consumer/)验证插件只需依赖公开 SDK。
 
 ## 动态库与应用嵌入
 

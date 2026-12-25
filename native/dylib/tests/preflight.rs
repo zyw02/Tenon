@@ -1,5 +1,5 @@
 mod support;
-use aios_kernel::{KernelBuilder, Target};
+use kernel::{KernelBuilder, Target};
 use object::{Object, ObjectSection, read::elf::ElfFile64};
 use plugin_dylib_host::{Host, Tool};
 use std::{fs, path::Path};

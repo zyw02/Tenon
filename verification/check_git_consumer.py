@@ -22,12 +22,12 @@ def check_consumer(git_url: str, revision: str) -> None:
             ignore=shutil.ignore_patterns(".cargo", "Cargo.lock", "target"),
         )
         manifest = consumer / "Cargo.toml"
-        local_dependency = 'aios-kernel = { path = "../.." }'
+        local_dependency = 'kernel = { path = "../.." }'
         manifest_text = manifest.read_text(encoding="utf-8")
         if manifest_text.splitlines().count(local_dependency) != 1:
             raise ValueError("expected the fixture workspace's path dependency")
         git_dependency = (
-            f"aios-kernel = {{ git = {json.dumps(git_url)}, rev = {json.dumps(revision)} }}"
+            f"kernel = {{ git = {json.dumps(git_url)}, rev = {json.dumps(revision)} }}"
         )
         manifest.write_text(
             manifest_text.replace(local_dependency, git_dependency), encoding="utf-8"
@@ -45,7 +45,7 @@ def check_consumer(git_url: str, revision: str) -> None:
             kernel_sources = [
                 package.get("source")
                 for package in tomllib.load(lockfile)["package"]
-                if package["name"] == "aios-kernel"
+                if package["name"] == "kernel"
             ]
         expected = f"git+{git_url}?rev={revision}#{revision}"
         if kernel_sources != [expected]:

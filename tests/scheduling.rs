@@ -1,6 +1,6 @@
 #![cfg(feature = "scheduling")]
 //! No sleeps for ordering: poll admission explicitly or use handshake channels.
-use aios_kernel::{
+use kernel::{
     BlockingLimits, CallError, CallOptions, ComponentSelection, Concurrency, EmitError, Kernel,
     KernelBuilder, Manifest, QueueLimits, Replication, ScheduleError, Service, ServiceHandle,
     ServiceId, ServiceSchedule, Target, Topic, TopicId,
@@ -482,7 +482,7 @@ fn only_the_same_synchronous_continuation_can_borrow_a_wrapper_slot() {
 
 #[test]
 fn async_wrapper_loans_require_the_original_dispatch_and_end_on_drop() {
-    use aios_kernel::{
+    use kernel::{
         AsyncServiceContinuation, CallContext, ServiceFuture, ServiceOperation,
         WrappedServiceOperation,
     };
@@ -1301,12 +1301,12 @@ fn caller_deadline_also_applies_to_an_unscheduled_dependency() {
 #[test]
 fn a_product_can_bound_unmodified_late_providers_without_an_executor() {
     let mut builder = KernelBuilder::new();
-    builder.default_service_channel(aios_kernel::ChannelLimits::new(
+    builder.default_service_channel(kernel::ChannelLimits::new(
         n(16),
         QueueLimits::new(999, 65536).unwrap(),
     ));
     let kernel = builder.build();
-    let mut late = aios_kernel::ComponentBatch::new();
+    let mut late = kernel::ComponentBatch::new();
     late.register(Manifest::new("legacy").provides::<Port>(0), |ctx| {
         ctx.publish::<Port>(Box::new(41))
     })
@@ -1362,10 +1362,10 @@ fn host_limits_compose_with_provider_limits_and_user_closures_are_values() {
     )
     .unwrap()
     .with_timeout(Duration::from_secs(20));
-    builder.default_service_channel(aios_kernel::ChannelLimits::new(n(5), QueueLimits::NONE));
+    builder.default_service_channel(kernel::ChannelLimits::new(n(5), QueueLimits::NONE));
     builder.service_channel(
         "p",
-        aios_kernel::ChannelLimits::new(n(2), QueueLimits::new(8, 7).unwrap())
+        kernel::ChannelLimits::new(n(2), QueueLimits::new(8, 7).unwrap())
             .with_timeout(Duration::from_secs(5)),
     );
     builder
@@ -1414,7 +1414,7 @@ fn two_plugins_share_a_channel_fairly_without_request_metadata() {
     let mut b = KernelBuilder::new();
     b.service_channel(
         "p",
-        aios_kernel::ChannelLimits::new(n(2), QueueLimits::new(3, 1024).unwrap()),
+        kernel::ChannelLimits::new(n(2), QueueLimits::new(3, 1024).unwrap()),
     );
     b.register(Manifest::new("p").provide::<Port>(0), |ctx| {
         ctx.provide::<Port>(Box::new(55))
@@ -1461,7 +1461,7 @@ fn two_plugins_share_a_channel_fairly_without_request_metadata() {
     assert_eq!(p.load().unwrap().unwrap().queued, 0);
 }
 
-type FiniteFuture = aios_kernel::ServiceFuture<'static, ()>;
+type FiniteFuture = kernel::ServiceFuture<'static, ()>;
 fn managed_jobs(
     capacity: usize,
     limit: usize,
@@ -2169,7 +2169,7 @@ fn retiring_one_scope_wakes_a_sender_waiting_for_another_scopes_budget() {
 
 #[test]
 fn automatic_admission_covers_mixed_handlers_and_respects_unknowns_and_limits() {
-    use aios_kernel::{ChannelLimits, Execution, Scheduling};
+    use kernel::{ChannelLimits, Execution, Scheduling};
     struct Async;
     impl Service for Async {
         const ID: ServiceId = ServiceId {
@@ -2276,7 +2276,7 @@ fn automatic_admission_covers_mixed_handlers_and_respects_unknowns_and_limits() 
 
 #[test]
 fn default_reentrant_budget_observes_the_process_and_product_overrides_it() {
-    use aios_kernel::{ChannelLimits, Execution, Scheduling};
+    use kernel::{ChannelLimits, Execution, Scheduling};
     let cpus = std::thread::available_parallelism().unwrap_or(n(1)).get();
     let async_policy = |concurrency| Scheduling {
         concurrency,

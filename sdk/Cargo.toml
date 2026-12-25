@@ -17,7 +17,7 @@ scheduling = ["kernel/scheduling"]
 [dependencies]
 serde = { workspace = true, features = ["derive"], optional = true }
 serde_json = { workspace = true, optional = true }
-kernel = { package = "aios-kernel", path = "..", features = ["ctx", "scheduling"] }
+kernel = { path = "..", features = ["ctx", "scheduling"] }
 plugin-macros = { path = "macros" }
 
 [dev-dependencies]

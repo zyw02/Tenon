@@ -3,38 +3,38 @@
 version = 4
 
 [[package]]
-name = "aios-kernel"
-version = "0.1.0"
-
-[[package]]
 name = "composition-contracts"
 version = "0.0.0"
 dependencies = [
- "aios-kernel",
+ "kernel",
 ]
 
 [[package]]
 name = "composition-expanded-source"
 version = "0.0.0"
 dependencies = [
- "aios-kernel",
  "composition-contracts",
+ "kernel",
 ]
 
 [[package]]
 name = "composition-formatter"
 version = "0.0.0"
 dependencies = [
- "aios-kernel",
  "composition-contracts",
+ "kernel",
 ]
+
+[[package]]
+name = "kernel"
+version = "0.1.0"
 
 [[package]]
 name = "native-composition-check"
 version = "0.0.0"
 dependencies = [
- "aios-kernel",
  "composition-contracts",
  "composition-expanded-source",
  "composition-formatter",
+ "kernel",
 ]

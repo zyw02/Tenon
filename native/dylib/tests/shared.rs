@@ -1,6 +1,6 @@
 #![cfg(feature = "shared-runtime")]
 mod support;
-use aios_kernel::{CallError, ComponentSelection, Kernel, KernelBuilder, Target};
+use kernel::{CallError, ComponentSelection, Kernel, KernelBuilder, Target};
 use plugin_dylib_host::{After, Host, Tool};
 use std::{path::Path, time::Duration};
 use support::*;
@@ -209,7 +209,7 @@ fn failed_actor_is_quarantined_without_breaking_peer() {
     assert!(err.is_err());
     let result = k.set_target(SCOPE, Target::new(&[peer]));
     assert!(
-        matches!(result,Err(aios_kernel::ReconcileError::Reclamation {
+        matches!(result,Err(kernel::ReconcileError::Reclamation {
         published: true, ref issues, ..
     }) if issues.iter().map(|r| r.failures.len()).sum::<usize>() == 2),
         "{result:?}"

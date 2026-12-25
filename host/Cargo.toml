@@ -9,6 +9,8 @@ publish = false
 [[bin]]
 name = "kernel"
 path = "src/main.rs"
+# Only the public library should generate doc/kernel/index.html.
+doc = false
 
 [features]
 default = []

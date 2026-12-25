@@ -162,12 +162,12 @@ Rust 原生服务由宿主设置默认或指定服务的通道，也可通过 `s
 
 多个服务的副本可能使用同一组下游资源。只检查各自的在途数时，服务可能已占有实例名额，却还在等下游。联合准入把这组资源的使用情况和实例选择放在同一次决策中，适用于宿主掌握全部入口的本地资源。
 
-**启用范围。** 构建时启用 joint-scheduling，宿主在装配前通过 KernelBuilder::service_lanes 关联服务与执行资源。只有显式关联的提供方进入新路径。普通插件继续使用原服务接口，插件清单不增加并发策略字段。现有服务的调度声明及产品上限继续生效。
+**启用范围。** 在[内核依赖](ctx-sdk/native-guide.md#1-内置组件)上启用 `joint-scheduling` 特性，宿主在装配前通过 `KernelBuilder::service_lanes` 关联服务与执行资源。只有显式关联的提供方进入新路径。普通插件继续使用原服务接口，插件清单不增加并发策略字段。现有服务的调度声明及产品上限继续生效。
 
 ```rust
 // 两个已存在的下游资源，每个同时处理一项。此处不创建线程。
 let one = std::num::NonZeroUsize::MIN;
-let lanes = aios_kernel::ExecutionLanes::new([one, one])?;
+let lanes = kernel::ExecutionLanes::new([one, one])?;
 builder.service_lanes("fixed", &lanes, &[0])?;
 builder.service_lanes("movable", &lanes, &[0, 1])?;
 ```

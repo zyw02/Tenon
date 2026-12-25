@@ -1,6 +1,6 @@
 //! Differential check through the public API. The oracle enumerates subsets
 //! directly and does not use Kernel::plan, topological sorting or rules::runnable.
-use aios_kernel::{Kernel, KernelBuilder, Manifest, RegistrySnapshot, Service, ServiceId, Target};
+use kernel::{Kernel, KernelBuilder, Manifest, RegistrySnapshot, Service, ServiceId, Target};
 
 const IDS: [&str; 4] = ["d", "b", "a", "c"];
 const MASKS: u8 = 1 << IDS.len();
@@ -130,7 +130,7 @@ fn every_four_node_dag_in_one_topological_order_and_each_pair_of_health_masks() 
 
 #[test]
 fn every_loop_free_four_node_digraph_has_the_least_valid_order_or_a_real_cycle() {
-    use aios_kernel::{AssemblyError, Catalog};
+    use kernel::{AssemblyError, Catalog};
 
     // Enumerate independent candidate permutations, with no graph traversal.
     let mut permutations = Vec::new();

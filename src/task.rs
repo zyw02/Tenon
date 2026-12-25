@@ -862,7 +862,7 @@ impl TaskContext<'_> {
     /// same provider withdrawal checks as other calls.
     ///
     /// ```compile_fail
-    /// use aios_kernel::{CallContext, TaskContext};
+    /// use kernel::{CallContext, TaskContext};
     /// fn retain_context(task: &TaskContext<'_>) -> CallContext<'static> {
     ///     task.with_services(|services| services).unwrap()
     /// }
@@ -880,7 +880,7 @@ impl TaskContext<'_> {
     /// are held until the callback completes or its future finishes dropping.
     ///
     /// ```compile_fail
-    /// use aios_kernel::{CallContext, TaskContext};
+    /// use kernel::{CallContext, TaskContext};
     /// async fn retain_context(task: &TaskContext<'_>) -> CallContext<'static> {
     ///     task.with_services_async(|services| Box::pin(async move { services }))
     ///         .await

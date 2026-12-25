@@ -1,5 +1,5 @@
 mod support;
-use aios_kernel::{Kernel, KernelBuilder, Target};
+use kernel::{Kernel, KernelBuilder, Target};
 use plugin_dylib_host::{Host, Tool};
 use std::{ffi::CString, fs, os::unix::fs::MetadataExt, path::Path, sync::Arc, time::Duration};
 use support::*;

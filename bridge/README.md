@@ -96,7 +96,7 @@ Rust 宿主也可用 `node.set_peer_enabled("database", false).await?` 临时停
 
 ## Rust 宿主接入
 
-宿主依赖 `aios-bridge`。只用内核和 SDK 的产品无需依赖本模块。以下配置适用于与 `aios-kernel` 同级的应用，默认启用跨设备通信。应用的 `tls` 特性显式传递给节点模块，确保[完整示例](examples/node.rs)中的条件编译和依赖一致。本机通信可使用 `cargo build --no-default-features` 排除 TLS。
+宿主依赖 `aios-bridge`。只用内核和 SDK 的产品无需依赖本模块。下例默认启用跨设备通信，假设底座源码目录为 `../kernel`。请按实际位置调整两处 `path`。应用的 `tls` 特性显式传递给节点模块，确保[完整示例](examples/node.rs)中的条件编译和依赖一致。本机通信可使用 `cargo build --no-default-features` 排除 TLS。
 
 ```toml
 [features]
@@ -104,13 +104,13 @@ default = ["tls"]
 tls = ["aios-bridge/tls"]
 
 [dependencies]
-aios-bridge = { path = "../aios-kernel/bridge", default-features = false }
-plugin-sdk = { path = "../aios-kernel/sdk", features = ["wire"] }
+aios-bridge = { path = "../kernel/bridge", default-features = false }
+plugin-sdk = { path = "../kernel/sdk", features = ["wire"] }
 tokio = { version = "1", features = ["macros", "rt", "time", "net"] }
 serde_json = "1"
 ```
 
-如需在独立项目中原样运行示例，将 `bridge/examples/node.rs` 复制为 `src/main.rs`，并将 `bridge/examples/node/` 整个目录复制到 `src/node/`。离线使用时将解压后的 SDK 根目录命名为 `aios-kernel`，并从 SDK 根目录调用 `cargo build --offline --manifest-path ../应用目录/Cargo.toml`，使 Cargo 可以读取包内的依赖来源配置。以下片段仅展示关键设置。
+如需在独立项目中原样运行示例，将 `bridge/examples/node.rs` 复制为 `src/main.rs`，并将 `bridge/examples/node/` 整个目录复制到 `src/node/`。使用带离线依赖的源码包时，从解压目录执行 `cargo build --offline --manifest-path ../应用目录/Cargo.toml`，使 Cargo 可以读取包内的依赖来源配置。以下片段仅展示关键设置。
 
 **控制端**本地选用 `lookup` 和 `report`。`report` 依赖 `render`，服务未出现时由内核等待。
 

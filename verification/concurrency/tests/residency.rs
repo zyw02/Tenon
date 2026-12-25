@@ -1,6 +1,6 @@
 //! Run repeated full queues in one process. No session, model or durable history.
 #![cfg(all(feature = "scheduled", target_os = "linux"))]
-use aios_kernel::{
+use kernel::{
     BlockingLimits, CallOptions, Concurrency, KernelBuilder, Manifest, QueueLimits, Replication,
     Service, ServiceHandle, ServiceId, ServiceSchedule,
 };
@@ -57,7 +57,7 @@ fn sample(stage: &str, batch: usize) {
     }
 }
 
-async fn blocking(k: &aios_kernel::Kernel, service: &ServiceHandle<Worker>, batch: usize) {
+async fn blocking(k: &kernel::Kernel, service: &ServiceHandle<Worker>, batch: usize) {
     let mut starts = Vec::new();
     let count = Arc::new(AtomicUsize::new(0));
     let receipts = service
@@ -227,8 +227,8 @@ fn fixed_working_set() {
 
 // Force the exact same full-queue state each time. A fresh watch channel
 // prevents accidental admission of work from an earlier batch.
-async fn async_wave(k: &aios_kernel::Kernel, service: &ServiceHandle<Worker>, batch: usize) {
-    use aios_kernel::{CallError, ScheduleError};
+async fn async_wave(k: &kernel::Kernel, service: &ServiceHandle<Worker>, batch: usize) {
+    use kernel::{CallError, ScheduleError};
     let (open, gate) = watch::channel(false);
     let result = Arc::new(AtomicUsize::new(0));
     let receipts = service
