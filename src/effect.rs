@@ -90,6 +90,16 @@ impl StartContext<'_> {
     where
         F: Future<Output = StartResult> + Send + 'static,
     {
+        // A disposer can temporarily keep the scope alive past task exit.
+        // The task owns this guard from registration, including cancellation
+        // before its first poll. Completion must not rely on TaskScope::drop.
+        struct Finish(Arc<AtomicBool>);
+        impl Drop for Finish {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Release);
+            }
+        }
+
         let scope = Arc::new(self.task_scope()?);
         let effect = Arc::new(TaskEffect {
             label,
@@ -97,7 +107,15 @@ impl StartContext<'_> {
             disposed: scope.effect_flag(),
         });
         let handle = effect.clone();
-        self.spawn_on_activation_async(label, move |_| Box::pin(task(scope, handle)))?;
+        let finish = Finish(effect.disposed.clone());
+        self.spawn_on_activation_async(label, move |_| {
+            Box::pin(async move {
+                // Drop the guard before releasing the pinned future's captures.
+                let mut future = std::pin::pin!(task(scope, handle));
+                let _finish = finish;
+                future.as_mut().await
+            })
+        })?;
         self.component.cleanup.push(Cleanup::Task(effect.clone()));
         Ok(effect)
     }
