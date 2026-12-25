@@ -12,7 +12,7 @@ use aios_adapter_dsh::{
     DshHost, ProviderWorkerOptions, default_dsh_root, plugin_worker_spec, provider_worker_spec,
 };
 use aios_adapter_interop::CallOptions;
-use common::{SdkClient, TestResult, assistant_text};
+use common::{SdkClient, TestResult, assistant_text, tool_events};
 use serde_json::{Value, json};
 
 const MARKER: &str = "AIOS_DSH_TOOL_FS_MARKER_7F3A9C";
@@ -60,6 +60,28 @@ fn generate_overlay(directory: &Path) -> TestResult<PathBuf> {
         );
     let overlay = directory.join("sdk-minimal.generated.patch.yml");
     std::fs::write(&overlay, yaml)?;
+    Ok(overlay)
+}
+
+fn generate_real_native_overlay(directory: &Path) -> TestResult<PathBuf> {
+    let overlay = directory.join("sdk-minimal.real-native.patch.yml");
+    std::fs::write(
+        &overlay,
+        "- id: tool-fs\n  config:\n    read: true\n    readImage: false\n    write: false\n    edit: false\n    applyPatch: false\n- id: tool-registry-native\n  config:\n    allow: [read]\n- id: llm-deepseek\n  config:\n    thinking: disabled\n    maxTokens: 512\n",
+    )?;
+    Ok(overlay)
+}
+
+fn generate_real_split_overlay(directory: &Path) -> TestResult<PathBuf> {
+    let standin = manifest_path("node/standin-plugin.mjs");
+    let overlay = directory.join("sdk-minimal.real-split.patch.yml");
+    std::fs::write(
+        &overlay,
+        format!(
+            "- id: tool-fs\n  disabled: true\n- id: tool-registry-native\n  config:\n    allow: [read]\n- id: llm-deepseek\n  config:\n    thinking: disabled\n    maxTokens: 512\n- insert:\n    - id: dsh-standin\n      name: '{}'\n      config:\n        worker: !!js process.env.AIOS_INTEROP_WORKER\n        socketPath: !!js process.env.AIOS_INTEROP_CONTROL\n        syncSocketPath: !!js process.env.AIOS_INTEROP_SYNC\n        token: !!js process.env.AIOS_INTEROP_TOKEN\n        version: '1'\n",
+            standin.display()
+        ),
+    )?;
     Ok(overlay)
 }
 
@@ -498,6 +520,28 @@ async fn disposal_failure_remains_observable_and_does_not_fake_cleanup() -> Test
     Ok(())
 }
 
+fn assert_real_read_turn(notifications: &[Value], marker: &str) {
+    let calls = tool_events(notifications, "tool/call");
+    assert_eq!(
+        calls.len(),
+        1,
+        "expected exactly one real read call: {calls:?}"
+    );
+    assert_eq!(calls[0]["data"]["name"], "read");
+    let results = tool_events(notifications, "tool/result");
+    assert_eq!(results.len(), 1, "expected exactly one real read result");
+    assert_eq!(results[0]["data"]["error"], Value::Null);
+    assert!(
+        results[0]["data"]["message"].to_string().contains(marker),
+        "the real tool result did not contain the file marker: {}",
+        results[0]
+    );
+    assert!(
+        assistant_text(notifications).contains("AIOS_REAL_READ_DONE"),
+        "the real model did not finish after the read result"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn native_sdk_minimal_baseline_uses_the_same_read_contract() -> TestResult<()> {
     let node = node_24();
@@ -547,5 +591,122 @@ async fn native_sdk_minimal_baseline_uses_the_same_read_contract() -> TestResult
     sdk.request("shutdown", json!({})).await?;
     drop(sdk);
     assert!(child.wait().await?.success());
+    Ok(())
+}
+
+/// Opt-in live API evidence. This is ignored in ordinary offline test runs and
+/// requires DEEPSEEK_API_KEY in the test process environment.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "uses the real DeepSeek API and requires DEEPSEEK_API_KEY"]
+async fn real_deepseek_native_and_split_read() -> TestResult<()> {
+    let api_key = std::env::var("DEEPSEEK_API_KEY")?;
+    assert!(!api_key.is_empty());
+    let node = node_24();
+    let dsh_root = default_dsh_root();
+    let cli = dsh_root.join("node_modules/@deepseek-ai/dsh/lib/bin.js");
+    let temp = tempfile::tempdir()?;
+    let work = temp.path().join("work");
+    std::fs::create_dir(&work)?;
+    let marker_text = "AIOS_DSH_REAL_READ_MARKER_64B28C";
+    let marker = work.join("real-read.txt");
+    std::fs::write(&marker, format!("real DeepSeek read\n{marker_text}\n"))?;
+    let prompt = format!(
+        "Use the read tool exactly once to read {}. Do not use bash or answer from memory. After receiving the tool result, reply exactly AIOS_REAL_READ_DONE.",
+        marker.display()
+    );
+
+    // Native baseline: the same official profile, tool configuration, model,
+    // prompt, and output limit as the split run below.
+    let native_home = temp.path().join("native-home");
+    std::fs::create_dir(&native_home)?;
+    let native_overlay = generate_real_native_overlay(temp.path())?;
+    let mut native = tokio::process::Command::new(&node)
+        .arg(&cli)
+        .args(["--profile", "sdk-minimal", "--patch"])
+        .arg(&native_overlay)
+        .current_dir(&work)
+        .env("DSH_HOME", &native_home)
+        .env("AIOS_DSH_ROOT", &dsh_root)
+        .env("DEEPSEEK_API_KEY", &api_key)
+        .env("DSH_SYSTEM_PROMPT", "AIOS DSH M0 fixture")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::inherit())
+        .kill_on_drop(true)
+        .spawn()?;
+    let native_pid = native.id().unwrap();
+    let mut sdk = SdkClient::new(native.stdin.take().unwrap(), native.stdout.take().unwrap());
+    sdk.initialize_deepseek(&work, "deepseek-flash", 512)
+        .await?;
+    let notifications = sdk.run_turn("real-native-read", &prompt).await?;
+    assert_real_read_turn(&notifications, marker_text);
+    sdk.request("shutdown", json!({})).await?;
+    drop(sdk);
+    assert!(native.wait().await?.success());
+    assert!(!process_alive(native_pid));
+
+    // Split run: only tool-fs and its thin proxies live in A. The official
+    // model provider and every other native component remain in B.
+    let interop_root = temp.path().join("interop");
+    let split_home = temp.path().join("split-home");
+    std::fs::create_dir(&split_home)?;
+    let split_overlay = generate_real_split_overlay(temp.path())?;
+    let unused_requests = temp.path().join("unused-real-requests.jsonl");
+    let mut provider = provider_worker_spec(ProviderWorkerOptions {
+        node: &node,
+        dsh_root: &dsh_root,
+        overlay: &split_overlay,
+        dsh_home: &split_home,
+        cwd: &work,
+        read_path: &marker,
+        requests_file: &unused_requests,
+        final_text: "unused-real-model-fixture",
+    });
+    provider
+        .env
+        .insert("DEEPSEEK_API_KEY".into(), api_key.clone());
+    let host = DshHost::start(
+        &interop_root,
+        plugin_worker_spec(&node, &manifest_path("node/worker.mjs"), &work, &dsh_root),
+        provider,
+    )
+    .await?;
+    let plugin = host.plugin_worker();
+    let provider_snapshot = host.provider_worker().await;
+    let description = host.describe_plugin().await?;
+    assert_eq!(mounts(&description).len(), 1);
+    assert_eq!(
+        mounts(&description)[0]["module"],
+        "@deepseek-ai/dsh-tool-fs"
+    );
+    assert_eq!(mounts(&description)[0]["fiberState"], 2);
+
+    let (stdin, stdout) = host.take_provider_stdio().await?;
+    let mut sdk = SdkClient::new(stdin, stdout);
+    sdk.initialize_deepseek(&work, "deepseek-flash", 512)
+        .await?;
+    let notifications = sdk.run_turn("real-split-read", &prompt).await?;
+    assert_real_read_turn(&notifications, marker_text);
+    assert!(
+        host.describe_provider().await?["calls"]["dsh.fs.readText"]
+            .as_u64()
+            .unwrap_or(0)
+            >= 1
+    );
+    sdk.request("shutdown", json!({})).await?;
+    drop(sdk);
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while process_alive(provider_snapshot.pid) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .map_err(|_| "real split B did not exit after SDK shutdown")?;
+    host.stop_provider().await?;
+    host.shutdown().await?;
+    assert!(!process_alive(plugin.pid));
+    assert!(!process_alive(provider_snapshot.pid));
+    assert!(!interop_root.join(&plugin.id).exists());
+    assert!(!interop_root.join(&provider_snapshot.id).exists());
     Ok(())
 }

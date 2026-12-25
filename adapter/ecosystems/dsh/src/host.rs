@@ -10,7 +10,10 @@ use tokio::process::{ChildStdin, ChildStdout};
 use tokio::sync::Mutex;
 
 use crate::{
-    contracts::{STANDIN_COMPONENT, TOOL_FS_COMPONENT, TOOL_FS_CONTRACTS, WORKER_MOUNT_CONTRACT},
+    contracts::{
+        ContractDescriptor, STANDIN_COMPONENT, TOOL_BASH_COMPONENT, TOOL_BASH_CONTRACTS,
+        TOOL_FS_COMPONENT, TOOL_FS_CONTRACTS, WORKER_MOUNT_CONTRACT,
+    },
     invoker::KernelInvoker,
     standin::{Standin, interop_contract},
     tool_fs::{WORKER_DESCRIBE_METHOD, worker_lifecycle_contract},
@@ -20,6 +23,51 @@ pub const DEFAULT_SCOPE: &str = "adapter.dsh.sdk-minimal";
 pub const DEFAULT_CALL_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub type DshResult<T> = std::result::Result<T, plugin_sdk::ComponentError>;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SplitComponent {
+    ToolFs,
+    ToolBashPersistent,
+}
+
+impl SplitComponent {
+    fn component_id(self) -> &'static str {
+        match self {
+            Self::ToolFs => TOOL_FS_COMPONENT,
+            Self::ToolBashPersistent => TOOL_BASH_COMPONENT,
+        }
+    }
+
+    fn contracts(self) -> &'static [ContractDescriptor] {
+        match self {
+            Self::ToolFs => TOOL_FS_CONTRACTS,
+            Self::ToolBashPersistent => TOOL_BASH_CONTRACTS,
+        }
+    }
+
+    fn register(
+        self,
+        builder: &mut impl host::PluginRegistry,
+        worker: WorkerHandle,
+        timeout: Duration,
+    ) -> std::result::Result<(), kernel::AssemblyError> {
+        match self {
+            Self::ToolFs => crate::tool_fs::register(builder, worker, timeout),
+            Self::ToolBashPersistent => crate::tool_bash::register(builder, worker, timeout),
+        }
+    }
+
+    async fn mount(
+        self,
+        worker: &WorkerHandle,
+        timeout: Duration,
+    ) -> std::result::Result<Value, aios_adapter_interop::InteropError> {
+        match self {
+            Self::ToolFs => crate::tool_fs::mount(worker, timeout).await,
+            Self::ToolBashPersistent => crate::tool_bash::mount(worker, timeout).await,
+        }
+    }
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct WorkerSnapshot {
@@ -53,6 +101,7 @@ pub struct DshHost {
     kernel: Arc<Kernel>,
     scope: String,
     plugin: WorkerHandle,
+    component: SplitComponent,
     provider: Mutex<ProviderState>,
     timeout: Duration,
 }
@@ -63,10 +112,20 @@ impl DshHost {
         plugin_spec: WorkerSpec,
         provider_spec: WorkerSpec,
     ) -> DshResult<Self> {
-        Self::start_in_scope(
+        Self::start_component(root, plugin_spec, provider_spec, SplitComponent::ToolFs).await
+    }
+
+    pub async fn start_component(
+        root: impl AsRef<Path>,
+        plugin_spec: WorkerSpec,
+        provider_spec: WorkerSpec,
+        component: SplitComponent,
+    ) -> DshResult<Self> {
+        Self::start_component_in_scope(
             root,
             plugin_spec,
             provider_spec,
+            component,
             DEFAULT_SCOPE,
             DEFAULT_CALL_TIMEOUT,
         )
@@ -80,12 +139,32 @@ impl DshHost {
         scope: impl Into<String>,
         timeout: Duration,
     ) -> DshResult<Self> {
+        Self::start_component_in_scope(
+            root,
+            plugin_spec,
+            provider_spec,
+            SplitComponent::ToolFs,
+            scope,
+            timeout,
+        )
+        .await
+    }
+
+    pub async fn start_component_in_scope(
+        root: impl AsRef<Path>,
+        plugin_spec: WorkerSpec,
+        provider_spec: WorkerSpec,
+        component: SplitComponent,
+        scope: impl Into<String>,
+        timeout: Duration,
+    ) -> DshResult<Self> {
         let interop = Arc::new(Interop::new(root.as_ref())?);
         let scope = scope.into();
         let startup = Self::assemble(
             interop.clone(),
             plugin_spec,
             provider_spec,
+            component,
             scope.clone(),
             timeout,
         )
@@ -105,6 +184,7 @@ impl DshHost {
         interop: Arc<Interop>,
         plugin_spec: WorkerSpec,
         provider_spec: WorkerSpec,
+        component: SplitComponent,
         scope: String,
         timeout: Duration,
     ) -> DshResult<Self> {
@@ -132,9 +212,9 @@ impl DshHost {
         let standin = Standin::new(interop.clone(), plugin_id.clone(), provider_id.clone());
         let mut builder = host::builder();
         crate::standin::register(&mut builder, standin)?;
-        crate::tool_fs::register(&mut builder, plugin.clone(), timeout)?;
+        component.register(&mut builder, plugin.clone(), timeout)?;
         let kernel = Arc::new(builder.build());
-        for descriptor in TOOL_FS_CONTRACTS {
+        for descriptor in component.contracts() {
             interop.bind(
                 plugin_id.clone(),
                 provider_id.clone(),
@@ -149,17 +229,18 @@ impl DshHost {
         let report = kernel
             .set_target_async(
                 &scope,
-                Target::from_ids(&[STANDIN_COMPONENT, TOOL_FS_COMPONENT]),
+                Target::from_ids(&[STANDIN_COMPONENT, component.component_id()]),
             )
             .await?;
         ensure_mounted(&report)?;
-        crate::tool_fs::mount(&plugin, timeout).await?;
+        component.mount(&plugin, timeout).await?;
 
         Ok(Self {
             interop,
             kernel,
             scope,
             plugin,
+            component,
             provider: Mutex::new(ProviderState {
                 handle: provider,
                 mounted: true,
@@ -262,7 +343,10 @@ impl DshHost {
         provider.mounted = false;
         let report = self
             .kernel
-            .set_target_async(&self.scope, Target::from_ids(&[TOOL_FS_COMPONENT]))
+            .set_target_async(
+                &self.scope,
+                Target::from_ids(&[self.component.component_id()]),
+            )
             .await?;
         // A missing required provider is the expected suspended state here;
         // startup failures are not.
@@ -286,11 +370,11 @@ impl DshHost {
             .kernel
             .set_target_async(
                 &self.scope,
-                Target::from_ids(&[STANDIN_COMPONENT, TOOL_FS_COMPONENT]),
+                Target::from_ids(&[STANDIN_COMPONENT, self.component.component_id()]),
             )
             .await?;
         ensure_mounted(&report)?;
-        crate::tool_fs::mount(&self.plugin, self.timeout).await?;
+        self.component.mount(&self.plugin, self.timeout).await?;
         provider.mounted = true;
         Ok(snapshot)
     }

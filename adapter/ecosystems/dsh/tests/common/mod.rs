@@ -41,6 +41,26 @@ impl SdkClient {
         .await
     }
 
+    pub async fn initialize_deepseek(
+        &mut self,
+        cwd: &std::path::Path,
+        model: &str,
+        max_tokens: u64,
+    ) -> TestResult<Value> {
+        self.request(
+            "initialize",
+            json!({
+                "cwd": cwd,
+                "provider": "deepseek-official",
+                "model": model,
+                "reasoningEffort": "off",
+                "maxTokens": max_tokens,
+                "approvalRequests": false,
+            }),
+        )
+        .await
+    }
+
     /// Prompt and wait for the official server's idle boundary. The returned
     /// notifications include the complete model/tool turn recorded by the SDK.
     pub async fn run_turn(&mut self, session_id: &str, text: &str) -> TestResult<Vec<Value>> {
@@ -105,6 +125,16 @@ impl SdkClient {
         .await
         .map_err(|_| -> Box<dyn Error + Send + Sync> { format!("SDK {method} timed out").into() })?
     }
+}
+
+pub fn tool_events<'a>(notifications: &'a [Value], kind: &str) -> Vec<&'a Value> {
+    notifications
+        .iter()
+        .filter_map(|notification| {
+            let event = &notification["params"]["event"];
+            (notification["method"] == "session.event" && event["type"] == kind).then_some(event)
+        })
+        .collect()
 }
 
 pub fn assistant_text(notifications: &[Value]) -> String {

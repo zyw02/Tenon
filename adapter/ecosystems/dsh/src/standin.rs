@@ -9,9 +9,10 @@ use plugin_sdk::{ComponentError, prelude::*};
 use serde_json::{Value, json};
 
 use crate::contracts::{
-    ContractDescriptor, DshFs, DshFsService, DshSystemPrompt, DshSystemPromptService, DshTools,
-    DshToolsService, DshWorkingDirectory, DshWorkingDirectoryService, FS_CONTRACT,
-    SYSTEM_PROMPT_CONTRACT, TOOLS_CONTRACT, WORKING_DIRECTORY_CONTRACT,
+    ContractDescriptor, DshFs, DshFsService, DshSystemPrompt, DshSystemPromptService, DshTerminals,
+    DshTerminalsService, DshTools, DshToolsService, DshWorkingDirectory,
+    DshWorkingDirectoryService, FS_CONTRACT, SYSTEM_PROMPT_CONTRACT, TERMINALS_CONTRACT,
+    TOOLS_CONTRACT, WORKING_DIRECTORY_CONTRACT,
 };
 
 /// Convert one static DSH allowlist to the runtime-neutral interop representation.
@@ -121,6 +122,47 @@ impl DshSystemPrompt for Standin {
     }
 }
 
+impl DshTerminals for Standin {
+    async fn spawn(&self, owner: Value, request: Value, signal: Option<Value>) -> Result<Value> {
+        Ok(self
+            .call(
+                &TERMINALS_CONTRACT,
+                "spawn",
+                json!([owner, request, signal]),
+            )
+            .await?)
+    }
+
+    async fn start_send(&self, owner: Value, id: String, request: Value) -> Result<Value> {
+        Ok(self
+            .call(
+                &TERMINALS_CONTRACT,
+                "startSend",
+                json!([owner, id, request]),
+            )
+            .await?)
+    }
+
+    async fn read(&self, owner: Value, id: String, request: Value) -> Result<Value> {
+        Ok(self
+            .call(&TERMINALS_CONTRACT, "read", json!([owner, id, request]))
+            .await?)
+    }
+
+    async fn kill(&self, owner: Value, id: String, reason: String) -> Result<bool> {
+        let value = self
+            .call(&TERMINALS_CONTRACT, "kill", json!([owner, id, reason]))
+            .await?;
+        serde_json::from_value(value).map_err(|error| Box::new(error) as ComponentError)
+    }
+
+    async fn list(&self, owner: Value) -> Result<Value> {
+        Ok(self
+            .call(&TERMINALS_CONTRACT, "list", json!([owner]))
+            .await?)
+    }
+}
+
 impl DshWorkingDirectory for Standin {
     async fn ensure(&self, agent: Value, signal: Option<Value>) -> Result<String> {
         self.string(
@@ -142,11 +184,13 @@ pub fn register(
         .provide::<DshFsService>(0)
         .provide::<DshToolsService>(0)
         .provide::<DshSystemPromptService>(0)
+        .provide::<DshTerminalsService>(0)
         .provide::<DshWorkingDirectoryService>(0);
     plugin_sdk::host::register(builder, manifest, move |ctx| {
         ctx.provide::<DshFsService>(standin.clone())?;
         ctx.provide::<DshToolsService>(standin.clone())?;
         ctx.provide::<DshSystemPromptService>(standin.clone())?;
+        ctx.provide::<DshTerminalsService>(standin.clone())?;
         ctx.provide::<DshWorkingDirectoryService>(standin.clone())
     })
 }

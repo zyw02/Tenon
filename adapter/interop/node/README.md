@@ -101,17 +101,26 @@ handlers.set("callbacks.run", payload => {
 });
 ```
 
-`encode`/`decode` support BigInt, callbacks, handles, symbols, AbortSignals,
-arrays, and plain objects. Symbols are exported as handles. Object properties
+`encode`/`decode` support BigInt, callbacks, handles, native Promises, symbols,
+AbortSignals, arrays, and plain objects. Symbols are exported as handles. Object properties
 whose value is `undefined` are omitted, while array entries and a top-level
 `undefined` remain `null`. Local reference tags contain the current `worker` and `epoch`.
 Remote proxies and signals are recorded in a `WeakMap`; encoding a decoded
 reference again returns its original tag. A reference returned to its owner is
 decoded to the original local object. Reserved-tag collisions and non-plain
-objects become handles. `invokeLocal` and `invokeLocalSync` accept
-`{ reference, method, args }`; `method: null` invokes a callback, while a string
-invokes a handle method. With the reserved handler context they also implement
-release and signal-abort operations.
+objects become handles. Native Promises receive a distinct `promise` tag and
+always use asynchronous invocation, including their callbacks. Handle method
+names may be dotted paths such as `ctx.effect`; a Promise-valued getter can
+therefore be awaited through `done.then` while `readOutput` remains synchronous.
+Prototype-related path segments are rejected. Callable thenable Cordis
+disposers remain callable and are not mistaken for Promise objects.
+`invokeLocal` and `invokeLocalSync` accept `{ reference, method, args }`;
+`method: null` invokes a callback, while a string invokes a handle method. With
+the reserved handler context they also implement release and signal-abort
+operations.
+
+`createValueCodec` and `createServiceProxy` accept `requestTimeoutMs` (default
+30000) for components whose native operation deadline is explicitly longer.
 
 `describeService(service, object, { version = "1.0", syncMethods = [] })`
 returns `{ service, version, methods, props }`. Methods found on the object or
@@ -137,5 +146,6 @@ paths with `[service, method]`, so a tool callback is at a path such as
 service proxies retain the descriptor's per-method `sync` behavior. The
 predicate can therefore keep `tools.register` synchronous while tagging its
 nested `execute` callback asynchronous, and independently mark the native
-`output` methods synchronous. Decoded synchronous references always use
-`requestSync`, independent of which codec decoded them.
+`output` methods synchronous. Decoded synchronous references use
+`requestSync`, independent of which codec decoded them, except native Promise
+references and Promise `then`/`catch`/`finally` paths, which are asynchronous.

@@ -76,6 +76,37 @@ test('mock provider emits one read call and then the configured final text', asy
   }
 });
 
+test('mock provider emits an ordered Bash script before the final text', async () => {
+  let registration;
+  const ctx = {
+    llm: {
+      registerAdapter(providers, adapter) {
+        registration = { providers, adapter };
+      },
+    },
+  };
+  await apply(ctx, {
+    dshRoot,
+    script: { commands: ['first', 'second'], finalText: 'Bash finished.' },
+  });
+  const messages = [{ role: 'user', content: [] }];
+  for (const [index, command] of ['first', 'second'].entries()) {
+    const chunks = await collect(registration.adapter.stream({
+      messages,
+      signal: new AbortController().signal,
+    }));
+    const call = chunks.find(chunk => chunk.type === 'block-end').block;
+    assert.equal(call.name, 'bash');
+    assert.deepEqual(JSON.parse(call.arguments), { command });
+    messages.push({ role: 'tool', content: [{ type: 'text', text: `result ${index}` }] });
+  }
+  const final = await collect(registration.adapter.stream({
+    messages,
+    signal: new AbortController().signal,
+  }));
+  assert.equal(final.find(chunk => chunk.type === 'text-delta').text, 'Bash finished.');
+});
+
 test('mock provider validates its script without registering a route', async () => {
   let registered = false;
   const ctx = { llm: { registerAdapter() { registered = true; } } };

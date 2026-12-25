@@ -4,12 +4,20 @@ import { pathToFileURL } from 'node:url';
 import { connectEndpoint } from '../../../interop/node/endpoint.mjs';
 import { createServiceProxy } from '../../../interop/node/proxy.mjs';
 
-const TOOL_FS_MODULE = '@deepseek-ai/dsh-tool-fs';
+const COMPONENT_MODULES = Object.freeze({
+  'tool-fs': '@deepseek-ai/dsh-tool-fs',
+  'persistent-bash': '@deepseek-ai/dsh-tool-bash-persistent',
+});
+const COMPONENT_SERVICES = Object.freeze({
+  'tool-fs': ['dsh.fs', 'dsh.tools', 'dsh.systemPrompt', 'dsh.workingDirectory'],
+  'persistent-bash': ['dsh.tools', 'dsh.terminals', 'dsh.workingDirectory'],
+});
 const CONTRACT_VERSION = '1';
 const SERVICE_PROPERTIES = Object.freeze({
   'dsh.fs': 'fs',
   'dsh.tools': 'tools',
   'dsh.systemPrompt': 'systemPrompt',
+  'dsh.terminals': 'terminals',
   'dsh.workingDirectory': 'workingDirectory',
 });
 const READ_ONLY_CONFIG = Object.freeze({
@@ -18,6 +26,12 @@ const READ_ONLY_CONFIG = Object.freeze({
   write: false,
   edit: false,
   applyPatch: false,
+});
+const PERSISTENT_BASH_CONFIG = Object.freeze({
+  backendType: 'shell',
+  timeoutMs: 300_000,
+  maxOutputChars: 16_000,
+  description: 'Run commands in a persistent bash shell.',
 });
 const SYNC_TOOL_CALLBACKS = new Set([
   'isConcurrencySafe',
@@ -57,23 +71,25 @@ function connectionOptions() {
   };
 }
 
-async function loadDsh(root) {
+async function loadDsh(root, moduleName) {
   if (typeof root !== 'string' || root.length === 0) {
     throw invalidRequest('mount requires AIOS_DSH_ROOT, a dshRoot argument, or payload.dshRoot');
   }
   const require = createRequire(resolve(root, 'package.json'));
   const { Context } = await Promise.resolve().then(() => require('@deepseek-ai/cordis'));
-  const toolFs = await import(pathToFileURL(require.resolve(TOOL_FS_MODULE)).href);
-  return { Context, toolFs };
+  const plugin = await import(pathToFileURL(require.resolve(moduleName)).href);
+  return { Context, plugin };
 }
 
-function descriptorsFrom(payload) {
+function descriptorsFrom(payload, instance) {
+  const required = COMPONENT_SERVICES[instance];
+  if (!required) throw invalidRequest(`unsupported DSH component: ${instance}`);
   const descriptors = payload?.descriptors;
   if (!Array.isArray(descriptors)) throw invalidRequest('mount requires a descriptors array');
   const seen = new Set();
   for (const descriptor of descriptors) {
     if (!descriptor || typeof descriptor.service !== 'string'
-      || !Object.hasOwn(SERVICE_PROPERTIES, descriptor.service)) {
+      || !required.includes(descriptor.service)) {
       throw invalidRequest(`unsupported DSH service descriptor: ${descriptor?.service ?? '<missing>'}`);
     }
     if (seen.has(descriptor.service)) {
@@ -81,7 +97,7 @@ function descriptorsFrom(payload) {
     }
     seen.add(descriptor.service);
   }
-  for (const service of Object.keys(SERVICE_PROPERTIES)) {
+  for (const service of required) {
     if (!seen.has(service)) throw invalidRequest(`missing DSH service descriptor: ${service}`);
   }
   return descriptors;
@@ -90,7 +106,7 @@ function descriptorsFrom(payload) {
 function mountDescription(instance, mounted) {
   return {
     instance,
-    module: TOOL_FS_MODULE,
+    module: mounted.module,
     callback: mounted.fiber.runtime?.callback?.name,
     config: { ...mounted.config },
     services: mounted.services.slice(),
@@ -106,7 +122,6 @@ function isRevokedCleanup(error) {
 
 export async function startWorker(options = {}) {
   const mounts = new Map();
-  let sequence = 0;
   let endpoint;
   let shuttingDown = false;
   let dshRoot = options.dshRoot ?? process.env.AIOS_DSH_ROOT ?? process.argv[2];
@@ -142,15 +157,16 @@ export async function startWorker(options = {}) {
 
   async function mount(payload = {}) {
     if (shuttingDown) throw invalidRequest('worker is shutting down');
-    const descriptors = descriptorsFrom(payload);
-    const instance = payload.instance ?? `tool-fs-${++sequence}`;
+    const instance = payload.instance ?? 'tool-fs';
+    const descriptors = descriptorsFrom(payload, instance);
     if (typeof instance !== 'string' || instance.length === 0) {
       throw invalidRequest('mount instance must be a non-empty string');
     }
     if (mounts.has(instance)) throw invalidRequest(`duplicate mount instance: ${instance}`);
 
     dshRoot = payload.dshRoot ?? dshRoot;
-    const { Context, toolFs } = await loadDsh(dshRoot);
+    const { Context, plugin } = await loadDsh(dshRoot, COMPONENT_MODULES[instance]);
+    const config = instance === 'persistent-bash' ? PERSISTENT_BASH_CONFIG : READ_ONLY_CONFIG;
     const ctx = new Context();
     const services = [];
     const disposers = [];
@@ -161,6 +177,7 @@ export async function startWorker(options = {}) {
         const proxy = createServiceProxy(endpoint, descriptor, {
           version: CONTRACT_VERSION,
           isSync: syncCallback,
+          requestTimeoutMs: instance === 'persistent-bash' ? 305_000 : 30_000,
         });
         if (descriptor.service === 'dsh.tools' || descriptor.service === 'dsh.systemPrompt') {
           const method = descriptor.service === 'dsh.tools' ? 'register' : 'section';
@@ -179,16 +196,17 @@ export async function startWorker(options = {}) {
         ctx.provide(property, proxy);
         services.push(descriptor.service);
       }
-      fiber = await ctx.plugin(toolFs, { ...READ_ONLY_CONFIG });
+      fiber = await ctx.plugin(plugin, { ...config });
       if (fiber.state !== 2) {
         await fiber.dispose();
-        throw new Error('tool-fs did not activate with the supplied native service proxies');
+        throw new Error(`${instance} did not activate with the supplied native service proxies`);
       }
       const mounted = {
         ctx,
         fiber,
         services,
-        config: { ...READ_ONLY_CONFIG },
+        module: COMPONENT_MODULES[instance],
+        config: { ...config },
         supportPlugins: [],
         disposers,
         cleanup: 'active',
@@ -224,7 +242,7 @@ export async function startWorker(options = {}) {
     const instances = [...mounts.keys()].reverse();
     const results = await Promise.allSettled(instances.map(instance => unmount({ instance })));
     const errors = results.filter(result => result.status === 'rejected').map(result => result.reason);
-    if (errors.length > 0) throw new AggregateError(errors, 'failed to dispose tool-fs mounts');
+    if (errors.length > 0) throw new AggregateError(errors, 'failed to dispose DSH mounts');
   }
 
   async function shutdown() {

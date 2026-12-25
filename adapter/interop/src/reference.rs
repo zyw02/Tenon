@@ -31,6 +31,7 @@ pub struct Reference {
 pub enum ReferenceKind {
     Callback,
     Handle,
+    Promise,
     Signal,
 }
 

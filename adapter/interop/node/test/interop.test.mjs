@@ -169,6 +169,25 @@ test("path-sensitive sync tags preserve async execute and encode ToolExecution v
   for (const call of outputCalls) assert.equal(call.payload.args[0].$aiosRef.sync, true);
 });
 
+test("terminal-like values preserve async promises and nested sync methods", TEST_OPTIONS, async t => {
+  const { host, a } = await createSyncProviderPair(t);
+  await host.provide("terminal", "b");
+  const terminal = createServiceProxy(a, describeService("terminal", {
+    startSend() {},
+    owner() {},
+  }, { syncMethods: ["startSend", "owner"] }));
+  const operation = terminal.startSend();
+  assert.deepEqual(operation.readOutput(), { delta: "chunk", truncated: false });
+  assert.deepEqual(await operation.done, { viewport: "done" });
+  const owner = terminal.owner();
+  let disposed = "";
+  const disposer = owner.ctx.effect(value => { disposed = value; });
+  assert.equal(typeof disposer, "function");
+  assert.equal(disposer(), "released");
+  assert.equal(disposed, "disposed");
+  assert.throws(() => owner.ctx.constructor(), error => error.code === "invalid_request");
+});
+
 test("sync render executes a nested sync callback while the caller waits", TEST_OPTIONS, async t => {
   const { host, a, provider } = await createSyncProviderPair(t);
   const requestIds = [];

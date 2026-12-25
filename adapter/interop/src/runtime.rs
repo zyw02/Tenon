@@ -1144,7 +1144,20 @@ impl InteropInner {
         }
         call.provider = reference.owner.clone();
         active.set_provider(&call.provider);
-        let sync = reference.sync && call.method == "invoke";
+        let promise_method = call.method == "invoke"
+            && call
+                .payload
+                .get("method")
+                .and_then(Value::as_str)
+                .is_some_and(|method| {
+                    method == "then"
+                        || method == "catch"
+                        || method == "finally"
+                        || method.ends_with(".then")
+                        || method.ends_with(".catch")
+                        || method.ends_with(".finally")
+                });
+        let sync = reference.sync && call.method == "invoke" && !promise_method;
         let channel = if sync {
             Channel::Sync
         } else {

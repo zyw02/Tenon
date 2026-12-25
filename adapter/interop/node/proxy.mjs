@@ -33,7 +33,7 @@ function referenceKey(tag) {
 }
 
 function validateTag(tag) {
-  if (!isPlainObject(tag) || !["callback", "handle", "signal"].includes(tag.kind)
+  if (!isPlainObject(tag) || !["callback", "handle", "promise", "signal"].includes(tag.kind)
     || typeof tag.owner !== "string" || tag.owner.length === 0
     || !Number.isSafeInteger(tag.ownerEpoch) || tag.ownerEpoch < 1
     || typeof tag.token !== "string" || tag.token.length === 0
@@ -93,13 +93,16 @@ function installCodec(endpoint, codec) {
   });
 }
 
-export function createValueCodec(endpoint, { isSync = false } = {}) {
+export function createValueCodec(endpoint, { isSync = false, requestTimeoutMs = 30_000 } = {}) {
   if (!endpoint?.identity || typeof endpoint.request !== "function"
     || typeof endpoint.requestSync !== "function") {
     throw new TypeError("endpoint must provide identity, request, and requestSync");
   }
   if (typeof isSync !== "function" && typeof isSync !== "boolean") {
     throw new TypeError("isSync must be a boolean or a (path, value) function");
+  }
+  if (!Number.isSafeInteger(requestTimeoutMs) || requestTimeoutMs <= 0) {
+    throw new TypeError("requestTimeoutMs must be a positive safe integer");
   }
   const { worker, epoch } = endpoint.identity;
   const prefix = randomUUID();
@@ -117,8 +120,10 @@ export function createValueCodec(endpoint, { isSync = false } = {}) {
     }, REFERENCE_VERSION).catch(() => {});
   }
 
-  function exportReference(value, kind, path) {
-    const synchronous = kind === "signal" ? false : Boolean(syncFor(path, value));
+  function exportReference(value, kind, path, forceAsync = false) {
+    const synchronous = kind === "signal" || kind === "promise" || forceAsync
+      ? false
+      : Boolean(syncFor(path, value));
     const registry = typeof value === "symbol" ? localSymbolTags : localTags;
     let tags = registry.get(value);
     const existing = tags?.get(synchronous);
@@ -148,31 +153,36 @@ export function createValueCodec(endpoint, { isSync = false } = {}) {
     return tag;
   }
 
-  function encode(value, path = []) {
+  function encode(value, path = [], forceAsync = false) {
     if (value === null || value === undefined) return null;
     const type = typeof value;
     if (type === "string" || type === "number" || type === "boolean") return value;
     if (type === "bigint") return { [BIGINT_KEY]: String(value) };
-    if (type === "symbol") return { [REF_KEY]: exportReference(value, "handle", path) };
+    if (type === "symbol") return { [REF_KEY]: exportReference(value, "handle", path, forceAsync) };
     if (type !== "object" && type !== "function") {
       throw invalid(`Cannot encode a ${type} value`);
     }
     const returnedTag = remoteTags.get(value);
     if (returnedTag) return { [REF_KEY]: returnedTag };
-    if (type === "function") return { [REF_KEY]: exportReference(value, "callback", path) };
-    if (isAbortSignal(value)) return { [REF_KEY]: exportReference(value, "signal", path) };
+    if (type === "function") {
+      return { [REF_KEY]: exportReference(value, "callback", path, forceAsync) };
+    }
+    if (isAbortSignal(value)) return { [REF_KEY]: exportReference(value, "signal", path, true) };
+    if (value instanceof Promise) {
+      return { [REF_KEY]: exportReference(value, "promise", path, true) };
+    }
     if (!Array.isArray(value) && !isPlainObject(value)) {
-      return { [REF_KEY]: exportReference(value, "handle", path) };
+      return { [REF_KEY]: exportReference(value, "handle", path, forceAsync) };
     }
     if (isPlainObject(value) && (hasOwn(value, REF_KEY) || hasOwn(value, BIGINT_KEY))) {
-      return { [REF_KEY]: exportReference(value, "handle", path) };
+      return { [REF_KEY]: exportReference(value, "handle", path, forceAsync) };
     }
     if (Array.isArray(value)) {
-      return value.map((item, index) => encode(item, [...path, index]));
+      return value.map((item, index) => encode(item, [...path, index], forceAsync));
     }
     return Object.fromEntries(Object.entries(value)
       .filter(([, item]) => item !== undefined)
-      .map(([key, item]) => [key, encode(item, [...path, key])]));
+      .map(([key, item]) => [key, encode(item, [...path, key], forceAsync)]));
   }
 
   function localReference(tag) {
@@ -204,6 +214,10 @@ export function createValueCodec(endpoint, { isSync = false } = {}) {
     return controller.signal;
   }
 
+  function isPromiseMethod(method) {
+    return typeof method === "string" && /(?:^|\.)(?:then|catch|finally)$/.test(method);
+  }
+
   function invokeRemote(tag, method, args) {
     if (disposed) {
       throw protocolError("binding_retired", "Reference codec is closed", {
@@ -211,30 +225,64 @@ export function createValueCodec(endpoint, { isSync = false } = {}) {
         started: false,
       });
     }
+    const asynchronous = tag.kind === "promise" || isPromiseMethod(method);
     const payload = {
       reference: tag,
       method,
-      args: args.map((item, index) => encode(item, ["args", index])),
+      args: args.map((item, index) => encode(item, ["args", index], asynchronous)),
     };
-    if (tag.sync) {
+    if (tag.sync && !asynchronous) {
       return decode(endpoint.requestSync(REFERENCE_SERVICE, "invoke", payload, {
-        timeoutMs: 30_000,
+        timeoutMs: requestTimeoutMs,
       }, REFERENCE_VERSION));
     }
     return endpoint.request(REFERENCE_SERVICE, "invoke", payload, {
-      timeoutMs: 30_000,
+      timeoutMs: requestTimeoutMs,
     }, REFERENCE_VERSION).then(result => decode(result));
   }
 
-  function remoteHandle(tag) {
-    const target = Object.create(null);
-    const proxy = new Proxy(target, {
+  function remoteHandle(tag, path = []) {
+    const target = path.length === 0 ? Object.create(null) : function () {};
+    const traps = {
       get(_target, property) {
-        if (property === "then" || property === "toJSON" || property === "valueOf") return undefined;
+        if ((property === "then" && path.length === 0)
+          || property === "toJSON" || property === "valueOf") return undefined;
         if (property === "toString") return () => "[object RemoteHandle]";
         if (property === Symbol.toStringTag) return "RemoteHandle";
         if (property === Symbol.for("nodejs.util.inspect.custom")) return () => `[RemoteHandle ${tag.owner}:${tag.token}]`;
         if (typeof property !== "string") return undefined;
+        return remoteHandle(tag, [...path, property]);
+      },
+    };
+    if (path.length > 0) {
+      traps.apply = (_target, _this, args) => {
+        const method = path.join(".");
+        const pending = invokeRemote(tag, method, args);
+        if (isPromiseMethod(method)) pending.catch(() => {});
+        return pending;
+      };
+    }
+    const proxy = new Proxy(target, traps);
+    remoteTags.set(proxy, tag);
+    return proxy;
+  }
+
+  function remotePromise(tag) {
+    const target = Object.create(null);
+    const proxy = new Proxy(target, {
+      get(_target, property) {
+        if (property === "then" || property === "catch" || property === "finally") {
+          return (...args) => {
+            const pending = invokeRemote(tag, property, args);
+            // Native await ignores the value returned by `then`. Keep a
+            // rejection handler attached even when that return is discarded.
+            pending.catch(() => {});
+            return pending;
+          };
+        }
+        if (property === Symbol.toStringTag) return "RemotePromise";
+        if (property === Symbol.for("nodejs.util.inspect.custom")) return () => `[RemotePromise ${tag.owner}:${tag.token}]`;
+        if (property === "toJSON" || property === "valueOf" || typeof property !== "string") return undefined;
         return (...args) => invokeRemote(tag, property, args);
       },
     });
@@ -265,6 +313,8 @@ export function createValueCodec(endpoint, { isSync = false } = {}) {
     let proxy;
     if (tag.kind === "callback") {
       proxy = (...args) => invokeRemote(tag, null, args);
+    } else if (tag.kind === "promise") {
+      proxy = remotePromise(tag);
     } else {
       proxy = remoteHandle(tag);
     }
@@ -352,14 +402,21 @@ export function createValueCodec(endpoint, { isSync = false } = {}) {
     if (typeof method !== "string" || method.length === 0 || tag.kind === "callback" || tag.kind === "signal") {
       throw invalid("Handle invocation requires a method name");
     }
-    const target = entry.value?.[method];
+    const segments = method.split(".");
+    if (segments.some(segment => segment.length === 0
+      || segment === "__proto__" || segment === "prototype" || segment === "constructor")) {
+      throw invalid("Handle invocation contains a forbidden method path");
+    }
+    let owner = entry.value;
+    for (const segment of segments.slice(0, -1)) owner = owner?.[segment];
+    const target = owner?.[segments.at(-1)];
     if (typeof target !== "function") {
       throw protocolError("unsupported", `Local reference has no method ${method}`, {
         stage: "execution",
         started: true,
       });
     }
-    return { entry, args, invoke: () => Reflect.apply(target, entry.value, args) };
+    return { entry, args, invoke: () => Reflect.apply(target, owner, args) };
   }
 
   function invokeLocal(payload, context) {
@@ -377,8 +434,7 @@ export function createValueCodec(endpoint, { isSync = false } = {}) {
     if (operation === "signalAbort") return abortRemote(payload);
     const { invoke } = decodeInvocation(payload, true);
     const result = invoke();
-    if (result !== null && (typeof result === "object" || typeof result === "function")
-      && typeof result.then === "function") {
+    if (result !== null && typeof result === "object" && typeof result.then === "function") {
       Promise.resolve(result).catch(() => {});
       throw invalid("A synchronous local reference returned a Promise");
     }
@@ -433,7 +489,7 @@ export function createValueCodec(endpoint, { isSync = false } = {}) {
   return codec;
 }
 
-export function createServiceProxy(endpoint, descriptor, { version, isSync } = {}) {
+export function createServiceProxy(endpoint, descriptor, { version, isSync, requestTimeoutMs = 30_000 } = {}) {
   if (!descriptor || typeof descriptor.service !== "string" || !Array.isArray(descriptor.methods)) {
     throw new TypeError("descriptor must contain service and methods");
   }
@@ -446,6 +502,7 @@ export function createServiceProxy(endpoint, descriptor, { version, isSync } = {
     if (!method || typeof method.name !== "string") throw new TypeError("Invalid service method descriptor");
     const basePath = [descriptor.service, method.name];
     const codec = createValueCodec(endpoint, {
+      requestTimeoutMs,
       isSync(path, value) {
         if (typeof isSync === "function") return isSync([...basePath, ...path], value);
         return isSync === undefined ? method.sync === true : isSync;
@@ -459,7 +516,7 @@ export function createServiceProxy(endpoint, descriptor, { version, isSync } = {
         descriptor.service,
         method.name,
         payload,
-        { timeoutMs: 30_000 },
+        { timeoutMs: requestTimeoutMs },
         version ?? descriptor.version ?? "1.0",
       );
       return method.sync ? codec.decode(result) : result.then(value => codec.decode(value));

@@ -8,7 +8,7 @@ use plugin_sdk::ComponentError;
 use serde_json::{Value, json};
 
 use crate::contracts::{
-    ContractDescriptor, DshFsService, DshSystemPromptService, DshToolsService,
+    ContractDescriptor, DshFsService, DshSystemPromptService, DshTerminalsService, DshToolsService,
     DshWorkingDirectoryService,
 };
 
@@ -184,6 +184,84 @@ impl ContractInvoker for KernelInvoker {
                         .await
                         .map_err(component)?;
                     Ok(json!(order))
+                }
+                ("dsh.terminals", "spawn") => {
+                    let owner = required(&arguments, 0)?;
+                    let request = required(&arguments, 1)?;
+                    let signal = optional(&arguments, 2);
+                    let service =
+                        kernel
+                            .service::<DshTerminalsService>(&scope)
+                            .ok_or_else(|| {
+                                failure("dependency_unavailable", "dsh.terminals is not assembled")
+                            })?;
+                    DshTerminalsService::bind(&service)
+                        .spawn(owner, request, signal)
+                        .await
+                        .map_err(component)
+                }
+                ("dsh.terminals", "startSend") => {
+                    let owner = required(&arguments, 0)?;
+                    let id = serde_json::from_value(required(&arguments, 1)?)
+                        .map_err(|error| failure("invalid_request", error.to_string()))?;
+                    let request = required(&arguments, 2)?;
+                    let service =
+                        kernel
+                            .service::<DshTerminalsService>(&scope)
+                            .ok_or_else(|| {
+                                failure("dependency_unavailable", "dsh.terminals is not assembled")
+                            })?;
+                    DshTerminalsService::bind(&service)
+                        .start_send(owner, id, request)
+                        .await
+                        .map_err(component)
+                }
+                ("dsh.terminals", "read") => {
+                    let owner = required(&arguments, 0)?;
+                    let id = serde_json::from_value(required(&arguments, 1)?)
+                        .map_err(|error| failure("invalid_request", error.to_string()))?;
+                    let request = optional(&arguments, 2).unwrap_or_else(|| json!({}));
+                    let service =
+                        kernel
+                            .service::<DshTerminalsService>(&scope)
+                            .ok_or_else(|| {
+                                failure("dependency_unavailable", "dsh.terminals is not assembled")
+                            })?;
+                    DshTerminalsService::bind(&service)
+                        .read(owner, id, request)
+                        .await
+                        .map_err(component)
+                }
+                ("dsh.terminals", "kill") => {
+                    let owner = required(&arguments, 0)?;
+                    let id = serde_json::from_value(required(&arguments, 1)?)
+                        .map_err(|error| failure("invalid_request", error.to_string()))?;
+                    let reason = serde_json::from_value(required(&arguments, 2)?)
+                        .map_err(|error| failure("invalid_request", error.to_string()))?;
+                    let service =
+                        kernel
+                            .service::<DshTerminalsService>(&scope)
+                            .ok_or_else(|| {
+                                failure("dependency_unavailable", "dsh.terminals is not assembled")
+                            })?;
+                    let killed = DshTerminalsService::bind(&service)
+                        .kill(owner, id, reason)
+                        .await
+                        .map_err(component)?;
+                    Ok(Value::Bool(killed))
+                }
+                ("dsh.terminals", "list") => {
+                    let owner = required(&arguments, 0)?;
+                    let service =
+                        kernel
+                            .service::<DshTerminalsService>(&scope)
+                            .ok_or_else(|| {
+                                failure("dependency_unavailable", "dsh.terminals is not assembled")
+                            })?;
+                    DshTerminalsService::bind(&service)
+                        .list(owner)
+                        .await
+                        .map_err(component)
                 }
                 ("dsh.workingDirectory", "ensure") => {
                     let agent = required(&arguments, 0)?;

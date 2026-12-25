@@ -1,4 +1,4 @@
-# Unified plugin adapter: M0
+# Unified plugin adapter: M0 and selected single-component extensions
 
 This independent workspace separates runtime-neutral interoperability
 (`interop/`) from ecosystem adapters (`ecosystems/`). It is outside the
@@ -9,18 +9,23 @@ kernel's default build and adds no host `main.rs`.
 ```text
 Rust DshHost + Kernel + interop supervisor
        │ contract calls / references / cancellation / epochs
-       ├── UDS control + sync ── A: native Cordis + original tool-fs + proxies
+       ├── UDS control + sync ── A: native Cordis + one original tool + proxies
        └── UDS control + sync ── B: official dsh --profile sdk-minimal
-                                   + native standin + scripted test model
+                                   + native standin + scripted or live model
 ```
 
 - A mounts only the unmodified DSH 0.3.0-rc.4 `tool-fs` with read enabled and
   image/write/edit/apply-patch disabled. It does not mount native support
   plugins.
-- B boots the official CLI/profile. Its overlay disables the native `tool-fs`
-  row and adds only the adapter standin and deterministic test model.
-- `fs`, `tools`, `systemPrompt`, and `workingDirectory` use separate versioned
-  contracts. There is no arbitrary `remote.call(service, method, args)` slot.
+- B boots the official CLI/profile. Its overlay disables the selected native
+  row and adds only the adapter standin and deterministic test model (or the
+  existing native DeepSeek provider for opt-in live tests).
+- The additional `persistent-bash` scenario mounts only the original
+  `dsh-tool-bash-persistent` in A and disables that row in B. Its native PTY,
+  terminal backend, directory, tools, and all other components remain in B.
+- `fs`, `tools`, `systemPrompt`, `terminals`, and `workingDirectory` use
+  separate versioned contracts. There is no arbitrary
+  `remote.call(service, method, args)` slot.
 - Calls enter dedicated `KernelInvoker` services, then use `call_remote` to the
   native provider. This avoids bypassing the kernel and avoids invoker
   recursion.
@@ -65,15 +70,46 @@ The real `sdk-minimal-tool-fs` integration covers:
 - a separate unmodified native sdk-minimal baseline using the same assertions;
 - native SDK shutdown, process reaping, and socket/directory cleanup.
 
-`AIOS_DSH_TEST_STOP_BEFORE_READ` and `AIOS_DSH_TEST_DISPOSE_ERROR` are
-opt-in fault-injection file paths used only by these scenarios. They are inert
-when their exact files are absent.
+The additional `sdk-minimal-tool-bash` integration covers native/split state
+parity across two commands, real PTY creation and explicit kill, forged Agent
+rejection, an actual in-flight `terminals.startSend` failure, A survival and B
+restart, and normal cleanup. Its class-based operation fixture covers a
+Promise-valued `done` getter, synchronous `readOutput`, and nested
+`agent.ctx.effect` with a callable thenable Cordis disposer. An explicit slow
+test also proves a 31-second command is not cut off by a 30-second bridge
+timeout.
+
+`AIOS_DSH_TEST_STOP_BEFORE_READ`,
+`AIOS_DSH_TEST_STOP_BEFORE_TERMINAL_SEND`, and
+`AIOS_DSH_TEST_DISPOSE_ERROR` are opt-in fault-injection file paths used only
+by these scenarios. They are inert when their exact files are absent.
+
+### Live DeepSeek and slow opt-in tests
+
+Live tests are ignored by default and use the lowest-priced currently listed
+`deepseek-flash` model with reasoning disabled and at most 512 output tokens.
+The credential is read only from `DEEPSEEK_API_KEY`; it is never written to an
+overlay or fixture. Native and split runs use the same prompt and tool config,
+and assertions inspect actual `tool/call` and non-error `tool/result` events.
+
+```sh
+export DEEPSEEK_API_KEY='...'
+cargo test --manifest-path adapter/ecosystems/dsh/Cargo.toml \
+  --test sdk-minimal-tool-fs real_deepseek_native_and_split_read -- --ignored
+cargo test --manifest-path adapter/ecosystems/dsh/Cargo.toml \
+  --test sdk-minimal-tool-bash real_deepseek_native_and_split_bash -- --ignored
+
+cargo test --manifest-path adapter/ecosystems/dsh/Cargo.toml \
+  --test sdk-minimal-tool-bash scripted_bash_callback_exceeds_thirty_seconds -- --ignored
+```
 
 ## M0 scope limit
 
-A passing M0 supports only the **sdk-minimal read-only tool-fs path and the
-small generic call/reference/process skeleton** described above. It does not
-claim:
+The M0 baseline supports the **sdk-minimal read-only tool-fs path and the
+small generic call/reference/process skeleton** described above. The selected
+**persistent-bash** extension is additionally verified; this is not a claim
+that every sdk-minimal component can already be split. The implementation does
+not claim:
 
 - every DSH service, large streaming reads, images, mutation tools, general
   events, or all hook modes;

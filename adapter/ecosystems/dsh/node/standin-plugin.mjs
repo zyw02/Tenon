@@ -3,7 +3,7 @@ import { connectEndpoint } from '../../../interop/node/endpoint.mjs';
 import { createValueCodec, describeService } from '../../../interop/node/proxy.mjs';
 
 export const name = 'aios-dsh-standin';
-export const inject = ['fs', 'tools', 'systemPrompt', 'workingDirectory'];
+export const inject = ['fs', 'tools', 'systemPrompt', 'terminals', 'workingDirectory'];
 
 const DEFAULT_VERSION = '1';
 const SERVICE_SPECS = Object.freeze({
@@ -23,6 +23,16 @@ const SERVICE_SPECS = Object.freeze({
   'dsh.systemPrompt': {
     property: 'systemPrompt',
     methods: [['section', true], ['getSectionOrder', true]],
+  },
+  'dsh.terminals': {
+    property: 'terminals',
+    methods: [
+      ['spawn', false],
+      ['startSend', true],
+      ['read', true],
+      ['kill', false],
+      ['list', true],
+    ],
   },
   'dsh.workingDirectory': {
     property: 'workingDirectory',
@@ -116,7 +126,12 @@ export async function apply(ctx, config = {}) {
         }
         let codec = codecs.get(address);
         if (!codec) {
-          codec = createValueCodec(endpoint, { isSync: sync });
+          const callbackTimeoutMs = address === 'dsh.tools.register'
+            || address.startsWith('dsh.terminals.') ? 305_000 : 30_000;
+          codec = createValueCodec(endpoint, {
+            isSync: sync,
+            requestTimeoutMs: callbackTimeoutMs,
+          });
           codecs.set(address, codec);
         }
         const args = payload.args.map(value => codec.decode(value));
@@ -126,6 +141,13 @@ export async function apply(ctx, config = {}) {
           const stopFile = process.env.AIOS_DSH_TEST_STOP_BEFORE_READ;
           // Test-only fault injection. It is inert unless the scenario creates
           // this exact file, and stops only while that fs request is in flight.
+          if (stopFile && existsSync(stopFile)) {
+            unlinkSync(stopFile);
+            process.kill(process.pid, 'SIGSTOP');
+          }
+        }
+        if (address === 'dsh.terminals.startSend') {
+          const stopFile = process.env.AIOS_DSH_TEST_STOP_BEFORE_TERMINAL_SEND;
           if (stopFile && existsSync(stopFile)) {
             unlinkSync(stopFile);
             process.kill(process.pid, 'SIGSTOP');

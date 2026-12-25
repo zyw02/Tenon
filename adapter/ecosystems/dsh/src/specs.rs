@@ -27,7 +27,12 @@ pub fn plugin_worker_spec(node: &Path, worker: &Path, cwd: &Path, dsh_root: &Pat
         program: node.to_path_buf(),
         args: vec![worker.display().to_string()],
         cwd: Some(cwd.to_path_buf()),
-        env: HashMap::from([("AIOS_DSH_ROOT".into(), dsh_root.display().to_string())]),
+        env: HashMap::from([
+            ("AIOS_DSH_ROOT".into(), dsh_root.display().to_string()),
+            // A never mounts a model provider. Do not inherit a live key when
+            // the opt-in real-API test supplies one to the parent test process.
+            ("DEEPSEEK_API_KEY".into(), "aios-m0-not-a-credential".into()),
+        ]),
         startup_timeout: DEFAULT_STARTUP_TIMEOUT,
         pipe_stdio: true,
     }
@@ -125,6 +130,7 @@ mod tests {
         );
         assert_eq!(spec.args, ["/adapter/worker.mjs"]);
         assert!(spec.pipe_stdio);
+        assert_eq!(spec.env["DEEPSEEK_API_KEY"], "aios-m0-not-a-credential");
         assert!(!spec.args.iter().any(|arg| arg == "--profile"));
     }
 }

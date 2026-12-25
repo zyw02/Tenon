@@ -26,6 +26,28 @@ const handlers = new Map([
   ["math.double", payload => syncCodecHolder.value.encode(
     syncCodecHolder.value.decode(payload).args[0] * 2n,
   )],
+  ["terminal.startSend", () => {
+    class LocalSendOperation {
+      get done() {
+        return new Promise(resolve => setTimeout(() => resolve({ viewport: "done" }), 10));
+      }
+      readOutput() { return { delta: "chunk", truncated: false }; }
+    }
+    return syncCodecHolder.value.encode(new LocalSendOperation());
+  }],
+  ["terminal.owner", () => {
+    class Owner {}
+    const owner = new Owner();
+    owner.ctx = {
+      effect(callback) {
+        callback("disposed");
+        const disposer = () => "released";
+        disposer.then = onFulfilled => Promise.resolve(onFulfilled("native then"));
+        return disposer;
+      },
+    };
+    return syncCodecHolder.value.encode(owner);
+  }],
   ["output.render", (payload, context) => {
     parentPort.postMessage({ type: "requestId", value: context.requestId });
     const { args } = syncCodecHolder.value.decode(payload);

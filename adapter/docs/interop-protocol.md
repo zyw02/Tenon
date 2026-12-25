@@ -55,8 +55,8 @@ provider worker)`. DSH M0 contracts use the string `"1"`; `interop.reference`
 uses `"1.0"` (the host also accepts its earlier `"1"` spelling for migration).
 The integer frame field `v:1` is a separate protocol version. Method metadata
 includes `sync`. DSH bindings are distinct
-contracts such as `dsh.fs`, `dsh.tools`, `dsh.systemPrompt`, and
-`dsh.workingDirectory`. There is no public `remote.call(service, method, args)`
+contracts such as `dsh.fs`, `dsh.tools`, `dsh.systemPrompt`, `dsh.terminals`,
+and `dsh.workingDirectory`. There is no public `remote.call(service, method, args)`
 operation. Host lifecycle contracts are similarly explicit. A request that is
 not present in the consumer's binding is rejected before execution.
 
@@ -77,7 +77,7 @@ The JS codec represents values outside lossless JSON as:
 
 ```json
 { "$aiosRef": {
-    "kind": "callback | handle | signal",
+    "kind": "callback | handle | promise | signal",
     "owner": "a",
     "ownerEpoch": 1,
     "token": "owner-random-id",
@@ -111,8 +111,24 @@ For every routed payload the host walks tags:
 Sync callback metadata is explicit. DSH marks `execute` asynchronous and native
 sync callbacks (`output.render`, `output.presentationMeta`, `presentCall`,
 `presentResult`, `isConcurrencySafe`, `projectContent`, `finalizeContent`, and
-`resolveHost`) synchronous. A sync local invocation that returns a Promise is
-rejected rather than silently changing the native signature.
+`resolveHost`) synchronous. A sync local invocation that returns a Promise
+object is rejected rather than silently changing the native signature. A
+callable thenable Cordis disposer is not a Promise and remains callable.
+
+Native Promises use a distinct `promise` kind and always use the async channel.
+Handle methods may be dotted paths such as `ctx.effect`; empty,
+`__proto__`, `prototype`, and `constructor` segments are rejected. A
+Promise-valued getter on a synchronous handle is awaited through its dotted
+`done.then` path on the async channel, while `readOutput` and other ordinary
+methods retain the handle's synchronous channel. Promise callbacks are always
+exported asynchronously. This covers the native terminal operation shape; it
+is not arbitrary Future or async-iterable support.
+
+Codec and service-proxy reference calls default to a 30-second timeout. A
+component adapter can explicitly raise that bound when the native contract is
+longer. The persistent-Bash adapter uses 305 seconds for tool and terminal
+callbacks so the native 300-second command deadline remains authoritative;
+cancellation and parent deadlines still apply.
 
 ## Calls, cancellation, and failure
 

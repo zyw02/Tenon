@@ -14,6 +14,7 @@ pub const CONTRACT_VERSION: u16 = 1;
 /// The component ids selected by [`crate::DshHost`].
 pub const STANDIN_COMPONENT: &str = "adapter.dsh.standin";
 pub const TOOL_FS_COMPONENT: &str = "adapter.dsh.tool-fs";
+pub const TOOL_BASH_COMPONENT: &str = "adapter.dsh.tool-bash-persistent";
 pub const WORKER_MOUNT_CONTRACT: &str = "adapter.dsh.worker";
 
 /// A method in an explicitly authorized DSH contract.
@@ -95,10 +96,45 @@ pub const WORKING_DIRECTORY_CONTRACT: ContractDescriptor = ContractDescriptor {
     methods: WORKING_DIRECTORY_METHODS,
 };
 
+pub const TERMINALS_METHODS: &[MethodDescriptor] = &[
+    MethodDescriptor {
+        name: "spawn",
+        sync: false,
+    },
+    MethodDescriptor {
+        name: "startSend",
+        sync: true,
+    },
+    MethodDescriptor {
+        name: "read",
+        sync: true,
+    },
+    MethodDescriptor {
+        name: "kill",
+        sync: false,
+    },
+    MethodDescriptor {
+        name: "list",
+        sync: true,
+    },
+];
+
+pub const TERMINALS_CONTRACT: ContractDescriptor = ContractDescriptor {
+    service: "dsh.terminals",
+    version: CONTRACT_VERSION,
+    methods: TERMINALS_METHODS,
+};
+
 pub const TOOL_FS_CONTRACTS: &[ContractDescriptor] = &[
     FS_CONTRACT,
     TOOLS_CONTRACT,
     SYSTEM_PROMPT_CONTRACT,
+    WORKING_DIRECTORY_CONTRACT,
+];
+
+pub const TOOL_BASH_CONTRACTS: &[ContractDescriptor] = &[
+    TOOLS_CONTRACT,
+    TERMINALS_CONTRACT,
     WORKING_DIRECTORY_CONTRACT,
 ];
 
@@ -137,6 +173,21 @@ pub trait DshTools {
 pub trait DshSystemPrompt {
     async fn section(&self, section: Value) -> Result<Value>;
     async fn get_section_order(&self, name: String) -> Result<f64>;
+}
+
+/// Owner-scoped PTY operations used by the native persistent Bash tool.
+#[service(
+    key = "dsh.terminals",
+    version = "1.0",
+    accessor = "dsh_terminals",
+    rename_all = "camelCase"
+)]
+pub trait DshTerminals {
+    async fn spawn(&self, owner: Value, request: Value, signal: Option<Value>) -> Result<Value>;
+    async fn start_send(&self, owner: Value, id: String, request: Value) -> Result<Value>;
+    async fn read(&self, owner: Value, id: String, request: Value) -> Result<Value>;
+    async fn kill(&self, owner: Value, id: String, reason: String) -> Result<bool>;
+    async fn list(&self, owner: Value) -> Result<Value>;
 }
 
 /// Working-directory recovery used before a tool execution.
@@ -192,5 +243,14 @@ mod tests {
             &["section", "getSectionOrder"]
         );
         assert_eq!(DshWorkingDirectoryService::METHODS, &["ensure"]);
+        assert_eq!(
+            DshTerminalsService::METHODS,
+            &["spawn", "startSend", "read", "kill", "list"]
+        );
+        assert!(!TERMINALS_CONTRACT.methods[0].sync);
+        assert!(TERMINALS_CONTRACT.methods[1].sync);
+        assert!(TERMINALS_CONTRACT.methods[2].sync);
+        assert!(!TERMINALS_CONTRACT.methods[3].sync);
+        assert!(TERMINALS_CONTRACT.methods[4].sync);
     }
 }

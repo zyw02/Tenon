@@ -10,7 +10,13 @@ function resolveScript(script) {
   if (!script || typeof script !== 'object' || Array.isArray(script)) {
     throw new Error('mock-llm: config.script must be an object');
   }
-  if (typeof script.filePath !== 'string' || script.filePath.length === 0) {
+  if (script.commands !== undefined && (!Array.isArray(script.commands)
+    || script.commands.length === 0
+    || script.commands.some(command => typeof command !== 'string' || command.length === 0))) {
+    throw new Error('mock-llm: config.script.commands must be a non-empty string array');
+  }
+  if (script.commands === undefined
+    && (typeof script.filePath !== 'string' || script.filePath.length === 0)) {
     throw new Error('mock-llm: config.script.filePath must be a non-empty string');
   }
   if (script.finalText !== undefined && typeof script.finalText !== 'string') {
@@ -22,7 +28,8 @@ function resolveScript(script) {
     }
   }
   return {
-    filePath: script.filePath,
+    ...script.filePath === undefined ? {} : { filePath: script.filePath },
+    ...script.commands === undefined ? {} : { commands: script.commands.slice() },
     ...script.offset === undefined ? {} : { offset: script.offset },
     ...script.limit === undefined ? {} : { limit: script.limit },
     finalText: script.finalText ?? 'Read tool completed.',
@@ -42,8 +49,13 @@ function recordRequest(path, options) {
   appendFileSync(path, `${json}\n`);
 }
 
-function toolCallChunks(script) {
-  const args = JSON.stringify({
+function toolCallChunks(script, callIndex = 0) {
+  const bash = script.commands !== undefined;
+  const name = bash ? 'bash' : 'read';
+  const id = bash ? `aios-dsh-bash-call-${callIndex}` : 'aios-dsh-read-call';
+  const args = JSON.stringify(bash ? {
+    command: script.commands[callIndex],
+  } : {
     file_path: script.filePath,
     ...script.offset === undefined ? {} : { offset: script.offset },
     ...script.limit === undefined ? {} : { limit: script.limit },
@@ -53,8 +65,8 @@ function toolCallChunks(script) {
     {
       type: 'tool-call-delta',
       index: 0,
-      id: 'aios-dsh-read-call',
-      name: 'read',
+      id,
+      name,
       argumentsDelta: args,
     },
     {
@@ -62,8 +74,8 @@ function toolCallChunks(script) {
       index: 0,
       block: {
         type: 'tool-call',
-        id: 'aios-dsh-read-call',
-        name: 'read',
+        id,
+        name,
         arguments: args,
       },
     },
@@ -103,8 +115,13 @@ export async function apply(ctx, config = {}) {
     async *stream(options) {
       recordRequest(config.requestsFile, options);
       options.signal?.throwIfAborted();
-      const hasToolResult = options.messages.some(message => message.role === 'tool');
-      yield* hasToolResult ? finalTextChunks(script.finalText) : toolCallChunks(script);
+      const toolResults = options.messages.filter(message => message.role === 'tool').length;
+      const needsTool = script.commands === undefined
+        ? toolResults === 0
+        : toolResults < script.commands.length;
+      yield* needsTool
+        ? toolCallChunks(script, toolResults)
+        : finalTextChunks(script.finalText);
     }
   }
 
