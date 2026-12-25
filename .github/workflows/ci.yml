@@ -1,5 +1,5 @@
 name: Gitea PR gate
-run-name: 'Gitea #${{ inputs.pr }} · ${{ inputs.mode }} · ${{ inputs.head }} · ${{ inputs.base }} · ${{ inputs.nonce }}'
+run-name: 'Gitea #${{ inputs.pr }} · ${{ inputs.mode }} · ${{ inputs.head }} · ${{ inputs.base }} · ${{ inputs.nonce }}${{ inputs.proof }}'
 on:
   workflow_dispatch:
     inputs:
@@ -20,6 +20,14 @@ on:
         options: [ci, review]
         required: true
         description: Separate CI and review runs
+      plan:
+        type: string
+        required: false
+        description: Ordered predecessor revisions and the two expected source trees
+      proof:
+        type: string
+        required: false
+        description: SHA-256 of the exact queue plan
       nonce:
         type: string
         required: true
@@ -30,13 +38,15 @@ env:
   PR: ${{ inputs.pr }}
   HEAD_SHA: ${{ inputs.head }}
   BASE: ${{ inputs.base }}
+  PLAN: ${{ inputs.plan }}
+  PROOF: ${{ inputs.proof }}
   GIT_TERMINAL_PROMPT: '0'
   CARGO_INCREMENTAL: '0'
 
 jobs:
   review:
     name: Repository review
-    if: inputs.mode == 'review' && github.repository_id == '1484552230' && github.ref == 'refs/heads/gitea-control' && github.actor == 'zyw02'
+    if: inputs.mode == 'review' && !inputs.plan && !inputs.proof && github.repository_id == '1484552230' && github.ref == 'refs/heads/gitea-control' && github.actor == 'zyw02'
     runs-on: ubuntu-24.04
     environment: gitea-review
     timeout-minutes: 18
@@ -72,16 +82,59 @@ jobs:
       - name: Check out the exact public Gitea PR revision
         shell: bash
         run: |
+          # Inlined in each unprivileged CI job. Never load a script from a PR before verification.
           set -euo pipefail
           [[ $PR =~ ^[1-9][0-9]{0,8}$ && $BASE =~ ^[a-f0-9]{40}$ && $HEAD_SHA =~ ^[a-f0-9]{40}$ ]]
           git init -q
-          git -c protocol.version=2 fetch -q --no-tags https://git.xiling.dev/Tenon/kernel.git \
-            "refs/heads/main:refs/ci/base" "refs/pull/$PR/head:refs/ci/pr"
-          test "$(git rev-parse refs/ci/base)" = "$BASE"
-          test "$(git rev-parse refs/ci/pr)" = "$HEAD_SHA"
-          git merge-base --is-ancestor "$BASE" "$HEAD_SHA"
-          git -c advice.detachedHead=false checkout -q --detach "$HEAD_SHA"
-          echo "Tested Gitea PR #$PR on $BASE at $(git rev-parse HEAD)"
+          git config core.hooksPath /dev/null
+          git config fetch.fsckObjects true
+          refs=("refs/heads/main:refs/ci/base" "refs/pull/$PR/head:refs/ci/pr")
+          if [[ -n $PLAN || -n $PROOF ]]; then
+            [[ $PROOF =~ ^[a-f0-9]{64}$ && $(printf %s "$PLAN" | sha256sum) == "$PROOF  -" ]]
+            [[ $PLAN =~ ^([1-9][0-9]{0,8}:[a-f0-9]{40},){0,6}[1-9][0-9]{0,8}:[a-f0-9]{40}\|[a-f0-9]{40}\|[a-f0-9]{40}$ ]]
+            IFS='|' read -r prefix before after <<< "$PLAN"
+            IFS=',' read -ra entries <<< "$prefix"
+            for entry in "${entries[@]}"; do
+              n=${entry%:*}
+              [[ $n != "$PR" ]]
+              refs+=("refs/pull/$n/head:refs/ci/p$n")
+            done
+          fi
+          git -c protocol.version=2 fetch -q --no-tags https://git.xiling.dev/Tenon/kernel.git "${refs[@]}"
+          if [[ -z $PLAN ]]; then
+            test "$(git rev-parse refs/ci/base)" = "$BASE"
+            test "$(git rev-parse refs/ci/pr)" = "$HEAD_SHA"
+            git merge-base --is-ancestor "$BASE" "$HEAD_SHA"
+            candidate=$HEAD_SHA
+          else
+            # A predecessor may already have merged between dispatch and runner allocation.
+            git merge-base --is-ancestor "$BASE" refs/ci/base
+            git merge-base --is-ancestor "$HEAD_SHA" refs/ci/pr
+            export GIT_AUTHOR_DATE=2000-01-01T00:00:00Z GIT_COMMITTER_DATE=2000-01-01T00:00:00Z
+            candidate=$BASE
+            combine() {
+              local source=$1 tree
+              if git merge-base --is-ancestor "$candidate" "$source"; then
+                candidate=$source
+              else
+                tree=$(git merge-tree --write-tree --no-messages "$source" "$candidate")
+                [[ $tree =~ ^[a-f0-9]{40}$ ]]
+                candidate=$(git -c user.name=Queue -c user.email=queue@invalid.example commit-tree "$tree" -p "$source" -p "$candidate" -m 'Local merge candidate')
+              fi
+            }
+            for entry in "${entries[@]}"; do
+              n=${entry%:*}
+              sha=${entry#*:}
+              git merge-base --is-ancestor "$sha" "refs/ci/p$n"
+              combine "$sha"
+            done
+            test "$(git rev-parse "$candidate^{tree}")" = "$before"
+            combine "$HEAD_SHA"
+            test "$(git rev-parse "$candidate^{tree}")" = "$after"
+            echo "Verified queue predecessors $prefix, source trees $before -> $after"
+          fi
+          git -c advice.detachedHead=false checkout -q --detach "$candidate"
+          echo "Tested Gitea PR #$PR on $BASE at $(git rev-parse HEAD), tree $(git rev-parse 'HEAD^{tree}')"
       - name: Install Rust toolchain
         run: rustup toolchain install 1.98.1 --profile minimal --component rustfmt --component clippy
       - name: Verify the standalone kernel entry point
@@ -232,16 +285,59 @@ jobs:
       - name: Check out the exact public Gitea PR revision
         shell: bash
         run: |
+          # Inlined in each unprivileged CI job. Never load a script from a PR before verification.
           set -euo pipefail
           [[ $PR =~ ^[1-9][0-9]{0,8}$ && $BASE =~ ^[a-f0-9]{40}$ && $HEAD_SHA =~ ^[a-f0-9]{40}$ ]]
           git init -q
-          git -c protocol.version=2 fetch -q --no-tags https://git.xiling.dev/Tenon/kernel.git \
-            "refs/heads/main:refs/ci/base" "refs/pull/$PR/head:refs/ci/pr"
-          test "$(git rev-parse refs/ci/base)" = "$BASE"
-          test "$(git rev-parse refs/ci/pr)" = "$HEAD_SHA"
-          git merge-base --is-ancestor "$BASE" "$HEAD_SHA"
-          git -c advice.detachedHead=false checkout -q --detach "$HEAD_SHA"
-          echo "Tested Gitea PR #$PR on $BASE at $(git rev-parse HEAD)"
+          git config core.hooksPath /dev/null
+          git config fetch.fsckObjects true
+          refs=("refs/heads/main:refs/ci/base" "refs/pull/$PR/head:refs/ci/pr")
+          if [[ -n $PLAN || -n $PROOF ]]; then
+            [[ $PROOF =~ ^[a-f0-9]{64}$ && $(printf %s "$PLAN" | sha256sum) == "$PROOF  -" ]]
+            [[ $PLAN =~ ^([1-9][0-9]{0,8}:[a-f0-9]{40},){0,6}[1-9][0-9]{0,8}:[a-f0-9]{40}\|[a-f0-9]{40}\|[a-f0-9]{40}$ ]]
+            IFS='|' read -r prefix before after <<< "$PLAN"
+            IFS=',' read -ra entries <<< "$prefix"
+            for entry in "${entries[@]}"; do
+              n=${entry%:*}
+              [[ $n != "$PR" ]]
+              refs+=("refs/pull/$n/head:refs/ci/p$n")
+            done
+          fi
+          git -c protocol.version=2 fetch -q --no-tags https://git.xiling.dev/Tenon/kernel.git "${refs[@]}"
+          if [[ -z $PLAN ]]; then
+            test "$(git rev-parse refs/ci/base)" = "$BASE"
+            test "$(git rev-parse refs/ci/pr)" = "$HEAD_SHA"
+            git merge-base --is-ancestor "$BASE" "$HEAD_SHA"
+            candidate=$HEAD_SHA
+          else
+            # A predecessor may already have merged between dispatch and runner allocation.
+            git merge-base --is-ancestor "$BASE" refs/ci/base
+            git merge-base --is-ancestor "$HEAD_SHA" refs/ci/pr
+            export GIT_AUTHOR_DATE=2000-01-01T00:00:00Z GIT_COMMITTER_DATE=2000-01-01T00:00:00Z
+            candidate=$BASE
+            combine() {
+              local source=$1 tree
+              if git merge-base --is-ancestor "$candidate" "$source"; then
+                candidate=$source
+              else
+                tree=$(git merge-tree --write-tree --no-messages "$source" "$candidate")
+                [[ $tree =~ ^[a-f0-9]{40}$ ]]
+                candidate=$(git -c user.name=Queue -c user.email=queue@invalid.example commit-tree "$tree" -p "$source" -p "$candidate" -m 'Local merge candidate')
+              fi
+            }
+            for entry in "${entries[@]}"; do
+              n=${entry%:*}
+              sha=${entry#*:}
+              git merge-base --is-ancestor "$sha" "refs/ci/p$n"
+              combine "$sha"
+            done
+            test "$(git rev-parse "$candidate^{tree}")" = "$before"
+            combine "$HEAD_SHA"
+            test "$(git rev-parse "$candidate^{tree}")" = "$after"
+            echo "Verified queue predecessors $prefix, source trees $before -> $after"
+          fi
+          git -c advice.detachedHead=false checkout -q --detach "$candidate"
+          echo "Tested Gitea PR #$PR on $BASE at $(git rev-parse HEAD), tree $(git rev-parse 'HEAD^{tree}')"
       - name: Check single-process hot swaps, embedding and Cordis interoperability
         run: |
           rustup toolchain install 1.98.1 --profile minimal --component rustfmt --component clippy
@@ -292,16 +388,59 @@ jobs:
       - name: Check out the exact public Gitea PR revision
         shell: bash
         run: |
+          # Inlined in each unprivileged CI job. Never load a script from a PR before verification.
           set -euo pipefail
           [[ $PR =~ ^[1-9][0-9]{0,8}$ && $BASE =~ ^[a-f0-9]{40}$ && $HEAD_SHA =~ ^[a-f0-9]{40}$ ]]
           git init -q
-          git -c protocol.version=2 fetch -q --no-tags https://git.xiling.dev/Tenon/kernel.git \
-            "refs/heads/main:refs/ci/base" "refs/pull/$PR/head:refs/ci/pr"
-          test "$(git rev-parse refs/ci/base)" = "$BASE"
-          test "$(git rev-parse refs/ci/pr)" = "$HEAD_SHA"
-          git merge-base --is-ancestor "$BASE" "$HEAD_SHA"
-          git -c advice.detachedHead=false checkout -q --detach "$HEAD_SHA"
-          echo "Tested Gitea PR #$PR on $BASE at $(git rev-parse HEAD)"
+          git config core.hooksPath /dev/null
+          git config fetch.fsckObjects true
+          refs=("refs/heads/main:refs/ci/base" "refs/pull/$PR/head:refs/ci/pr")
+          if [[ -n $PLAN || -n $PROOF ]]; then
+            [[ $PROOF =~ ^[a-f0-9]{64}$ && $(printf %s "$PLAN" | sha256sum) == "$PROOF  -" ]]
+            [[ $PLAN =~ ^([1-9][0-9]{0,8}:[a-f0-9]{40},){0,6}[1-9][0-9]{0,8}:[a-f0-9]{40}\|[a-f0-9]{40}\|[a-f0-9]{40}$ ]]
+            IFS='|' read -r prefix before after <<< "$PLAN"
+            IFS=',' read -ra entries <<< "$prefix"
+            for entry in "${entries[@]}"; do
+              n=${entry%:*}
+              [[ $n != "$PR" ]]
+              refs+=("refs/pull/$n/head:refs/ci/p$n")
+            done
+          fi
+          git -c protocol.version=2 fetch -q --no-tags https://git.xiling.dev/Tenon/kernel.git "${refs[@]}"
+          if [[ -z $PLAN ]]; then
+            test "$(git rev-parse refs/ci/base)" = "$BASE"
+            test "$(git rev-parse refs/ci/pr)" = "$HEAD_SHA"
+            git merge-base --is-ancestor "$BASE" "$HEAD_SHA"
+            candidate=$HEAD_SHA
+          else
+            # A predecessor may already have merged between dispatch and runner allocation.
+            git merge-base --is-ancestor "$BASE" refs/ci/base
+            git merge-base --is-ancestor "$HEAD_SHA" refs/ci/pr
+            export GIT_AUTHOR_DATE=2000-01-01T00:00:00Z GIT_COMMITTER_DATE=2000-01-01T00:00:00Z
+            candidate=$BASE
+            combine() {
+              local source=$1 tree
+              if git merge-base --is-ancestor "$candidate" "$source"; then
+                candidate=$source
+              else
+                tree=$(git merge-tree --write-tree --no-messages "$source" "$candidate")
+                [[ $tree =~ ^[a-f0-9]{40}$ ]]
+                candidate=$(git -c user.name=Queue -c user.email=queue@invalid.example commit-tree "$tree" -p "$source" -p "$candidate" -m 'Local merge candidate')
+              fi
+            }
+            for entry in "${entries[@]}"; do
+              n=${entry%:*}
+              sha=${entry#*:}
+              git merge-base --is-ancestor "$sha" "refs/ci/p$n"
+              combine "$sha"
+            done
+            test "$(git rev-parse "$candidate^{tree}")" = "$before"
+            combine "$HEAD_SHA"
+            test "$(git rev-parse "$candidate^{tree}")" = "$after"
+            echo "Verified queue predecessors $prefix, source trees $before -> $after"
+          fi
+          git -c advice.detachedHead=false checkout -q --detach "$candidate"
+          echo "Tested Gitea PR #$PR on $BASE at $(git rev-parse HEAD), tree $(git rev-parse 'HEAD^{tree}')"
       - name: Prove executable Rust rules and protocol invariants
         run: |
           rustup toolchain install 1.98.1 --profile minimal
