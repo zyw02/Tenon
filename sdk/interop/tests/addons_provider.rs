@@ -10,7 +10,7 @@ use std::time::Duration;
 
 #[service(key = "alarms", version = "1.0", wire)]
 pub trait Alarms {
-    async fn edit(&self, op: String) -> Result<String>;
+    async fn edit(&self, ctx: &Ctx<'_, Call>, op: String) -> Result<String>;
 }
 
 struct Store;
@@ -41,13 +41,18 @@ struct Manager {
     count: Arc<[AtomicUsize; 4]>,
 }
 impl Alarms for Manager {
-    async fn edit(&self, op: String) -> Result<String> {
+    async fn edit(&self, ctx: &Ctx<'_, Call>, op: String) -> Result<String> {
         match op.as_str() {
             "revoke" => {
                 assert!(self.mixin.dispose());
                 assert!(!self.mixin.dispose());
                 assert!(self.clock.dispose());
                 assert!(self.clock.is_disposed());
+                assert!(
+                    !ctx.get_effects()
+                        .iter()
+                        .any(|item| item.label.starts_with("ctx."))
+                );
                 return Ok("revoked".into());
             }
             "arm" => {
@@ -62,6 +67,13 @@ impl Alarms for Manager {
                 self.throttled.dispose();
                 assert!(!self.debounced.trigger(10)?);
                 assert!(!self.throttled.trigger(10)?);
+                let live: Vec<_> = ctx
+                    .get_effects()
+                    .into_iter()
+                    .map(|item| item.label)
+                    .filter(|label| label.starts_with("ctx."))
+                    .collect();
+                assert_eq!(live, ["ctx.interval()"]);
             }
             _ => (),
         }
@@ -163,6 +175,21 @@ pub async fn apply(ctx: &mut Ctx<'_, Setup>) -> StartResult {
         Duration::from_secs(1),
         true,
     )?;
+    let labels: Vec<_> = ctx
+        .get_effects()
+        .into_iter()
+        .map(|item| item.label)
+        .filter(|label| label.starts_with("ctx."))
+        .collect();
+    assert_eq!(
+        labels,
+        [
+            "ctx.timeout()",
+            "ctx.interval()",
+            "ctx.debounce()",
+            "ctx.throttle()"
+        ]
+    );
     assert!(ctx.mixin::<FormatterService>(Store, &["bogus"]).is_err());
     let mixin = ctx
         .extend(11u32)

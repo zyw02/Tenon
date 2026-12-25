@@ -34,10 +34,10 @@ fn saturated(err: &CallError) -> bool {
 // before the callback starts must not drop a one-shot or retire the whole
 // scheduler. Keep one due callback in this task, with cancellable backoff.
 // A callback error, even one called "busy", is never retried.
-async fn fire(
+async fn fire<R>(
     scope: &TaskScope<'_>,
-    callback: impl FnOnce() -> StartResult + Send,
-) -> std::result::Result<StartResult, CallError> {
+    callback: impl FnOnce() -> R + Send,
+) -> std::result::Result<R, CallError> {
     let mut pending = Some(callback);
     let mut backoff = Duration::from_millis(1);
     loop {
@@ -62,20 +62,13 @@ async fn fire(
 
 /// A handle is not a keepalive. Disposing a completed alarm returns false.
 #[derive(Clone)]
-pub struct Timer(Weak<TaskScope<'static>>);
+pub struct Timer(Arc<kernel::TaskEffect>);
 impl Timer {
     pub fn dispose(&self) -> bool {
-        let Some(scope) = self.0.upgrade() else {
-            return false;
-        };
-        if scope.status().closed {
-            return false;
-        }
-        scope.cancel();
-        true
+        self.0.dispose()
     }
     pub fn is_disposed(&self) -> bool {
-        self.0.upgrade().is_none_or(|s| s.status().closed)
+        self.0.is_disposed()
     }
 }
 struct State<T> {
@@ -194,19 +187,10 @@ impl<T: Send + 'static> Pending<T> {
 impl Ctx<'_, Setup> {
     fn arm<F, R>(&mut self, label: &'static str, job: F) -> Result<Timer>
     where
-        F: FnOnce(Arc<TaskScope<'static>>) -> R + Send + 'static,
+        F: FnOnce(Arc<TaskScope<'static>>, Arc<kernel::TaskEffect>) -> R + Send + 'static,
         R: Future<Output = StartResult> + Send + 'static,
     {
-        let scope = Arc::new(self.task_scope()?);
-        let timer = Timer(Arc::downgrade(&scope));
-        self.0
-            .spawn_on_activation_async(label, move |_| Box::pin(job(scope)))?;
-        let token = timer.clone();
-        self.defer(move |_| {
-            token.dispose();
-            Ok(())
-        });
-        Ok(timer)
+        Ok(Timer(self.0.spawn_scoped_effect(label, job)?))
     }
     /// Fire once after activation. The host must install an async executor.
     pub fn timeout(
@@ -215,11 +199,13 @@ impl Ctx<'_, Setup> {
         delay: Duration,
     ) -> Result<Timer> {
         due(Instant::now(), delay)?;
-        self.arm("ctx.timeout", move |scope| async move {
+        self.arm("ctx.timeout()", move |scope, alarm| async move {
             if let Err(e) = scope.wait_until(Some(due(Instant::now(), delay)?)).await {
                 return if cancelled(&e) { Ok(()) } else { Err(e.into()) };
             }
-            match fire(&scope, callback).await {
+            // A refused admission is retried by fire and must not consume
+            // the timer. A concurrent dispose can still win during backoff.
+            match fire(&scope, || if alarm.claim() { callback() } else { Ok(()) }).await {
                 Ok(value) => value,
                 Err(e) if cancelled(&e) => Ok(()),
                 Err(e) => Err(e.into()),
@@ -236,14 +222,17 @@ impl Ctx<'_, Setup> {
             return Err(ScheduleError::InvalidConfiguration.into());
         }
         due(Instant::now(), delay)?;
-        self.arm("ctx.interval", move |scope| async move {
+        self.arm("ctx.interval()", move |scope, alarm| async move {
             loop {
                 let next = due(Instant::now(), delay)?;
                 if let Err(e) = scope.wait_until(Some(next)).await {
                     return if cancelled(&e) { Ok(()) } else { Err(e.into()) };
                 }
-                match scope.run(|_| async { callback() }).await {
-                    Ok(value) => value?,
+                // A tick can already be waiting for a permit when dispose
+                // closes the group. Check the shared flag after admission.
+                match scope.run(|_| async { (!alarm.is_disposed()).then(&mut callback) }).await {
+                    Ok(Some(value)) => value?,
+                    Ok(None) => return Ok(()),
                     // Skip the missed tick. The next tick uses the same
                     // admission path and cannot overtake an in-flight call.
                     Err(e) if saturated(&e) => continue,
@@ -258,7 +247,7 @@ impl Ctx<'_, Setup> {
         callback: impl FnMut(T) -> StartResult + Send + 'static,
         delay: Duration,
     ) -> Result<Scheduled<T>> {
-        self.schedule("ctx.debounce", callback, delay, Mode::Debounce)
+        self.schedule("ctx.debounce()", callback, delay, Mode::Debounce)
     }
     pub fn throttle<T: Send + 'static>(
         &mut self,
@@ -267,7 +256,7 @@ impl Ctx<'_, Setup> {
         no_trailing: bool,
     ) -> Result<Scheduled<T>> {
         self.schedule(
-            "ctx.throttle",
+            "ctx.throttle()",
             callback,
             delay,
             Mode::Throttle { no_trailing },
@@ -293,15 +282,16 @@ impl Ctx<'_, Setup> {
             }),
         });
         let weak = Arc::downgrade(&pending);
-        let timer = self.arm(label, move |scope| async move {
+        let timer = self.arm(label, move |scope, alarm| async move {
             loop {
                 let value = match pending.next(&scope).await {
                     Ok(value) => value,
                     Err(e) if cancelled(&e) => return Ok(()),
                     Err(e) => return Err(e.into()),
                 };
-                match fire(&scope, || callback(value)).await {
-                    Ok(result) => result?,
+                match fire(&scope, || (!alarm.is_disposed()).then(|| callback(value))).await {
+                    Ok(Some(result)) => result?,
+                    Ok(None) => return Ok(()),
                     Err(e) if cancelled(&e) => return Ok(()),
                     Err(e) => return Err(e.into()),
                 }
@@ -362,5 +352,53 @@ impl<'call> Ctx<'call, Call> {
             at: due(Instant::now(), delay)?,
             delay,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Manifest, host};
+    use std::sync::mpsc;
+
+    #[tokio::test]
+    async fn consumed_repeaters_do_not_run_before_the_cancellation_wake() {
+        for kind in ["interval", "throttle", "debounce"] {
+            let mut builder = host::builder();
+            let (submit, jobs) = mpsc::channel();
+            let (fired, calls) = mpsc::channel();
+            builder.async_task_executor(move |job| submit.send(job).unwrap());
+            host::register(&mut builder, Manifest::new("clock"), move |ctx| {
+                let fired = fired.clone();
+                let callback = move || {
+                    fired.send(()).unwrap();
+                    Err("callback ran after disposal".into())
+                };
+                let delay = Duration::from_millis(1);
+                let timer = if kind == "interval" {
+                    ctx.interval(callback, delay)?
+                } else {
+                    let pending = if kind == "throttle" {
+                        ctx.throttle(move |()| callback(), delay, false)?
+                    } else {
+                        ctx.debounce(move |()| callback(), delay)?
+                    };
+                    assert!(pending.trigger(())?);
+                    pending.timer
+                };
+                // Freeze the old race at the instant the registration becomes
+                // invisible, without delivering the scope's cancellation wake.
+                assert!(timer.0.claim());
+                assert!(timer.is_disposed());
+                Ok(())
+            })
+            .unwrap();
+            let k = builder.build();
+            k.set_target("s", host::Target::from_ids(&["clock"])).unwrap();
+            let job = jobs.recv_timeout(Duration::from_secs(3)).unwrap();
+            tokio::time::timeout(Duration::from_secs(3), job).await.unwrap();
+            assert!(calls.try_recv().is_err(), "{kind} fired after disposal");
+            k.set_target_async("s", host::Target::default()).await.unwrap();
+        }
     }
 }

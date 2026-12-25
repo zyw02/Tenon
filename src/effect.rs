@@ -1,4 +1,6 @@
 //! An explicitly disposable effect and its automatic rollback share one slot.
+#[cfg(all(feature = "ctx", feature = "scheduling"))]
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
 use crate::runtime::run_component;
@@ -27,6 +29,97 @@ pub(crate) struct Effect {
 /// cleanup armed. Only an admitted call of the owning instance can disarm it.
 #[derive(Clone)]
 pub struct EffectDisposer(Weak<Effect>);
+
+/// An SDK task and its cleanup share a cancellation handle. Neither the
+/// cleanup stack nor a retained handle keeps the task or its owner alive.
+#[cfg(all(feature = "ctx", feature = "scheduling"))]
+#[doc(hidden)]
+pub struct TaskEffect {
+    label: &'static str,
+    scope: Weak<crate::TaskScope<'static>>,
+    disposed: Arc<AtomicBool>,
+}
+
+// Keep the task scope's generation out of the cleanup stack's type graph.
+// This sealed boundary also prevents plugin code from running under the
+// owner's lock during inspection.
+#[cfg(all(feature = "ctx", feature = "scheduling"))]
+pub(crate) trait TaskCleanup: Send + Sync {
+    fn live_label(&self) -> Option<&'static str>;
+    fn cancel(&self);
+}
+
+#[cfg(all(feature = "ctx", feature = "scheduling"))]
+impl TaskCleanup for TaskEffect {
+    // Called under the owner's cleanup lock. Do not upgrade the scope here:
+    // dropping its last reference can cancel work and run arbitrary wakers.
+    fn live_label(&self) -> Option<&'static str> {
+        (!self.is_disposed()).then_some(self.label)
+    }
+    fn cancel(&self) {
+        self.dispose();
+    }
+}
+
+#[cfg(all(feature = "ctx", feature = "scheduling"))]
+impl TaskEffect {
+    /// Consume a one-shot handle without cancelling the admitted callback.
+    pub fn claim(&self) -> bool {
+        self.scope.strong_count() != 0 && !self.disposed.swap(true, Ordering::AcqRel)
+    }
+    pub fn dispose(&self) -> bool {
+        self.scope
+            .upgrade()
+            .is_some_and(|scope| scope.cancel_effect())
+    }
+    pub fn is_disposed(&self) -> bool {
+        // The last strong decrement precedes TaskScope::drop, which may
+        // still be waiting for the tree lock to publish closure.
+        self.disposed.load(Ordering::Acquire) || self.scope.strong_count() == 0
+    }
+}
+
+#[cfg(all(feature = "ctx", feature = "scheduling"))]
+impl StartContext<'_> {
+    #[doc(hidden)]
+    pub fn spawn_scoped_effect<F>(
+        &mut self,
+        label: &'static str,
+        task: impl FnOnce(Arc<crate::TaskScope<'static>>, Arc<TaskEffect>) -> F + Send + 'static,
+    ) -> Result<Arc<TaskEffect>, crate::CallError>
+    where
+        F: Future<Output = StartResult> + Send + 'static,
+    {
+        // A disposer can temporarily keep the scope alive past task exit.
+        // The task owns this guard from registration, including cancellation
+        // before its first poll. Completion must not rely on TaskScope::drop.
+        struct Finish(Arc<AtomicBool>);
+        impl Drop for Finish {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Release);
+            }
+        }
+
+        let scope = Arc::new(self.task_scope()?);
+        let effect = Arc::new(TaskEffect {
+            label,
+            scope: Arc::downgrade(&scope),
+            disposed: scope.effect_flag(),
+        });
+        let handle = effect.clone();
+        let finish = Finish(effect.disposed.clone());
+        self.spawn_on_activation_async(label, move |_| {
+            Box::pin(async move {
+                // Drop the guard before releasing the pinned future's captures.
+                let mut future = std::pin::pin!(task(scope, handle));
+                let _finish = finish;
+                future.as_mut().await
+            })
+        })?;
+        self.component.cleanup.push(Cleanup::Task(effect.clone()));
+        Ok(effect)
+    }
+}
 
 impl Effect {
     fn install<U>(

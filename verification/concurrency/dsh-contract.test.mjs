@@ -77,16 +77,26 @@ test("timer overloads keep callback-first ordering, await and disposal", {timeou
   const timer = await ctx.plugin(require("@deepseek-ai/cordis-plugin-timer").default);
   try {
     const fired = Promise.withResolvers();
-    const cancel = ctx.timeout(fired.resolve, 1);
+    const live = () => ctx.fiber.getEffects().map(effect => effect.label)
+      .filter(label => /^ctx\.(timeout|interval|debounce|throttle)\(\)$/.test(label));
+    const cancel = ctx.timeout(() => fired.resolve(live()), 1);
     assert.equal(typeof cancel, "function");
-    await fired.promise;
+    const off = ctx.interval(() => {}, 1000);
+    const debounced = ctx.debounce(() => {}, 10);
+    const throttled = ctx.throttle(() => {}, 10);
+    assert.deepEqual(live(), ["ctx.timeout()", "ctx.interval()", "ctx.debounce()", "ctx.throttle()"]);
+    assert.deepEqual(await fired.promise, ["ctx.interval()", "ctx.debounce()", "ctx.throttle()"]);
+    debounced.dispose();
+    throttled.dispose();
+    assert.deepEqual(live(), ["ctx.interval()"]);
+    assert.equal(typeof off, "function");
+    off();
+    assert.deepEqual(live(), []);
     await ctx.timeout(1);
     const every = ctx.interval(1);
     assert.equal((await every.next()).done, false);
     await every.return();
-    const off = ctx.interval(() => {}, 1000);
-    assert.equal(typeof off, "function");
-    off();
+    assert.deepEqual(live(), []);
   } finally {
     await timer.dispose();
   }

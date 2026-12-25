@@ -775,6 +775,199 @@ fn inject_configuration_precedes_intercepts_and_never_crosses_consumers() {
     );
 }
 
+#[cfg(feature = "scheduling")]
+mod task_effects {
+    use super::*;
+    use std::sync::mpsc::channel;
+    use std::task::{Context, Poll, Waker};
+
+    // The executor and a caller holding a temporary scope reference can
+    // advance independently. The second poll completes the job.
+    struct Paused {
+        kernel: kernel::Kernel,
+        job: kernel::ServiceFuture<'static, ()>,
+        scope: Arc<kernel::TaskScope<'static>>,
+        handle: Arc<kernel::TaskEffect>,
+    }
+
+    fn paused(fail: bool) -> Paused {
+        let mut b = KernelBuilder::new();
+        let (submit, jobs) = channel();
+        let (started, handles) = channel();
+        b.async_task_executor(move |job| submit.send(job).unwrap());
+        b.register(Manifest::new("clock").provide::<Value>(0), move |ctx| {
+            let started = started.clone();
+            ctx.spawn_scoped_effect("timer", move |scope, handle| async move {
+                started.send((scope, handle)).unwrap();
+                let mut pause = true;
+                std::future::poll_fn(|cx| {
+                    if std::mem::take(&mut pause) {
+                        cx.waker().wake_by_ref();
+                        Poll::Pending
+                    } else {
+                        Poll::Ready(())
+                    }
+                })
+                .await;
+                if fail {
+                    Err("timer failed".into())
+                } else {
+                    Ok(())
+                }
+            })?;
+            ctx.provide::<Value>(Box::new(1))
+        })
+        .unwrap();
+        let kernel = b.build();
+        kernel
+            .set_target("s", Target::from_ids(&["clock"]))
+            .unwrap();
+        let mut job = jobs.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert!(
+            job.as_mut()
+                .poll(&mut Context::from_waker(Waker::noop()))
+                .is_pending()
+        );
+        let (scope, handle) = handles.try_recv().unwrap();
+        assert_eq!(effects(&kernel)[0].label, "timer");
+        assert!(!handle.is_disposed());
+        Paused {
+            kernel,
+            job,
+            scope,
+            handle,
+        }
+    }
+
+    fn effects(k: &kernel::Kernel) -> Vec<kernel::EffectInfo> {
+        k.service::<Value>("s")
+            .unwrap()
+            .call(|_, ctx| ctx.get_effects())
+            .unwrap()
+    }
+
+    fn assert_gone(k: &kernel::Kernel, handle: &kernel::TaskEffect) {
+        assert!(handle.is_disposed());
+        assert!(effects(k).is_empty());
+        assert!(!handle.dispose());
+        assert!(!handle.claim());
+    }
+
+    #[test]
+    fn closing_a_scope_hides_its_effect_while_the_job_is_pending() {
+        for cancel in [false, true] {
+            let Paused {
+                kernel,
+                job,
+                scope,
+                handle,
+            } = paused(false);
+            if cancel {
+                scope.cancel();
+            } else {
+                ready(scope.join());
+            }
+            assert!(scope.status().closed);
+            assert_gone(&kernel, &handle);
+            ready(job);
+            kernel.set_target("s", Target::default()).unwrap();
+        }
+    }
+
+    #[test]
+    fn task_exit_hides_its_effect_even_while_a_disposer_keeps_the_scope_alive() {
+        for (fail, abandon) in [(false, false), (true, false), (false, true)] {
+            let Paused {
+                kernel,
+                job,
+                scope,
+                handle,
+            } = paused(fail);
+            if abandon {
+                drop(job);
+            } else {
+                ready(job);
+            }
+            assert!(!scope.status().closed);
+            assert_gone(&kernel, &handle);
+            let retirement = kernel.set_target("s", Target::default());
+            assert_eq!(retirement.is_err(), fail || abandon);
+        }
+    }
+
+    #[test]
+    fn losing_the_last_scope_reference_hides_the_effect_before_drop_can_close_it() {
+        let Paused {
+            kernel,
+            job,
+            scope,
+            handle,
+        } = paused(false);
+        std::thread::scope(|threads| {
+            let (released, wait) = channel();
+            let (resume, paused) = channel();
+            threads.spawn(move || {
+                // Separate the last strong decrement from TaskScope::drop
+                // deterministically, without a timing loop or a scheduler hook.
+                let inner = Arc::into_inner(scope).expect("only one owner");
+                released.send(inner.status()).unwrap();
+                let _ = paused.recv();
+                drop(inner);
+            });
+            assert!(!wait.recv_timeout(Duration::from_secs(3)).unwrap().closed);
+            assert_gone(&kernel, &handle);
+            resume.send(()).unwrap();
+        });
+        assert!(handle.is_disposed());
+        ready(job);
+        kernel.set_target("s", Target::default()).unwrap();
+    }
+}
+
+#[cfg(feature = "scheduling")]
+#[test]
+fn claiming_a_task_hides_its_effect_before_the_body_finishes() {
+    use std::task::{Context, Poll, Waker};
+    let mut b = KernelBuilder::new();
+    let (submit, jobs) = std::sync::mpsc::channel();
+    b.async_task_executor(move |job| submit.send(job).unwrap());
+    b.register(Manifest::new("clock").provide::<Value>(0), |ctx| {
+        ctx.spawn_scoped_effect("once", |scope, handle| async move {
+            assert!(handle.claim());
+            let mut pause = true;
+            std::future::poll_fn(|cx| {
+                if std::mem::take(&mut pause) {
+                    cx.waker().wake_by_ref();
+                    Poll::Pending
+                } else {
+                    Poll::Ready(())
+                }
+            })
+            .await;
+            assert!(!handle.dispose());
+            assert!(!scope.status().closed);
+            Ok(())
+        })?;
+        ctx.provide::<Value>(Box::new(1))
+    })
+    .unwrap();
+    let k = b.build();
+    k.set_target("s", Target::from_ids(&["clock"])).unwrap();
+    let service = k.service::<Value>("s").unwrap();
+    let effects = || service.call(|_, ctx| ctx.get_effects()).unwrap();
+    let mut job = jobs.recv_timeout(Duration::from_secs(3)).unwrap();
+    assert_eq!(effects()[0].label, "once");
+    assert!(
+        job.as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+            .is_pending()
+    );
+    assert!(effects().is_empty());
+    ready(job);
+    assert!(effects().is_empty());
+    k.set_target("s", Target::default()).unwrap();
+}
+
 #[test]
 fn dropping_an_unfinished_installation_removes_only_its_own_entry() {
     let mut b = KernelBuilder::new();

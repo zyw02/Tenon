@@ -36,6 +36,9 @@ pub use component_batch::{ComponentBatch, UnregisterError};
 pub use configuration::ComponentSelection;
 pub use context::{Context, PluginControl, Setting, SettingError};
 pub use effect::EffectDisposer;
+#[cfg(all(feature = "ctx", feature = "scheduling"))]
+#[doc(hidden)]
+pub use effect::TaskEffect;
 #[cfg(feature = "ctx")]
 pub use effect::{EffectGroup, EffectInfo, PreparedEffects};
 pub use event::{CommitEvent, EventBatch, EventCursor, EventError, EventWaitError, ScopeChange};

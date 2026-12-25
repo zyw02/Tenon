@@ -72,6 +72,10 @@ struct Group {
     children: BTreeSet<Id>,
     signal: Arc<Signal>,
     closed: bool,
+    // Only a registered effect needs to expose closure without taking the
+    // tree lock or keeping the scope alive.
+    #[cfg(feature = "ctx")]
+    effect: Option<Arc<AtomicBool>>,
     detached: bool,
     outstanding: usize,
     peak: usize,
@@ -80,6 +84,16 @@ struct Group {
     polls: BTreeMap<Id, Waker>,
     joins: BTreeMap<Id, Waker>,
     blocking: usize,
+}
+
+impl Group {
+    fn mark_closed(&mut self) {
+        self.closed = true;
+        #[cfg(feature = "ctx")]
+        if let Some(disposed) = self.effect.take() {
+            disposed.store(true, Ordering::Release);
+        }
+    }
 }
 
 impl State {
@@ -98,7 +112,7 @@ impl State {
             if g.signal.cancelled() || (!cancel && g.closed) {
                 continue;
             }
-            g.closed = true;
+            g.mark_closed();
             if cancel {
                 g.signal.stop_group();
                 notify |= g.blocking != 0;
@@ -132,7 +146,7 @@ impl Tree {
     pub(crate) fn withdraw(&self, wakes: &mut WakeBatch) {
         let mut state = self.state.lock().expect("task scopes");
         for group in state.groups.values_mut() {
-            group.closed = true;
+            group.mark_closed();
             group.signal.stop_group();
             for (_, w) in std::mem::take(&mut group.polls) {
                 wakes.push(w);
@@ -160,6 +174,8 @@ impl Tree {
                 parent,
                 children: BTreeSet::new(),
                 closed: false,
+                #[cfg(feature = "ctx")]
+                effect: None,
                 detached: false,
                 outstanding: 0,
                 peak: 0,
@@ -491,10 +507,17 @@ impl<'a> TaskScope<'a> {
     }
 
     fn close(&self, cancel: bool, detach: bool) {
+        self.close_if(cancel, detach, |_| true);
+    }
+
+    fn close_if(&self, cancel: bool, detach: bool, claim: impl FnOnce(&Group) -> bool) -> bool {
         let mut wakes = WakeBatch::default();
         let notify = {
             let mut state = self.tree.state.lock().expect("task scopes");
             let g = state.groups.get_mut(&self.id).expect("live scope");
+            if !claim(g) {
+                return false;
+            }
             let cancel = cancel && (!detach || g.outstanding != 0 || !g.children.is_empty());
             g.detached |= detach;
             let notify = state.seal(self.id, cancel, &mut wakes);
@@ -506,6 +529,7 @@ impl<'a> TaskScope<'a> {
         if notify && let Some(pool) = self.tree.pool.upgrade() {
             pool.notify_cancellation(None);
         }
+        true
     }
 
     /// Stop accepting new work in this subtree. Running blocking code must
@@ -734,6 +758,27 @@ impl Drop for TaskScope<'_> {
 
 #[cfg(feature = "ctx")]
 impl TaskScope<'_> {
+    pub(crate) fn effect_flag(&self) -> Arc<AtomicBool> {
+        let mut state = self.tree.state.lock().expect("task scopes");
+        let g = state.groups.get_mut(&self.id).expect("live scope");
+        if g.closed {
+            return Arc::new(AtomicBool::new(true));
+        }
+        g.effect
+            .get_or_insert_with(|| Arc::new(AtomicBool::new(false)))
+            .clone()
+    }
+
+    // Exclude Tree::enter from the claim through sealing. If an admitted
+    // one-shot already claimed the effect, leave its callback undisturbed.
+    pub(crate) fn cancel_effect(&self) -> bool {
+        self.close_if(true, false, |g| {
+            g.effect
+                .as_ref()
+                .is_some_and(|flag| !flag.swap(true, Ordering::AcqRel))
+        })
+    }
+
     /// Wait on the kernel's shared clock or on cancellation. Sleeping is a
     /// pending group member, never a service call or an executor reservation.
     /// A missing deadline waits until the group is cancelled.

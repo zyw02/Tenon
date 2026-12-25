@@ -48,6 +48,8 @@ where
 pub(crate) enum Cleanup {
     #[cfg(feature = "ctx")]
     Group(Arc<crate::effect::Group>),
+    #[cfg(all(feature = "ctx", feature = "scheduling"))]
+    Task(Arc<dyn crate::effect::TaskCleanup>),
     Effect(Arc<crate::effect::Effect>),
     Sync(Box<dyn for<'call> FnOnce(CallContext<'call>) -> StartResult + Send>),
     Async(
