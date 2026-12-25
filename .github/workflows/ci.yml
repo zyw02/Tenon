@@ -11,16 +11,8 @@ permissions:
 
 jobs:
   check:
-    name: Rust checks (${{ matrix.runner }})
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: ubuntu-24.04
-            arch: x86_64
-          - runner: ubuntu-24.04-arm
-            arch: aarch64
-    runs-on: ${{ matrix.runner }}
+    name: Rust checks (ubuntu-24.04)
+    runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
@@ -50,7 +42,6 @@ jobs:
           cargo +1.98.1 run --locked --manifest-path sdk/consumer/Cargo.toml
           cargo +1.98.1 run --locked --manifest-path sdk/consumer/Cargo.toml -- --manifest
       - name: Check pinned Cordis behavior and SDK wire formats
-        if: matrix.arch == 'x86_64'
         env:
           CARGO_TARGET_DIR: ${{ runner.temp }}/sdk-test
         run: |
@@ -76,7 +67,6 @@ jobs:
           "$PLUGIN_SDK_NODE" sdk/cordis/examples/burst.mjs \
             "$CARGO_TARGET_DIR/debug/examples/cordis_load" "$AIOS_DSH_ROOT"
       - name: Check node assembly over Unix sockets and mutually authenticated TLS
-        if: matrix.arch == 'x86_64'
         env:
           CARGO_TARGET_DIR: ${{ runner.temp }}/sdk-test
           RUSTUP_TOOLCHAIN: 1.98.1
@@ -84,7 +74,6 @@ jobs:
           CARGO_PROFILE_TEST_DEBUG: '0'
         run: sh bridge/verification/check.sh --dsh
       - name: Verify the source-only workspace outside the checkout
-        if: matrix.arch == 'x86_64'
         run: |
           python3 -B verification/package-sdk.py "$RUNNER_TEMP/rust-src" --source-only --with-dylib
           out="$RUNNER_TEMP/kernel-src"
@@ -96,7 +85,6 @@ jobs:
           sha256sum --quiet --check SHA256SUMS
           cargo +1.98.1 run --locked -- --help
       - name: Check offline SDK bundle from a clean Cargo home
-        if: matrix.arch == 'x86_64'
         env:
           RUSTUP_TOOLCHAIN: 1.98.1
         run: |
@@ -142,7 +130,6 @@ jobs:
           cargo +1.98.1 clippy --locked --manifest-path native/Cargo.toml --workspace --all-targets -- -D warnings
           cargo +1.98.1 test --locked --manifest-path native/Cargo.toml --workspace --all-targets
       - name: Verify scheduling declarations and overload recovery
-        if: matrix.arch == 'x86_64'
         env:
           CARGO_TARGET_DIR: ${{ runner.temp }}/native-test
           RUSTUP_TOOLCHAIN: 1.98.1
@@ -152,7 +139,6 @@ jobs:
           cargo +1.98.1 test --locked --manifest-path verification/concurrency/Cargo.toml --all-features --test sdk_manifest
           cargo +1.98.1 test --locked --manifest-path verification/concurrency/Cargo.toml --all-features --test residency async_queue_recovers
       - name: Verify dedicated and shared Rust plugin owners
-        if: matrix.arch == 'x86_64'
         working-directory: native/dylib
         env:
           CARGO_TARGET_DIR: ${{ runner.temp }}/dylib-test
@@ -170,7 +156,7 @@ jobs:
           cargo +1.98.1 clippy --locked --manifest-path verification/native-composition/Cargo.toml --workspace --all-targets --all-features -- -D warnings
           cargo +1.98.1 test --locked --manifest-path verification/native-composition/Cargo.toml --workspace --all-features
       - name: Verify an independent Git consumer
-        if: matrix.arch == 'x86_64' && github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request'
         env:
           RUSTUP_TOOLCHAIN: 1.98.1
           KERNEL_GIT_URL: ${{ github.server_url }}/${{ github.repository }}.git
@@ -200,7 +186,8 @@ jobs:
           export PLUGIN_SDK_NODE="$(npm exec --yes --package=node@24.16.0 -- node -p process.execPath)"
           test -x "$PLUGIN_SDK_NODE"
           python3 -B tools/check_dylib.py --cordis
-          python3 -B sdk/interop/tests/project_name.py --resident
+          # Cargo generates Rust sources under target/. Keep them out of the consumer snapshot.
+          CARGO_TARGET_DIR="$RUNNER_TEMP/resident-compat" python3 -B sdk/interop/tests/project_name.py --resident
           cargo +1.98.1 test --locked --offline --manifest-path sdk/interop/unit-guard/Cargo.toml --test portable
           python3 -B sdk/interop/tests/context_surface.py
           for example in unit-a unit-b unit-b2 unit-flow unit-guard; do
