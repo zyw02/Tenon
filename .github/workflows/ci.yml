@@ -186,7 +186,8 @@ jobs:
           export PLUGIN_SDK_NODE="$(npm exec --yes --package=node@24.16.0 -- node -p process.execPath)"
           test -x "$PLUGIN_SDK_NODE"
           python3 -B tools/check_dylib.py --cordis
-          python3 -B sdk/interop/tests/project_name.py --resident
+          # Cargo generates Rust sources under target/. Keep them out of the consumer snapshot.
+          CARGO_TARGET_DIR="$RUNNER_TEMP/resident-compat" python3 -B sdk/interop/tests/project_name.py --resident
           cargo +1.98.1 test --locked --offline --manifest-path sdk/interop/unit-guard/Cargo.toml --test portable
           python3 -B sdk/interop/tests/context_surface.py
           for example in unit-a unit-b unit-b2 unit-flow unit-guard; do
