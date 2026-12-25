@@ -133,15 +133,27 @@ async fn callback_admission(wait: bool) {
     assert!(trigger.trigger(2).unwrap());
     {
         let mut blocked = std::pin::pin!(group.run(|_| std::future::pending::<()>()));
-        tokio::select! {
+        // Wait for the host to observe contention. A busy executor can wake
+        // this test before it has polled all three due callbacks.
+        let contention = async {
+            loop {
+                let load = group.load();
+                if load.backpressured >= 3 || load.rejected >= 3 {
+                    break load;
+                }
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        };
+        let load = tokio::select! {
             biased;
-            r=&mut blocked=>panic!("service permit lost: {r:?}"),
-            _=tokio::time::sleep(Duration::from_millis(40))=> {}
-        }
-        let load = group.load();
+            r = &mut blocked => panic!("service permit lost: {r:?}"),
+            r = tokio::time::timeout(Duration::from_secs(3), contention) =>
+                r.expect("timer callbacks did not reach admission"),
+        };
         if wait {
             assert_eq!((load.backpressured, load.rejected), (3, 0));
         } else {
+            assert_eq!(load.backpressured, 0);
             assert!(load.rejected >= 3);
         }
         assert_eq!(load.running, 1);
@@ -159,6 +171,67 @@ async fn callback_admission(wait: bool) {
         .await
         .unwrap();
     assert!(rx.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn a_timeout_is_disposed_before_its_callback_and_cancellation_has_one_winner() {
+    let mut b = make();
+    let saved = Arc::new(Mutex::new(None::<Timer>));
+    let inside = saved.clone();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let shared = Arc::new(Mutex::new(None));
+    let copy = shared.clone();
+    host::register(&mut b, Manifest::new("timer"), move |ctx| {
+        let handle = inside.clone();
+        let tx = tx.clone();
+        *inside.lock().unwrap() = Some(ctx.timeout(
+            move || {
+                let timer = handle.lock().unwrap().take().unwrap();
+                tx.send((timer.is_disposed(), timer.dispose()))?;
+                Ok(())
+            },
+            Duration::ZERO,
+        )?);
+        *copy.lock().unwrap() = Some(ctx.interval(|| Ok(()), Duration::from_secs(60))?);
+        let labels: Vec<_> = ctx
+            .get_effects()
+            .into_iter()
+            .map(|item| item.label)
+            .collect();
+        assert_eq!(labels, ["ctx.timeout()", "ctx.interval()"]);
+        Ok(())
+    })
+    .unwrap();
+    let k = b.build();
+    k.set_target("s", Target::from_ids(&["timer"])).unwrap();
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(3), rx.recv())
+            .await
+            .unwrap(),
+        Some((true, false))
+    );
+    let timer = shared.lock().unwrap().take().unwrap();
+    let start = std::sync::Barrier::new(8);
+    std::thread::scope(|group| {
+        let calls: Vec<_> = (0..8)
+            .map(|_| {
+                group.spawn(|| {
+                    start.wait();
+                    timer.dispose()
+                })
+            })
+            .collect();
+        assert_eq!(
+            calls
+                .into_iter()
+                .map(|call| call.join().unwrap())
+                .filter(|ok| *ok)
+                .count(),
+            1
+        );
+    });
+    assert!(timer.is_disposed());
+    k.set_target_async("s", Target::default()).await.unwrap();
 }
 
 #[tokio::test]

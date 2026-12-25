@@ -775,6 +775,50 @@ fn inject_configuration_precedes_intercepts_and_never_crosses_consumers() {
     );
 }
 
+#[cfg(feature = "scheduling")]
+#[test]
+fn claiming_a_task_hides_its_effect_before_the_body_finishes() {
+    use std::task::{Context, Poll, Waker};
+    let mut b = KernelBuilder::new();
+    let (submit, jobs) = std::sync::mpsc::channel();
+    b.async_task_executor(move |job| submit.send(job).unwrap());
+    b.register(Manifest::new("clock").provide::<Value>(0), |ctx| {
+        ctx.spawn_scoped_effect("once", |scope, handle| async move {
+            assert!(handle.claim());
+            let mut pause = true;
+            std::future::poll_fn(|cx| {
+                if std::mem::take(&mut pause) {
+                    cx.waker().wake_by_ref();
+                    Poll::Pending
+                } else {
+                    Poll::Ready(())
+                }
+            })
+            .await;
+            assert!(!handle.dispose());
+            assert!(!scope.status().closed);
+            Ok(())
+        })?;
+        ctx.provide::<Value>(Box::new(1))
+    })
+    .unwrap();
+    let k = b.build();
+    k.set_target("s", Target::from_ids(&["clock"])).unwrap();
+    let service = k.service::<Value>("s").unwrap();
+    let effects = || service.call(|_, ctx| ctx.get_effects()).unwrap();
+    let mut job = jobs.recv_timeout(Duration::from_secs(3)).unwrap();
+    assert_eq!(effects()[0].label, "once");
+    assert!(
+        job.as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+            .is_pending()
+    );
+    assert!(effects().is_empty());
+    ready(job);
+    assert!(effects().is_empty());
+    k.set_target("s", Target::default()).unwrap();
+}
+
 #[test]
 fn dropping_an_unfinished_installation_removes_only_its_own_entry() {
     let mut b = KernelBuilder::new();

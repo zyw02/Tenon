@@ -24,6 +24,8 @@ impl EffectInfo {
             .iter()
             .filter_map(|entry| match entry {
                 Cleanup::Group(entry) => entry.info(),
+                #[cfg(feature = "scheduling")]
+                Cleanup::Task(task) => task.live_label().map(Self::leaf),
                 Cleanup::Sync(_) => Some(Self::leaf("defer")),
                 Cleanup::Async(_) => Some(Self::leaf("defer_async")),
                 Cleanup::Effect(entry) => entry

@@ -62,20 +62,13 @@ async fn fire(
 
 /// A handle is not a keepalive. Disposing a completed alarm returns false.
 #[derive(Clone)]
-pub struct Timer(Weak<TaskScope<'static>>);
+pub struct Timer(Arc<kernel::TaskEffect>);
 impl Timer {
     pub fn dispose(&self) -> bool {
-        let Some(scope) = self.0.upgrade() else {
-            return false;
-        };
-        if scope.status().closed {
-            return false;
-        }
-        scope.cancel();
-        true
+        self.0.dispose()
     }
     pub fn is_disposed(&self) -> bool {
-        self.0.upgrade().is_none_or(|s| s.status().closed)
+        self.0.is_disposed()
     }
 }
 struct State<T> {
@@ -194,19 +187,10 @@ impl<T: Send + 'static> Pending<T> {
 impl Ctx<'_, Setup> {
     fn arm<F, R>(&mut self, label: &'static str, job: F) -> Result<Timer>
     where
-        F: FnOnce(Arc<TaskScope<'static>>) -> R + Send + 'static,
+        F: FnOnce(Arc<TaskScope<'static>>, Arc<kernel::TaskEffect>) -> R + Send + 'static,
         R: Future<Output = StartResult> + Send + 'static,
     {
-        let scope = Arc::new(self.task_scope()?);
-        let timer = Timer(Arc::downgrade(&scope));
-        self.0
-            .spawn_on_activation_async(label, move |_| Box::pin(job(scope)))?;
-        let token = timer.clone();
-        self.defer(move |_| {
-            token.dispose();
-            Ok(())
-        });
-        Ok(timer)
+        Ok(Timer(self.0.spawn_scoped_effect(label, job)?))
     }
     /// Fire once after activation. The host must install an async executor.
     pub fn timeout(
@@ -215,11 +199,13 @@ impl Ctx<'_, Setup> {
         delay: Duration,
     ) -> Result<Timer> {
         due(Instant::now(), delay)?;
-        self.arm("ctx.timeout", move |scope| async move {
+        self.arm("ctx.timeout()", move |scope, alarm| async move {
             if let Err(e) = scope.wait_until(Some(due(Instant::now(), delay)?)).await {
                 return if cancelled(&e) { Ok(()) } else { Err(e.into()) };
             }
-            match fire(&scope, callback).await {
+            // A refused admission is retried by fire and must not consume
+            // the timer. A concurrent dispose can still win during backoff.
+            match fire(&scope, || if alarm.claim() { callback() } else { Ok(()) }).await {
                 Ok(value) => value,
                 Err(e) if cancelled(&e) => Ok(()),
                 Err(e) => Err(e.into()),
@@ -236,7 +222,7 @@ impl Ctx<'_, Setup> {
             return Err(ScheduleError::InvalidConfiguration.into());
         }
         due(Instant::now(), delay)?;
-        self.arm("ctx.interval", move |scope| async move {
+        self.arm("ctx.interval()", move |scope, _| async move {
             loop {
                 let next = due(Instant::now(), delay)?;
                 if let Err(e) = scope.wait_until(Some(next)).await {
@@ -258,7 +244,7 @@ impl Ctx<'_, Setup> {
         callback: impl FnMut(T) -> StartResult + Send + 'static,
         delay: Duration,
     ) -> Result<Scheduled<T>> {
-        self.schedule("ctx.debounce", callback, delay, Mode::Debounce)
+        self.schedule("ctx.debounce()", callback, delay, Mode::Debounce)
     }
     pub fn throttle<T: Send + 'static>(
         &mut self,
@@ -267,7 +253,7 @@ impl Ctx<'_, Setup> {
         no_trailing: bool,
     ) -> Result<Scheduled<T>> {
         self.schedule(
-            "ctx.throttle",
+            "ctx.throttle()",
             callback,
             delay,
             Mode::Throttle { no_trailing },
@@ -293,7 +279,7 @@ impl Ctx<'_, Setup> {
             }),
         });
         let weak = Arc::downgrade(&pending);
-        let timer = self.arm(label, move |scope| async move {
+        let timer = self.arm(label, move |scope, _| async move {
             loop {
                 let value = match pending.next(&scope).await {
                     Ok(value) => value,

@@ -526,6 +526,15 @@ pub(crate) async fn cleanup_entries(
             })
         };
         match cleanup {
+            #[cfg(all(feature = "ctx", feature = "scheduling"))]
+            Cleanup::Task(task) => {
+                if let Err(reason) = run_component(|| {
+                    task.cancel();
+                    Ok(())
+                }) {
+                    record(reason)
+                }
+            }
             #[cfg(feature = "ctx")]
             Cleanup::Group(group) => {
                 if let Err(reason) = group.dispose().await {

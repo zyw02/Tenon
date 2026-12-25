@@ -135,6 +135,10 @@ impl Ctx<'_, Setup> {
             .iter()
             .filter_map(|(_, action)| match action {
                 Action::Group(_, g) => g.info(),
+                Action::Alarm(plan) => plan.live_label().map(|label| EffectInfo {
+                    label: label.into(),
+                    children: vec![],
+                }),
                 Action::Effect(..) => Some(EffectInfo {
                     label: "effect".into(),
                     children: vec![],

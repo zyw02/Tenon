@@ -27,6 +27,19 @@ pub struct Plan {
     pub delay: Duration,
     pub timer: Timer,
 }
+impl Plan {
+    pub(crate) fn live_label(&self) -> Option<&'static str> {
+        if self.timer.is_disposed() {
+            return None;
+        }
+        Some(match &*self.kind.lock().expect("timer plan") {
+            Kind::Once(_) => "ctx.timeout()",
+            Kind::Interval(_) => "ctx.interval()",
+            Kind::Debounce(_) => "ctx.debounce()",
+            Kind::Throttle(..) => "ctx.throttle()",
+        })
+    }
+}
 enum State {
     Staged,
     Active(Arc<dyn Handle>),
