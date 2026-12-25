@@ -23,11 +23,16 @@ async fn next(rx: &mut mpsc::UnboundedReceiver<u32>) -> u32 {
 
 #[tokio::test]
 async fn a_saturated_singleton_does_not_permanently_stop_an_interval() {
-    interval_admission(true).await;
-    interval_admission(false).await;
+    interval_admission(true, false).await;
+    interval_admission(false, false).await;
 }
 
-async fn interval_admission(wait: bool) {
+#[tokio::test]
+async fn an_interval_disposed_while_queued_cannot_fire_on_handoff() {
+    interval_admission(true, true).await;
+}
+
+async fn interval_admission(wait: bool, cancel: bool) {
     let mut b = make();
     if !wait {
         b.service_backpressure(false);
@@ -73,6 +78,18 @@ async fn interval_admission(wait: bool) {
             );
         }
         assert!(rx.try_recv().is_err(), "timer bypassed admission");
+        if cancel {
+            assert!(timer.dispose());
+            assert!(timer.is_disposed());
+        }
+    }
+    if cancel {
+        k.set_target_async("s", Target::default()).await.unwrap();
+        k.wait_retired_work(&k.registry("s").unwrap())
+            .await
+            .unwrap();
+        assert!(rx.try_recv().is_err(), "disposed tick fired on handoff");
+        return;
     }
     assert!(
         !timer.is_disposed(),

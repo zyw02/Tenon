@@ -37,7 +37,7 @@ pub struct EffectDisposer(Weak<Effect>);
 pub struct TaskEffect {
     label: &'static str,
     scope: Weak<crate::TaskScope<'static>>,
-    disposed: AtomicBool,
+    disposed: Arc<AtomicBool>,
 }
 
 // Keep the task scope's generation out of the cleanup stack's type graph.
@@ -54,8 +54,7 @@ impl TaskCleanup for TaskEffect {
     // Called under the owner's cleanup lock. Do not upgrade the scope here:
     // dropping its last reference can cancel work and run arbitrary wakers.
     fn live_label(&self) -> Option<&'static str> {
-        (!self.disposed.load(Ordering::Acquire) && self.scope.strong_count() != 0)
-            .then_some(self.label)
+        (!self.is_disposed()).then_some(self.label)
     }
     fn cancel(&self) {
         self.dispose();
@@ -69,21 +68,12 @@ impl TaskEffect {
         !self.disposed.swap(true, Ordering::AcqRel)
     }
     pub fn dispose(&self) -> bool {
-        let Some(scope) = self.scope.upgrade() else {
-            return false;
-        };
-        if !self.claim() || scope.status().closed {
-            return false;
-        }
-        scope.cancel();
-        true
+        self.scope
+            .upgrade()
+            .is_some_and(|scope| scope.cancel_effect())
     }
     pub fn is_disposed(&self) -> bool {
         self.disposed.load(Ordering::Acquire)
-            || self
-                .scope
-                .upgrade()
-                .is_none_or(|scope| scope.status().closed)
     }
 }
 
@@ -102,7 +92,7 @@ impl StartContext<'_> {
         let effect = Arc::new(TaskEffect {
             label,
             scope: Arc::downgrade(&scope),
-            disposed: AtomicBool::new(false),
+            disposed: scope.effect_flag(),
         });
         let handle = effect.clone();
         self.spawn_on_activation_async(label, move |_| Box::pin(task(scope, handle)))?;

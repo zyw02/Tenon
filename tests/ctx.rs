@@ -777,6 +777,60 @@ fn inject_configuration_precedes_intercepts_and_never_crosses_consumers() {
 
 #[cfg(feature = "scheduling")]
 #[test]
+fn closing_a_scope_hides_its_effect_while_the_job_still_holds_it() {
+    use std::task::{Context, Poll, Waker};
+    for cancel in [false, true] {
+        let mut b = KernelBuilder::new();
+        let (submit, jobs) = std::sync::mpsc::channel();
+        let (started, handles) = std::sync::mpsc::channel();
+        b.async_task_executor(move |job| submit.send(job).unwrap());
+        b.register(Manifest::new("clock").provide::<Value>(0), move |ctx| {
+            let started = started.clone();
+            ctx.spawn_scoped_effect("timer", move |scope, handle| async move {
+                started.send((scope.clone(), handle)).unwrap();
+                std::future::poll_fn(|cx| {
+                    if scope.status().closed {
+                        Poll::Ready(())
+                    } else {
+                        cx.waker().wake_by_ref();
+                        Poll::Pending
+                    }
+                })
+                .await;
+                Ok(())
+            })?;
+            ctx.provide::<Value>(Box::new(1))
+        })
+        .unwrap();
+        let k = b.build();
+        k.set_target("s", Target::from_ids(&["clock"])).unwrap();
+        let mut job = jobs.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert!(
+            job.as_mut()
+                .poll(&mut Context::from_waker(Waker::noop()))
+                .is_pending()
+        );
+        let (scope, handle) = handles.try_recv().unwrap();
+        let service = k.service::<Value>("s").unwrap();
+        let effects = || service.call(|_, ctx| ctx.get_effects()).unwrap();
+        assert_eq!(effects()[0].label, "timer");
+        if cancel {
+            scope.cancel();
+        } else {
+            ready(scope.join());
+        }
+        assert!(scope.status().closed);
+        assert!(handle.is_disposed());
+        assert!(effects().is_empty());
+        assert!(!handle.claim());
+        assert!(!handle.dispose());
+        ready(job);
+        k.set_target("s", Target::default()).unwrap();
+    }
+}
+
+#[cfg(feature = "scheduling")]
+#[test]
 fn claiming_a_task_hides_its_effect_before_the_body_finishes() {
     use std::task::{Context, Poll, Waker};
     let mut b = KernelBuilder::new();
