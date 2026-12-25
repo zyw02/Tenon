@@ -7,7 +7,7 @@ import subprocess
 ROOT = Path(__file__).resolve().parents[1]
 ENTRY = "host/src/main.rs"
 MEMBERS = {
-    "aios-kernel": "Cargo.toml",
+    "kernel": "Cargo.toml",
     "plugin-host": "host/Cargo.toml",
     "greeting-plugin": "examples/greeting-plugin/Cargo.toml",
     "plugin-sdk": "sdk/Cargo.toml",
@@ -32,7 +32,7 @@ def main() -> None:
     if entries != [ENTRY]:
         raise SystemExit(f"expected only {ENTRY}, found {entries}")
 
-    # Keep the product-specific Cargo package out of user-facing instructions.
+    # Keep product-specific names out of the developer commands and examples.
     for name in files:
         path = ROOT / name
         if path.name != "README.md" and not (
@@ -40,7 +40,7 @@ def main() -> None:
         ):
             continue
         if path.is_file() and re.search(r"\baios[-_ ]kernel\b", path.read_text(), re.I):
-            raise SystemExit(f"{name}: use the public CLI or SDK name, not the internal crate")
+            raise SystemExit(f"{name}: use kernel for the runtime and plugin-sdk for plugin code")
 
     root = metadata("Cargo.toml")
     packages = {p["name"]: p for p in root["packages"]}
@@ -48,9 +48,16 @@ def main() -> None:
     if actual != MEMBERS:
         raise SystemExit(f"unexpected core workspace: {actual}")
     defaults = {name for name, p in packages.items() if p["id"] in root["workspace_default_members"]}
-    if defaults != {"plugin-host", "plugin-sdk", "aios-kernel"}:
+    if defaults != {"plugin-host", "plugin-sdk", "kernel"}:
         raise SystemExit(f"unexpected default packages: {defaults}")
-    if any(dep["kind"] is None for dep in packages["aios-kernel"]["dependencies"]):
+    core = packages["kernel"]
+    libraries = [(t["name"], Path(t["src_path"])) for t in core["targets"] if "lib" in t["kind"]]
+    if libraries != [("kernel", ROOT / "src/lib.rs")]:
+        raise SystemExit(f"unexpected kernel library: {libraries}")
+    core_deps = [dep for dep in packages["plugin-sdk"]["dependencies"] if dep["name"] == "kernel"]
+    if len(core_deps) != 1 or core_deps[0]["rename"] or core_deps[0].get("path") != str(ROOT):
+        raise SystemExit("plugin-sdk must depend directly on the kernel library at the workspace root")
+    if any(dep["kind"] is None for dep in core["dependencies"]):
         raise SystemExit("the kernel must build without runtime dependencies")
     demo = packages["greeting-plugin"]
     if any(dep["name"] == demo["name"] for p in packages.values() for dep in p["dependencies"]):
@@ -58,6 +65,8 @@ def main() -> None:
     if any("example" in t["kind"] or "bin" in t["kind"] for t in demo["targets"]):
         raise SystemExit("the demonstration plugin must be a library with tests")
     host = packages["plugin-host"]
+    if any(t["doc"] and "bin" in t["kind"] for t in host["targets"]):
+        raise SystemExit("the CLI must leave doc/kernel/index.html to the kernel library")
     if not any("lib" in t["kind"] and Path(t["src_path"]) == ROOT / "host/src/lib.rs"
                for t in host["targets"]):
         raise SystemExit("missing embeddable host library")

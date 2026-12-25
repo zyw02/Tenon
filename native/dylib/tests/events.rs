@@ -116,7 +116,7 @@ fn contracts() -> Contracts {
 }
 
 struct App {
-    k: aios_kernel::Kernel,
+    k: kernel::Kernel,
     h: Host,
     reg: Registered,
     signals: Arc<Signals>,

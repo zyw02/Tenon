@@ -591,7 +591,7 @@ kernel sdk-id
 </tr>
 </tbody>
 </table></div>
-<p>各自在本机执行 <code>kernel sdk-id</code>。工具会核对本机库文件并输出兼容标识。标识相同即可继续交付，插件的服务契约、授权及系统依赖仍需在目标机核验。两种构建模式共存时，用不同的 <code>PLUGIN_SDK_HOME</code> 分开存放。</p>
+<p>双方各自在本机执行 <code>kernel sdk-id</code>，比对 SDK 兼容标识。即使 <code>kernel --version</code> 输出相同，构建所用的 ABI 库也可能不同。若 <code>kernel check</code> 报告 ABI 不匹配，请用与目标底座配套的 SDK 重新构建插件，并重新审核动态库摘要。标识一致时，仍需在目标机核验服务契约、授权及系统依赖。两种构建模式共存时，用不同的 <code>PLUGIN_SDK_HOME</code> 分开存放。</p>
 <div class="table-wrap" tabindex="0"><table>
 <thead>
 <tr>
@@ -1160,7 +1160,7 @@ kernel install echo-v2 --profile basic \
 </tr>
 <tr>
 <td>仅嵌入内核</td>
-<td><code>KernelBuilder</code></td>
+<td><code>kernel::KernelBuilder</code></td>
 <td>应用自行注册组件并提交装配目标</td>
 </tr>
 </tbody>
@@ -1177,7 +1177,7 @@ kernel install echo-v2 --profile basic \
 <tbody>
 <tr>
 <td><code>src/</code></td>
-<td>内核库负责依赖解析、生命周期、事件、服务和资源管理，可独立于宿主构建。</td>
+<td>内核库负责依赖解析、生命周期、事件、服务和资源管理。使用 <code>cargo build --locked -p kernel --lib</code> 可单独构建。</td>
 </tr>
 <tr>
 <td><code>host/src/</code></td>

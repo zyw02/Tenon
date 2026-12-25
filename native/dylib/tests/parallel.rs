@@ -3,7 +3,7 @@
 //! Identical plugin image and caller pool for both owner models. This exercises
 //! the RPC handoff and service channels, not an Agent or a remote model.
 mod support;
-use aios_kernel::{ChannelLimits, ComponentSelection, KernelBuilder, QueueLimits, Target};
+use kernel::{ChannelLimits, ComponentSelection, KernelBuilder, QueueLimits, Target};
 use plugin_dylib_host::{After, Host, Request, Tool};
 use std::{num::NonZeroUsize, sync::Arc, time::Instant};
 use support::*;

@@ -38,10 +38,10 @@ cargo +1.98.1 test --locked --manifest-path verification/concurrency/Cargo.toml 
 
 ## 1. 内置组件
 
-仅嵌入内核的 Rust 应用可使用 `KernelBuilder` 注册组件。以下示例采用 Rust 1.98.1，假设应用与底座源码目录 `kernel` 同级。在应用根目录执行以下命令，按实际位置调整 `--path`。`--rename kernel` 指定应用代码中的导入名。
+仅嵌入内核的 Rust 应用可使用 `KernelBuilder` 注册组件。以下示例采用 Rust 1.98.1，假设应用与底座源码目录 `kernel` 同级。在应用根目录执行以下命令，按实际位置调整 `--path`。Cargo 将直接引入 `kernel` 库。
 
 ```sh
-cargo add --path ../kernel --rename kernel
+cargo add --path ../kernel
 ```
 
 在应用目录下新建 `examples/limits.rs`。下面的 `limits` 组件提供服务，`reader` 组件声明依赖并读取服务值。
@@ -109,7 +109,7 @@ cargo run --locked --example limits
 在应用根目录启用内核的 `scheduling` 特性。
 
 ```sh
-cargo add --path ../kernel --rename kernel --features scheduling
+cargo add --path ../kernel --features scheduling
 ```
 
 要为 `limits` 服务配置有界调用通道，在上例的 `builder.build()` 之前加入以下代码。

@@ -5,7 +5,7 @@ use std::sync::{Arc, Barrier, Mutex, Weak, mpsc};
 use std::task::{Context, Poll, Wake, Waker};
 use std::time::Duration;
 
-use aios_kernel::{
+use kernel::{
     AssemblyError, AvailabilityError, CallContext, CallError, CapacityBlocker, CleanupFailure,
     CommitError, ComponentBatch, ComponentChange, ComponentSelection, ComponentState, EventBatch,
     EventError, EventWaitError, ExclusiveResourceConflict, Kernel, KernelBuilder, Manifest,
@@ -2212,7 +2212,7 @@ fn recorded_reconciliation_rejects_a_plan_when_a_suspended_component_recovers() 
     assert!(kernel.service::<Health>("scope").is_none());
     assert_eq!(
         kernel.reconcile_recorded_at(&snapshot, &desired).unwrap(),
-        aios_kernel::ReconcileReport {
+        kernel::ReconcileReport {
             revision: 2,
             suspended: Vec::new(),
         }
@@ -3066,7 +3066,7 @@ fn critical_activation_failure_revokes_reused_services_and_private_dependency_ac
             name: "test.watch",
             major: 1,
         };
-        type Api = aios_kernel::ComponentEvents;
+        type Api = kernel::ComponentEvents;
     }
 
     let timeout = Duration::from_secs(5);
@@ -5337,7 +5337,7 @@ fn preview_reports_exclusive_conflicts_from_start_through_retirement() {
     assert!(fits.exclusive_resource_conflicts().is_empty());
 
     let other = kernel.prepare("other", &["mic"]).unwrap();
-    let has_both = |preview: &aios_kernel::AssemblyPreview| {
+    let has_both = |preview: &kernel::AssemblyPreview| {
         assert!(matches!(
             preview.exclusive_resource_conflicts(),
             [
@@ -5694,7 +5694,7 @@ fn repeated_reconfiguration_drains_each_revision_without_rebuilding_independent_
     let health = kernel.service::<Health>("scope").unwrap();
 
     std::thread::scope(|threads| {
-        let (send_handle, handles) = mpsc::channel::<aios_kernel::ServiceHandle<View>>();
+        let (send_handle, handles) = mpsc::channel::<kernel::ServiceHandle<View>>();
         let (entered, ready) = mpsc::channel();
         let (resume, wait) = mpsc::channel();
         let (finish, result) = mpsc::channel();

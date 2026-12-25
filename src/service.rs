@@ -943,7 +943,7 @@ impl<'view> CallContext<'view> {
     /// own admission check, so the consumer can stop or continue between calls.
     ///
     /// ```compile_fail
-    /// use aios_kernel::{DependencyMember, Service, ServiceHandle, ServiceId};
+    /// use kernel::{DependencyMember, Service, ServiceHandle, ServiceId};
     /// struct Step;
     /// impl Service for Step {
     ///     const ID: ServiceId = ServiceId { name: "step", major: 1 };
@@ -1610,7 +1610,7 @@ impl<S: Service> ServiceHandle<S> {
     /// The callback's result cannot borrow the service.
     ///
     /// ```compile_fail
-    /// use aios_kernel::{Service, ServiceHandle, ServiceId};
+    /// use kernel::{Service, ServiceHandle, ServiceId};
     /// struct Text;
     /// impl Service for Text {
     ///     const ID: ServiceId = ServiceId { name: "text", major: 1 };
@@ -1677,7 +1677,7 @@ impl<S: Service> ServiceHandle<S> {
     /// or has been dropped.
     ///
     /// ```compile_fail
-    /// use aios_kernel::{Service, ServiceHandle, ServiceId};
+    /// use kernel::{Service, ServiceHandle, ServiceId};
     /// struct Text;
     /// impl Service for Text {
     ///     const ID: ServiceId = ServiceId { name: "text", major: 1 };

@@ -3,7 +3,7 @@
 //! Synchronous re-entry borrows the current frame instead of queueing a request
 //! back to a worker that may already be servicing the outer call.
 use super::{Contracts, Description, Proxy};
-use aios_kernel::{TopicContract, TopicId};
+use kernel::{TopicContract, TopicId};
 use plugin_abi::{
     events::{
         self as image, AsyncNext, Cursor, Endpoint, EventShape, Handler, Identity, Next, Portal,
@@ -440,7 +440,7 @@ struct Predicate {
     _owner: Arc<crate::host::Instance>,
 }
 impl Predicate {
-    fn allow(&self, id: &aios_kernel::Context) -> bool {
+    fn allow(&self, id: &kernel::Context) -> bool {
         (self.test)(&Identity {
             owner: id.component(),
             scope: id.scope().into(),
@@ -691,7 +691,7 @@ pub trait Adapter<E: Event> {
     }
 }
 struct History<E: Event>(plugin_sdk::MessageSubscription<E>);
-fn records<E: Event>(batch: aios_kernel::MessageBatch<E>) -> Guest<Records>
+fn records<E: Event>(batch: kernel::MessageBatch<E>) -> Guest<Records>
 where
     E::Payload: Serialize,
 {

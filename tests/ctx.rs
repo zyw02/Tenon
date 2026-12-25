@@ -1,7 +1,7 @@
 //! Public runtime counterexamples for the SDK's ctx feature. No proc macro
 //! or executor is required to exercise the kernel boundary.
 #![cfg(feature = "ctx")]
-use aios_kernel::{FiberState, KernelBuilder, Manifest, Service, ServiceId, Target};
+use kernel::{FiberState, KernelBuilder, Manifest, Service, ServiceId, Target};
 use std::{
     sync::{Arc, Mutex},
     time::Duration,
@@ -15,16 +15,16 @@ impl Service for Value {
         major: 1,
     };
 }
-impl aios_kernel::ClientService for Value {
-    type Client<'a> = aios_kernel::ServiceProxy<'a, Self>;
-    fn client(proxy: aios_kernel::ServiceProxy<'_, Self>) -> Self::Client<'_> {
+impl kernel::ClientService for Value {
+    type Client<'a> = kernel::ServiceProxy<'a, Self>;
+    fn client(proxy: kernel::ServiceProxy<'_, Self>) -> Self::Client<'_> {
         proxy
     }
 }
 
 #[test]
 fn named_isolation_shadows_only_the_selected_contract_and_reactivates_local_injection() {
-    use aios_kernel::{Import, ScopeLabel, ServiceKey};
+    use kernel::{Import, ScopeLabel, ServiceKey};
     let key = ServiceKey::named(Value::ID, "a");
     let scope = [(key, ScopeLabel::new())];
     let mut builder = KernelBuilder::new();
@@ -89,7 +89,7 @@ fn named_isolation_shadows_only_the_selected_contract_and_reactivates_local_inje
         original
             .call(|_, ctx| {
                 let private = ctx.isolate_keys(&scope);
-                let read = |c: &aios_kernel::CallContext<'_>, name| {
+                let read = |c: &kernel::CallContext<'_>, name| {
                     c.get_named::<Value>(name)
                         .unwrap()
                         .unwrap()
@@ -115,7 +115,7 @@ fn named_isolation_shadows_only_the_selected_contract_and_reactivates_local_inje
 
 #[test]
 fn discovery_is_granted_per_caller_and_bound_to_one_invocation() {
-    use aios_kernel::ComponentSelection;
+    use kernel::ComponentSelection;
     let mut builder = KernelBuilder::new();
     for (name, value) in [
         ("site.first", 1),
@@ -341,7 +341,7 @@ fn a_draining_call_cannot_replace_a_live_value_after_a_new_commit() {
 
 #[test]
 fn required_imports_respect_the_caller_type_isolation_and_admitted_generation() {
-    use aios_kernel::{CallError, ComponentSelection};
+    use kernel::{CallError, ComponentSelection};
     struct Lookalike;
     impl Service for Lookalike {
         type Api = u32;
@@ -444,7 +444,7 @@ fn an_isolated_missing_service_never_falls_back_to_the_public_provider() {
 #[cfg(feature = "scheduling")]
 #[test]
 fn independent_serial_waits_are_cancelled_or_rejected_before_they_form_a_cycle() {
-    use aios_kernel::{CallError, ChannelLimits, QueueLimits, ScheduleError, ServiceFuture};
+    use kernel::{CallError, ChannelLimits, QueueLimits, ScheduleError, ServiceFuture};
     use std::num::NonZeroUsize;
     use std::task::{Context, Poll, Waker};
     let mut b = KernelBuilder::with_service_channels();
@@ -522,7 +522,7 @@ fn ready<T>(op: impl Future<Output = T>) -> T {
 
 #[test]
 fn live_config_retains_only_on_acceptance_and_restart_always_rebuilds() {
-    use aios_kernel::{PluginConfig, Update};
+    use kernel::{PluginConfig, Update};
     let mut b = KernelBuilder::new();
     let saved = Arc::new(Mutex::new(None));
     let started = Arc::new(Mutex::new(Vec::new()));
@@ -705,7 +705,7 @@ fn replacing_one_registration_cancels_only_its_activation_tasks() {
 
 #[test]
 fn inject_configuration_precedes_intercepts_and_never_crosses_consumers() {
-    use aios_kernel::{ServicePolicy, Setting};
+    use kernel::{ServicePolicy, Setting};
     struct Policy;
     impl Setting for Policy {
         type Value = String;
@@ -811,7 +811,7 @@ fn dropping_an_unfinished_installation_removes_only_its_own_entry() {
 #[cfg(feature = "scheduling")]
 mod peer_waits {
     use super::*;
-    use aios_kernel::{
+    use kernel::{
         CallError, Concurrency, Kernel, QueueLimits, Replication, ScheduleError, ServiceHandle,
         ServiceSchedule,
     };

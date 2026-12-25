@@ -1,7 +1,7 @@
 //! A slow ELF finalizer may block other uses of glibc's loader lock.
 //! Use its own test executable, never the shared application process.
 mod support;
-use aios_kernel::{KernelBuilder, Target};
+use kernel::{KernelBuilder, Target};
 use plugin_dylib_host::Host;
 use std::time::Duration;
 use support::*;

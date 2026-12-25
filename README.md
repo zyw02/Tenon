@@ -40,7 +40,7 @@ kernel --help
 |---|---|
 | 独立运行 | [kernel](host/src/main.rs) 负责进程启动、控制台和退出信号，支持[按 profile 启动](docs/ctx-sdk/handbook-host.md#使用-profile-启动)。 |
 | 嵌入现有应用 | [plugin_host::Host](host/src/lib.rs) 在应用提供的 Tokio 运行时中装配插件，使用与命令行相同的加载和清理逻辑。见[嵌入示例](docs/ctx-sdk/handbook-host.md#在应用中嵌入宿主)。 |
-| 仅嵌入内核 | 应用通过 [KernelBuilder](src/lib.rs) 注册组件并管理装配。内核库不依赖宿主和第三方运行库。见[接入示例](docs/ctx-sdk/native-guide.md#1-内置组件)。 |
+| 仅嵌入内核 | 使用 `cargo build --locked -p kernel --lib` 单独构建内核库。应用通过 [kernel::KernelBuilder](docs/ctx-sdk/native-guide.md#1-内置组件) 注册和装配组件。 |
 
 ## 仓库结构
 

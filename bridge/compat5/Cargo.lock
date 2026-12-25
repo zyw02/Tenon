@@ -6,8 +6,8 @@ version = 4
 name = "aios-bridge"
 version = "0.1.0"
 dependencies = [
- "aios-kernel",
  "futures-util",
+ "kernel",
  "plugin-sdk",
  "serde",
  "serde_json",
@@ -30,10 +30,6 @@ dependencies = [
  "tokio-tungstenite",
  "tokio-util",
 ]
-
-[[package]]
-name = "aios-kernel"
-version = "0.1.0"
 
 [[package]]
 name = "block-buffer"
@@ -222,6 +218,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
+name = "kernel"
+version = "0.1.0"
+
+[[package]]
 name = "libc"
 version = "0.2.192"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -275,7 +275,7 @@ dependencies = [
 name = "plugin-sdk"
 version = "0.4.0"
 dependencies = [
- "aios-kernel",
+ "kernel",
  "plugin-macros",
  "serde",
  "serde_json",

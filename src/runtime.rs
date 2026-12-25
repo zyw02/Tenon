@@ -2409,7 +2409,7 @@ impl Kernel {
     /// The same prepared value cannot be submitted twice.
     ///
     /// ```compile_fail
-    /// use aios_kernel::KernelBuilder;
+    /// use kernel::KernelBuilder;
     /// let kernel = KernelBuilder::new().build();
     /// let candidate = kernel.prepare("scope", &[]).unwrap();
     /// kernel.commit(candidate).unwrap();

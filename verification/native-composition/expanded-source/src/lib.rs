@@ -1,7 +1,5 @@
-use aios_kernel::{
-    AssemblyError, ComponentBatch, Manifest, ServiceFuture, StartContext, StartResult,
-};
 use composition_contracts::{ReadText, TextSource};
+use kernel::{AssemblyError, ComponentBatch, Manifest, ServiceFuture, StartContext, StartResult};
 
 pub const ID: &str = "expanded-source";
 pub const NAME: &str = "expanded";

@@ -1,5 +1,5 @@
 //! Public contract for plugin-owned assembly, access, interception and activation.
-use aios_kernel::{
+use kernel::{
     CallError, ComponentBatch, ComponentSelection, Kernel, KernelBuilder, Manifest, PrepareError,
     ReconcileError, Service, ServiceId, Target,
 };
@@ -12,7 +12,7 @@ impl Service for Port {
         name: "extension.port",
         major: 1,
     };
-    type Api = aios_kernel::PluginControl;
+    type Api = kernel::PluginControl;
 }
 
 fn revision(k: &Kernel, id: &str) -> Option<u64> {
@@ -251,7 +251,7 @@ fn disabling_a_waiting_child_prevents_late_resurrection() {
 }
 
 struct Policy;
-impl aios_kernel::Setting for Policy {
+impl kernel::Setting for Policy {
     type Value = String;
     fn merge(values: &[&String]) -> String {
         values
@@ -261,11 +261,11 @@ impl aios_kernel::Setting for Policy {
             .join("/")
     }
 }
-impl aios_kernel::ServicePolicy for Policy {
+impl kernel::ServicePolicy for Policy {
     type Service = Port;
 }
 
-fn intercepted(ctx: &aios_kernel::CallContext<'_>, key: &'static str) -> String {
+fn intercepted(ctx: &kernel::CallContext<'_>, key: &'static str) -> String {
     ctx.with_dependency_named::<Port, _>(key, |_, called| {
         assert!(called.caller().unwrap().same_instance(ctx.plugin()));
         called.interception::<Policy>().unwrap()
@@ -421,7 +421,7 @@ fn inherited_calls_keep_caller_policy_without_leaking_it_to_nested_dependencies(
         .intercept::<Policy>(Some("source"), "must-not-leak".to_owned())
         .intercept_for::<Policy>("end", Some("middle"), "client".to_owned());
     k.set_target("app", child.clone()).unwrap();
-    let read = |c: &aios_kernel::CallContext<'_>| {
+    let read = |c: &kernel::CallContext<'_>| {
         c.with_dependency_named::<Port, _>("middle", |_, mid| {
             assert_eq!(mid.caller().unwrap().component(), "end");
             assert_eq!(mid.plugin().scope(), "base");
@@ -862,7 +862,7 @@ fn an_automatic_child_request_is_idempotent_and_requires_a_delegated_target() {
     let k = b.build();
     assert_eq!(
         k.plan(&["root"]).unwrap_err(),
-        aios_kernel::AssemblyError::NeedsChildGrants("root")
+        kernel::AssemblyError::NeedsChildGrants("root")
     );
     let r = k
         .set_target(
@@ -963,7 +963,7 @@ fn every_four_plugin_ownership_graph_agrees_with_independent_parent_walks() {
                     );
                     if let Some(active) = active {
                         assert_eq!(active.owner, IDS.get(parents[i]).copied());
-                        assert_eq!(active.state, aios_kernel::ComponentState::Active);
+                        assert_eq!(active.state, kernel::ComponentState::Active);
                     }
                 }
                 cases += 1;

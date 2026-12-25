@@ -34,7 +34,7 @@ fn spec() -> Description {
     d
 }
 fn loader() -> (
-    aios_kernel::Kernel,
+    kernel::Kernel,
     Host,
     plugin_dylib_host::services::Registered,
 ) {
@@ -178,7 +178,7 @@ fn an_unsuccessful_undo_blocks_unloading_even_if_setup_was_rejected() {
             assert!(
                 matches!(
                     retired,
-                    Err(aios_kernel::ReconcileError::Reclamation {
+                    Err(kernel::ReconcileError::Reclamation {
                         published: true, ref issues, ..
                     }) if issues.iter().flat_map(|issue| &issue.failures).any(|failure| {
                         failure.component == id && failure.reason == "failed fixture cleanup"
@@ -394,9 +394,9 @@ async fn scope_jobs_in_a_late_image_use_the_host_pool_and_release_the_image() {
     let mut catalog = Contracts::new();
     catalog.add::<TextService>().unwrap();
     let mut b = host::builder();
-    b.blocking_pool(aios_kernel::BlockingLimits::new(
+    b.blocking_pool(kernel::BlockingLimits::new(
         1.try_into().unwrap(),
-        aios_kernel::QueueLimits::new(2, 64).unwrap(),
+        kernel::QueueLimits::new(2, 64).unwrap(),
     ));
     let spec = catalog
         .resolve("text-provider", spec())

@@ -7,7 +7,7 @@
 | 开发 Rust 插件 | `plugin-sdk`，实现 `apply` | 宿主装入插件并调用入口 |
 | 独立运行底座 | `kernel` 可执行程序 | 操作系统或进程管理器 |
 | 在现有应用内装配动态库 | `plugin_host::Host` | 应用提供 Tokio 运行时并负责停机 |
-| 仅嵌入内核 | `KernelBuilder` | 应用自行注册组件并提交装配目标 |
+| 仅嵌入内核 | `kernel::KernelBuilder` | 应用自行注册组件并提交装配目标 |
 
 ## 源码与构建范围
 
@@ -15,7 +15,7 @@
 
 | 目录 | 内容 |
 |---|---|
-| `src/` | 内核库负责依赖解析、生命周期、事件、服务和资源管理，可独立于宿主构建。 |
+| `src/` | 内核库负责依赖解析、生命周期、事件、服务和资源管理。使用 `cargo build --locked -p kernel --lib` 可单独构建。 |
 | `host/src/` | `main.rs` 是唯一的宿主程序入口。`lib.rs` 导出宿主库，`runtime.rs` 管理装配和在线换版。 |
 | `sdk/`、`sdk/macros/` | 插件 API、声明宏和示例。插件作者只需依赖 `plugin-sdk`。 |
 | `native/dylib/` | 进程内加载器 `DylibLoader` 和私有 ABI，保留独立的链接设置和锁文件。 |

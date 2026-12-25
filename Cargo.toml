@@ -1,9 +1,9 @@
 [package]
-name = "aios-kernel"
+name = "kernel"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.98"
-description = "A native Rust component runtime for AIOS"
+description = "A lightweight Rust runtime for composable plugins"
 
 [features]
 scheduling = []

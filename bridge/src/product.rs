@@ -2,7 +2,7 @@
 //! and validated configuration, never a program, a path or a service grant.
 use super::*;
 use crate::policy::Allowed;
-use aios_kernel::ServiceKey;
+use kernel::ServiceKey;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 mod connectors;

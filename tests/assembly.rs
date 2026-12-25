@@ -1,4 +1,4 @@
-use aios_kernel::{
+use kernel::{
     AssemblyError, Catalog, ComponentSelection, Manifest, Service, ServiceConsumer, ServiceId,
     ServiceKey, ServiceReference,
 };

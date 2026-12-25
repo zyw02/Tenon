@@ -1,7 +1,7 @@
 #![cfg(feature = "transport")]
 //! Compare the *same* original jobs under sustained demand. A percentile
 //! over completed requests alone can hide a continually bypassed backlog.
-use aios_kernel::transport::{DispatchQueue, RequestQueue};
+use kernel::transport::{DispatchQueue, RequestQueue};
 use std::num::NonZeroUsize;
 
 #[test]

@@ -667,13 +667,13 @@ impl Bus {
         &self,
         core: &assembly::Core,
         p: &Peer,
-        view: &aios_kernel::RegistrySnapshot,
+        view: &kernel::RegistrySnapshot,
     ) -> Result<(Vec<Topic>, Vec<ListenerRoute>)> {
         let mut local = BTreeSet::new();
         let waker = std::task::Waker::from(self.changes.clone());
         for def in &p.topics {
             if p.receive.contains(&def.topic) && !local.contains(&def.topic) {
-                let id = aios_kernel::TopicId {
+                let id = kernel::TopicId {
                     name: def.codec.topic,
                     major: def.codec.major,
                 };

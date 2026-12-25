@@ -7,8 +7,8 @@ pub mod events;
 mod incremental;
 mod scopes;
 use crate::{Artifact, Host, host::Instance, owner::Op};
-use aios_kernel::{ReplacementBase, ReplacementView};
 use events::{EventCatalog, Grants};
+use kernel::{ReplacementBase, ReplacementView};
 pub use plugin_abi::services::{Description, Shape};
 use plugin_abi::services::{Dispatch, Invocation, Operation, ReturnPath, Value};
 use plugin_sdk::{
@@ -114,7 +114,7 @@ trait Update: Send + Sync {
     }
     fn state(&self) -> ProvisionState;
     fn edit(&self, change: Edit) -> ServiceFuture<'_, Result<bool>>;
-    fn replacement_view(&self, control: &aios_kernel::PluginControl) -> Result<ReplacementView>;
+    fn replacement_view(&self, control: &kernel::PluginControl) -> Result<ReplacementView>;
     fn replace(
         &self,
         proxy: Arc<Proxy>,
@@ -137,7 +137,7 @@ where
             }
         })
     }
-    fn replacement_view(&self, control: &aios_kernel::PluginControl) -> Result<ReplacementView> {
+    fn replacement_view(&self, control: &kernel::PluginControl) -> Result<ReplacementView> {
         self.replacement_view(control)
     }
     fn replace(
@@ -629,12 +629,7 @@ impl Factory {
         });
         Ok(())
     }
-    fn open(
-        &self,
-        image: &Artifact,
-        origin: &aios_kernel::Context,
-        index: usize,
-    ) -> Result<Arc<Proxy>> {
+    fn open(&self, image: &Artifact, origin: &kernel::Context, index: usize) -> Result<Arc<Proxy>> {
         let (instance, declared) =
             self.loader
                 .load_image(self.id, image, true, Some((origin, index)))?;
@@ -643,7 +638,7 @@ impl Factory {
     async fn open_async(
         &self,
         image: &Artifact,
-        origin: &aios_kernel::Context,
+        origin: &kernel::Context,
         startup: startup::Path,
     ) -> Result<Arc<Proxy>> {
         let (instance, declared) = self
@@ -692,7 +687,7 @@ impl Factory {
 // Exports of the same slot share one plugin instance, including its state.
 // Each activation has an independent table capturing its approved artifact.
 struct ReplicaImages {
-    origin: aios_kernel::Context,
+    origin: kernel::Context,
     factory: Arc<Factory>,
     artifact: Artifact,
     active: Mutex<BTreeMap<usize, Weak<Proxy>>>,
@@ -738,7 +733,7 @@ struct SlotState {
     grants: Vec<(
         Weak<dyn Update>,
         Weak<scopes::Layout>,
-        aios_kernel::PluginControl,
+        kernel::PluginControl,
     )>,
 }
 /// The host either committed a service edit, or must publish a complete

@@ -420,16 +420,13 @@ impl Update for Registration {
             }
         })
     }
-    fn replacement_view(
-        &self,
-        control: &aios_kernel::PluginControl,
-    ) -> Result<aios_kernel::ReplacementView> {
+    fn replacement_view(&self, control: &kernel::PluginControl) -> Result<kernel::ReplacementView> {
         self.1.replacement_view(control)
     }
     fn replace(
         &self,
         proxy: Arc<ImageProxy>,
-        base: Option<aios_kernel::ReplacementBase>,
+        base: Option<kernel::ReplacementBase>,
     ) -> ServiceFuture<'_, plugin_sdk::StartResult> {
         Box::pin(async move { self.1.set_prepared(self.0.proxy(proxy), base).await })
     }

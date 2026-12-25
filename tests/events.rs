@@ -5,7 +5,7 @@ use std::sync::{Arc, Weak, mpsc};
 use std::task::{Context, Poll, Wake, Waker};
 use std::time::Duration;
 
-use aios_kernel::{
+use kernel::{
     AssemblyError, ClosedScope, CommitEvent, ComponentEvents, EventBatch, EventError,
     EventWaitError, Kernel, KernelBuilder, Manifest, MessageError, PrepareError, ReconcileError,
     ScopeChange, ScopeClosure, ScopeLimits, ScopePhase, ScopeStatus, Service, ServiceId, Topic,

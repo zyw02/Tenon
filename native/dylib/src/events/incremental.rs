@@ -4,7 +4,7 @@ use super::{
     AsyncWaterfall, Bail, Descriptor, Direction, Emit, Event, EventShape, Parallel, Result, Serial,
     TopicContract, TopicId, Value, Waterfall,
 };
-use aios_kernel::Topic;
+use kernel::Topic;
 use std::{
     collections::{BTreeMap, BTreeSet},
     mem::size_of,

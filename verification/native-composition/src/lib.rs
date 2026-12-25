@@ -1,10 +1,10 @@
 use std::num::NonZeroUsize;
 
-use aios_kernel::{
+use composition_contracts::{ReadText, Report, TextSource};
+use kernel::{
     AssemblyError, CallError, ComponentBatch, ComponentSelection, Kernel, KernelBuilder, Manifest,
     ScopeLimits, Service, ServiceHandle, ServiceReference,
 };
-use composition_contracts::{ReadText, Report, TextSource};
 
 pub const LOCAL_SOURCE: &str = "local-source";
 

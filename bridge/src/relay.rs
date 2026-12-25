@@ -105,7 +105,7 @@ impl Granted {
     pub(crate) fn bind(
         core: &assembly::Core,
         w: &Wire,
-        snapshot: &aios_kernel::RegistrySnapshot,
+        snapshot: &kernel::RegistrySnapshot,
         offer: Offer,
         epoch: u64,
     ) -> Result<Self> {

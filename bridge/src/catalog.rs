@@ -5,7 +5,7 @@ use crate::{
     channel::{Outgoing, Wire},
     protocol::{Catalog, Key, ListenerRoute, Offer, Topic},
 };
-use aios_kernel::{Context, RegistrySnapshot, ServiceKey};
+use kernel::{Context, RegistrySnapshot, ServiceKey};
 pub(crate) use plugin_sdk::channel::Inbound;
 use plugin_sdk::channel::{Endpoint, Identity, ProxyBinding, Remote, ServiceCodec, WireService};
 

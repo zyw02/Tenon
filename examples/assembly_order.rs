@@ -7,7 +7,7 @@ use std::process::ExitCode;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use aios_kernel::{
+use kernel::{
     ComponentSelection, EmitError, Kernel, KernelBuilder, Manifest, Service, ServiceId, Setting,
     Target, Topic, TopicId,
 };

@@ -21,6 +21,7 @@ import lab
 
 def public_names():
     manifests = {
+        "Cargo.toml": "kernel",
         "sdk/Cargo.toml": "plugin-sdk",
         "sdk/macros/Cargo.toml": "plugin-macros",
         "native/dylib/sdk/Cargo.toml": "plugin-abi",
@@ -46,8 +47,7 @@ def public_names():
         "--prefix", "none", "-p", "plugin-host", "--manifest-path", ROOT / "host/Cargo.toml",
     ], text=True)
     linked = {row.split()[0] for row in tree.splitlines() if row.strip()}
-    kernel = tomllib.loads((ROOT / "Cargo.toml").read_text())["package"]["name"]
-    assert {"plugin-sdk", kernel, "plugin-dylib-host"} <= linked, linked
+    assert {"plugin-sdk", "kernel", "plugin-dylib-host"} <= linked, linked
     assert not ({"aios-agent", "plugin-contracts", "greeting-plugin"} & linked), linked
     for manifest in ("host/Cargo.toml", "native/dylib/Cargo.toml"):
         graph = subprocess.check_output([
@@ -141,9 +141,9 @@ async fn main()->Result<()>{
     before = fingerprint(team)
     for rename in (False, True):
         if rename:
-            substitute(product / "Cargo.toml", 'name = "aios-kernel"', 'name = "test-runtime"')
-            substitute(product / "sdk/Cargo.toml", 'package = "aios-kernel"',
-                       'package = "test-runtime"')
+            substitute(product / "Cargo.toml", 'name = "kernel"', 'name = "test-runtime"')
+            substitute(product / "sdk/Cargo.toml", 'kernel = { path = "..",',
+                       'kernel = { package = "test-runtime", path = "..",')
         subprocess.run(["cargo", "run", "--offline", "--quiet"], cwd=team, check=True, timeout=300)
         assert fingerprint(team) == before
         print(f"resident consumer started and called probe, renamed={rename}, unchanged files={len(before)}")

@@ -1,4 +1,4 @@
-use aios_kernel::{CallContext, CallError, Service, ServiceId};
+use kernel::{CallContext, CallError, Service, ServiceId};
 
 pub struct TextSource;
 impl Service for TextSource {

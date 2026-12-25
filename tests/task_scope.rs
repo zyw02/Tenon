@@ -1,6 +1,6 @@
 #![cfg(feature = "scheduling")]
 //! Public API tests. All contention is arranged by polling or handshakes.
-use aios_kernel::{
+use kernel::{
     BlockingLimits, CallError, CallOptions, ChannelLimits, Concurrency, Kernel, KernelBuilder,
     Manifest, QueueLimits, Replication, ScheduleError, Service, ServiceHandle, ServiceId,
     ServiceSchedule, TaskScope,
