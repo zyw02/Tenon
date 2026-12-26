@@ -47,6 +47,8 @@ pub struct Artifact {
     config: String,
     #[cfg(feature = "services")]
     config_format: plugin_abi::services::ConfigFormat,
+    #[cfg(feature = "services")]
+    name_grants_only: bool,
     #[cfg(feature = "shared-runtime")]
     shared: bool,
 }
@@ -66,9 +68,19 @@ impl Artifact {
             config,
             #[cfg(feature = "services")]
             config_format: plugin_abi::services::ConfigFormat::Text,
+            #[cfg(feature = "services")]
+            name_grants_only: false,
             #[cfg(feature = "shared-runtime")]
             shared: false,
         }
+    }
+
+    /// A legacy approval grants name lookup but cannot authorize additional
+    /// typed clients. Explicit imports and exports are always verified.
+    #[cfg(feature = "services")]
+    pub fn name_grants_only(mut self) -> Self {
+        self.name_grants_only = true;
+        self
     }
 
     /// Select a profile against the original approved default. Legacy readers

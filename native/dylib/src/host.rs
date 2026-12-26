@@ -229,7 +229,7 @@ impl Host {
                 #[cfg(feature = "services")]
                 discovered: origin
                     .as_ref()
-                    .map(|o| o.factory.checked_clients(&image))
+                    .map(|o| o.factory.checked_clients(&image, binary.name_grants_only))
                     .transpose()?
                     .unwrap_or_default(),
                 #[cfg(feature = "services")]

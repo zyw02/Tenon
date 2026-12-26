@@ -288,6 +288,9 @@ impl Approved {
                 config,
             )
         };
+        // This approval format records only the explicit imports. A discovery
+        // grant permits a name lookup, not an additional typed binding.
+        image = image.name_grants_only();
         if self.shared {
             // SAFETY: the extra approval covers cooperative work, no TLS or jobs.
             image = unsafe { image.allow_shared() };
