@@ -31,9 +31,15 @@ def resident(process, sig, loaded):
             lab.require(Path("/proc", str(proc.pid), "exe").samefile(lab.PROGRAM), first)
             lab.require(first["loaded"] == loaded and len(first["selected"]) == loaded, first)
             tasks = Path("/proc", str(proc.pid), "task")
+            has_children = Path("/proc/thread-self/children").exists()
             for t in tasks.iterdir():
                 lab.require((t/"comm").read_text().strip() != "plugin-stdin", t)
-                lab.require(not (t/"children").read_text().strip(), t)
+                if has_children:
+                    lab.require(not (t/"children").read_text().strip(), t)
+            if not has_children:
+                # Keep the external check on Linux without CONFIG_PROC_CHILDREN.
+                parents = sp.check_output(["ps", "-e", "-o", "ppid="], text=True).split()
+                lab.require(str(proc.pid) not in parents, proc.pid)
             lab.require(proc.poll() is None, "stdin EOF terminated a resident host")
             proc.send_signal(sig)
             out, err = proc.communicate(timeout=15)
