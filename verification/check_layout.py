@@ -36,6 +36,8 @@ def metadata(manifest):
 def generated_dir(path):
     # Mirror the checkout's known build directories, not every directory named target.
     parent = path.parent.as_posix()
+    if path.name == ".venv" or (parent == "native" and path.name.startswith(".rust-negative-")):
+        return True
     if path.name == "target":
         return parent in {".", "host", "sdk", "sdk/consumer", "native", "native/dylib",
                           "bridge", "bridge/compat5", "verification/concurrency",
@@ -57,8 +59,9 @@ def generated_file(path):
     return False
 
 
-def visible(path):
-    if path.as_posix() in HIDDEN_INPUTS or path == Path("native/dylib/.cargo"):
+def snapshot_input(path):
+    """Exclude local configuration only when copying, never when counting entries."""
+    if path.as_posix() in HIDDEN_INPUTS:
         return True
     return not any(part.startswith(".") for part in path.parts)
 
@@ -82,18 +85,18 @@ def sources():
             yield regular(Path(os.fsdecode(name)))
         return
 
-    # Filter tools and build outputs before inspecting or descending into them.
+    # Unclassified hidden directories still count for the single-entry check.
     def fail(error):
         raise error
 
     for base, dirs, files in os.walk(ROOT, onerror=fail):
         parent = Path(base).relative_to(ROOT)
-        dirs[:] = [d for d in dirs if visible(parent / d) and not generated_dir(parent / d)]
+        dirs[:] = [d for d in dirs if not generated_dir(parent / d)]
         for d in dirs:
             if (Path(base) / d).is_symlink():
                 raise SystemExit(f"unexpected source symlink: {parent / d}")
         for name in files:
-            if visible(parent / name) and not generated_file(parent / name):
+            if not generated_file(parent / name):
                 yield regular(parent / name)
 
 
@@ -139,7 +142,7 @@ def snapshot(roots, destination):
             if path is not None:
                 files.append(path)
     else:
-        files = [Path(name) for name in sources() if Path(name).parts[0] in roots]
+        files = [p for p in map(Path, sources()) if p.parts[0] in roots and snapshot_input(p)]
 
     check_inputs((p.as_posix() for p in files), roots)
     destination.mkdir(mode=0o700)

@@ -59,12 +59,12 @@ case "$targets" in
     "$root"|"$root/"*) echo 'Use CARGO_TARGET_DIR under target/ or outside the source tree' >&2; exit 2 ;;
 esac
 export CARGO_TARGET_DIR="$targets"
+# Validate all inputs before the first Cargo command, including a build-only run.
+python3 -IB verification/check_layout.py
 if [[ $1 == build ]]; then
     cargo fetch --locked
     exec cargo run --locked --bin kernel -- prepare
 fi
-# Validate the checkout before loading the suite or compiling test fixtures.
-python3 -IB verification/check_layout.py
 scratch=$(mktemp -d)
 trap 'rm -r -- "$scratch"' EXIT
 scratch=$(cd "$scratch" && pwd -P)

@@ -67,6 +67,11 @@ snapshot_check() (
     if ./verify test >"$scratch/dist-entry" 2>&1; then exit 1; fi
     grep -Fq 'dist/probe/main.rs' "$scratch/dist-entry"
     rm -- dist/probe/main.rs
+    mkdir .extra
+    touch .extra/main.rs
+    if ./verify test >"$scratch/extra" 2>&1; then exit 1; fi
+    grep -Fq '.extra/main.rs' "$scratch/extra"
+    rm -- .extra/main.rs
     python3 -IB verification/check_layout.py
     # Neither interpreter may run a redirected bootstrap file.
     local script
@@ -90,6 +95,20 @@ snapshot_check() (
     grep -q 'Expected a local verification directory' "$scratch/bootstrap"
     unlink verification
     mv "$scratch/scripts" verification
+
+    # A redirected host source must be rejected before the first Cargo command.
+    mkdir "$scratch/stop-bin"
+    printf '#!/bin/sh\ntouch "%s"\nexit 99\n' "$scratch/cargo-started" > "$scratch/stop-bin/cargo"
+    chmod +x "$scratch/stop-bin/cargo"
+    for path in host/src/main.rs host/src; do
+        mv "$path" "$scratch/host-input"
+        ln -s "$scratch/host-input" "$path"
+        if PATH="$scratch/stop-bin:$PATH" ./verify build >"$scratch/linked-host" 2>&1; then exit 1; fi
+        grep -Fq "unexpected source symlink: $path" "$scratch/linked-host"
+        [[ ! -e $scratch/cargo-started ]]
+        unlink "$path"
+        mv "$scratch/host-input" "$path"
+    done
 
     # Reject a linked source file before Cargo reads the unpacked project.
     mv sdk/src/lib.rs "$scratch/external.rs"
