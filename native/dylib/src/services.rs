@@ -265,6 +265,7 @@ impl Contracts {
     /// None follows scope visibility. Some restricts discovery to the listed
     /// names and namespaces, including an empty list for no discovery.
     /// Explicit declarations (including named routes) retain priority.
+    /// When compiled contracts are supplied, resolve again to change grants.
     pub fn resolve_with_discovery(
         &self,
         id: &'static str,
@@ -331,14 +332,14 @@ impl Contracts {
                 return Err(format!("ambiguous service contract {key}").into());
             }
         }
-        let lookup = selected.into_values().collect();
+        let lookup = (!compiled.is_empty()).then(|| selected.into_values().cloned().collect());
         self.resolve_description(manifest, spec, lookup, true)
     }
 
     /// Check a candidate for an existing slot without introducing contracts
     /// for a replacement which may change the slot's approved interface.
     pub fn validate_replacement(&self, id: &'static str, spec: Description) -> Result<()> {
-        self.resolve_description(Manifest::new(id), spec, vec![], false)
+        self.resolve_description(Manifest::new(id), spec, None, false)
             .map(|_| ())
     }
 
@@ -346,14 +347,14 @@ impl Contracts {
         &self,
         mut manifest: Manifest,
         spec: Description,
-        lookup: Vec<&Shape>,
+        compiled_discovery: Option<Arc<[Shape]>>,
         allow_new: bool,
     ) -> Result<Plugin> {
         let id = manifest.id;
         if id.is_empty() || id != spec.name {
             return Err(format!("expected service or event declarations for {id}").into());
         }
-        let discovered: Arc<[Shape]> = lookup.iter().copied().cloned().collect();
+        let lookup = compiled_discovery.as_deref().unwrap_or_default();
         let mut imports = BTreeMap::new();
         let mut exports = Vec::new();
         let mut keys = BTreeSet::new();
@@ -404,7 +405,7 @@ impl Contracts {
                 )
             }))
             .chain(spec.optional.iter().map(|s| (s, Kind::Optional)))
-            .chain(lookup.into_iter().map(|s| (s, Kind::Optional)))
+            .chain(lookup.iter().map(|s| (s, Kind::Optional)))
         {
             if !keys.insert(s.key.as_str()) {
                 return Err(format!("duplicate service contract {}", s.key).into());
@@ -465,7 +466,7 @@ impl Contracts {
             replicated,
             events,
             spec,
-            discovered,
+            compiled_discovery,
             imports: Arc::new(imports),
             exports,
         })
@@ -481,7 +482,9 @@ pub struct Plugin {
     replicated: bool,
     events: Arc<Grants>,
     spec: Description,
-    discovered: Arc<[Shape]>,
+    // Some(empty) is a resolved policy too. Widening it could admit a
+    // compiled client whose shape was never checked against the catalog.
+    compiled_discovery: Option<Arc<[Shape]>>,
     imports: Arc<Imports>,
     exports: Vec<Export>,
 }
@@ -598,7 +601,7 @@ impl Plugin {
             replicated,
             events,
             spec,
-            discovered,
+            compiled_discovery,
             imports,
             exports,
             portable: _,
@@ -610,7 +613,7 @@ impl Plugin {
             id,
             replicated,
             spec: Arc::new(spec),
-            discovered,
+            discovered: compiled_discovery.unwrap_or_default(),
             addresses,
             events,
             imports,

@@ -58,6 +58,59 @@ fn loader() -> (
 }
 
 #[test]
+fn compiled_discovery_grants_can_only_change_during_resolution() {
+    use plugin_sdk::discovery::IncrementalServiceService;
+
+    let catalog = Contracts::new().with_incremental_services();
+    let reader = || Description::new("reader");
+    let text = spec().provide;
+    let exact = [String::from("text")];
+    let other = [String::from("other.*")];
+    let resolve = |compiled: &[Shape], grants: Option<&[String]>| {
+        catalog.resolve_with_discovery("reader", reader(), compiled, grants)
+    };
+
+    // Narrowing leaves a stale implicit import. Widening skips validation
+    // of a previously excluded client, even if no imports were admitted.
+    for (initial, change) in [
+        (None, [].as_slice()),
+        (None, other.as_slice()),
+        (Some([].as_slice()), exact.as_slice()),
+        (Some(other.as_slice()), exact.as_slice()),
+    ] {
+        assert!(matches!(
+            resolve(&text, initial).unwrap().allow_discovery(change),
+            Err(error) if error.to_string().contains("resolve_with_discovery")
+        ));
+    }
+    let wrong = [Shape {
+        version: "2.0".into(),
+        ..text[0].clone()
+    }];
+    assert!(resolve(&wrong, Some(&[])).is_ok());
+    assert!(resolve(&wrong, Some(&exact)).is_err());
+    resolve(&text, Some(&exact)).unwrap();
+
+    // An ordinary name-only client may still use the original builder API.
+    let plugin = catalog
+        .resolve("reader", reader())
+        .unwrap()
+        .allow_discovery(&exact)
+        .unwrap();
+    assert!(
+        plugin
+            .manifest()
+            .discovery_granted::<IncrementalServiceService>("text")
+    );
+    let closed = plugin.allow_discovery(&[]).unwrap();
+    assert!(
+        !closed
+            .manifest()
+            .discovery_granted::<IncrementalServiceService>("text")
+    );
+}
+
+#[test]
 fn declared_bindings_reject_incompatible_compiled_clients_even_with_discovery_closed() {
     let text = spec().provide.remove(0);
     let mut required = Description::new("text-provider");

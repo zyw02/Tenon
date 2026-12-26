@@ -120,9 +120,15 @@ impl Catalog {
 }
 
 impl super::Plugin {
-    /// Only the product can expand lookup permissions. This is deliberately
-    /// not inferred from a plugin's description or from services it provides.
+    /// Grant name-based lookups after Contracts::resolve. A compiled client
+    /// must be resolved with its final grants so its imports match the policy.
     pub fn allow_discovery(mut self, grants: &[String]) -> Result<Self> {
+        if self.compiled_discovery.is_some() {
+            return Err(
+                "change grants for compiled contracts by calling resolve_with_discovery again"
+                    .into(),
+            );
+        }
         self.manifest = self.manifest.allow_discovery(grants)?;
         Ok(self)
     }
