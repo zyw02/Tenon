@@ -184,6 +184,7 @@ async fn incremental_aliases_and_groups_reserve_exact_families_under_a_wildcard(
     impl Probe for Consumer {
         async fn inspect(&self, ctx: &Ctx<'_, Call>) -> Result<String> {
             assert!(ctx.get("demo.named")?.is_none());
+            assert!(ctx.get("demo.exported")?.is_none());
             assert!(ctx.get("demo.group")?.is_none());
             assert!(ctx.get("demo.named#private")?.is_none());
             assert_eq!(keys(ctx)?, ["demo.named.extra", "demo.named2"]);
@@ -198,6 +199,7 @@ async fn incremental_aliases_and_groups_reserve_exact_families_under_a_wildcard(
     let mut builder = host::builder();
     let keys = [
         "demo.named",
+        "demo.exported",
         "demo.group",
         "demo.both",
         "demo.named.extra",
@@ -217,13 +219,20 @@ async fn incremental_aliases_and_groups_reserve_exact_families_under_a_wildcard(
         &mut builder,
         Manifest::new("consumer")
             .provide::<ProbeService>(0)
+            .provide_named::<IncrementalServiceService>("demo.exported#alternate", 0)
             .uses_optional_named::<IncrementalServiceService>("demo.named#private", 0)
             .uses_group::<IncrementalServiceService>("demo.group#steps", 0)
             .uses_optional_named::<IncrementalServiceService>("demo.both#private", 0)
             .uses_optional_named::<IncrementalServiceService>("demo.both", 0)
             .allow_discovery(&["demo.*".into()])
             .unwrap(),
-        |ctx| ctx.provide::<ProbeService>(Consumer),
+        |ctx| {
+            ctx.provide_named::<IncrementalServiceService>(
+                "demo.exported#alternate",
+                Endpoint("alternate"),
+            )?;
+            ctx.provide::<ProbeService>(Consumer)
+        },
     )
     .unwrap();
     let kernel = builder.build();

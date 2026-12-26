@@ -53,7 +53,12 @@ pub fn visible_service_keys(ctx: &Ctx<'_, Call>) -> Result<Vec<&'static str>> {
     // A typed import reserves its public key even if the provider is absent.
     // Keep the catalog consistent with get(name) across the two service types.
     let imports = ctx.0.declared_imports();
-    names.retain(|name| !name.contains('#') && !imports.iter().any(|i| reserves(i.key(), name)));
+    let exports = ctx.0.declared_exports();
+    names.retain(|name| {
+        !name.contains('#')
+            && !imports.iter().any(|i| reserves(i.key(), name))
+            && !exports.iter().any(|e| reserves(e.key(), name))
+    });
     Ok(names)
 }
 
@@ -201,6 +206,14 @@ pub(crate) fn resolve<'a>(ctx: &'a Ctx<'_, Call>, key: &str) -> Result<Option<Dy
         return Ok(Some(DynamicService {
             inner: Binding::Declared(Ctx(ctx.0.with_payload_floor(0)), codec),
         }));
+    }
+    if ctx
+        .0
+        .declared_exports()
+        .iter()
+        .any(|e| reserves(e.key(), key))
+    {
+        return Ok(None);
     }
     Ok(ctx
         .0
