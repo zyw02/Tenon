@@ -63,7 +63,14 @@ pub(crate) fn restrict(manifest: crate::Manifest) -> crate::Manifest {
 #[cfg(not(plugin_image))]
 #[doc(hidden)]
 pub fn visible_service_keys(ctx: &Ctx<'_, Call>) -> Result<Vec<&'static str>> {
-    Ok(ctx.0.discovered_names::<IncrementalServiceService>()?)
+    let mut names = ctx.0.discovered_names::<IncrementalServiceService>()?;
+    // A host can wrap a native invocation without going through SDK
+    // registration. Keep the catalog consistent with resolve() there too.
+    let imports = ctx.0.declared_imports();
+    names.retain(|name| {
+        !name.contains('#') && !imports.iter().any(|i| i.key().service.name == *name)
+    });
+    Ok(names)
 }
 
 impl DynamicService<'_> {

@@ -460,6 +460,55 @@ async fn check_incremental_families(scoped: bool) {
 }
 
 #[cfg(feature = "wire")]
+#[test]
+fn sdk_catalog_filters_a_context_registered_directly_by_the_host() {
+    use plugin_sdk::discovery::{IncrementalServiceService, keys};
+    let mut builder = host::KernelBuilder::new();
+    let names = ["demo#private", "memory", "other"];
+    let services = names.iter().fold(Manifest::new("services"), |m, name| {
+        m.provide_named::<IncrementalServiceService>(name, 0)
+    });
+    builder
+        .register(services, move |ctx| {
+            for name in names {
+                ctx.provide_named::<IncrementalServiceService>(name, Box::new(Endpoint(name)))?;
+            }
+            Ok(())
+        })
+        .unwrap();
+    // Deliberately bypass the SDK's host::register and prepare.
+    builder
+        .register(
+            Manifest::new("native")
+                .with_dynamic_lookups()
+                .uses_optional::<MemoryService>(2)
+                .provide::<ProbeService>(0)
+                .allow_scoped_service_discovery::<IncrementalServiceService>(),
+            |ctx| ctx.provide::<ProbeService>(Box::new(Reader)),
+        )
+        .unwrap();
+    let kernel = builder.build();
+    kernel
+        .set_target("main", host::Target::from_ids(&["native", "services"]))
+        .unwrap();
+    kernel
+        .service::<ProbeService>("main")
+        .unwrap()
+        .call(|_, raw| {
+            assert_eq!(
+                raw.discovered_names::<IncrementalServiceService>().unwrap(),
+                names
+            );
+            let ctx = Ctx::from_invocation(raw);
+            assert_eq!(keys(&ctx).unwrap(), ["other"]);
+            assert!(ctx.get("demo#private").unwrap().is_none());
+            assert!(ctx.get("memory").unwrap().is_none());
+            assert!(ctx.get("other").unwrap().is_some());
+        })
+        .unwrap();
+}
+
+#[cfg(feature = "wire")]
 #[tokio::test]
 async fn catalog_does_not_advertise_a_key_reserved_by_an_absent_import() {
     use plugin_sdk::discovery::{IncrementalService, IncrementalServiceService};
