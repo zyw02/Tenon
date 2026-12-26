@@ -83,7 +83,14 @@ fn compiled_discovery_grants_can_only_change_during_resolution() {
         ..text[0].clone()
     }];
     let preview = |compiled: &[Shape], grants: &[String]| {
-        catalog.preview("reader", reader(), compiled, Some(grants), "reader", "1.0.0")
+        catalog.preview(
+            "reader",
+            reader(),
+            compiled,
+            Some(grants),
+            "reader",
+            "1.0.0",
+        )
     };
     // A discovered client affects validation, not the portable declaration.
     assert_eq!(preview(&text, &exact).unwrap(), preview(&[], &[]).unwrap());
