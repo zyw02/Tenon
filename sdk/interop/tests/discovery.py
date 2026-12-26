@@ -36,6 +36,13 @@ def exercise(folder, direct):
         ).replace('plugin_sdk::discovery::keys(ctx)', 'ctx.emit::<List>(&1)?; plugin_sdk::discovery::keys(ctx)')
         source = folder / "direct.rs"
         source.write_text(text)
+    else:
+        # An unconfigured provider also dispatches inline. Select Local
+        # only for the owner-thread fixture, leaving the SDK default intact.
+        text = source.read_text().replace(
+            'provide(BrowserService))]', 'provide(BrowserService), scheduling = Scheduling::default())]')
+        source = folder / "owner.rs"
+        source.write_text(text)
     # Record the real compiler invocations, including any accidental rebuild
     # of a consumer. Ignore version and target-directory queries.
     trace = folder / "rustc.args"
@@ -64,6 +71,10 @@ def exercise(folder, direct):
 
     try:
         install("browser-v1", source)
+        spec = lab.package_manifest(stage, "browser-v1")["dylib"]["description"]
+        check(bool(spec.get("emits")) == direct, spec)
+        if not direct:
+            check(spec["scheduling"]["execution"] == "local", spec)
         stable = [lab.PROGRAM, lab.ABI, lab.SDK, directory / "browser-v1.so"]
         def fingerprint():
             return [(lab.sha(p), p.stat().st_ino, p.stat().st_mtime_ns) for p in stable]
