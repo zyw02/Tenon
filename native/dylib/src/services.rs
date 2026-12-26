@@ -277,19 +277,43 @@ impl Contracts {
             Some(patterns) => manifest.allow_discovery(patterns)?,
             None => manifest.allow_scoped_service_discovery::<IncrementalServiceService>(),
         };
+        // A client routes by key after assembly. An explicit binding reserves
+        // its entire family, including named routes, but cannot make a second
+        // client type with the same key compatible. Check even closed profiles.
+        let declared: BTreeMap<_, _> = spec
+            .provide
+            .iter()
+            .chain(&spec.inject)
+            .chain(&spec.optional)
+            .map(|s| (incremental::base(&s.key), s))
+            .collect();
         let mut selected = BTreeMap::new();
         for shape in compiled {
             let key = shape.key.as_str();
+            if let Some(binding) = declared.get(incremental::base(key)) {
+                if !incremental::compatible(binding, shape) {
+                    let reason = if binding.version != shape.version {
+                        format!(
+                            "expected version {}, found {}",
+                            binding.version, shape.version
+                        )
+                    } else if binding.methods != shape.methods {
+                        "method names or arities differ".into()
+                    } else {
+                        "method signatures differ".into()
+                    };
+                    return Err(format!(
+                        "incompatible compiled service contract {} ({reason})",
+                        binding.key
+                    )
+                    .into());
+                }
+                continue;
+            }
             if self.2.is_none()
                 || self.0.contains_key(key)
                 || key.contains('#')
                 || !manifest.discovery_granted::<IncrementalServiceService>(key)
-                || spec
-                    .provide
-                    .iter()
-                    .chain(&spec.inject)
-                    .chain(&spec.optional)
-                    .any(|decl| decl.key.split('#').next() == Some(key))
             {
                 continue;
             }

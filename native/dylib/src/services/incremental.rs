@@ -19,7 +19,7 @@ const MAX_CONTRACTS: usize = 1024;
 // names, with a process-wide bound. Shapes stay owned by their host catalog.
 static NAMES: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
 
-fn base(key: &str) -> &str {
+pub(super) fn base(key: &str) -> &str {
     key.split_once('#').map_or(key, |(key, _)| key)
 }
 

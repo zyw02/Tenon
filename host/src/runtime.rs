@@ -334,18 +334,18 @@ impl Host {
                     "incompatible plugin interface; review the new declaration first".into(),
                 );
             }
-            if discover.as_ref().is_none_or(|list| !list.is_empty()) {
-                let candidate = self.contracts.staged().resolve_with_discovery(
-                    id,
-                    description,
-                    &approval.contracts,
-                    discover.as_deref(),
-                )?;
-                if !existing.registration.same_discovery(&candidate) {
-                    return Err(
-                        "service contracts changed; remove the plugin before reloading it".into(),
-                    );
-                }
+            // An unchanged declaration may still hide a changed client type,
+            // even when the profile disables all undeclared service lookups.
+            let candidate = self.contracts.staged().resolve_with_discovery(
+                id,
+                description,
+                &approval.contracts,
+                discover.as_deref(),
+            )?;
+            if !existing.registration.same_discovery(&candidate) {
+                return Err(
+                    "service contracts changed; remove the plugin before reloading it".into(),
+                );
             }
         } else {
             let catalog = self.contracts.staged();
