@@ -149,6 +149,8 @@ snapshot_check() (
         git config core.excludesFile /dev/null
         git config user.name Verification
         git config user.email verification@example.invalid
+        local optional_doc
+        optional_doc=$(mktemp docs/optional.XXXXXXXX.md)
         git add -- .
         git commit -qm 'source archive fixture'
         mkdir -p .venv/lib .unexpected
@@ -158,6 +160,20 @@ snapshot_check() (
         grep -Fq '.unexpected/main.rs' "$scratch/hidden"
         rm -- .unexpected/main.rs
         python3 -IB verification/check_layout.py
+        # An unstaged deletion is fine for a layout check. Substituted paths are not.
+        mv "$optional_doc" "$scratch/deleted-doc"
+        python3 -IB verification/check_layout.py
+        ln -s "$scratch/missing-doc" "$optional_doc"
+        if python3 -IB verification/check_layout.py >"$scratch/link-doc" 2>&1; then exit 1; fi
+        grep -Fq 'unexpected source symlink' "$scratch/link-doc"
+        unlink "$optional_doc"
+        mv "$scratch/deleted-doc" "$optional_doc"
+        mv docs "$scratch/doc-dir"
+        ln -s "$scratch/missing-dir" docs
+        if python3 -IB verification/check_layout.py >"$scratch/link-dir" 2>&1; then exit 1; fi
+        grep -Fq 'unexpected source symlink' "$scratch/link-dir"
+        unlink docs
+        mv "$scratch/doc-dir" docs
         mkdir -p target
         printf 'untouched' > "$scratch/sentinel"
         ln -s "$scratch/sentinel" target/kernel-source.tar

@@ -66,11 +66,17 @@ def snapshot_input(path):
     return not any(part.startswith(".") for part in path.parts)
 
 
-def regular(path):
+def regular(path, *, deleted=False):
     file = ROOT / path
     if file.is_symlink() or file.resolve() != file:
         raise SystemExit(f"unexpected source symlink: {path}")
-    if not file.is_file():
+    try:
+        info = file.lstat()
+    except FileNotFoundError:
+        if deleted and path.as_posix() not in BOOTSTRAP:
+            return None
+        raise SystemExit(f"missing source file: {path}") from None
+    if not stat.S_ISREG(info.st_mode):
         raise SystemExit(f"expected a regular source file: {path}")
     return path.as_posix()
 
@@ -78,11 +84,18 @@ def regular(path):
 def sources():
     """Use Git's own ignore rules in a checkout, and filter local caches in loose sources."""
     if (ROOT / ".git").exists():
+        # A working tree may contain unstaged deletions. Check redirections
+        # first and never relax the index snapshot or a committed archive.
+        deleted = set(subprocess.check_output(
+            ["git", "ls-files", "--deleted", "-z"], cwd=ROOT,
+        ).split(b"\0"))
         data = subprocess.check_output(
             ["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z"], cwd=ROOT,
         )
         for name in data.split(b"\0")[:-1]:
-            yield regular(Path(os.fsdecode(name)))
+            source = regular(Path(os.fsdecode(name)), deleted=name in deleted)
+            if source is not None:
+                yield source
         return
 
     # Unclassified hidden directories still count for the single-entry check.
