@@ -8,8 +8,8 @@ use plugin_sdk::ComponentError;
 use serde_json::{Value, json};
 
 use crate::contracts::{
-    ContractDescriptor, DshFsService, DshSystemPromptService, DshTerminalsService, DshToolsService,
-    DshWorkingDirectoryService,
+    ContractDescriptor, DshFsService, DshSystemPromptService, DshTerminalsService,
+    DshToolRootService, DshToolsService, DshWorkingDirectoryService,
 };
 
 /// One service-specific invoker. There is no operation that accepts an
@@ -150,6 +150,19 @@ impl ContractInvoker for KernelInvoker {
                     })?;
                     DshToolsService::bind(&service)
                         .register(tool)
+                        .await
+                        .map_err(component)
+                }
+                ("dsh.tools.root", "setRoot") => {
+                    let registry = required(&arguments, 0)?;
+                    let service =
+                        kernel
+                            .service::<DshToolRootService>(&scope)
+                            .ok_or_else(|| {
+                                failure("dependency_unavailable", "dsh.tools.root is not assembled")
+                            })?;
+                    DshToolRootService::bind(&service)
+                        .set_root(registry)
                         .await
                         .map_err(component)
                 }

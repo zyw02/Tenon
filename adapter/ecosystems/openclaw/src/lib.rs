@@ -60,6 +60,7 @@ pub fn plugin_worker_spec(
                 openclaw_root.display().to_string(),
             ),
             ("AIOS_OPENCLAW_PLUGIN".into(), plugin.display().to_string()),
+            ("DEEPSEEK_API_KEY".into(), "aios-m0-not-a-credential".into()),
         ]),
         startup_timeout: aios_adapter_dsh::DEFAULT_STARTUP_TIMEOUT,
         pipe_stdio: false,
@@ -89,6 +90,18 @@ pub fn mount_payload() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plugin_worker_never_inherits_the_live_model_credential() {
+        let spec = plugin_worker_spec(
+            Path::new("/node"),
+            Path::new("/worker.mjs"),
+            Path::new("/work"),
+            Path::new("/openclaw"),
+            Path::new("/plugin.ts"),
+        );
+        assert_eq!(spec.env["DEEPSEEK_API_KEY"], "aios-m0-not-a-credential");
+    }
 
     #[test]
     fn registration_is_a_dedicated_two_method_contract() {

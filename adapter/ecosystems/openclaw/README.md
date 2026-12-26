@@ -32,11 +32,27 @@ The byte-identical fixture and hashes are in
 random bits; tests assert their format and text/details consistency, not a
 false guarantee that every pair must differ.
 
-Run:
+Run the deterministic suite:
 
 ```sh
 cargo test --manifest-path adapter/ecosystems/openclaw/Cargo.toml --all-targets
 ```
+
+Run the opt-in live-model evidence separately (the key is read only from the
+environment and the generated overlay contains no mock model):
+
+```sh
+DEEPSEEK_API_KEY=... cargo test \
+  --manifest-path adapter/ecosystems/openclaw/Cargo.toml \
+  --test correlation-id-generator real_deepseek_calls_original_openclaw_tool \
+  -- --ignored --nocapture
+```
+
+The live case uses `deepseek-flash`, reasoning off, and bounded output. It
+executes the original callback directly as a native baseline, then requires a
+real model tool call and a final answer containing the returned ID. It repeats
+the model-driven call after a fresh B epoch and checks both processes and their
+sockets are reclaimed.
 
 The integration covers direct native callback results, two SDK model calls,
 metadata, forged-callback and undeclared-method rejection, B stop/restart,

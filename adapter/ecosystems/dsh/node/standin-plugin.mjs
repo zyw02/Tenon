@@ -1,6 +1,11 @@
 import { existsSync, unlinkSync } from 'node:fs';
 import { connectEndpoint } from '../../../interop/node/endpoint.mjs';
-import { createValueCodec, describeService } from '../../../interop/node/proxy.mjs';
+import {
+  createValueCodec,
+  describeService,
+  endpointReferenceStats,
+} from '../../../interop/node/proxy.mjs';
+import { toolRootValueSync } from './tool-root-sync.mjs';
 
 export const name = 'aios-dsh-standin';
 export const inject = ['fs', 'tools', 'systemPrompt', 'terminals', 'workingDirectory'];
@@ -19,6 +24,10 @@ const SERVICE_SPECS = Object.freeze({
   'dsh.tools': {
     property: 'tools',
     methods: [['register', true]],
+  },
+  'dsh.tools.root': {
+    property: 'tools',
+    methods: [['setRoot', true]],
   },
   'dsh.systemPrompt': {
     property: 'systemPrompt',
@@ -46,6 +55,24 @@ function invalidRequest(message) {
     stage: 'admission',
     started: false,
   });
+}
+
+/** Restore B's exact ToolDefinition objects after A's native root selects them. */
+function preserveToolIdentity(root) {
+  let registrations;
+  const canonical = (tool, scope) => {
+    if (!tool || !registrations) return tool;
+    return registrations.get(tool.name, scope) ?? tool;
+  };
+  return {
+    register: (...args) => root.register(...args),
+    include(registry) {
+      registrations = registry;
+      return root.include(registry);
+    },
+    get: (name, scope) => canonical(root.get(name, scope), scope),
+    getAll: scope => root.getAll(scope).map(tool => canonical(tool, scope)),
+  };
 }
 
 function connectionConfig(config) {
@@ -107,6 +134,14 @@ export async function apply(ctx, config = {}) {
       services: descriptors,
       nativeDependencies: inject.slice(),
       calls: Object.fromEntries(calls),
+      visibleTools: (() => {
+        try {
+          return ctx.tools.getAll().map(tool => tool.name).sort();
+        } catch (error) {
+          return { error: String(error?.message ?? error) };
+        }
+      })(),
+      references: endpointReferenceStats(endpoint),
     }),
   };
 
@@ -129,12 +164,13 @@ export async function apply(ctx, config = {}) {
           const callbackTimeoutMs = address === 'dsh.tools.register'
             || address.startsWith('dsh.terminals.') ? 305_000 : 30_000;
           codec = createValueCodec(endpoint, {
-            isSync: sync,
+            isSync: address === 'dsh.tools.root.setRoot' ? toolRootValueSync : sync,
             requestTimeoutMs: callbackTimeoutMs,
           });
           codecs.set(address, codec);
         }
         const args = payload.args.map(value => codec.decode(value));
+        if (address === 'dsh.tools.root.setRoot') args[0] = preserveToolIdentity(args[0]);
         const target = ctx[spec.property];
         calls.set(address, (calls.get(address) ?? 0) + 1);
         if (address === 'dsh.fs.readText') {

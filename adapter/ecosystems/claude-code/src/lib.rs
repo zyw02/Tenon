@@ -41,7 +41,10 @@ pub fn plugin_worker_spec(node: &Path, worker: &Path, cwd: &Path, plugin: &Path)
         program: node.to_path_buf(),
         args: vec![worker.display().to_string()],
         cwd: Some(cwd.to_path_buf()),
-        env: HashMap::from([("AIOS_CLAUDE_PLUGIN".into(), plugin.display().to_string())]),
+        env: HashMap::from([
+            ("AIOS_CLAUDE_PLUGIN".into(), plugin.display().to_string()),
+            ("DEEPSEEK_API_KEY".into(), "aios-m0-not-a-credential".into()),
+        ]),
         startup_timeout: aios_adapter_dsh::DEFAULT_STARTUP_TIMEOUT,
         pipe_stdio: false,
     }
@@ -70,6 +73,17 @@ pub fn mount_payload() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plugin_worker_never_inherits_the_live_model_credential() {
+        let spec = plugin_worker_spec(
+            Path::new("/node"),
+            Path::new("/worker.mjs"),
+            Path::new("/work"),
+            Path::new("/plugin.ts"),
+        );
+        assert_eq!(spec.env["DEEPSEEK_API_KEY"], "aios-m0-not-a-credential");
+    }
 
     #[test]
     fn registration_is_not_an_mcp_or_generic_call_contract() {

@@ -93,6 +93,25 @@ function installCodec(endpoint, codec) {
   });
 }
 
+export function endpointReferenceStats(endpoint) {
+  const total = {
+    localReferences: 0,
+    remoteReferences: 0,
+    localSignals: 0,
+    remoteSignals: 0,
+  };
+  const registry = codecRegistries.get(endpoint);
+  if (!registry) return total;
+  for (const codec of registry.codecs) {
+    const stats = codec.referenceStats();
+    total.localReferences += stats.localReferences;
+    total.localSignals += stats.localSignals;
+  }
+  total.remoteReferences = registry.remotes.size;
+  total.remoteSignals = registry.remoteSignals.size;
+  return total;
+}
+
 export function createValueCodec(endpoint, { isSync = false, requestTimeoutMs = 30_000 } = {}) {
   if (!endpoint?.identity || typeof endpoint.request !== "function"
     || typeof endpoint.requestSync !== "function") {

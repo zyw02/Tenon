@@ -72,8 +72,10 @@ Registration cleanup suppresses a revoked/unknown unregister result only when
 the provider's actual child process has exited (`try_wait`). A closed interop
 channel with a live SDK process is an error, not proof of native withdrawal.
 Request-scoped AbortSignals are notified with `signalAbort` after callback
-settlement to clear grantee caches, then released by their owner. Codec
-`referenceStats()` exposes local and remote signal counts for leak assertions.
+settlement to clear grantee caches, then released by their owner. Per-codec
+`referenceStats()` supports local ownership checks; aggregate diagnostics use
+`endpointReferenceStats(endpoint)` so shared remote tables are not counted once
+per codec.
 
 An async contract method is rejected on the sync channel and a synchronous
 method is rejected on the control channel. The synchronous channel uses an I/O

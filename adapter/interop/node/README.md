@@ -92,7 +92,10 @@ owner revokes the whole reference. New exports are rejected while that last
 release is in flight and after the tag is destroyed. An owner-side signal
 abort is attempted to every current grantee before errors are returned;
 ignored responses do not overwrite a successful abort. `referenceStats()`
-reports local/remote reference and signal counts; abort cleanup also removes
+reports one codec's local objects and the endpoint-shared remote tables.
+`endpointReferenceStats(endpoint)` sums local objects across codecs but reads
+those shared remote tables exactly once; adapters must use it for aggregate
+diagnostics instead of summing remote counts per codec. Abort cleanup also removes
 the corresponding remote-map entry. Adapters forwarding a fresh request-scoped
 AbortSignal must notify `signalAbort` after settlement to clear grantee caches
 and then release the owner tag; this prevents per-call leaks. The host compacts

@@ -2,7 +2,12 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
 import test from "node:test";
-import { createValueCodec, createServiceProxy, describeService } from "../proxy.mjs";
+import {
+  createValueCodec,
+  createServiceProxy,
+  describeService,
+  endpointReferenceStats,
+} from "../proxy.mjs";
 import { createEndpointPair, createSyncProviderPair } from "./host.mjs";
 
 const TEST_OPTIONS = { timeout: 5_000, concurrency: false };
@@ -294,6 +299,20 @@ test("AbortSignal references propagate abort and ignore duplicate notification",
   const controller = new AbortController();
   await a.request("signals", "capture", aCodec.encode({ signal: controller.signal }));
   assert.equal(remoteSignal.aborted, false);
+  createValueCodec(a);
+  createValueCodec(b);
+  assert.deepEqual(endpointReferenceStats(a), {
+    localReferences: 1,
+    remoteReferences: 0,
+    localSignals: 1,
+    remoteSignals: 0,
+  });
+  assert.deepEqual(endpointReferenceStats(b), {
+    localReferences: 0,
+    remoteReferences: 1,
+    localSignals: 0,
+    remoteSignals: 1,
+  });
   const aborted = once(remoteSignal, "abort");
   controller.abort();
   await aborted;

@@ -15,6 +15,8 @@ pub const CONTRACT_VERSION: u16 = 1;
 pub const STANDIN_COMPONENT: &str = "adapter.dsh.standin";
 pub const TOOL_FS_COMPONENT: &str = "adapter.dsh.tool-fs";
 pub const TOOL_BASH_COMPONENT: &str = "adapter.dsh.tool-bash-persistent";
+pub const FS_LOCAL_COMPONENT: &str = "adapter.dsh.fs-local";
+pub const TOOL_REGISTRY_COMPONENT: &str = "adapter.dsh.tool-registry-native";
 pub const WORKER_MOUNT_CONTRACT: &str = "adapter.dsh.worker";
 
 /// A method in an explicitly authorized DSH contract.
@@ -84,6 +86,17 @@ pub const TOOLS_CONTRACT: ContractDescriptor = ContractDescriptor {
     methods: TOOLS_METHODS,
 };
 
+pub const TOOLS_ROOT_METHODS: &[MethodDescriptor] = &[MethodDescriptor {
+    name: "setRoot",
+    sync: true,
+}];
+
+pub const TOOLS_ROOT_CONTRACT: ContractDescriptor = ContractDescriptor {
+    service: "dsh.tools.root",
+    version: CONTRACT_VERSION,
+    methods: TOOLS_ROOT_METHODS,
+};
+
 pub const SYSTEM_PROMPT_CONTRACT: ContractDescriptor = ContractDescriptor {
     service: "dsh.systemPrompt",
     version: CONTRACT_VERSION,
@@ -138,6 +151,12 @@ pub const TOOL_BASH_CONTRACTS: &[ContractDescriptor] = &[
     WORKING_DIRECTORY_CONTRACT,
 ];
 
+/// Reverse provider split: B calls only these methods on A's original fs-local.
+pub const FS_LOCAL_CONTRACTS: &[ContractDescriptor] = &[FS_CONTRACT];
+
+/// Native root selection is a separate privilege from ordinary tool registration.
+pub const TOOL_REGISTRY_CONTRACTS: &[ContractDescriptor] = &[TOOLS_ROOT_CONTRACT];
+
 /// Filesystem operations required by the read-only tool-fs configuration.
 #[service(
     key = "dsh.fs",
@@ -161,6 +180,17 @@ pub trait DshFs {
 )]
 pub trait DshTools {
     async fn register(&self, tool: Value) -> Result<Value>;
+}
+
+/// Replacement of the native root registry, including its synchronous object graph.
+#[service(
+    key = "dsh.tools.root",
+    version = "1.0",
+    accessor = "dsh_tool_root",
+    rename_all = "camelCase"
+)]
+pub trait DshToolRoot {
+    async fn set_root(&self, registry: Value) -> Result<Value>;
 }
 
 /// System-prompt contributions and their centrally owned ordering.
@@ -250,6 +280,15 @@ mod tests {
             &["resolve", "stat", "readText", "processPath"]
         );
         assert_eq!(DshToolsService::METHODS, &["register"]);
+        assert_eq!(DshToolRootService::METHODS, &["setRoot"]);
+        assert!(TOOLS_ROOT_CONTRACT.methods[0].sync);
+        assert_eq!(TOOL_REGISTRY_CONTRACTS.len(), 1);
+        assert!(
+            TOOLS_CONTRACT
+                .methods
+                .iter()
+                .all(|method| method.name != "setRoot")
+        );
         assert_eq!(
             DshSystemPromptService::METHODS,
             &["section", "getSectionOrder"]

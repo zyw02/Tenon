@@ -58,13 +58,26 @@ fn generate_overlay(directory: &Path) -> TestResult<PathBuf> {
     Ok(overlay)
 }
 
-fn correlation_ids(notifications: &[Value]) -> TestResult<Vec<String>> {
+fn generate_real_overlay(directory: &Path) -> TestResult<PathBuf> {
+    let standin = manifest_path("node/standin-plugin.mjs");
+    let overlay = directory.join("sdk-minimal.openclaw.real.patch.yml");
+    std::fs::write(
+        &overlay,
+        format!(
+            "- id: tool-registry-native\n  config:\n    allow: [generate_correlation_id]\n- insert:\n    - id: openclaw-direct-tool\n      name: '{}'\n      config:\n        worker: !!js process.env.AIOS_INTEROP_WORKER\n        socketPath: !!js process.env.AIOS_INTEROP_CONTROL\n        syncSocketPath: !!js process.env.AIOS_INTEROP_SYNC\n        token: !!js process.env.AIOS_INTEROP_TOKEN\n",
+            standin.display(),
+        ),
+    )?;
+    Ok(overlay)
+}
+
+fn correlation_ids_exact(notifications: &[Value], expected: usize) -> TestResult<Vec<String>> {
     let pattern = Regex::new(r"fault-\d{8}-\d{6}-[0-9a-f]{4}")?;
     let results = tool_events(notifications, "tool/result");
     assert_eq!(
         results.len(),
-        2,
-        "expected two OpenClaw results: {results:?}"
+        expected,
+        "unexpected OpenClaw result count: {results:?}"
     );
     let mut ids = Vec::new();
     for result in results {
@@ -83,6 +96,10 @@ fn correlation_ids(notifications: &[Value]) -> TestResult<Vec<String>> {
         ids.push(id);
     }
     Ok(ids)
+}
+
+fn correlation_ids(notifications: &[Value]) -> TestResult<Vec<String>> {
+    correlation_ids_exact(notifications, 2)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -421,5 +438,129 @@ async fn live_b_transport_loss_is_not_successful_withdrawal() -> TestResult<()> 
     assert!(!process_alive(provider_snapshot.pid));
     assert!(!interop_root.join(&plugin_snapshot.id).exists());
     assert!(!interop_root.join(&provider_snapshot.id).exists());
+    Ok(())
+}
+
+/// Opt-in live API evidence for the original OpenClaw direct-tool path.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "uses the real DeepSeek API and requires DEEPSEEK_API_KEY"]
+async fn real_deepseek_calls_original_openclaw_tool() -> TestResult<()> {
+    let api_key = std::env::var("DEEPSEEK_API_KEY")?;
+    assert!(!api_key.is_empty());
+    let node = node_24();
+    let dsh_root = default_dsh_root();
+    let openclaw_root = default_openclaw_root();
+    let temp = tempfile::tempdir()?;
+    let work = temp.path().join("work");
+    let home = temp.path().join("home");
+    let interop_root = temp.path().join("interop");
+    std::fs::create_dir(&work)?;
+    std::fs::create_dir(&home)?;
+    let unused_requests = temp.path().join("unused-real-requests.jsonl");
+    let overlay = generate_real_overlay(temp.path())?;
+    let plugin = manifest_path("tests/fixtures/correlation-id-generator/index.ts");
+    let mut provider = provider_worker_spec(ProviderWorkerOptions {
+        node: &node,
+        dsh_root: &dsh_root,
+        overlay: &overlay,
+        dsh_home: &home,
+        cwd: &work,
+        read_path: &work,
+        requests_file: &unused_requests,
+        final_text: "unused-real-model-fixture",
+    });
+    provider
+        .env
+        .insert("DEEPSEEK_API_KEY".into(), api_key.clone());
+    let host = start(
+        &interop_root,
+        plugin_worker_spec(&node, &worker_script(), &work, &openclaw_root, &plugin),
+        provider,
+        mount_payload(),
+    )
+    .await?;
+    let plugin_snapshot = host.plugin_worker();
+    let first_provider = host.provider_worker().await;
+    assert_ne!(plugin_snapshot.pid, first_provider.pid);
+
+    let description = host.describe_plugin().await?;
+    let execute_reference = description["tools"][0]["execute"]["$aiosRef"].clone();
+    let native = host
+        .plugin_handle()
+        .call(
+            "interop.reference",
+            "1",
+            "invoke",
+            json!({
+                "reference": execute_reference,
+                "method": null,
+                "args": ["real-native-openclaw-call", {}, null, null],
+            }),
+            CallOptions::default(),
+        )
+        .await?;
+    let native_id = native["details"]["correlation_id"].as_str().unwrap();
+    assert!(Regex::new(r"^fault-\d{8}-\d{6}-[0-9a-f]{4}$")?.is_match(native_id));
+    assert_eq!(native["content"][0]["text"], native_id);
+
+    let (stdin, stdout) = host.take_provider_stdio().await?;
+    let mut sdk = SdkClient::new(stdin, stdout);
+    sdk.initialize_deepseek(&work, "deepseek-flash", 512)
+        .await?;
+    let prompt = format!(
+        "Call {CORRELATION_TOOL} exactly once. The complete top-level tool argument object must be {{}} with no fields; do not add an arguments wrapper. Do not call any other tool. After receiving the tool result, reply with only the correlation ID returned by that tool."
+    );
+    let notifications = sdk.run_turn("real-openclaw", &prompt).await?;
+    let calls = tool_events(&notifications, "tool/call");
+    assert_eq!(calls.len(), 1, "expected one real tool call: {calls:?}");
+    assert_eq!(calls[0]["data"]["name"], CORRELATION_TOOL);
+    assert_eq!(
+        serde_json::from_str::<Value>(calls[0]["data"]["arguments"].as_str().unwrap())?,
+        json!({})
+    );
+    let ids = correlation_ids_exact(&notifications, 1)?;
+    assert!(
+        assistant_text(&notifications).contains(&ids[0]),
+        "final assistant answer did not reuse the tool's correlation ID"
+    );
+    assert_eq!(
+        host.describe_provider().await?["calls"][CORRELATION_TOOL],
+        1
+    );
+
+    host.stop_provider().await?;
+    assert!(host.plugin_worker().healthy);
+    assert_eq!(host.plugin_worker().pid, plugin_snapshot.pid);
+    assert!(!process_alive(first_provider.pid));
+    let restarted = host.restart_provider().await?;
+    assert_eq!(restarted.epoch, first_provider.epoch + 1);
+    let (stdin, stdout) = host.take_provider_stdio().await?;
+    let mut sdk = SdkClient::new(stdin, stdout);
+    sdk.initialize_deepseek(&work, "deepseek-flash", 512)
+        .await?;
+    let notifications = sdk.run_turn("real-openclaw-restarted", &prompt).await?;
+    assert_eq!(tool_events(&notifications, "tool/call").len(), 1);
+    let restarted_ids = correlation_ids_exact(&notifications, 1)?;
+    assert!(assistant_text(&notifications).contains(&restarted_ids[0]));
+    assert_eq!(
+        host.describe_provider().await?["calls"][CORRELATION_TOOL],
+        1
+    );
+
+    sdk.request("shutdown", json!({})).await?;
+    drop(sdk);
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while process_alive(restarted.pid) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .map_err(|_| "real OpenClaw provider did not exit after SDK shutdown")?;
+    host.stop_provider().await?;
+    host.shutdown().await?;
+    assert!(!process_alive(plugin_snapshot.pid));
+    assert!(!process_alive(restarted.pid));
+    assert!(!interop_root.join(&plugin_snapshot.id).exists());
+    assert!(!interop_root.join(&restarted.id).exists());
     Ok(())
 }

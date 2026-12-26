@@ -468,10 +468,30 @@ async fn real_deepseek_native_and_split_bash() -> TestResult<()> {
         .as_u64()
         .unwrap_or(0);
     assert!(after_kill > before_kill);
+    drop(sdk);
+    host.stop_provider().await?;
+    assert!(host.plugin_worker().healthy);
+    assert_eq!(host.plugin_worker().pid, plugin.pid);
+    assert!(!process_alive(provider_snapshot.pid));
+    let restarted = host.restart_provider().await?;
+    assert_eq!(restarted.epoch, provider_snapshot.epoch + 1);
+    let (stdin, stdout) = host.take_provider_stdio().await?;
+    let mut sdk = SdkClient::new(stdin, stdout);
+    sdk.initialize_deepseek(&work, "deepseek-flash", 512)
+        .await?;
+    let notifications = sdk.run_turn("real-split-bash-restarted", &prompt).await?;
+    assert_single_bash_turn(&notifications, marker, final_text);
+    assert!(
+        host.describe_provider().await?["calls"]["dsh.terminals.spawn"]
+            .as_u64()
+            .unwrap_or(0)
+            >= 1
+    );
+    host.unmount_plugin().await?;
     sdk.request("shutdown", json!({})).await?;
     drop(sdk);
     tokio::time::timeout(Duration::from_secs(10), async {
-        while process_alive(provider_snapshot.pid) {
+        while process_alive(restarted.pid) {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
@@ -480,9 +500,9 @@ async fn real_deepseek_native_and_split_bash() -> TestResult<()> {
     host.stop_provider().await?;
     host.shutdown().await?;
     assert!(!process_alive(plugin.pid));
-    assert!(!process_alive(provider_snapshot.pid));
+    assert!(!process_alive(restarted.pid));
     assert!(!interop_root.join(&plugin.id).exists());
-    assert!(!interop_root.join(&provider_snapshot.id).exists());
+    assert!(!interop_root.join(&restarted.id).exists());
     Ok(())
 }
 

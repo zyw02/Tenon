@@ -57,6 +57,19 @@ fn generate_overlay(directory: &Path) -> TestResult<PathBuf> {
     Ok(overlay)
 }
 
+fn generate_real_overlay(directory: &Path) -> TestResult<PathBuf> {
+    let standin = manifest_path("node/standin-plugin.mjs");
+    let overlay = directory.join("sdk-minimal.claude-mod.real.patch.yml");
+    std::fs::write(
+        &overlay,
+        format!(
+            "- id: tool-registry-native\n  config:\n    allow: [mcp__dice-tool__roll]\n- insert:\n    - id: claude-code-direct-tool\n      name: '{}'\n      config:\n        worker: !!js process.env.AIOS_INTEROP_WORKER\n        socketPath: !!js process.env.AIOS_INTEROP_CONTROL\n        syncSocketPath: !!js process.env.AIOS_INTEROP_SYNC\n        token: !!js process.env.AIOS_INTEROP_TOKEN\n",
+            standin.display(),
+        ),
+    )?;
+    Ok(overlay)
+}
+
 fn assert_roll_turn(notifications: &[Value]) {
     let calls = tool_events(notifications, "tool/call");
     assert_eq!(
@@ -91,6 +104,49 @@ fn assert_roll_turn(notifications: &[Value]) {
             .to_string()
             .contains("sides must be an integer of 2 or more")
     );
+}
+
+fn assert_real_roll_turn(notifications: &[Value]) {
+    let calls = tool_events(notifications, "tool/call");
+    assert_eq!(calls.len(), 2, "expected valid and invalid roll calls");
+    let results = tool_events(notifications, "tool/result");
+    assert_eq!(results.len(), 2);
+    let mut sides = calls
+        .iter()
+        .map(|call| {
+            assert_eq!(call["data"]["name"], DICE_TOOL);
+            serde_json::from_str::<Value>(call["data"]["arguments"].as_str().unwrap())
+                .unwrap()["sides"]
+                .as_u64()
+                .unwrap()
+        })
+        .collect::<Vec<_>>();
+    sides.sort_unstable();
+    assert_eq!(sides, [1, 6]);
+    let valid_pattern = Regex::new(r"Rolled [1-6] on a d6\.").unwrap();
+    for call in calls {
+        let result = results
+            .iter()
+            .find(|result| result["data"]["message"]["toolCallId"] == call["data"]["callId"])
+            .unwrap_or_else(|| panic!("no result for call {call:?}"));
+        let arguments =
+            serde_json::from_str::<Value>(call["data"]["arguments"].as_str().unwrap()).unwrap();
+        if arguments["sides"] == 6 {
+            assert_eq!(result["data"]["error"], Value::Null);
+            assert_eq!(result["data"]["message"]["isError"], false);
+            let valid = result["data"]["message"].to_string();
+            assert!(valid_pattern.is_match(&valid));
+            assert!(result["data"]["meta"]["claudeCodeMod"]["result"].is_string());
+        } else {
+            assert_eq!(arguments["sides"], 1);
+            assert_eq!(result["data"]["message"]["isError"], true);
+            assert!(
+                result["data"]["message"]
+                    .to_string()
+                    .contains("sides must be an integer of 2 or more")
+            );
+        }
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -275,6 +331,96 @@ async fn sdk_minimal_calls_original_claude_mod_and_recovers() -> TestResult<()> 
     })
     .await
     .map_err(|_| "Claude Mod provider did not exit after SDK shutdown")?;
+    host.stop_provider().await?;
+    host.shutdown().await?;
+    assert!(!process_alive(plugin_snapshot.pid));
+    assert!(!process_alive(restarted.pid));
+    assert!(!interop_root.join(&plugin_snapshot.id).exists());
+    assert!(!interop_root.join(&restarted.id).exists());
+    Ok(())
+}
+
+/// Opt-in live-model evidence for the original direct Mod callback. The
+/// provider overlay deliberately contains no scripted model plugin.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "uses the real DeepSeek API and requires DEEPSEEK_API_KEY"]
+async fn real_deepseek_calls_original_claude_mod() -> TestResult<()> {
+    let api_key = std::env::var("DEEPSEEK_API_KEY")?;
+    assert!(!api_key.is_empty());
+    let node = node_24();
+    let dsh_root = default_dsh_root();
+    let temp = tempfile::tempdir()?;
+    let work = temp.path().join("work");
+    let home = temp.path().join("home");
+    let interop_root = temp.path().join("interop");
+    std::fs::create_dir(&work)?;
+    std::fs::create_dir(&home)?;
+    let overlay = generate_real_overlay(temp.path())?;
+    let plugin = manifest_path("tests/fixtures/dice-tool/hooks/register.ts");
+    let mut provider = provider_worker_spec(ProviderWorkerOptions {
+        node: &node,
+        dsh_root: &dsh_root,
+        overlay: &overlay,
+        dsh_home: &home,
+        cwd: &work,
+        read_path: &work,
+        requests_file: &temp.path().join("unused-real-requests.jsonl"),
+        final_text: "unused-real-model-fixture",
+    });
+    provider.env.insert("DEEPSEEK_API_KEY".into(), api_key);
+    let host = start(
+        &interop_root,
+        plugin_worker_spec(&node, &worker_script(), &work, &plugin),
+        provider,
+        mount_payload(),
+    )
+    .await?;
+    let plugin_snapshot = host.plugin_worker();
+    let first_provider = host.provider_worker().await;
+    assert_eq!(
+        host.describe_plugin().await?["nativeDependencies"],
+        json!([])
+    );
+
+    let (stdin, stdout) = host.take_provider_stdio().await?;
+    let mut sdk = SdkClient::new(stdin, stdout);
+    sdk.initialize_deepseek(&work, "deepseek-flash", 512)
+        .await?;
+    let prompt = "Call mcp__dice-tool__roll exactly twice and use no other tool. First call it with {\"sides\":6}. Then deliberately call it with {\"sides\":1} to exercise the Mod's native validation. After receiving both tool results, reply exactly AIOS_REAL_CLAUDE_MOD_DONE.";
+    let notifications = sdk.run_turn("real-claude-mod", prompt).await?;
+    assert_real_roll_turn(&notifications);
+    assert!(assistant_text(&notifications).contains("AIOS_REAL_CLAUDE_MOD_DONE"));
+    let provider_description = host.describe_provider().await?;
+    assert_eq!(provider_description["calls"][DICE_TOOL], 2);
+    assert_eq!(provider_description["references"]["localSignals"], 0);
+    let plugin_description = host.describe_plugin().await?;
+    assert_eq!(plugin_description["references"]["remoteSignals"], 0);
+    assert_eq!(plugin_description["references"]["remoteReferences"], 0);
+
+    host.stop_provider().await?;
+    assert!(host.plugin_worker().healthy);
+    assert_eq!(host.plugin_worker().pid, plugin_snapshot.pid);
+    assert!(!process_alive(first_provider.pid));
+    let restarted = host.restart_provider().await?;
+    assert_eq!(restarted.epoch, first_provider.epoch + 1);
+    let (stdin, stdout) = host.take_provider_stdio().await?;
+    let mut sdk = SdkClient::new(stdin, stdout);
+    sdk.initialize_deepseek(&work, "deepseek-flash", 512)
+        .await?;
+    let notifications = sdk.run_turn("real-claude-mod-restarted", prompt).await?;
+    assert_real_roll_turn(&notifications);
+    assert!(assistant_text(&notifications).contains("AIOS_REAL_CLAUDE_MOD_DONE"));
+    assert_eq!(host.describe_provider().await?["calls"][DICE_TOOL], 2);
+
+    sdk.request("shutdown", json!({})).await?;
+    drop(sdk);
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while process_alive(restarted.pid) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .map_err(|_| "real Claude Mod provider did not exit after SDK shutdown")?;
     host.stop_provider().await?;
     host.shutdown().await?;
     assert!(!process_alive(plugin_snapshot.pid));

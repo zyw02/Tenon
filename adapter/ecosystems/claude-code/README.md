@@ -33,7 +33,19 @@ cargo test --manifest-path adapter/ecosystems/claude-code/Cargo.toml --all-targe
 
 /home/10361094/Desktop/hxli/code/aios/unified-plugin-layer/claude-code-release/node_modules/@anthropic-ai/claude-code-linux-x64/claude \
   plugin test adapter/ecosystems/claude-code/tests/fixtures/dice-tool
+
+# Optional live DeepSeek evidence; no mock model is inserted.
+DEEPSEEK_API_KEY=... cargo test \
+  --manifest-path adapter/ecosystems/claude-code/Cargo.toml \
+  --test dice-tool real_deepseek_calls_original_claude_mod \
+  -- --ignored --nocapture
 ```
+
+The live case uses `deepseek-flash`, reasoning off, and bounded output. It
+requires one valid d6 call and one native-validation d1 call in either order,
+checks their distinct results and final marker, then repeats both through a
+fresh B epoch before checking process/socket cleanup. The deterministic suite
+retains its stricter scripted ordering assertion.
 
 The integration covers native valid/invalid Mod calls, `roll(6)` and `roll(1)`
 through the SDK model loop, B stop/restart, stale-reference rejection, and

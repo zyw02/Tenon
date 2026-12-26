@@ -19,8 +19,8 @@ pub fn default_dsh_root() -> PathBuf {
     )
 }
 
-/// Process A runs only the generic adapter worker and the unmodified tool-fs
-/// module loaded after a host mount. `pipe_stdio` leaves SDK/test transport
+/// Process A runs only the generic adapter worker and the selected unmodified
+/// DSH module loaded after a host mount. `pipe_stdio` leaves SDK/test transport
 /// available without mixing it with interop frames.
 pub fn plugin_worker_spec(node: &Path, worker: &Path, cwd: &Path, dsh_root: &Path) -> WorkerSpec {
     WorkerSpec {
@@ -52,8 +52,7 @@ pub struct ProviderWorkerOptions<'a> {
 }
 
 /// Process B boots the official sdk-minimal profile with a generated overlay.
-/// The overlay disables its native tool-fs and installs the standin plus the
-/// deterministic local model adapter.
+/// The overlay selects the split component and an optional test model adapter.
 pub fn provider_worker_spec(options: ProviderWorkerOptions<'_>) -> WorkerSpec {
     let ProviderWorkerOptions {
         node,

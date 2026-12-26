@@ -11,8 +11,9 @@ use tokio::sync::Mutex;
 
 use crate::{
     contracts::{
-        ContractDescriptor, STANDIN_COMPONENT, TOOL_BASH_COMPONENT, TOOL_BASH_CONTRACTS,
-        TOOL_FS_COMPONENT, TOOL_FS_CONTRACTS, WORKER_MOUNT_CONTRACT,
+        ContractDescriptor, FS_LOCAL_COMPONENT, FS_LOCAL_CONTRACTS, STANDIN_COMPONENT,
+        TOOL_BASH_COMPONENT, TOOL_BASH_CONTRACTS, TOOL_FS_COMPONENT, TOOL_FS_CONTRACTS,
+        TOOL_REGISTRY_COMPONENT, TOOL_REGISTRY_CONTRACTS, WORKER_MOUNT_CONTRACT,
     },
     invoker::KernelInvoker,
     standin::{Standin, interop_contract},
@@ -28,6 +29,8 @@ pub type DshResult<T> = std::result::Result<T, plugin_sdk::ComponentError>;
 pub enum SplitComponent {
     ToolFs,
     ToolBashPersistent,
+    FsLocal,
+    ToolRegistryNative,
 }
 
 impl SplitComponent {
@@ -35,6 +38,8 @@ impl SplitComponent {
         match self {
             Self::ToolFs => TOOL_FS_COMPONENT,
             Self::ToolBashPersistent => TOOL_BASH_COMPONENT,
+            Self::FsLocal => FS_LOCAL_COMPONENT,
+            Self::ToolRegistryNative => TOOL_REGISTRY_COMPONENT,
         }
     }
 
@@ -42,7 +47,13 @@ impl SplitComponent {
         match self {
             Self::ToolFs => TOOL_FS_CONTRACTS,
             Self::ToolBashPersistent => TOOL_BASH_CONTRACTS,
+            Self::FsLocal => FS_LOCAL_CONTRACTS,
+            Self::ToolRegistryNative => TOOL_REGISTRY_CONTRACTS,
         }
+    }
+
+    fn is_reverse(self) -> bool {
+        matches!(self, Self::FsLocal)
     }
 
     fn register(
@@ -54,6 +65,8 @@ impl SplitComponent {
         match self {
             Self::ToolFs => crate::tool_fs::register(builder, worker, timeout),
             Self::ToolBashPersistent => crate::tool_bash::register(builder, worker, timeout),
+            Self::FsLocal => crate::fs_local::register(builder, worker, timeout),
+            Self::ToolRegistryNative => crate::tool_registry::register(builder, worker, timeout),
         }
     }
 
@@ -65,6 +78,8 @@ impl SplitComponent {
         match self {
             Self::ToolFs => crate::tool_fs::mount(worker, timeout).await,
             Self::ToolBashPersistent => crate::tool_bash::mount(worker, timeout).await,
+            Self::FsLocal => crate::fs_local::mount(worker, timeout).await,
+            Self::ToolRegistryNative => crate::tool_registry::mount(worker, timeout).await,
         }
     }
 }
@@ -193,8 +208,8 @@ impl DshHost {
         let plugin_id = plugin.id().to_owned();
         let provider_id = provider.id().to_owned();
 
-        // Worker A may invoke only the four DSH service contracts on B. The
-        // lifecycle contract routes host-originated calls back to A itself.
+        // Worker A exposes only host lifecycle operations. Each selected
+        // component receives its own direction-specific service bindings below.
         interop.bind_remote(
             plugin_id.clone(),
             plugin_id.clone(),
@@ -209,15 +224,24 @@ impl DshHost {
                 vec![Method::new("describe", false)],
             ),
         )?;
-        let standin = Standin::new(interop.clone(), plugin_id.clone(), provider_id.clone());
+        let (consumer, route_provider) = if component.is_reverse() {
+            (provider_id.clone(), plugin_id.clone())
+        } else {
+            (plugin_id.clone(), provider_id.clone())
+        };
+        let standin = Standin::new(interop.clone(), consumer.clone(), route_provider.clone());
         let mut builder = host::builder();
-        crate::standin::register(&mut builder, standin)?;
+        if component.is_reverse() {
+            crate::standin::register_fs(&mut builder, standin)?;
+        } else {
+            crate::standin::register(&mut builder, standin)?;
+        }
         component.register(&mut builder, plugin.clone(), timeout)?;
         let kernel = Arc::new(builder.build());
         for descriptor in component.contracts() {
             interop.bind(
-                plugin_id.clone(),
-                provider_id.clone(),
+                consumer.clone(),
+                route_provider.clone(),
                 interop_contract(descriptor),
                 Arc::new(KernelInvoker::new(
                     kernel.clone(),
@@ -268,6 +292,11 @@ impl DshHost {
     /// Return A's stable epoch handle for explicit authorization counterexamples.
     pub fn plugin_handle(&self) -> WorkerHandle {
         self.plugin.clone()
+    }
+
+    /// Return B's current epoch handle for authorization and stale-epoch tests.
+    pub async fn provider_handle(&self) -> WorkerHandle {
+        self.provider.lock().await.handle.clone()
     }
 
     /// Inspect B's actual native services and invocation counts.
@@ -356,8 +385,8 @@ impl DshHost {
         Ok(())
     }
 
-    /// Start a fresh B epoch and let the kernel reactivate tool-fs, which issues
-    /// a new mount rather than replaying an interrupted request.
+    /// Start a fresh B epoch and let the kernel reactivate the selected
+    /// component, which issues a new mount rather than replaying old work.
     pub async fn restart_provider(&self) -> DshResult<WorkerSnapshot> {
         let mut provider = self.provider.lock().await;
         if provider.mounted {

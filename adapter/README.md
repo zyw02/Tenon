@@ -79,6 +79,22 @@ Promise-valued `done` getter, synchronous `readOutput`, and nested
 test also proves a 31-second command is not cut off by a 30-second bridge
 timeout.
 
+The reverse `sdk-minimal-fs-local` integration keeps native read-only `tool-fs`
+in B while A mounts only the original `dsh-fs-local`. B's dedicated fs proxy
+calls A through Rust; `processPath` remains synchronous and the other three
+methods remain asynchronous. Tests verify actual A/B invocation counts, strict
+mounts, stale B rejection, restart, and cleanup. A separate native-only
+`sdk-minimal-read-image` live case exercises the profile's default `read_image`
+tool with a tiny local PNG. Image splitting remains blocked on attachment/blob
+contracts and is not inferred from the text-read result.
+
+The `sdk-minimal-tool-registry-native` split mounts only the original
+allow-filtered root in A and disables that root in B. A dedicated synchronous
+`dsh.tools.root.setRoot` contract keeps root/register/include/get/getAll and
+disposers synchronous while tool execution stays asynchronous. B preserves
+exact ToolDefinition identity through its native registrations view; tests
+cover real model enumeration/execution, restart, forged references, and cleanup.
+
 `AIOS_DSH_TEST_STOP_BEFORE_READ`,
 `AIOS_DSH_TEST_STOP_BEFORE_TERMINAL_SEND`, and
 `AIOS_DSH_TEST_DISPOSE_ERROR` are opt-in fault-injection file paths used only
@@ -98,10 +114,27 @@ cargo test --manifest-path adapter/ecosystems/dsh/Cargo.toml \
   --test sdk-minimal-tool-fs real_deepseek_native_and_split_read -- --ignored
 cargo test --manifest-path adapter/ecosystems/dsh/Cargo.toml \
   --test sdk-minimal-tool-bash real_deepseek_native_and_split_bash -- --ignored
+cargo test --manifest-path adapter/ecosystems/dsh/Cargo.toml \
+  --test sdk-minimal-fs-local real_deepseek_native_and_reverse_split_fs_local_read -- --ignored
+cargo test --manifest-path adapter/ecosystems/dsh/Cargo.toml \
+  --test sdk-minimal-tool-registry-native real_deepseek_native_and_split_tool_root_read -- --ignored
+cargo test --manifest-path adapter/ecosystems/dsh/Cargo.toml \
+  --test sdk-minimal-read-image real_deepseek_native_read_image -- --ignored
+cargo test --manifest-path adapter/ecosystems/openclaw/Cargo.toml \
+  --test correlation-id-generator real_deepseek_calls_original_openclaw_tool -- --ignored
+cargo test --manifest-path adapter/ecosystems/claude-code/Cargo.toml \
+  --test dice-tool real_deepseek_calls_original_claude_mod -- --ignored
 
 cargo test --manifest-path adapter/ecosystems/dsh/Cargo.toml \
   --test sdk-minimal-tool-bash scripted_bash_callback_exceeds_thirty_seconds -- --ignored
 ```
+
+The [live DeepSeek report](docs/live-deepseek-verification.md) lists every
+executed external-model case. The
+[sdk-minimal component matrix](docs/sdk-minimal-component-matrix.md)
+inventories all 39 bundle entries and records each live result or exact
+architectural boundary; it does not treat the other components as implicitly
+compatible.
 
 ## Direct external tool pilots
 
@@ -138,8 +171,9 @@ OpenClaw or Claude Code plugin-system compatibility.
 
 The M0 baseline supports the **sdk-minimal read-only tool-fs path and the
 small generic call/reference/process skeleton** described above. The selected
-**persistent-bash** extension is additionally verified; this is not a claim
-that every sdk-minimal component can already be split. The implementation does
+**persistent-bash**, reverse **fs-local read**, and allow-filtered
+**tool-registry-native** extensions are additionally verified; this is not a
+claim that every sdk-minimal component can already be split. The implementation does
 not claim:
 
 - every DSH service, large streaming reads, images, mutation tools, general
