@@ -140,6 +140,9 @@ impl super::Plugin {
             );
         }
         self.manifest = self.manifest.allow_discovery(grants)?;
+        // An image deployed later can contain a client even when resolution
+        // saw none. Check that image against the final grants, including clears.
+        self.policy.grants = self.manifest.clone();
         Ok(self)
     }
 }

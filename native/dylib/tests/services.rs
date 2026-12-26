@@ -124,6 +124,48 @@ fn compiled_discovery_grants_can_only_change_during_resolution() {
     );
 }
 
+// Resolve without client metadata, then deploy an image containing a client
+// for "text". The final grants decide whether that client needs a binding.
+fn load_after_grant_change(initial: &[String], grants: &[String]) {
+    let lab = Lab::new();
+    let path = lab.build("implicit_reader.rs", "reader");
+    let compiled = plugin_dylib_host::services::check_image(&path).unwrap();
+    assert_eq!(compiled, spec().provide);
+    let log = lab.0.join("applied");
+    let host = Host::new(BUDGET, 4, WAIT).unwrap();
+    let mut builder = host::builder();
+    let reader = Contracts::new()
+        .with_incremental_services()
+        .resolve_with_discovery("reader", Description::new("reader"), &[], Some(initial))
+        .unwrap()
+        .allow_discovery(grants)
+        .unwrap()
+        .register(&mut builder, &host)
+        .unwrap();
+    let kernel = builder.build();
+    let deployment = reader.select(SCOPE, artifact(&path, log.to_str().unwrap()));
+    let result = kernel.set_target(SCOPE, Target::new(&[deployment.selection()]));
+    if grants.is_empty() {
+        result.unwrap();
+        assert!(log.exists());
+    } else {
+        let error = result.unwrap_err();
+        assert!(format!("{error:?}").contains("compiled service bindings changed"));
+        assert!(!log.exists());
+    }
+    unload(&kernel, &host);
+}
+
+#[test]
+fn widening_empty_client_grants_requires_a_binding_before_apply() {
+    load_after_grant_change(&[], &["text".into()]);
+}
+
+#[test]
+fn narrowing_empty_client_grants_excludes_the_client_at_load() {
+    load_after_grant_change(&["text".into()], &[]);
+}
+
 #[test]
 fn declared_bindings_reject_incompatible_compiled_clients_even_with_discovery_closed() {
     let text = spec().provide.remove(0);
