@@ -163,6 +163,76 @@ fn scoped_discovery_excludes_other_scopes_self_and_group_members() {
 }
 
 #[test]
+fn scoped_discovery_inherits_only_visible_parent_bindings() {
+    let mut builder = KernelBuilder::new();
+    for (name, value) in [("inherited", 1), ("blocked", 2), ("local", 3), ("other", 4)] {
+        builder
+            .register(
+                Manifest::new(name).provide_named::<Value>(name, 0),
+                move |ctx| ctx.provide_named::<Value>(name, Box::new(value)),
+            )
+            .unwrap();
+    }
+    builder
+        .register(
+            Manifest::new("reader")
+                .with_dynamic_lookups()
+                .allow_scoped_service_discovery::<Value>()
+                .provide_named::<Value>("self", 0),
+            |ctx| ctx.provide_named::<Value>("self", Box::new(0)),
+        )
+        .unwrap();
+    let kernel = builder.build();
+    kernel
+        .set_target("root", Target::from_ids(&["inherited", "blocked"]))
+        .unwrap();
+    kernel
+        .set_target("sibling", Target::from_ids(&["other"]))
+        .unwrap();
+    kernel
+        .set_target(
+            "child",
+            Target::from_ids(&["reader", "local"])
+                .inherit(&kernel.registry("root").unwrap())
+                .isolate::<Value>(Some("blocked")),
+        )
+        .unwrap();
+    let check = |visible: &[&str]| {
+        kernel
+            .service_named::<Value>("child", "self")
+            .unwrap()
+            .call(|_, ctx| {
+                assert_eq!(ctx.discovered_names::<Value>().unwrap(), visible);
+                for name in ["inherited", "blocked", "other", "local"] {
+                    let expected = visible.contains(&name);
+                    assert_eq!(
+                        ctx.get_discovered::<Value>(name).unwrap().is_some(),
+                        expected
+                    );
+                    if expected {
+                        assert!(ctx.get_named::<Value>(name).unwrap().is_some());
+                    } else {
+                        assert!(ctx.get_named::<Value>(name).is_err());
+                    }
+                }
+                if let Some(parent) = ctx.get_discovered::<Value>("inherited").unwrap() {
+                    assert_eq!(parent.invoke(|v, _| *v), Ok(1));
+                }
+            })
+            .unwrap();
+    };
+    check(&["inherited", "local"]);
+    kernel
+        .set_target("root", Target::from_ids(&["blocked"]))
+        .unwrap();
+    check(&["local"]);
+    kernel
+        .set_target("root", Target::from_ids(&["inherited", "blocked"]))
+        .unwrap();
+    check(&["inherited", "local"]);
+}
+
+#[test]
 fn an_empty_list_clears_previous_discovery_grants() {
     let reader = Manifest::new("reader")
         .allow_service_discovery::<Value>(&["one".into()])

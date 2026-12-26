@@ -310,6 +310,8 @@ impl ParentView {
         })))
     }
 
+    // Build the child's visible registry before indexing names for discovery.
+    // A scope grant cannot recover a parent key filtered out here.
     fn exports(&self, target: &Target, prior: Option<&Generation>) -> InheritedServices {
         let generation = &self.generation;
         let activity = generation.gate.state.lock().expect("parent call gate");

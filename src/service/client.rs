@@ -216,6 +216,8 @@ clients!(CallContext, derive_request);
 #[cfg(feature = "ctx")]
 impl CallContext<'_> {
     /// Resolve names from this invocation's scope and generation only.
+    /// Inherited names participate only if imported into this scope. Neither
+    /// this method nor `get_discovered` searches the parent registry directly.
     /// Never intern a string supplied by a caller.
     pub fn discovered_names<S: ClientService>(&self) -> Result<Vec<&'static str>, CallError> {
         if !self.owner.has_discovery::<S>() {
