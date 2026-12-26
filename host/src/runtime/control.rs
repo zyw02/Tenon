@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs, io,
+    os::{fd::AsRawFd, unix::fs::MetadataExt},
     path::Path,
 };
 
@@ -24,7 +25,7 @@ fn task_gone(error: &io::Error) -> bool {
 
 // A filtered procfs can omit an entire PID directory, without returning
 // EACCES for any of the entries we can see. Only trust an unfiltered mount.
-fn unfiltered_proc(mounts: &str) -> bool {
+fn proc_options(mounts: &str) -> Option<&str> {
     let mut options = mounts.lines().filter_map(|line| {
         let mut fields = line.split_ascii_whitespace();
         if fields.nth(1)? == "/proc" && fields.next()? == "proc" {
@@ -33,24 +34,59 @@ fn unfiltered_proc(mounts: &str) -> bool {
             None
         }
     });
-    options.next().is_some_and(|opts| {
-        opts.split(',')
-            .all(|opt| !opt.starts_with("hidepid=") || matches!(opt, "hidepid=off" | "hidepid=0"))
-    }) && options.next().is_none()
+    let opts = options.next()?;
+    (options.next().is_none()
+        && opts
+            .split(',')
+            .all(|opt| !opt.starts_with("hidepid=") || matches!(opt, "hidepid=off" | "hidepid=0")))
+    .then_some(opts)
 }
 
-// Linux can expose task names without CONFIG_PROC_CHILDREN. In that case
-// find direct children by PPid once per diagnostic request.
-fn children_by_parent(procfs: &Path) -> io::Result<BTreeSet<String>> {
-    let mounts = fs::read(procfs.join("self/mounts"))?;
-    if !unfiltered_proc(&String::from_utf8_lossy(&mounts)) {
-        return Err(io::ErrorKind::PermissionDenied.into());
+// /proc/self/fd/N keeps directory lookups relative to the open mount,
+// including on hosts where /proc shows an ancestor PID namespace.
+fn pinned(dir: &fs::File) -> std::path::PathBuf {
+    format!("/proc/self/fd/{}", dir.as_raw_fd()).into()
+}
+
+fn proc_view(dir: &fs::File) -> io::Result<(u64, u64, String)> {
+    let fdinfo = fs::read_to_string(format!("/proc/self/fdinfo/{}", dir.as_raw_fd()))?;
+    let id = fdinfo
+        .lines()
+        .find_map(|s| s.strip_prefix("mnt_id:")?.trim().parse().ok())
+        .ok_or(io::ErrorKind::InvalidData)?;
+    let mounts = fs::read(pinned(dir).join("self/mounts"))?;
+    let opts = proc_options(&String::from_utf8_lossy(&mounts))
+        .ok_or(io::ErrorKind::PermissionDenied)?
+        .to_owned();
+    Ok((id, dir.metadata()?.ino(), opts))
+}
+
+// Completeness assumes stable visibility throughout sampling. These
+// checks catch a changed mount or policy, not a change undone mid-scan.
+fn sample_children(
+    procfs: &Path,
+    scan: impl FnOnce(&Path) -> io::Result<BTreeSet<String>>,
+) -> io::Result<BTreeSet<String>> {
+    let dir = fs::File::open(procfs)?;
+    let before = proc_view(&dir)?;
+    let children = scan(&pinned(&dir))?;
+    if proc_view(&dir)? != before || proc_view(&fs::File::open(procfs)?)? != before {
+        return Err(io::ErrorKind::InvalidData.into());
     }
+    Ok(children)
+}
+
+// Read the thread group's children. A per-task children list can miss
+// a surviving child if its creator exits while we walk the thread list.
+fn children_by_parent(procfs: &Path) -> io::Result<BTreeSet<String>> {
     let mut children = BTreeSet::new();
     // The mount may belong to an ancestor PID namespace. Its PPid values
     // use the same numbering as its own self link, not necessarily getpid().
     let parent = fs::read_link(procfs.join("self"))?;
-    let parent = parent.to_str().ok_or(io::ErrorKind::InvalidData)?;
+    let parent = parent
+        .to_str()
+        .filter(|p| p.parse::<u32>().is_ok())
+        .ok_or(io::ErrorKind::InvalidData)?;
     for entry in fs::read_dir(procfs)? {
         let entry = entry?;
         let name = entry.file_name();
@@ -59,11 +95,14 @@ fn children_by_parent(procfs: &Path) -> io::Result<BTreeSet<String>> {
         };
         let stat = match fs::read(entry.path().join("stat")) {
             Ok(stat) => stat,
-            Err(e) if task_gone(&e) => continue,
+            Err(e) if task_gone(&e) && !entry.path().try_exists()? => continue,
             Err(e) => return Err(e),
         };
         // The parenthesized comm field can contain spaces and ')' characters.
         let stat = String::from_utf8_lossy(&stat);
+        if stat.split_once(" (").map(|(reported, _)| reported) != Some(pid) {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
         let ppid = stat
             .rsplit_once(") ")
             .and_then(|(_, tail)| tail.split_whitespace().nth(1))
@@ -89,12 +128,6 @@ struct ProcessTasks {
 }
 
 fn process_tasks(procfs: &Path) -> io::Result<ProcessTasks> {
-    let has_children = procfs.join("thread-self/children").try_exists();
-    let mut children = match has_children {
-        Ok(true) => Some(BTreeSet::new()),
-        Ok(false) => children_by_parent(procfs).ok(),
-        Err(_) => None,
-    };
     let mut threads = Vec::new();
     for task in fs::read_dir(procfs.join("self/task"))? {
         let path = task?.path();
@@ -104,17 +137,11 @@ fn process_tasks(procfs: &Path) -> io::Result<ProcessTasks> {
             Err(e) if task_gone(&e) => continue,
             Err(e) => return Err(e),
         }
-        if matches!(has_children, Ok(true))
-            && let Some(list) = &mut children
-        {
-            match fs::read_to_string(path.join("children")) {
-                Ok(text) => list.extend(text.split_whitespace().map(str::to_owned)),
-                Err(e) if task_gone(&e) && matches!(path.try_exists(), Ok(false)) => continue,
-                Err(_) => children = None,
-            }
-        }
     }
-    Ok(ProcessTasks { threads, children })
+    Ok(ProcessTasks {
+        threads,
+        children: sample_children(procfs, children_by_parent).ok(),
+    })
 }
 
 #[cfg(feature = "examples")]
@@ -137,8 +164,8 @@ pub(super) fn with_example_contracts(mut contracts: Contracts) -> Result<Contrac
 impl Host {
     /// Detailed Linux diagnostics for trusted operators. Includes process-wide
     /// worker and mapping evidence in addition to this host's own selections.
-    /// If procfs limits visibility, `children_complete` is false and
-    /// `children` is null. Only an empty array means no children were found.
+    /// A snapshot assumes stable procfs visibility while sampling. If that
+    /// cannot be verified, `children_complete` is false and `children` is null.
     pub fn diagnostics(&self) -> Result<Value> {
         let stats = self.loader.report();
         let maps = fs::read_to_string("/proc/self/maps")?;
@@ -286,14 +313,53 @@ mod tests {
 
     #[test]
     fn procfs_filters_prevent_an_empty_child_assertion() {
-        assert!(!unfiltered_proc(""));
+        assert!(proc_options("").is_none());
         for setting in ["1", "2", "4", "invisible", "ptraceable", "unknown"] {
-            assert!(!unfiltered_proc(&format!(
-                "proc /proc proc rw,hidepid={setting},nodev 0 0\n"
-            )));
+            assert!(
+                proc_options(&format!("proc /proc proc rw,hidepid={setting},nodev 0 0\n"))
+                    .is_none()
+            );
         }
-        assert!(unfiltered_proc("proc /proc proc rw,hidepid=0 0 0\n"));
-        assert!(unfiltered_proc("proc /proc proc rw,nodev 0 0\n"));
+        assert!(proc_options("proc /proc proc rw,hidepid=0 0 0\n").is_some());
+        assert!(proc_options("proc /proc proc rw,nodev 0 0\n").is_some());
+    }
+
+    #[test]
+    fn a_changed_mount_or_filter_invalidates_the_sample() -> io::Result<()> {
+        use std::os::unix::fs::symlink;
+        let root = std::env::temp_dir().join(format!("kernel-mount-{}", std::process::id()));
+        fs::create_dir(&root)?;
+        let result = (|| -> io::Result<_> {
+            for name in ["first", "second"] {
+                let me = root.join(name).join("self");
+                fs::create_dir_all(&me)?;
+                fs::write(me.join("mounts"), "proc /proc proc rw 0 0\n")?;
+            }
+            let current = root.join("active");
+            symlink("first", &current)?;
+            let replaced = sample_children(&current, |held| {
+                symlink("second", root.join("next"))?;
+                fs::rename(root.join("next"), &current)?;
+                assert_eq!(held.canonicalize()?, root.join("first").canonicalize()?);
+                Ok(BTreeSet::new())
+            });
+            let filtered = sample_children(&current, |held| {
+                fs::write(
+                    held.join("self/mounts"),
+                    "proc /proc proc rw,hidepid=2 0 0\n",
+                )?;
+                Ok(BTreeSet::new())
+            });
+            Ok((replaced, filtered))
+        })();
+        fs::remove_dir_all(root)?;
+        let (replaced, filtered) = result?;
+        assert_eq!(replaced.unwrap_err().kind(), io::ErrorKind::InvalidData);
+        assert_eq!(
+            filtered.unwrap_err().kind(),
+            io::ErrorKind::PermissionDenied
+        );
+        Ok(())
     }
 
     #[test]
@@ -321,20 +387,29 @@ mod tests {
                     format!("{pid} (worker ) name) S {parent} 0"),
                 )?;
             }
+            // If the creating thread exits, another thread can have been
+            // sampled before it inherited the child. The group PPid stays put.
+            symlink(&thread, root.join("thread-self"))?;
+            fs::write(thread.join("children"), "")?;
             let visible = process_tasks(&root)?;
+            fs::remove_file(thread.join("children"))?;
             fs::write(&mounts, "proc /proc proc rw,hidepid=2 0 0\n")?;
             let filtered = process_tasks(&root)?;
             fs::write(&mounts, "proc /proc proc rw 0 0\n")?;
+            let child_stat = root.join((outer + 1).to_string()).join("stat");
+            fs::remove_file(&child_stat)?;
+            let masked = process_tasks(&root)?;
+            fs::write(&child_stat, format!("{} (child) S {outer} 0", outer + 1))?;
             fs::write(parent.join("stat"), "unreadable")?;
-            Ok((visible, filtered, process_tasks(&root)?))
+            Ok((visible, filtered, masked, process_tasks(&root)?))
         })();
         fs::remove_dir_all(root)?;
-        let (visible, filtered, invalid) = result?;
+        let (visible, filtered, masked, invalid) = result?;
         assert_eq!(
             visible.children,
             Some(BTreeSet::from([(outer + 1).to_string()]))
         );
-        for incomplete in [filtered, invalid] {
+        for incomplete in [filtered, masked, invalid] {
             assert!(incomplete.children.is_none());
             assert_eq!(incomplete.threads, ["aios-dylib-1"]);
         }
@@ -342,14 +417,18 @@ mod tests {
     }
 
     #[test]
-    fn diagnostics_keep_thread_names_and_find_direct_children() -> io::Result<()> {
-        // The child reports its PID from the same procfs mount as diagnostics.
-        let child = Command::new("cat")
-            .args(["/proc/self/stat", "-"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()?;
-        let fallback = children_by_parent(Path::new("/proc"));
+    fn diagnostics_find_a_child_that_outlived_its_creating_thread() -> io::Result<()> {
+        // cat reports its PID from the same procfs mount as diagnostics,
+        // then waits on stdin until we have sampled the surviving process.
+        let child = std::thread::spawn(|| {
+            Command::new("cat")
+                .args(["/proc/self/stat", "-"])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+        })
+        .join()
+        .unwrap()?;
         let tasks = process_tasks(Path::new("/proc"));
         let output = child.wait_with_output()?;
         assert!(output.status.success());
@@ -358,17 +437,11 @@ mod tests {
         let ProcessTasks { threads, children } = tasks?;
         let current = fs::read("/proc/thread-self/comm")?;
         assert!(threads.contains(&task_name(&current)));
-        match fallback {
-            Ok(pids) => assert!(pids.contains(pid)),
-            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
-                if !Path::new("/proc/thread-self/children").try_exists()? {
-                    assert!(children.is_none());
-                    return Ok(());
-                }
-            }
-            Err(error) => return Err(error),
+        if proc_options(&String::from_utf8_lossy(&fs::read("/proc/self/mounts")?)).is_some() {
+            assert!(children.unwrap().contains(pid));
+        } else {
+            assert!(children.is_none());
         }
-        assert!(children.unwrap().contains(pid));
         Ok(())
     }
 }

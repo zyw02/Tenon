@@ -1,6 +1,7 @@
 """Exercise both modes of the same host. Run after kernel prepare."""
 import json
 import os
+from contextlib import contextmanager
 from pathlib import Path
 import select
 import signal
@@ -23,43 +24,80 @@ def read(proc):
     return json.loads(line)
 
 
+@contextmanager
+def procfs():
+    fd = os.open("/proc", os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        yield Path(f"/proc/self/fd/{fd}")
+    finally:
+        os.close(fd)
+
+
+def visibility(root):
+    mounts = (root / "self/mounts").read_bytes().splitlines()
+    options = [m[3].split(b",") for m in map(bytes.split, mounts) if m[1:3] == [b"/proc", b"proc"]]
+    lab.require(len(options) == 1 and all(
+        not opt.startswith(b"hidepid=") or opt in (b"hidepid=off", b"hidepid=0")
+        for opt in options[0]), "cannot verify child processes with filtered procfs")
+    rows = (root / "self/fdinfo" / root.name).read_bytes().splitlines()
+    mount = next(int(row.split()[1]) for row in rows if row.startswith(b"mnt_id:"))
+    return mount, root.stat().st_ino, options
+
+
+def check_children(root, pid, parent):
+    # Check PPid independently through status. Per-thread lists can miss
+    # children when a worker exits while the test walks the host's tasks.
+    parents = {}
+    for entry in root.iterdir():
+        if not entry.name.isdecimal():
+            continue
+        try:
+            rows = (entry / "status").read_bytes().splitlines()
+        except (FileNotFoundError, ProcessLookupError):
+            try:
+                entry.stat()
+            except (FileNotFoundError, ProcessLookupError):
+                continue
+            raise
+        fields = dict(row.split(b":", 1) for row in rows if b":" in row)
+        lab.require(fields[b"Pid"].strip() == entry.name.encode(), entry)
+        parents[entry.name] = str(int(fields[b"PPid"]))
+    lab.require(parents.get(pid) == parent, "host missing from process list")
+    lab.require(pid not in parents.values(), pid)
+
+
+def check_resident(root, proc, first):
+    # Visibility must remain stable while sampling. Compare both the held
+    # mount and the current /proc at the end, including any hidepid changes.
+    before = visibility(root)
+    status = (root / "self/status").read_bytes().splitlines()
+    pids = next((row.split()[1:] for row in status if row.startswith(b"NSpid:")), [])
+    # Without CONFIG_PID_NS there is no NSpid field or translation.
+    parent = os.readlink(root / "self")
+    pid = str(proc.pid)
+    if len(pids) > 1:
+        fd = os.pidfd_open(proc.pid)
+        try:
+            fields = (root / "self/fdinfo" / str(fd)).read_bytes().splitlines()
+            pid = next(str(int(row.split()[1])) for row in fields if row.startswith(b"Pid:"))
+        finally:
+            os.close(fd)
+    lab.require((root / pid / "exe").samefile(lab.PROGRAM), first)
+    for t in (root / pid / "task").iterdir():
+        lab.require((t/"comm").read_bytes().rstrip(b"\n") != b"plugin-stdin", t)
+    check_children(root, pid, parent)
+    with procfs() as current:
+        lab.require(visibility(root) == before == visibility(current), "procfs changed during sampling")
+
+
 def resident(process, sig, loaded):
     with process as proc:
         try:
             first = read(proc)
             lab.require(first["pid"] == proc.pid and first["state"] == "started", first)
-            status = Path("/proc/self/status").read_text().splitlines()
-            pids = next((row.split()[1:] for row in status if row.startswith("NSpid:")), [])
-            # Without CONFIG_PID_NS there is no NSpid field or translation.
-            parent = os.readlink("/proc/self")
-            pid = str(proc.pid)
-            if len(pids) > 1:
-                # A pidfd reports the child's PID as seen from this procfs mount.
-                fd = os.pidfd_open(proc.pid)
-                try:
-                    fields = Path(f"/proc/self/fdinfo/{fd}").read_text().splitlines()
-                    pid = next(row.split()[1] for row in fields if row.startswith("Pid:"))
-                finally:
-                    os.close(fd)
-            lab.require(Path("/proc", pid, "exe").samefile(lab.PROGRAM), first)
             lab.require(first["loaded"] == loaded and len(first["selected"]) == loaded, first)
-            tasks = Path("/proc", pid, "task")
-            has_children = Path("/proc/thread-self/children").exists()
-            for t in tasks.iterdir():
-                lab.require((t/"comm").read_text().strip() != "plugin-stdin", t)
-                if has_children:
-                    lab.require(not (t/"children").read_text().strip(), t)
-            if not has_children:
-                # Keep the external check on Linux without CONFIG_PROC_CHILDREN.
-                mounts = (line.split() for line in Path("/proc/self/mounts").read_text().splitlines())
-                options = [m[3].split(",") for m in mounts if m[1:3] == ["/proc", "proc"]]
-                lab.require(len(options) == 1 and all(
-                    not opt.startswith("hidepid=") or opt in ("hidepid=off", "hidepid=0")
-                    for opt in options[0]), "cannot verify child processes with filtered procfs")
-                rows = sp.check_output(["ps", "-e", "-o", "pid=,ppid="], text=True)
-                parents = dict(row.split() for row in rows.splitlines())
-                lab.require(parents.get(pid) == parent, "host missing from process list")
-                lab.require(pid not in parents.values(), pid)
+            with procfs() as root:
+                check_resident(root, proc, first)
             lab.require(proc.poll() is None, "stdin EOF terminated a resident host")
             proc.send_signal(sig)
             out, err = proc.communicate(timeout=15)
