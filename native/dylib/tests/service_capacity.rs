@@ -30,7 +30,9 @@ fn preview_checks_remaining_capacity_without_reserving_names() {
     assert!(
         matches!(preview(&[1023, 1024]), Err(e) if e.to_string().contains("capacity exhausted"))
     );
-    assert!(register(&[1023, 1024]).is_err());
+    assert!(
+        matches!(register(&[1024, 1025]), Err(e) if e.to_string().contains("capacity exhausted"))
+    );
     register(&[0, 1023]).unwrap();
 
     preview(&[1023]).unwrap();

@@ -76,6 +76,50 @@ fn contracts() -> Contracts {
 }
 
 #[test]
+fn preview_matches_registration_for_mixed_events_and_scheduling() {
+    let mut catalog = Contracts::new()
+        .with_incremental_events()
+        .with_incremental_services();
+    catalog.add_event::<Record>().unwrap();
+    catalog.add_event::<Notify>().unwrap();
+    catalog.add_event::<Check>().unwrap();
+    let preview = |spec| {
+        catalog.preview(
+            "late-listener",
+            spec,
+            &[],
+            Some(&[]),
+            "late-listener",
+            "1.0.0",
+        )
+    };
+    // An uncommitted preview cannot fix the phase for a subsequent listener.
+    preview(listener("after")).unwrap();
+    let mut sender = Description::new("late-listener");
+    sender.emits = emitter().emits;
+    let mut sync = sender.clone();
+    sync.observes.push(topic::<Audit>("emit"));
+    let mut asynchronous = sender.clone();
+    asynchronous.hooks.push(listener("around").hooks.remove(0));
+    let mut mixed = listener("around");
+    mixed.provide.push(service::<PortService>());
+    for d in [
+        sender,
+        sync,
+        asynchronous
+            .clone()
+            .scheduling(plugin_abi::services::Scheduling::SINGLE),
+        asynchronous,
+        mixed,
+    ] {
+        let doc = preview(d.clone()).unwrap();
+        let resolved = catalog.resolve("late-listener", d).unwrap();
+        assert_eq!(doc, resolved.plugin_json("late-listener", "1.0.0").unwrap());
+    }
+    assert!(preview(listener("after")).is_err());
+}
+
+#[test]
 fn rejected_declarations_cannot_pin_a_topic_or_hook_phase() {
     let mut closed = Contracts::new();
     closed

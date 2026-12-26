@@ -2,7 +2,7 @@
 //! permissions, listener ordering, admission and cancellation remain kernel-owned.
 //! Synchronous re-entry borrows the current frame instead of queueing a request
 //! back to a worker that may already be servicing the outer call.
-use super::{Contracts, Description, Proxy};
+use super::{Contracts, Description, Proxy, Resolution};
 use kernel::{TopicContract, TopicId};
 use plugin_abi::{
     events::{
@@ -149,7 +149,7 @@ impl EventCatalog {
         &self,
         mut manifest: Manifest,
         spec: &Description,
-        allow_new: bool,
+        mode: Resolution,
         resolve_services: impl FnOnce() -> Result<T>,
     ) -> Result<(Manifest, Arc<Grants>, T)> {
         let mut declarations = Vec::new();
@@ -201,15 +201,18 @@ impl EventCatalog {
         let (mut resolved, services) = if dynamic.is_empty() {
             (Vec::new().into_iter(), resolve_services()?)
         } else {
-            let (resolved, services) = self.incremental.as_ref().unwrap().resolve(
-                &dynamic,
-                allow_new,
-                resolve_services,
-            )?;
+            let (resolved, services) =
+                self.incremental
+                    .as_ref()
+                    .unwrap()
+                    .resolve(&dynamic, mode, resolve_services)?;
             (resolved.into_iter(), services)
         };
         let mut grants = Grants::default();
         for (descriptor, shape, dir) in declarations {
+            if mode == Resolution::Preview && descriptor.is_none() {
+                continue;
+            }
             let d = descriptor.unwrap_or_else(|| resolved.next().expect("resolved event"));
             let name = d.topic.id().name;
             manifest = match dir {
@@ -232,6 +235,42 @@ impl EventCatalog {
             };
         }
         Ok((manifest, Arc::new(grants), services))
+    }
+
+    // Only the receiving mode matters to scheduling. These adapters never
+    // enter the portable manifest, a live registry or a dispatch grant.
+    pub(super) fn preview_listeners(&self, spec: &Description, manifest: &mut Manifest) {
+        for shape in spec.observes.iter().chain(&spec.hooks) {
+            if !self.typed.contains_key(shape.topic.as_str()) {
+                manifest
+                    .observes
+                    .push(incremental::listener_contract(&shape.mode));
+            }
+        }
+    }
+}
+
+// The SDK already rendered typed-only lists. For mixed lists use the validated
+// declaration order, including topic names that have no static address yet.
+pub(super) fn preview_topics(spec: &Description, doc: &mut Value) {
+    for (field, key, shapes) in [
+        ("emits", "topic", &spec.emits),
+        ("observes", "topic", &spec.observes),
+        ("hooks", "hook", &spec.hooks),
+    ] {
+        if shapes.len() == doc[field].as_array().map_or(0, Vec::len) {
+            continue;
+        }
+        doc[field] = shapes
+            .iter()
+            .map(|shape| {
+                let mut item = serde_json::json!({(key): shape.topic, "version": shape.version});
+                if let Some(phase) = &shape.phase {
+                    item["phase"] = Value::String(phase.clone());
+                }
+                item
+            })
+            .collect();
     }
 }
 

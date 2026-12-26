@@ -283,7 +283,7 @@ impl Contracts {
     }
 
     /// Check a candidate against the current catalog and render its portable
-    /// declarations without reserving process-wide service names.
+    /// declarations without reserving process-wide service or topic names.
     pub fn preview(
         &self,
         id: &'static str,
@@ -293,9 +293,10 @@ impl Contracts {
         package: &str,
         version: &str,
     ) -> Result<Value> {
-        self.staged()
-            .resolve_description(id, spec, compiled, grants, Resolution::Preview)?
-            .plugin_json(package, version)
+        let plugin = self.resolve_description(id, spec, compiled, grants, Resolution::Preview)?;
+        let mut doc = plugin.plugin_json(package, version)?;
+        events::preview_topics(&plugin.spec, &mut doc);
+        Ok(doc)
     }
 
     /// Check a candidate for an existing slot without introducing contracts
@@ -410,23 +411,22 @@ impl Contracts {
             }
             manifest = (b.declare)(manifest, kind);
         }
-        let (mut manifest, events, resolved) =
-            self.1
-                .resolve(manifest, &spec, mode != Resolution::Replacement, || {
-                    if additions.is_empty() {
-                        return Ok(Vec::new());
-                    }
-                    let shapes = additions
-                        .iter()
-                        .map(|(shape, _)| *shape)
-                        .collect::<Vec<_>>();
-                    self.2
-                        .as_ref()
-                        .expect("incremental services enabled")
-                        .resolve(&shapes, mode)
-                })?;
+        let (mut manifest, events, resolved) = self.1.resolve(manifest, &spec, mode, || {
+            if additions.is_empty() {
+                return Ok(Vec::new());
+            }
+            let shapes = additions
+                .iter()
+                .map(|(shape, _)| *shape)
+                .collect::<Vec<_>>();
+            self.2
+                .as_ref()
+                .expect("incremental services enabled")
+                .resolve(&shapes, mode)
+        })?;
         let mut portable = manifest.clone();
         if mode == Resolution::Preview {
+            self.1.preview_listeners(&spec, &mut manifest);
             // All incremental exports use the same async adapter. Include it
             // only for scheduling inference, never in the portable document.
             if additions
