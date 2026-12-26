@@ -47,7 +47,23 @@ done
 if [[ $1 == source ]]; then
     exec python3 -IB verification/check_layout.py --export "${project[@]}"
 fi
-# Disposable builds run outside the checkout. Never copy local registry credentials.
+# Resolve user paths once, before commands enter independent workspaces.
+for name in CARGO_HOME RUSTUP_HOME npm_config_cache NPM_CONFIG_CACHE npm_config_userconfig NPM_CONFIG_USERCONFIG; do
+    if [[ -n ${!name:-} ]]; then
+        absolute=$(realpath -m -- "${!name}")
+        export "$name=$absolute"
+    fi
+done
+if [[ ${PLUGIN_SDK_NODE:-} == */* ]]; then
+    PLUGIN_SDK_NODE=$(realpath -m -- "$PLUGIN_SDK_NODE")
+    export PLUGIN_SDK_NODE
+fi
+# Cargo searches all ancestors for .cargo/config.toml, even after a clean copy.
+TMPDIR=$(realpath -e -- "${TMPDIR:-/tmp}")
+case "$TMPDIR" in
+    "$root"|"$root/"*) echo 'Set TMPDIR outside the source tree' >&2; exit 2 ;;
+esac
+export TMPDIR TMP="$TMPDIR" TEMP="$TMPDIR"
 if [[ $1 == fetch ]]; then
     echo 'Use Cargo and npm user settings for private mirrors. Temporary builds do not inherit project settings.' >&2
 fi
@@ -65,9 +81,8 @@ if [[ $1 == build ]]; then
     cargo fetch --locked
     exec cargo run --locked --bin kernel -- prepare
 fi
-scratch=$(mktemp -d)
+scratch=$(mktemp -d -- "$TMPDIR/kernel-check.XXXXXXXX")
 trap 'rm -r -- "$scratch"' EXIT
-scratch=$(cd "$scratch" && pwd -P)
 source ./verification/suites.sh
 case "$1" in
     fetch) fetch_dependencies ;;

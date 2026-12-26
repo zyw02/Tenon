@@ -45,6 +45,7 @@ copy_project() {
 # ignore generated source, retain linker settings and exclude local credentials.
 snapshot_check() (
     local copy="$scratch/snapshot-probe"
+    export PROBE_DIR="$scratch"
     mkdir -p target/custom/fixture sdk/.cargo .venv/lib
     ln -s lib .venv/lib64
     touch .venv/lib/main.rs
@@ -55,6 +56,11 @@ snapshot_check() (
         exit 1
     fi
     grep -q 'Use CARGO_TARGET_DIR' "$scratch/target-check"
+    ln -s "$PWD/target" "$scratch/linked-tmp"
+    for location in target "$scratch/linked-tmp"; do
+        if TMPDIR="$location" ./verify fetch >"$scratch/tmp-check" 2>&1; then exit 1; fi
+        grep -Fq 'Set TMPDIR outside the source tree' "$scratch/tmp-check"
+    done
     copy_project "$copy"
     cmp native/dylib/.cargo/config.toml "$copy/native/dylib/.cargo/config.toml"
     [[ ! -e $copy/target && ! -e $copy/sdk/cordis/.npmrc && ! -e $copy/sdk/.cargo/credentials.toml ]]
@@ -78,7 +84,7 @@ snapshot_check() (
     for script in verification/suites.sh verification/check_layout.py; do
         mv "$script" "$scratch/original"
         if [[ $script == *.sh ]]; then
-            printf 'touch "%s"\n' "$scratch/followed" > "$scratch/link-probe"
+            printf '%s\n' 'touch "$PROBE_DIR/followed"' > "$scratch/link-probe"
         else
             printf 'raise SystemExit(0)\n' > "$scratch/link-probe"
         fi
@@ -98,7 +104,7 @@ snapshot_check() (
 
     # A redirected host source must be rejected before the first Cargo command.
     mkdir "$scratch/stop-bin"
-    printf '#!/bin/sh\ntouch "%s"\nexit 99\n' "$scratch/cargo-started" > "$scratch/stop-bin/cargo"
+    printf '%s\n' '#!/bin/sh' 'printf "%s" "$CARGO_HOME" > "$PROBE_DIR/cargo-started"' 'exit 99' > "$scratch/stop-bin/cargo"
     chmod +x "$scratch/stop-bin/cargo"
     for path in host/src/main.rs host/src; do
         mv "$path" "$scratch/host-input"
@@ -109,6 +115,10 @@ snapshot_check() (
         unlink "$path"
         mv "$scratch/host-input" "$path"
     done
+    if CARGO_HOME=target/relative PATH="$scratch/stop-bin:$PATH" ./verify fetch >"$scratch/home-check" 2>&1; then
+        exit 1
+    fi
+    [[ $(cat "$scratch/cargo-started") == "$PWD/target/relative" ]]
 
     # Reject a linked source file before Cargo reads the unpacked project.
     mv sdk/src/lib.rs "$scratch/external.rs"
@@ -130,6 +140,7 @@ snapshot_check() (
         unlink sdk/src
         mv "$scratch/external" sdk/src
         unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY
+        unset GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS GIT_NO_REPLACE_OBJECTS GIT_REPLACE_REF_BASE
         export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
         git init -q --template=
         git config core.hooksPath /dev/null
