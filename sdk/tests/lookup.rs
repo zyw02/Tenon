@@ -441,7 +441,7 @@ fn sdk_catalog_filters_a_context_registered_directly_by_the_host() {
             Ok(())
         })
         .unwrap();
-    // Deliberately bypass the SDK's host::register and prepare.
+    // Register without any SDK wrapper.
     builder
         .register(
             family_routes(Manifest::new("native"))
@@ -462,18 +462,23 @@ fn sdk_catalog_filters_a_context_registered_directly_by_the_host() {
         .service::<ProbeService>("main")
         .unwrap()
         .call(|_, raw| {
-            let raw_keys = raw.discovered_names::<Slot>().unwrap();
-            let ctx = Ctx::from_invocation(raw);
-            assert_eq!(keys(&ctx).unwrap(), ["other"]);
             let alias = Manifest::new("local")
                 .provide_named::<Slot>("other#local", 0)
                 .exports[0]
                 .key();
-            let local = ctx.isolate_keys(&[(alias, ScopeLabel::new())]);
+            let scoped = raw.isolate_keys(&[(alias, ScopeLabel::new())]);
+            assert!(scoped.discovered_names::<Slot>().unwrap().is_empty());
+            assert!(scoped.get_discovered::<Slot>("other").unwrap().is_none());
+            assert!(scoped.get_named::<Slot>("other").is_err());
+            let local = Ctx::from_invocation(scoped);
             assert!(keys(&local).unwrap().is_empty());
             assert!(local.get("other").unwrap().is_none());
+            assert_eq!(raw.discovered_names::<Slot>().unwrap(), ["other"]);
+            assert!(raw.get_discovered::<Slot>("other").unwrap().is_some());
+            assert!(raw.get_named::<Slot>("other").unwrap().is_some());
+            let ctx = Ctx::from_invocation(raw);
+            assert_eq!(keys(&ctx).unwrap(), ["other"]);
             for name in names {
-                assert_eq!(raw_keys.contains(&name), name != "demo.both", "{name}");
                 assert_eq!(
                     ctx.get(name).unwrap().is_some(),
                     matches!(name, "demo.both" | "other"),

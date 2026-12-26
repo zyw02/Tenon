@@ -29,6 +29,17 @@ pub struct ServiceKey {
 }
 
 impl ServiceKey {
+    #[cfg(feature = "ctx")]
+    pub(crate) fn reserved_names(
+        self,
+        adapter: ServiceId,
+        separator: char,
+    ) -> impl Iterator<Item = &'static str> {
+        let slot = self.name.filter(|_| self.service == adapter);
+        std::iter::once(self.service.name)
+            .chain(slot.map(move |s| s.split_once(separator).map_or(s, |(key, _)| key)))
+    }
+
     pub const fn unnamed(service: ServiceId) -> Self {
         Self {
             service,
@@ -74,6 +85,10 @@ impl ServiceReference<'_> {
 /// A native interface. The marker and API are shared by its providers and consumers.
 pub trait Service: 'static {
     const ID: ServiceId;
+    /// Resident adapters can encode multiple interfaces as named slots.
+    /// Other services treat every character in an address literally.
+    #[doc(hidden)]
+    const SLOT_SEPARATOR: Option<char> = None;
     /// Kept for existing native markers that declare every method async.
     #[doc(hidden)]
     const ASYNC_ONLY: bool = false;
@@ -514,6 +529,10 @@ impl Catalog {
             self.services.entry(id).or_insert(declaration);
         }
         self.topics.extend(topics);
+        #[cfg(feature = "ctx")]
+        let mut manifest = manifest;
+        #[cfg(feature = "ctx")]
+        manifest.reserve_slot_names();
         self.manifests.insert(manifest.id, manifest);
         Ok(())
     }
@@ -535,12 +554,10 @@ impl Catalog {
             });
         }
         if !manifest.imports.iter().any(|i| i.matches::<S>(key)) {
-            // KernelBuilder::allow_lookup can add a typed route after the
-            // adapter registered. Extend its reservations before activation.
-            manifest.reserve_added_lookup(S::ID.name);
             manifest
                 .imports
                 .push(Import::optional::<S>(S::CONTRACT.map_or(0, |c| c.0)));
+            manifest.reserve_slot_names();
             self.services
                 .entry(S::ID)
                 .or_insert((TypeId::of::<S>(), manifest.id));

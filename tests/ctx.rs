@@ -170,6 +170,11 @@ fn scoped_discovery_excludes_other_scopes_self_and_group_members() {
             let public = ctx.get_discovered::<Value>("same").unwrap().unwrap();
             assert_eq!(public.invoke(|v, _| *v).unwrap(), 1);
             assert!(ctx.get_discovered::<Value>("same#peer").unwrap().is_some());
+            let peer =
+                ctx.isolate_keys(&[(ServiceKey::named(Value::ID, "same#peer"), ScopeLabel::new())]);
+            assert_eq!(peer.discovered_names::<Value>().unwrap(), ["same"]);
+            assert!(peer.get_discovered::<Value>("same").unwrap().is_some());
+            assert!(peer.get_named::<Value>("same").unwrap().is_some());
             for hidden in ["self", "other", "member", "group"] {
                 assert!(ctx.get_discovered::<Value>(hidden).unwrap().is_none());
             }

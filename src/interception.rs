@@ -64,7 +64,7 @@ struct Discovery {
     // list (even empty) takes precedence over a scope-wide opt-in.
     scoped: bool,
     patterns: Option<BTreeSet<String>>,
-    reserve_types: bool,
+    slots: Option<(crate::ServiceId, char)>,
     reserved: BTreeSet<&'static str>,
     separators: BTreeSet<char>,
 }
@@ -80,6 +80,18 @@ pub(crate) struct Declarations {
 
 #[cfg(feature = "ctx")]
 impl crate::Manifest {
+    fn discovery_mut<S: Service>(&mut self) -> &mut Discovery {
+        let data = Arc::make_mut(self.declarations.get_or_insert_default());
+        data.discovery.entry(TypeId::of::<S>()).or_insert_with(|| {
+            let mut policy = Discovery::default();
+            if let Some(sep) = S::SLOT_SEPARATOR {
+                policy.slots = Some((S::ID, sep));
+                policy.separators.insert(sep);
+            }
+            policy
+        })
+    }
+
     /// Host-approved *optional* named lookups. No activation edge, no grant
     /// on the unnamed interface, and no implicit access to other types.
     /// 'a.b' names a single service; 'a.*' requires the literal 'a.' boundary.
@@ -89,13 +101,7 @@ impl crate::Manifest {
         mut self,
         patterns: &[String],
     ) -> Result<Self, &'static str> {
-        let data = Arc::make_mut(self.declarations.get_or_insert_default());
-        let allowed = data
-            .discovery
-            .entry(TypeId::of::<S>())
-            .or_default()
-            .patterns
-            .get_or_insert_default();
+        let allowed = self.discovery_mut::<S>().patterns.get_or_insert_default();
         if patterns.is_empty() {
             allowed.clear();
         }
@@ -120,8 +126,7 @@ impl crate::Manifest {
     /// Invocation visibility, route exclusions and readiness still apply.
     #[doc(hidden)]
     pub fn allow_scoped_service_discovery<S: Service>(mut self) -> Self {
-        let data = Arc::make_mut(self.declarations.get_or_insert_default());
-        data.discovery.entry(TypeId::of::<S>()).or_default().scoped = true;
+        self.discovery_mut::<S>().scoped = true;
         self
     }
 
@@ -134,46 +139,33 @@ impl crate::Manifest {
         reserved: impl IntoIterator<Item = &'static str>,
         separators: &[char],
     ) -> Self {
-        let data = Arc::make_mut(self.declarations.get_or_insert_default());
-        let policy = data.discovery.entry(TypeId::of::<S>()).or_default();
+        let policy = self.discovery_mut::<S>();
         policy.reserved.extend(reserved);
         policy.separators.extend(separators);
         self
     }
 
-    /// For adapters that share one namespace across typed and named services.
-    /// Apply this to the final adapter manifest, before handing it to the host.
-    #[doc(hidden)]
-    pub fn reserve_declared_service_names<S: Service>(mut self) -> Self {
-        let data = Arc::make_mut(self.declarations.get_or_insert_default());
-        let policy = data.discovery.entry(TypeId::of::<S>()).or_default();
-        policy.reserve_types = true;
-        policy
-            .reserved
-            .extend(self.imports.iter().map(|i| i.key().service.name));
-        policy
-            .reserved
-            .extend(self.exports.iter().map(|e| e.key().service.name));
-        self
-    }
-
-    pub(crate) fn reserve_added_lookup(&mut self, name: &'static str) {
-        if let Some(data) = &mut self.declarations
-            && data.discovery.values().any(|policy| policy.reserve_types)
-        {
-            for policy in Arc::make_mut(data).discovery.values_mut() {
-                if policy.reserve_types {
-                    policy.reserved.insert(name);
-                }
+    // Compute reservations once at registration. A later typed lookup
+    // grant can only add to them, never remove host restrictions.
+    pub(crate) fn reserve_slot_names(&mut self) {
+        let Some(data) = &mut self.declarations else {
+            return;
+        };
+        if !data.discovery.values().any(|p| p.slots.is_some()) {
+            return;
+        }
+        for policy in Arc::make_mut(data).discovery.values_mut() {
+            if let Some((adapter, sep)) = policy.slots {
+                let keys = self
+                    .imports
+                    .iter()
+                    .map(|i| i.key())
+                    .chain(self.exports.iter().map(|e| e.key()));
+                policy
+                    .reserved
+                    .extend(keys.flat_map(|key| key.reserved_names(adapter, sep)));
             }
         }
-    }
-
-    pub(crate) fn reserves_service_names<S: Service>(&self) -> bool {
-        self.declarations
-            .as_ref()
-            .and_then(|d| d.discovery.get(&TypeId::of::<S>()))
-            .is_some_and(|policy| policy.reserve_types)
     }
 
     #[doc(hidden)]
