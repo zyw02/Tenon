@@ -209,7 +209,8 @@ snapshot_check() (
             if CARGO_TARGET_DIR=.. ./verify build >"$scratch/parent" 2>&1; then exit 1; fi
             grep -Fq 'separate from the source' "$scratch/parent"
             mkdir "$scratch/elsewhere"
-            for child in kernel dylib-build; do
+            for child in kernel dylib-build dylib-build/release dylib-build/portable-v2/release debug/deps/file; do
+                mkdir -p "$(dirname "$scratch/elsewhere/$child")"
                 ln -s "$PWD" "$scratch/elsewhere/$child"
                 if CARGO_TARGET_DIR="$scratch/elsewhere" ./verify build >"$scratch/link" 2>&1; then exit 1; fi
                 grep -Fq "Redirected build directory: $child" "$scratch/link"

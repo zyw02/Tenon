@@ -77,11 +77,13 @@ case "$targets" in
     "$root/target"|"$root/target/"*) ;;
     "$root"|"$root/"*) echo 'Use CARGO_TARGET_DIR under target/ or outside the source tree' >&2; exit 2 ;;
 esac
-for child in kernel dylib-build dylib-build/portable-v2 debug release tmp workspace-test \
+# Reused caches can contain redirected profiles, dependencies or output files.
+for child in kernel dylib-build debug release tmp workspace-test \
         native-test dylib-test sdk-test resident-compat ctx-surface dylib-lint; do
-    actual=$(realpath -m -- "$targets/$child")
-    if [[ $actual != "$targets/$child" ]]; then
-        echo "Redirected build directory: $child" >&2; exit 2
+    [[ -e $targets/$child || -L $targets/$child ]] || continue
+    link=$(find -P "$targets/$child" -type l -print -quit)
+    if [[ -n $link ]]; then
+        echo "Redirected build directory: ${link#"$targets"/}" >&2; exit 2
     fi
 done
 export CARGO_TARGET_DIR="$targets"
