@@ -353,6 +353,17 @@ npm_ci() {
     npm ci "${flags[@]}" --include=dev --ignore-scripts --no-audit --no-fund --no-update-notifier "$@"
 }
 
+# Use the extracted archive, or the standalone source copy on hosts without Git.
+offline_recipient() (
+    echo '==> Offline build and hot swap without a Git checkout'
+    if command -v git >/dev/null; then cd "$scratch/unpacked/kernel"; fi
+    [[ ! -e .git ]]
+    cargo fetch --locked
+    export CARGO_TARGET_DIR="$scratch/recipient" VERIFY_OFFLINE=1 CARGO_NET_OFFLINE=true
+    ./verify build
+    PLUGIN_SDK_HOME="$CARGO_TARGET_DIR/kernel" python3 -B sdk/interop/tests/dynamic_assembly.py
+)
+
 fetch_dependencies() (
     for manifest in Cargo.toml sdk/consumer/Cargo.toml sdk/interop/*/Cargo.toml \
             native/Cargo.toml native/dylib/Cargo.toml bridge/Cargo.toml bridge/compat5/Cargo.toml \
@@ -488,6 +499,7 @@ check() (
         exit 1
     fi
     grep -Eq 'ENOTCACHED|only-if-cached' "$scratch/offline-check"
+    offline_recipient
     cordis
     packages
 )
