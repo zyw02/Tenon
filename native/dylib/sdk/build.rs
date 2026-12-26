@@ -66,6 +66,7 @@ fn main() {
         inputs.push(PathBuf::from("src/effects.rs"));
         inputs.push(PathBuf::from("../../../sdk/macros/src/lib.rs"));
         inputs.push(PathBuf::from("../../../sdk/macros/src/plugin.rs"));
+        inputs.push(PathBuf::from("../../../sdk/macros/src/calls.rs"));
         inputs.push(PathBuf::from("../../../sdk/macros/src/image.rs"));
         inputs.push(PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap()).join("../Cargo.lock"));
     }

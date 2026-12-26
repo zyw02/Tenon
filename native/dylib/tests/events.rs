@@ -376,3 +376,33 @@ async fn a_denied_or_repeated_next_does_not_repeat_the_operation() -> Result<()>
     unload(&app.k, &app.h);
     Ok(())
 }
+
+#[tokio::test]
+async fn compact_handlers_share_the_existing_event_and_lifecycle_paths() -> Result<()> {
+    let lab = Lab::new();
+    let path = lab.build("compact.rs", "compact");
+    let h = Host::new(BUDGET, 4, WAIT)?;
+    let mut b = host::builder();
+    let mut d = description();
+    d.observes.truncate(1);
+    d.emits = vec![topic::<Audit>("emit"), topic::<Around>("waterfall_async")];
+    d.hooks.truncate(1);
+    let deployment = contracts()
+        .resolve("bridge", d)?
+        .register_async(&mut b, &h)?
+        .select(SCOPE, artifact(&path, ""));
+    let k = b.build();
+    for _ in 0..2 {
+        k.set_target_async(SCOPE, Target::new(&[deployment.selection()]))
+            .await?;
+        {
+            let handle = k.service::<PortService>(SCOPE).unwrap();
+            let port = PortService::bind(&handle);
+            assert_eq!(port.attempt(1).await?, "wrapped:11");
+            assert_eq!(port.attempt(2).await?, "wrapped:12");
+        }
+        k.set_target_async(SCOPE, Target::new(&[])).await?;
+    }
+    unload(&k, &h);
+    Ok(())
+}

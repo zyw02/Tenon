@@ -1,12 +1,66 @@
+use crate::calls;
 use proc_macro2::TokenStream;
 use quote::quote;
-use syn::{Error, ItemFn, LitStr, Path, Token, parenthesized, punctuated::Punctuated};
+use syn::{
+    Error, FnArg, Ident, Item, ItemFn, LitStr, Pat, Path, Token, Type, parenthesized, parse_quote,
+    punctuated::Punctuated,
+};
 
 pub fn expand(
     args: TokenStream,
-    entry: ItemFn,
+    item: Item,
     image: bool,
     sdk: &syn::Ident,
+) -> syn::Result<TokenStream> {
+    match item {
+        Item::Fn(entry) => expand_entry(args, entry, image, sdk, Vec::new()),
+        Item::Mod(mut module) if image => {
+            let Some((_, items)) = &mut module.content else {
+                return Err(Error::new_spanned(module, "expected inline plugin module"));
+            };
+            let index = items
+                .iter()
+                .position(|i| matches!(i, Item::Fn(f) if f.sig.ident == "apply"))
+                .ok_or_else(|| Error::new_spanned(&module.ident, "missing fn apply"))?;
+            let Item::Fn(entry) = items.remove(index) else {
+                unreachable!()
+            };
+            let mut extra = Vec::new();
+            for item in items.iter_mut() {
+                match item {
+                    Item::Impl(block)
+                        if !conditional(&block.attrs) && block.generics.params.is_empty() =>
+                    {
+                        for method in &mut block.items {
+                            if let syn::ImplItem::Fn(f) = method
+                                && !conditional(&f.attrs)
+                            {
+                                scan_helper(&f.sig, &mut f.block, &mut extra);
+                            }
+                        }
+                    }
+                    Item::Fn(f) if !conditional(&f.attrs) => {
+                        scan_helper(&f.sig, &mut f.block, &mut extra)
+                    }
+                    _ => {}
+                }
+            }
+            items.insert(
+                index,
+                Item::Verbatim(expand_entry(args, entry, true, sdk, extra)?),
+            );
+            Ok(quote!(#module))
+        }
+        other => Err(Error::new_spanned(other, "expected fn apply")),
+    }
+}
+
+fn expand_entry(
+    args: TokenStream,
+    mut entry: ItemFn,
+    image: bool,
+    sdk: &Ident,
+    extra: Vec<TokenStream>,
 ) -> syn::Result<TokenStream> {
     use syn::parse::Parser;
     let mut name: Option<LitStr> = None;
@@ -105,8 +159,20 @@ pub fn expand(
         Ok(())
     });
     parser.parse2(args)?;
+    if image {
+        let mut inferred = Vec::new();
+        prepare(&mut entry, sdk, &mut inferred)?;
+        declarations.extend(inferred);
+        declarations.extend(extra);
+    }
     let sig = &entry.sig;
-    let name = name.ok_or_else(|| Error::new_spanned(sig, "missing plugin name"))?;
+    let name = match name {
+        Some(name) => quote!(#name),
+        None if image => {
+            quote!(::core::option_env!("PLUGIN_BUILD_NAME").unwrap_or(::core::module_path!()))
+        }
+        None => return Err(Error::new_spanned(sig, "missing plugin name")),
+    };
     let apply = &sig.ident;
     if apply != "apply"
         || sig.inputs.len() != 1
@@ -161,4 +227,68 @@ pub fn expand(
             #register
         }
     })
+}
+
+// Only inspect syntax inside the annotated item. In particular, never read
+// sibling files, execute apply, or infer public exports from a child scope.
+pub(crate) fn conditional(attrs: &[syn::Attribute]) -> bool {
+    attrs
+        .iter()
+        .any(|a| a.path().is_ident("cfg") || a.path().is_ident("cfg_attr"))
+}
+
+fn prepare(entry: &mut ItemFn, sdk: &Ident, inferred: &mut Vec<TokenStream>) -> syn::Result<()> {
+    let sig = &mut entry.sig;
+    let config = if sig.inputs.len() == 2 {
+        sig.inputs.pop().map(|v| v.into_value())
+    } else {
+        None
+    };
+    let Some(FnArg::Typed(input)) = sig.inputs.first_mut() else {
+        return Err(Error::new_spanned(sig, "expected a setup context"));
+    };
+    if matches!(*input.ty, Type::Infer(_)) {
+        *input.ty = parse_quote!(&mut ::#sdk::Ctx<'_, ::#sdk::Setup>);
+    }
+    if let Pat::Ident(ctx) = &*input.pat {
+        let ident = &ctx.ident;
+        calls::expand(&mut entry.block, ident, true, inferred);
+        if let Some(FnArg::Typed(config)) = config {
+            entry
+                .block
+                .stmts
+                .insert(0, parse_quote!(let #config = #ident.config_as()?;));
+        }
+    } else if config.is_some() {
+        return Err(Error::new_spanned(
+            input,
+            "typed config needs a named context",
+        ));
+    }
+    if matches!(sig.output, syn::ReturnType::Default) {
+        sig.output = parse_quote!(-> ::#sdk::StartResult);
+        if !matches!(entry.block.stmts.last(), Some(syn::Stmt::Expr(_, None))) {
+            entry.block.stmts.push(syn::Stmt::Expr(
+                parse_quote!(::core::result::Result::Ok(())),
+                None,
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn scan_helper(sig: &syn::Signature, body: &mut syn::Block, inferred: &mut Vec<TokenStream>) {
+    if !sig.generics.params.is_empty() {
+        return;
+    }
+    for input in &sig.inputs {
+        if let FnArg::Typed(arg) = input
+            && let Pat::Ident(ctx) = &*arg.pat
+            && let Type::Reference(r) = &*arg.ty
+            && let Type::Path(p) = &*r.elem
+            && p.path.segments.last().is_some_and(|s| s.ident == "Ctx")
+        {
+            calls::expand(body, &ctx.ident, false, inferred);
+        }
+    }
 }

@@ -160,25 +160,11 @@ impl Feature for Probe {
         }
     }
 }
-#[cfg_attr(
-    with_events,
-    plugin(
-        name = "probe",
-        provide(FeatureService),
-        optional(MemoryService, EchoService),
-        emits(Tick),
-        observes(Tick)
-    )
-)]
-#[cfg_attr(
-    not(with_events),
-    plugin(
-        name = "probe",
-        provide(FeatureService),
-        optional(MemoryService, EchoService)
-    )
-)]
-pub fn apply(ctx: &mut Ctx<'_, Setup>) -> StartResult {
+// Both routes use host-approved service contracts. Tick is behind cfg,
+// so keep its directional declarations explicit.
+#[cfg_attr(with_events, plugin(name = "probe", emits(Tick), observes(Tick)))]
+#[cfg_attr(not(with_events), plugin(name = "probe"))]
+pub fn apply(ctx: _) {
     let counts = Arc::new(Counts::default());
     let sibling = counts.clone();
     ctx.inject::<()>(move |child| {
