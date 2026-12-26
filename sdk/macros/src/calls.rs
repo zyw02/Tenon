@@ -3,9 +3,10 @@
 use crate::plugin::check_binding;
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
+use std::collections::BTreeSet;
 use syn::{
-    Expr, ExprClosure, ExprMethodCall, GenericArgument, Ident, Item, Pat, ReturnType, Stmt, Type,
-    parse_quote,
+    Block, Expr, ExprClosure, ExprMethodCall, GenericArgument, Ident, Item, Pat, ReturnType, Stmt,
+    Type, UseTree, parse_quote,
     visit_mut::{self, VisitMut},
 };
 
@@ -18,7 +19,12 @@ pub(super) fn expand(
     if !bindings.iter().any(|(_, kind)| *kind != Binding::Other) {
         return;
     }
-    Calls { bindings, inferred }.visit_block_mut(block);
+    Calls {
+        bindings,
+        inferred,
+        names: ContractNames::default(),
+    }
+    .visit_block_mut(block);
 }
 
 pub(super) fn conditional(attrs: &[syn::Attribute]) -> bool {
@@ -76,6 +82,7 @@ pub(super) enum Binding {
 struct Calls<'a> {
     bindings: Vec<(Ident, Binding)>,
     inferred: &'a mut Vec<TokenStream>,
+    names: ContractNames,
 }
 
 impl Calls<'_> {
@@ -143,13 +150,14 @@ impl Calls<'_> {
             return;
         };
         let named_provider = |name: &syn::ExprLit| {
-            if let syn::Lit::Str(alias) = &name.lit
+            let argument = if let syn::Lit::Str(alias) = &name.lit
                 && let Err(error) = check_binding(alias)
             {
-                let diagnostic = error.into_compile_error();
-                return quote!({ #diagnostic });
-            }
-            quote!(let __sdk_manifest = __sdk_manifest.infer_provider::<#contract>(Some(#name));)
+                error.into_compile_error()
+            } else {
+                quote!(::core::option::Option::Some(#name))
+            };
+            quote!(.infer_provider::<#contract>(#argument))
         };
         let declaration = match call.method.to_string().as_str() {
             "on"
@@ -172,30 +180,29 @@ impl Calls<'_> {
             | "accessor_with_handle"
                 if root =>
             {
-                quote!(.infer_provider::<#contract>(None))
+                quote!(.infer_provider::<#contract>(::core::option::Option::None))
             }
             "provide_named" | "provide_named_with_handle" if root => {
                 let Some(Expr::Lit(name)) = call.args.first() else {
                     return;
                 };
-                self.inferred.push(named_provider(name));
-                return;
+                named_provider(name)
             }
             "provide_factory" if root => match call.args.first() {
                 Some(Expr::Path(n)) if n.path.is_ident("None") => {
-                    quote!(.infer_provider::<#contract>(None))
+                    quote!(.infer_provider::<#contract>(::core::option::Option::None))
                 }
                 Some(Expr::Call(c))
                     if matches!(&*c.func, Expr::Path(p) if p.path.is_ident("Some"))
                         && let Some(Expr::Lit(name)) = c.args.first() =>
                 {
-                    self.inferred.push(named_provider(name));
-                    return;
+                    named_provider(name)
                 }
                 _ => return,
             },
             _ => return,
         };
+        self.names.visit_type_path_mut(&mut contract.clone());
         self.inferred
             .push(quote!(let __sdk_manifest = __sdk_manifest #declaration;));
     }
@@ -248,6 +255,7 @@ impl VisitMut for Calls<'_> {
     fn visit_block_mut(&mut self, block: &mut syn::Block) {
         let saved = self.bindings.len();
         let start = self.inferred.len();
+        let outer = std::mem::take(&mut self.names);
         for statement in &mut block.stmts {
             if let Stmt::Local(local) = statement {
                 let start = self.inferred.len();
@@ -278,16 +286,10 @@ impl VisitMut for Calls<'_> {
             }
         }
         self.bindings.truncate(saved);
-        // Keep each block's local imports and aliases in scope for the
-        // manifest too. Otherwise an outer type with the same name can be
-        // silently selected instead of the contract used by the plugin.
+        let names = std::mem::replace(&mut self.names, outer);
         if self.inferred.len() > start {
-            let mut aliases = block
-                .stmts
-                .iter()
-                .filter(|stmt| matches!(stmt, Stmt::Item(Item::Use(_) | Item::Type(_))))
-                .peekable();
-            if aliases.peek().is_some() {
+            let aliases = names.resolve(block, &mut self.names);
+            if !aliases.is_empty() {
                 let inner = self.inferred.split_off(start);
                 self.inferred.push(quote! {
                     let __sdk_manifest = {
@@ -346,6 +348,112 @@ impl VisitMut for Calls<'_> {
             } else {
                 self.visit_expr_mut(arg);
             }
+        }
+    }
+}
+
+// The manifest is a separate function. Only bring in names needed by
+// inferred contracts, since other aliases may depend on block-local items.
+#[derive(Default)]
+struct ContractNames(BTreeSet<Ident>);
+
+impl VisitMut for ContractNames {
+    fn visit_path_mut(&mut self, path: &mut syn::Path) {
+        if path.leading_colon.is_none() {
+            self.0.insert(path.segments[0].ident.clone());
+        }
+        visit_mut::visit_path_mut(self, path);
+    }
+}
+
+impl ContractNames {
+    fn resolve(mut self, block: &Block, outer: &mut Self) -> Vec<Item> {
+        let mut aliases = Vec::new();
+        let mut bound = BTreeSet::new();
+        // Items are visible throughout the block. An alias can depend on
+        // imports or other aliases declared either before or after it.
+        loop {
+            let before = self.0.len();
+            aliases.clear();
+            for stmt in &block.stmts {
+                match stmt {
+                    Stmt::Item(Item::Type(alias)) if self.0.contains(&alias.ident) => {
+                        let mut alias = alias.clone();
+                        self.visit_item_type_mut(&mut alias);
+                        if !conditional(&alias.attrs) {
+                            bound.insert(alias.ident.clone());
+                        }
+                        aliases.push(Item::Type(alias));
+                    }
+                    Stmt::Item(Item::Use(import)) => {
+                        let mut import = import.clone();
+                        let mut names = BTreeSet::new();
+                        if self.select(&mut import.tree, None, &mut names, block) {
+                            if !conditional(&import.attrs) {
+                                bound.append(&mut names);
+                            }
+                            aliases.push(Item::Use(import));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if self.0.len() == before {
+                break;
+            }
+        }
+        // A conditional declaration might fall back to the enclosing scope.
+        outer.0.extend(self.0.difference(&bound).cloned());
+        aliases
+    }
+
+    fn select(
+        &mut self,
+        tree: &mut UseTree,
+        parent: Option<&Ident>,
+        bound: &mut BTreeSet<Ident>,
+        block: &Block,
+    ) -> bool {
+        let name = match tree {
+            UseTree::Path(p) => {
+                // An enum defined inside the function cannot supply an
+                // imported contract, even through a wildcard import.
+                if parent.is_none() && block.stmts.iter().any(|s|
+                    matches!(s, Stmt::Item(Item::Enum(e)) if e.ident == p.ident && !conditional(&e.attrs))
+                ) {
+                    return false;
+                }
+                let keep = self.select(&mut p.tree, Some(&p.ident), bound, block);
+                if keep && parent.is_none() {
+                    self.0.insert(p.ident.clone());
+                }
+                return keep;
+            }
+            UseTree::Group(g) => {
+                g.items = std::mem::take(&mut g.items)
+                    .into_iter()
+                    .filter_map(|mut item| {
+                        self.select(&mut item, parent, bound, block).then_some(item)
+                    })
+                    .collect();
+                return !g.items.is_empty();
+            }
+            // Only rustc can determine what an external glob introduces.
+            UseTree::Glob(_) => return true,
+            UseTree::Name(n) if n.ident == "self" => parent.unwrap_or(&n.ident),
+            UseTree::Name(n) => &n.ident,
+            UseTree::Rename(r) => {
+                if parent.is_none() && self.0.contains(&r.rename) {
+                    self.0.insert(r.ident.clone());
+                }
+                &r.rename
+            }
+        };
+        if self.0.contains(name) {
+            bound.insert(name.clone());
+            true
+        } else {
+            false
         }
     }
 }

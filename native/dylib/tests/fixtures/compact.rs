@@ -11,6 +11,12 @@ mod compact {
 
     struct Image(Arc<AtomicUsize>);
 
+    // Provider metadata must still use Option::None.
+    enum Selection {
+        None,
+    }
+    use Selection::None;
+
     struct Local;
     impl Local {
         fn on(&self, visit: impl FnOnce(u64, u64)) {
@@ -19,6 +25,14 @@ mod compact {
     }
 
     async fn apply(ctx: _) {
+        // These items only exist during setup, outside plugin_manifest.
+        enum State {
+            Ready,
+        }
+        use {super::Around as LocalHook, State::Ready};
+        type Shared = Arc<State>;
+        let _ = (Shared::new(Ready), None);
+
         #[cfg(any())]
         for _ in 0..1 {
             ctx.on::<NotCompiled>(|| Ok(()))?;
@@ -58,11 +72,15 @@ mod compact {
         ctx.plugin(
             move |child, step| {
                 // The outer Secret is an unapproved, different topic.
+                type Topic = Secret;
+                #[cfg(all())]
                 use super::Audit as Secret;
+                #[cfg(any())]
+                use super::Secret;
                 let step = *step;
                 let every = every.clone();
                 #[cfg(all())]
-                child.on::<Secret>(
+                child.on::<Topic>(
                     move || {
                         every.fetch_add(step, SeqCst);
                         Ok(())
@@ -100,7 +118,7 @@ mod compact {
             10usize,
         )?;
         {
-            type Layer = Around;
+            type Layer = LocalHook;
             let mut extended = ctx.extend(42usize);
             extended.on::<Layer>(async |call, step| -> Result<String> {
                 assert_eq!(call.component(), "bridge");
