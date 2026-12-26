@@ -538,10 +538,16 @@ impl<'c, C: Borrow<CallCtx<'c>> + Send + Sync> Portal for Frame<'_, 'c, C> {
         shape: super::Shape,
         label: plugin_abi::ScopeLabel,
     ) -> Guest<Box<dyn Portal + '_>> {
-        let mut derived = Frame::new(self.owner, self.isolated_view(&shape, label)?);
+        let entry = (shape, label);
+        let keys = self
+            .owner
+            .scope
+            .keys(std::slice::from_ref(&entry))
+            .map_err(err)?;
+        let mut derived = Frame::new(self.owner, self.view().isolate_keys(&keys));
         let mut scopes = self.scopes.as_deref().cloned().unwrap_or_default();
-        scopes.retain(|(s, _)| s.key != shape.key);
-        scopes.push((shape, label));
+        scopes.retain(|(s, _)| s.key != entry.0.key);
+        scopes.push(entry);
         derived.scopes = Some(Arc::new(scopes));
         Ok(Box::new(derived))
     }

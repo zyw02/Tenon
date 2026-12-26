@@ -373,6 +373,12 @@ impl ReturnPath {
         })
     }
     fn scoped(&self, scopes: &Scopes, key: &str) -> Result<Option<bool>> {
+        if !scopes.is_empty()
+            && let Some((base, _)) = key.split_once('#')
+            && scopes.iter().any(|(s, _)| s.key == base)
+        {
+            return Ok(self.declared(key).map(|_| false));
+        }
         if scopes.iter().any(|(s, _)| s.key == key) {
             return self
                 .control
@@ -649,12 +655,18 @@ impl Ctx<'_, Call> {
     pub fn get_group<S: Contract>(&self, name: &'static str) -> Result<Vec<S::Client<'_>>> {
         let key = named(S::KEY, name)?;
         let (key, count) = match &self.0 {
-            View::Owner(path, ..) => path
-                .groups
-                .iter()
-                .copied()
-                .find(|&(k, _)| k == key)
-                .ok_or_else(|| format!("undeclared group {key}"))?,
+            View::Owner(path, _, scopes) => {
+                let group = path
+                    .groups
+                    .iter()
+                    .copied()
+                    .find(|&(k, _)| k == key)
+                    .ok_or_else(|| format!("undeclared group {key}"))?;
+                if scopes.iter().any(|(s, _)| s.key == S::KEY) {
+                    return Ok(Vec::new());
+                }
+                group
+            }
             _ => self.portal()?.group(&key)?,
         };
         Ok((0..count)

@@ -17,6 +17,18 @@ impl Pipeline for Reader {
         assert!(ctx.get_named::<FormatService>("steps").is_err());
         assert!(ctx.get_named::<FormatService>("b").is_err());
         assert!(ctx.get("format#b")?.is_none());
+        #[cfg(not(test))]
+        {
+            let local = ctx.isolate::<FormatService>(None);
+            if local.get_named::<FormatService>("a")?.is_some()
+                || !local.get_group::<FormatService>("steps")?.is_empty()
+                || local.get(FormatService)?.is_some()
+                || local.get_named::<FormatService>("b").is_ok()
+                || local.get_group::<FormatService>("missing").is_ok()
+            {
+                return Err("unexpected isolated route during a call".into());
+            }
+        }
         let primary = ctx
             .get_named::<FormatService>("a")?
             .ok_or("missing primary")?;
@@ -44,7 +56,7 @@ pub async fn apply(ctx: &mut Ctx<'_, Setup>) -> StartResult {
         for step in ctx.get_group::<FormatService>("steps")? {
             assert!(matches!(step.suffix().await?.as_str(), "A" | "B"));
         }
-        let local = ctx.isolate::<FormatService>(None);
+        let mut local = ctx.isolate::<FormatService>(None);
         if let Some(outer) = local.get_named::<FormatService>("a")? {
             return Err(format!(
                 "isolated primary leaked {:?}",
@@ -54,6 +66,15 @@ pub async fn apply(ctx: &mut Ctx<'_, Setup>) -> StartResult {
         if let Some(outer) = local.get_group::<FormatService>("steps")?.first() {
             return Err(format!("isolated group leaked {:?}", outer.suffix().await));
         }
+        local.plugin(|child| {
+            if child.get_named::<FormatService>("a")?.is_some()
+                || !child.get_group::<FormatService>("steps")?.is_empty()
+                || child.get(FormatService)?.is_some()
+            {
+                return Err("isolated child inherited an outer route".into());
+            }
+            Ok(())
+        })?;
     }
     ctx.defer_async(move |cleanup| {
         Box::pin(async move {

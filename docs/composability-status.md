@@ -112,7 +112,7 @@
 - SDK 工作区通过 97 项测试，动态库宿主工作区通过 53 项测试。将源码包解压至独立目录后，使用同一套插件源码运行[两种构建方式的用例](../sdk/interop/tests/portable.rs)，10 项均通过。各组单独统计，包含交叉覆盖的行为。
 
 - 准则 1、2、3、4、5。插件只通过 [plugin-sdk](../sdk/Cargo.toml) 开发。运行中首次添加新服务时，[宿主检查](../sdk/interop/tests/discovery.py)对比宿主、SDK 和调用方的实例及制品，验证只编译新增提供方。[局部挂载](../sdk/interop/tests/async_features.py)和[子插件](../sdk/interop/tests/children.py)覆盖异步初始化、配置改变、撤回和重新授权。
-- 准则 6、7、8。通过 [服务组测试](../sdk/interop/tests/groups.py)检查成员顺序、具名授权、失败回退和清理时的原始绑定。[真实动态库测试](../sdk/interop/tests/public_hooks.py)覆盖事件、同步与异步 `waterfall`、裁决、替换和撤销。调用方在监听插件替换时保持原实例。
+- 准则 6、7、8。通过 [服务组测试](../sdk/interop/tests/groups.py)检查成员顺序、具名授权、失败回退和清理时的原始绑定。[内核公开接口](../tests/ctx.rs)验证隔离后的组为空，不能按下标取回成员。[动态库调用方](../sdk/interop/tests/group_consumer.rs)同时检查启动、子插件挂载和服务调用时的隔离，外层成员仍按原顺序可用。[真实动态库测试](../sdk/interop/tests/public_hooks.py)覆盖事件、同步与异步 `waterfall`、裁决、替换和撤销。调用方在监听插件替换时保持原实例。
 - 准则 9、10、11。两个[调用通道反例](../tests/local_channel.rs)分别禁止让多个任务组重复借用名额、私有服务绕过委托名额。使用[独立插件工厂](../sdk/interop/tests/replicas.py)检验同一份制品可装配 1、3、1 个处理实例。候选未提交前，旧实例的服务仍可用。清理错误阻止卸载，原依赖视图不用于新版本。
 - [接口检查](../sdk/interop/tests/context_surface.py)比较 Rust 公开方法名、使用阶段及异步声明，`get` 另外核对根模块和 prelude 的导出，并用[同源插件](../sdk/interop/tests/late_init.rs)调用。签名细节与 JS/TS 兼容边界见[开发手册](ctx-sdk/dylib-api.md)。模型、环境假设与实现范围见[初始化与依赖清理](reliability.md#动态库初始化与依赖清理)。
 - 准则 3、5、9、11。[单服务换版](../native/dylib/src/services.rs)区分启动所需的依赖和可选的运行时回调。[独立宿主](../sdk/interop/tests/lab.py)连续替换提供方 8 次，调用方的实例编号和库映射标识均保持不变。[初始化测试](../sdk/interop/tests/optional_init.py)在共享和独立线程两种模式下检查可选服务的到达与撤回、初始化失败回退以及清理动作只执行一次。[注册测试](../tests/ctx.rs)拒绝跨权限、跨注册和过期修订的更新。

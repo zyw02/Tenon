@@ -193,6 +193,18 @@ pub(crate) fn import_allowed(contract_matches: bool, group: bool, requested_grou
     contract_matches && group == requested_group
 }
 
+/// After authorizing the group, expose its entire ordered route or no members.
+#[cfg(any(feature = "ctx", verus_keep_ghost))]
+#[cfg_attr(verus_keep_ghost, verus_spec(count =>
+    ensures
+        count <= configured,
+        isolated ==> count == 0,
+        !isolated ==> count == configured,
+))]
+pub(crate) fn visible_group_size(configured: usize, isolated: bool) -> usize {
+    if isolated { 0 } else { configured }
+}
+
 /// An optional runtime lookup is not a general fallback for a failed import.
 /// In particular it cannot turn a group member into a standalone import.
 #[cfg(any(feature = "ctx", verus_keep_ghost))]
