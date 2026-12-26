@@ -69,36 +69,44 @@ if [[ $1 == fetch ]]; then
 fi
 # Never replace a separately installed SDK or touch its live plugin directory.
 unset PLUGIN_SDK_HOME PLUGIN_SDK_TARGET
-if [[ -z ${CARGO_TARGET_DIR:-} && -L $root/target ]]; then
-    echo 'Redirected build directory: target' >&2; exit 2
-fi
-targets=$(realpath -m -- "${CARGO_TARGET_DIR:-$root/target}")
-if [[ "$root/" == "${targets%/}/"* ]]; then
+output=${CARGO_TARGET_DIR:-$root/target}
+[[ $output == /* ]] || output="$root/$output"
+# Check every original path component, including links hidden by .. or a trailing slash.
+part=$output
+while [[ -n $part ]]; do
+    if [[ -L $part ]]; then
+        echo "Redirected build directory: ${part#"$root"/}" >&2; exit 2
+    fi
+    part=${part%/*}
+done
+output=$(realpath -m -- "$output")
+if [[ "$root/" == "${output%/}/"* ]]; then
     echo 'Use CARGO_TARGET_DIR separate from the source and its parents' >&2; exit 2
 fi
-case "$targets" in
+case "$output" in
     "$root/target"|"$root/target/"*) ;;
     "$root"|"$root/"*) echo 'Use CARGO_TARGET_DIR under target/ or outside the source tree' >&2; exit 2 ;;
 esac
-# Include target triples, custom profiles and nested caches in the same check.
-if [[ -e $targets ]]; then
-    link=$(find -P "$targets" -type l -print -quit)
+# Scan the complete build trees, including triples, but never unrelated tool caches.
+targets="$output/verify-build"
+export CARGO_TARGET_DIR="$targets/root" PLUGIN_SDK_TARGET="$output/dylib-build"
+for dir in "$targets" "$PLUGIN_SDK_TARGET" "$output/kernel"; do
+    [[ -e $dir || -L $dir ]] || continue
+    link=$(find -P "$dir" -type l -print -quit)
     if [[ -n $link ]]; then
-        echo "Redirected build directory: ${link#"$targets"/}" >&2; exit 2
+        echo "Redirected build directory: ${link#"$output"/}" >&2; exit 2
     fi
-fi
+done
 # The host loads native artifacts from debug/ and release/ without a triple.
 if [[ -n ${CARGO_BUILD_TARGET:-} ]]; then
     host=$(rustc -vV | sed -n 's/^host: //p')
     [[ $CARGO_BUILD_TARGET == "$host" ]] || { echo "Use the native target: $host" >&2; exit 2; }
     unset CARGO_BUILD_TARGET
 fi
-export CARGO_TARGET_DIR="$targets"
-export PLUGIN_SDK_TARGET="$targets/dylib-build"
 # Validate all inputs before the first Cargo command, including a build-only run.
 python3 -IB verification/check_layout.py
 if [[ $1 == build ]]; then
-    export PLUGIN_SDK_HOME="$targets/kernel"
+    export PLUGIN_SDK_HOME="$output/kernel"
     cargo fetch --locked
     exec cargo run --locked --bin kernel -- prepare
 fi

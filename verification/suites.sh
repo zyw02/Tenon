@@ -231,10 +231,15 @@ snapshot_check() (
             ln -s "$scratch/elsewhere" target
             if env -u CARGO_TARGET_DIR ./verify build >"$scratch/default-target" 2>&1; then exit 1; fi
             grep -Fq 'Redirected build directory: target' "$scratch/default-target"
+            for alias in target target/ "$PWD/target/sub"; do
+                if CARGO_TARGET_DIR="$alias" ./verify build >"$scratch/output-check" 2>&1; then exit 1; fi
+                grep -Fq 'Redirected build directory: target' "$scratch/output-check"
+            done
             unlink target
-            export CARGO_BUILD_TARGET=x86_64-unknown-linux-gnu
+            CARGO_BUILD_TARGET=$(rustc -vV | sed -n 's/^host: //p')
+            export CARGO_BUILD_TARGET
             for child in kernel dylib-build dylib-build/release dylib-build/portable-v2/release \
-                    debug/deps/file "$CARGO_BUILD_TARGET/debug/deps"; do
+                    verify-build/root/debug/deps/file "verify-build/root/$CARGO_BUILD_TARGET/debug/deps"; do
                 mkdir -p "$(dirname "$scratch/elsewhere/$child")"
                 ln -s "$PWD" "$scratch/elsewhere/$child"
                 if CARGO_TARGET_DIR="$scratch/elsewhere" ./verify build >"$scratch/link" 2>&1; then exit 1; fi
@@ -242,6 +247,11 @@ snapshot_check() (
                 unlink "$scratch/elsewhere/$child"
             done
             [[ ! -e $scratch/cargo-started ]]
+            # npm's normal executable links are not part of the Rust output tree.
+            mkdir -p target/npm/_npx/bin
+            ln -s "$scratch/stop-bin/cargo" target/npm/_npx/bin/node
+            if CARGO_TARGET_DIR=target npm_config_cache=target/npm ./verify build >"$scratch/npm-check" 2>&1; then exit 1; fi
+            [[ -f $scratch/cargo-started ]]
         )
         if CARGO_BUILD_BUILD_DIR="$scratch/separate" ./verify test >"$scratch/build-dir" 2>&1; then exit 1; fi
         grep -Fq 'without a separate build.build-dir' "$scratch/build-dir"
@@ -267,7 +277,8 @@ snapshot_check() (
         git rm -q examples/extra/main.rs
         # Validate the commit, even when omitted inputs are present locally.
         local omitted
-        for omitted in verification/suites.sh sdk/Cargo.toml native/dylib/Cargo.lock \
+        for omitted in verification/suites.sh verification/inputs.toml sdk/Cargo.toml native/dylib/Cargo.lock \
+                sdk/interop/tests/discovery.py examples/dynamic-assembly/commands.txt \
                 verification/concurrency/cordis-sdk/package-lock.json; do
             git rm -q --cached "$omitted"
             git commit -qm "omit $omitted"

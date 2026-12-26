@@ -11,12 +11,14 @@ import stat
 import subprocess
 import sys
 import tarfile
+import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
 ENTRY = "host/src/main.rs"
 LOCAL_FILES = {"credentials", "credentials.toml", "npmrc", ".npmrc"}
 HIDDEN_INPUTS = {".gitignore", "native/dylib/.gitignore", "native/dylib/.cargo/config.toml"}
-BOOTSTRAP = {"verify", "verification/check_layout.py", "verification/suites.sh",
+INPUTS = "verification/inputs.toml"
+BOOTSTRAP = {INPUTS, "verify", "verification/check_layout.py", "verification/suites.sh",
              "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ENTRY, "src/lib.rs"} | HIDDEN_INPUTS
 MEMBERS = {
     "kernel": "Cargo.toml",
@@ -25,31 +27,6 @@ MEMBERS = {
     "plugin-sdk": "sdk/Cargo.toml",
     "plugin-macros": "sdk/macros/Cargo.toml",
 }
-# A complete archive needs both the nested workspaces and their own lockfiles.
-LOCKED = {
-    ".", "bridge", "bridge/compat5", "native", "native/dylib", "sdk/consumer",
-    "verification/concurrency", "verification/native-composition",
-    *(f"sdk/interop/{name}" for name in ("basic", "contracts", "unit-a", "unit-b",
-                                        "unit-b2", "unit-flow", "unit-guard")),
-}
-REQUIRED = BOOTSTRAP | set(MEMBERS.values()) | {
-    "native/sdk/Cargo.toml", "native/dylib/sdk/Cargo.toml",
-    *(f"verification/native-composition/{name}/Cargo.toml"
-      for name in ("contracts", "expanded-source", "formatter")),
-    *((Path(folder) / f).as_posix() for folder in LOCKED for f in ("Cargo.toml", "Cargo.lock")),
-    *(f"{folder}/{f}" for folder in ("sdk/cordis", "verification/concurrency/cordis-sdk")
-      for f in ("package.json", "package-lock.json")),
-    "examples/assembly_order.rs", "tools/check_dylib.py", "verification/package-sdk.py",
-    "host/build.rs", "native/dylib/sdk/build.rs", "sdk/consumer/src/request_example.rs",
-    "sdk/interop/basic/echo.rs", "sdk/interop/basic/builtin.rs",
-    "verification/prove.sh", "verification/check.sh", "verification/runtime_mutations.py",
-    "native/dylib/verification/check.py", "native/dylib/verification/runtime_mutations.py",
-}
-REQUIRED.update({
-    (Path(p).parent / "src/lib.rs").as_posix() for p in REQUIRED
-    if Path(p).name == "Cargo.toml" and Path(p).parent.as_posix() not in
-    {"verification/concurrency", "sdk/interop/basic", "sdk/consumer"}
-})
 
 
 def check_user_paths():
@@ -172,9 +149,19 @@ def project_path(name, mode, roots):
     return path
 
 
-def check_inputs(names, roots):
+def check_inputs(names, roots, read_manifest):
     paths = set(names)
-    missing = REQUIRED.difference(paths) | set(roots).difference(p.split("/", 1)[0] for p in paths)
+    if INPUTS not in paths:
+        raise SystemExit(f"missing project input: {INPUTS}")
+    manifest = tomllib.loads(read_manifest().decode("utf-8"))
+    required = BOOTSTRAP | set(MEMBERS.values())
+    if not manifest:
+        raise SystemExit("empty verification inputs")
+    for directory, names in manifest.items():
+        if not isinstance(names, list) or not names or not all(isinstance(n, str) and n for n in names):
+            raise SystemExit(f"invalid verification inputs for {directory}")
+        required.update((Path(directory) / name).as_posix() for name in names)
+    missing = required.difference(paths) | set(roots).difference(p.split("/", 1)[0] for p in paths)
     if missing:
         raise SystemExit("missing project input: " + ", ".join(sorted(missing)))
 
@@ -201,7 +188,6 @@ def snapshot(roots, destination):
             if snapshot_input(Path(name)):
                 files.append(project_path(name, b"100644", roots))
 
-    check_inputs((p.as_posix() for p in files), roots)
     destination.mkdir(mode=0o700)
     for path in files:
         # A tracked directory may have been replaced after the index was read.
@@ -222,6 +208,7 @@ def snapshot(roots, destination):
             with output.open("xb") as stream:
                 shutil.copyfileobj(source, stream)
             output.chmod(0o755 if mode & 0o111 else 0o644)
+    check_inputs((p.as_posix() for p in files), roots, (destination / INPUTS).read_bytes)
 
 
 def export_source(roots):
@@ -245,7 +232,7 @@ def export_source(roots):
             continue
         expected[f"kernel/{path}"] = (oid.decode("ascii"), mode == b"100755")
     files = sorted(name.removeprefix("kernel/") for name in expected)
-    check_inputs(files, roots)
+    check_inputs(files, roots, lambda: git("cat-file", "blob", f"{revision}:{INPUTS}"))
     check_names(files)
     if not expected["kernel/verify"][1]:
         raise SystemExit("expected executable verify in the commit")
