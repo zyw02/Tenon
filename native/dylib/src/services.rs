@@ -467,6 +467,9 @@ impl Plugin {
         }
         Ok(doc)
     }
+    // Both entry points pass the complete manifest from resolve_description
+    // to plugin_sdk::host::register_with[_async]. Its prepare() reserves names
+    // before enrollment. Execution mode is chosen later, when opening an image.
     pub fn register(self, target: &mut impl PluginRegistry, host: &Host) -> Result<Registered> {
         let (manifest, factory) = self.factory(host);
         let f = factory.clone();
@@ -812,6 +815,8 @@ impl Deployment {
     /// If a candidate adds local children, effects or private bindings, its
     /// setup is consumed once by the returned target, never run twice.
     pub async fn replace_or_select(&self, image: Artifact) -> Result<Replacement> {
+        // Neither the edit below nor a target built with this slot's factory
+        // registers a new manifest. Both keep the enrolled discovery policy.
         let mut state = self
             .slot
             .state

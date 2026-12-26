@@ -22,7 +22,8 @@ def exercise(folder, direct):
     directory = folder / "plugins"
     stage = folder / "stage"
     profile = "discovery"
-    rows = [{"id": "browser", "name": "browser-v1", "discover": ["example.*"]}]
+    # Match the caller's own export. The allowlist must not mask a missing exclusion.
+    rows = [{"id": "browser", "name": "browser-v1", "discover": ["example.*", "demo.browser"]}]
     lab.write_profile(directory, rows, profile)
     source = lab.HERE / "basic/browser.rs"
     if direct:
@@ -169,6 +170,15 @@ def exercise(folder, direct):
                 check_caller(client)
                 check(fingerprint() == frozen, "host, SDK or original caller changed")
                 count = len(compiles())
+                # A new configuration replaces the caller without recompilation.
+                # Both inline and owner callbacks retain the registered policy.
+                rows[0]["config"] = "second activation"
+                lab.write_profile(directory, rows, profile)
+                check(command("load browser-v1")["replaced"], "caller was not replaced")
+                check(call("list") == [key], "replacement changed the authorized catalog")
+                call("describe", "demo.browser", "service unavailable")
+                call("invoke", ["demo.browser", "list", None], "service unavailable")
+                check(call("invoke", [key, method, "ok"]) == "ok", "lost the approved provider")
                 # A profile edit must not silently transfer new authority to
                 # an existing activation. Rebinding only the caller is enough.
                 rows[0]["discover"] = [private_key, key]
