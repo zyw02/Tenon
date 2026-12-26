@@ -144,9 +144,6 @@ def project_path(name, mode, roots):
         raise SystemExit(f"invalid project path: {name}")
     if mode not in (b"100644", b"100755"):
         raise SystemExit(f"not a regular Git file: {name}")
-    # Exclude only the existing hosted job until the controller cutover.
-    if name == ".github/workflows/ci.yml":
-        return None
     if path.parts[0] not in roots:
         raise SystemExit(f"unclassified project input: {name} (update project roots in verify)")
     hidden = any(part.startswith(".") for part in path.parts)
@@ -186,9 +183,7 @@ def snapshot(roots, destination):
             mode, _, stage = meta.split()
             if stage != b"0":
                 raise SystemExit("resolve conflicting files before verification")
-            path = project_path(os.fsdecode(name), mode, roots)
-            if path is not None:
-                files.append(path)
+            files.append(project_path(os.fsdecode(name), mode, roots))
     else:
         files = []
         for name in sources():
@@ -235,8 +230,6 @@ def export_source(roots):
         meta, name = row.split(b"\t", 1)
         mode, _, oid = meta.split()
         path = project_path(os.fsdecode(name), mode, roots)
-        if path is None:
-            continue
         expected[f"kernel/{path}"] = (oid.decode("ascii"), mode == b"100755")
     files = sorted(name.removeprefix("kernel/") for name in expected)
     check_inputs(files, roots, lambda: git("cat-file", "blob", f"{revision}:{INPUTS}"))
