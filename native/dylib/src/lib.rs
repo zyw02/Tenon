@@ -71,25 +71,31 @@ impl Artifact {
         }
     }
 
-    /// Apply a profile's JSON value without losing its type at startup.
-    /// Legacy text readers see unquoted strings and retain the approval's
-    /// fallback text for null. Typed readers receive the explicit JSON null.
+    /// Select a profile against the original approved default. Legacy readers
+    /// see unquoted strings and retain the default for explicit JSON null.
+    /// Typed readers can distinguish null from an omitted override.
+    ///
+    /// # Safety
+    /// The caller must satisfy the same image requirements as [Self::approved].
     #[cfg(feature = "services")]
-    pub fn with_profile_config(mut self, value: &serde_json::Value) -> Self {
+    pub unsafe fn approved_with_profile(
+        path: PathBuf,
+        sha256: [u8; 32],
+        default: &str,
+        profile: Option<&serde_json::Value>,
+    ) -> Self {
         use plugin_abi::services::ConfigFormat;
         use serde_json::Value;
-        self.config_format = match value {
-            Value::String(text) => {
-                self.config.clone_from(text);
-                ConfigFormat::JsonString
-            }
-            Value::Null => ConfigFormat::JsonNull,
-            other => {
-                self.config = other.to_string();
-                ConfigFormat::Text
-            }
+        let (text, format) = match profile {
+            Some(Value::String(text)) => (text.clone(), ConfigFormat::JsonString),
+            Some(Value::Null) => (default.to_owned(), ConfigFormat::JsonNull),
+            Some(value) => (value.to_string(), ConfigFormat::Text),
+            None => (default.to_owned(), ConfigFormat::Text),
         };
-        self
+        // SAFETY: the caller supplies the approval for this exact image.
+        let mut image = unsafe { Self::approved(path, sha256, text) };
+        image.config_format = format;
+        image
     }
 
     /// Opt this exact digest in to a shared owner thread. An ordinary

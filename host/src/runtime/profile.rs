@@ -129,8 +129,7 @@ pub(super) struct GroupBinding {
     members: Vec<String>,
 }
 
-// Only omission selects the default. An explicit null is a real config
-// value and an error for a discovery list, never an unrestricted grant.
+// Only omission selects the default. Preserve an explicit JSON null.
 fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
     deserializer: D,
 ) -> std::result::Result<Option<T>, D::Error> {
@@ -302,11 +301,13 @@ impl Approved {
         // has reviewed the approved plugins for this SDK, build and allocator.
         // Third-party uploads must never be allowed to write approval records.
         let mut image = unsafe {
-            Artifact::approved(dir.join(format!("{name}.so")), hash, self.config.clone())
+            Artifact::approved_with_profile(
+                dir.join(format!("{name}.so")),
+                hash,
+                &self.config,
+                config,
+            )
         };
-        if let Some(config) = config {
-            image = image.with_profile_config(config);
-        }
         if self.shared {
             // SAFETY: the extra approval covers cooperative work, no TLS or jobs.
             image = unsafe { image.allow_shared() };
