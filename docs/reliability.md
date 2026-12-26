@@ -393,6 +393,12 @@ GitHub Actions 使用 `sh verification/check.sh --mutations` 执行[模型清单
 
 [动态库装配](../native/dylib/src/services.rs)从镜像携带的契约中选出发现策略允许的增量服务，排除显式依赖、具名路由、组、自身导出和宿主内置服务。选中的契约按可选导入规则登记。镜像带有编译契约时，变更发现权限需要重新调用 `resolve_with_discovery`，包括原授权为空的情况。这样收窄范围会移除旧导入，扩大范围也会先校验新增的契约。[装配模型](../verification/extensions.rs)将完整契约抽象成标识，验证省略限制时沿用作用域可见性、显式列表只能缩小范围、空数组关闭发现，以及同一目录接纳的双方契约一致。[激活规则](../src/rules.rs)保证查询不构成启动依赖。实际的 ELF 读取、模式匹配和签名比较由[跨库回归](../native/dylib/tests/services.rs)覆盖。该用例还检查服务缺失、到达、撤回、恢复和启动时的可见性。
 
+**动态库登记和换版**
+
+[宿主](../host/src/runtime.rs)在启动和首次执行 `load` 时都调用 `Plugin::register_async`。[加载器](../native/dylib/src/services.rs)的 `resolve_description` 先把服务、组和导出写入实际清单，再由 `Plugin::factory` 将这份清单交给 SDK 的 `host::register_with_async`。同步入口 `Plugin::register` 走 `host::register_with`。两者都在 [`prepare`](../sdk/src/resident.rs) 中固定限制。此时尚未打开动态库，也没有选择内联或所有者线程回调。
+
+换版时，宿主先比对登记的接口和授权。授权变更必须先移除再登记。`Deployment::replace_or_select` 只替换原服务的实现，或使用原工厂生成新的选择，两条路径都沿用已登记清单。[跨库回归](../sdk/interop/tests/discovery.py)在允许列表中显式加入调用者导出的 `demo.browser`，用同一份源文件和新配置替换调用者，分别验证两种回调的枚举、按名调用、自身排除和其他服务的正常访问。测试还验证修改授权不会改变当前实例，移除后重新装载才采用新授权。
+
 **宿主如何处理监听快照**
 
 获取快照和实际执行是两个时点。以下链接固定在 `4ca0ca6`，可对照手册中的动态库行为。
