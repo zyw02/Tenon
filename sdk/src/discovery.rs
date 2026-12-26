@@ -54,8 +54,7 @@ pub(crate) fn restrict(manifest: crate::Manifest) -> crate::Manifest {
             reserved.push(name.split_once('#').map_or(name, |(key, _)| key));
         }
     }
-    manifest
-        .restrict_service_discovery::<IncrementalServiceService>(reserved, |key| !key.contains('#'))
+    manifest.restrict_service_discovery::<IncrementalServiceService>(reserved, &['#'])
 }
 
 /// The kernel returns sorted, host-owned names in the invocation snapshot.

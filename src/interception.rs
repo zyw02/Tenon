@@ -65,7 +65,7 @@ struct Discovery {
     scoped: bool,
     patterns: Option<BTreeSet<String>>,
     reserved: BTreeSet<&'static str>,
-    filters: Vec<fn(&str) -> bool>,
+    separators: BTreeSet<char>,
 }
 
 #[cfg(feature = "ctx")]
@@ -124,19 +124,19 @@ impl crate::Manifest {
         self
     }
 
-    /// Adapters and hosts may each narrow discovery. Reservations accumulate
-    /// and every name filter must pass, even if a grant is configured later.
-    /// Neither kind of restriction changes explicit dependency access.
+    /// Combine exact reservations and adapter-private separators at assembly.
+    /// No host callback runs during lookup. Changing a draft cannot affect
+    /// the policy of an already registered component.
     #[doc(hidden)]
     pub fn restrict_service_discovery<S: Service>(
         mut self,
         reserved: impl IntoIterator<Item = &'static str>,
-        filter: fn(&str) -> bool,
+        separators: &[char],
     ) -> Self {
         let data = Arc::make_mut(self.declarations.get_or_insert_default());
         let policy = data.discovery.entry(TypeId::of::<S>()).or_default();
         policy.reserved.extend(reserved);
-        policy.filters.push(filter);
+        policy.separators.extend(separators);
         self
     }
 
@@ -171,7 +171,9 @@ impl crate::Manifest {
                         .is_some_and(|prefix| name.len() > prefix.len() && name.starts_with(prefix))
                 })
         });
-        granted && !policy.reserved.contains(name) && policy.filters.iter().all(|test| test(name))
+        granted
+            && !policy.reserved.contains(name)
+            && !policy.separators.iter().any(|&sep| name.contains(sep))
     }
 
     /// Declare the required service associated with a policy. The supplied
