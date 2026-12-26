@@ -174,6 +174,9 @@ async fn incremental_aliases_and_groups_reserve_exact_families() {
 }
 
 #[cfg(feature = "wire")]
+use plugin_sdk::discovery::{IncrementalServiceService as Slot, keys};
+
+#[cfg(feature = "wire")]
 struct Endpoint(&'static str);
 
 #[cfg(feature = "wire")]
@@ -194,7 +197,6 @@ impl plugin_sdk::discovery::IncrementalService for Endpoint {
 #[cfg(feature = "wire")]
 #[tokio::test]
 async fn injected_and_mounted_listeners_respect_a_late_typed_grant() {
-    use plugin_sdk::discovery::{IncrementalServiceService, keys};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[event(topic = "check", version = "1.0", dispatch = "emit", payload = AtomicUsize)]
@@ -222,12 +224,12 @@ async fn injected_and_mounted_listeners_respect_a_late_typed_grant() {
         Manifest::new("provider")
             .provide::<MemoryService>(2)
             .emits::<Check>()
-            .provide_named::<IncrementalServiceService>("memory", 0)
-            .provide_named::<IncrementalServiceService>("other", 0),
+            .provide_named::<Slot>("memory", 0)
+            .provide_named::<Slot>("other", 0),
         |ctx| {
             ctx.provide::<MemoryService>(Store("typed"))?;
-            ctx.provide_named::<IncrementalServiceService>("memory", Endpoint("shadow"))?;
-            ctx.provide_named::<IncrementalServiceService>("other", Endpoint("other"))
+            ctx.provide_named::<Slot>("memory", Endpoint("shadow"))?;
+            ctx.provide_named::<Slot>("other", Endpoint("other"))
         },
     )
     .unwrap();
@@ -236,7 +238,7 @@ async fn injected_and_mounted_listeners_respect_a_late_typed_grant() {
         Manifest::new("reader")
             .observes::<Check>()
             .provide::<ProbeService>(0)
-            .allow_scoped_service_discovery::<IncrementalServiceService>(),
+            .allow_scoped_service_discovery::<Slot>(),
         |ctx| {
             ctx.inject::<MemoryService>(listen)?;
             ctx.provide::<ProbeService>(Mount)
@@ -252,15 +254,8 @@ async fn injected_and_mounted_listeners_respect_a_late_typed_grant() {
     let check = |expected| {
         handle
             .call(|_, raw| {
-                assert!(
-                    raw.get_discovered::<IncrementalServiceService>("memory")
-                        .unwrap()
-                        .is_none()
-                );
-                assert!(
-                    raw.get_named::<IncrementalServiceService>("memory")
-                        .is_err()
-                );
+                assert!(raw.get_discovered::<Slot>("memory").unwrap().is_none());
+                assert!(raw.get_named::<Slot>("memory").is_err());
             })
             .unwrap();
         let calls = AtomicUsize::new(0);
@@ -286,20 +281,35 @@ async fn injected_and_mounted_listeners_respect_a_late_typed_grant() {
 }
 
 #[cfg(feature = "wire")]
+fn family_routes(m: Manifest) -> Manifest {
+    m.provide::<ProbeService>(0)
+        .provide_named::<Slot>("demo.exported#alternate", 0)
+        .uses_optional_named::<Slot>("demo.named#private", 0)
+        .uses_group::<Slot>("demo.group#steps", 0)
+        .uses_optional_named::<Slot>("demo.both#private", 0)
+        .uses_optional_named::<Slot>("demo.both", 0)
+}
+
+#[cfg(feature = "wire")]
 async fn check_incremental_families(scoped: bool) {
-    use plugin_sdk::discovery::{IncrementalServiceService, keys};
     use serde_json::Value;
 
+    const BLOCKED: &[&str] = &[
+        "demo.named",
+        "demo.exported",
+        "demo.group",
+        "demo.internal#hidden",
+        "demo.host-policy",
+        "demo.second-policy",
+        "aios.native.incremental",
+    ];
     struct Consumer;
     impl Probe for Consumer {
         async fn inspect(&self, ctx: &Ctx<'_, Call>) -> Result<String> {
-            assert!(ctx.get("demo.named")?.is_none());
-            assert!(ctx.get("demo.exported")?.is_none());
-            assert!(ctx.get("demo.group")?.is_none());
+            for &key in BLOCKED {
+                assert!(ctx.get(key)?.is_none(), "{key}");
+            }
             assert!(ctx.get("demo.named#private")?.is_none());
-            assert!(ctx.get("demo.host-policy")?.is_none());
-            assert!(ctx.get("demo.second-policy")?.is_none());
-            assert!(ctx.get("aios.native.incremental")?.is_none());
             assert_eq!(keys(ctx)?, ["demo.named.extra", "demo.named2", "memory"]);
             // A private typed route can exist without a manifest import.
             // Its isolation must not hide the name in the outer context.
@@ -316,21 +326,13 @@ async fn check_incremental_families(scoped: bool) {
     }
 
     let mut builder = host::builder();
-    let keys = [
-        "demo.named",
-        "demo.exported",
-        "demo.group",
-        "demo.both",
-        "demo.internal#hidden",
-        "demo.host-policy",
-        "demo.second-policy",
-        "aios.native.incremental",
-        "demo.named.extra",
-        "demo.named2",
-        "memory",
-    ];
-    let services = keys.iter().fold(Manifest::new("provider"), |m, key| {
-        m.provide_named::<IncrementalServiceService>(key, 0)
+    let names =
+        BLOCKED
+            .iter()
+            .copied()
+            .chain(["demo.both", "demo.named.extra", "demo.named2", "memory"]);
+    let services = names.clone().fold(Manifest::new("provider"), |m, key| {
+        m.provide_named::<Slot>(key, 0)
     });
     let address = services
         .exports
@@ -340,15 +342,15 @@ async fn check_incremental_families(scoped: bool) {
         .unwrap();
     let scope = [(address, ScopeLabel::new())];
     host::register(&mut builder, services, move |ctx| {
-        for key in keys {
-            ctx.provide_named::<IncrementalServiceService>(key, Endpoint(key))?;
+        for key in names.clone() {
+            ctx.provide_named::<Slot>(key, Endpoint(key))?;
         }
         Ok(())
     })
     .unwrap();
     // Discovery can be authorized before any of the declarations are added.
     let consumer = if scoped {
-        Manifest::new("consumer").allow_scoped_service_discovery::<IncrementalServiceService>()
+        Manifest::new("consumer").allow_scoped_service_discovery::<Slot>()
     } else {
         Manifest::new("consumer")
             .allow_discovery(&[
@@ -358,31 +360,16 @@ async fn check_incremental_families(scoped: bool) {
             ])
             .unwrap()
     };
-    let consumer =
-        consumer.restrict_service_discovery::<IncrementalServiceService>(["demo.host-policy"], &[]);
-    assert!(!consumer.discovery_granted::<IncrementalServiceService>("demo.host-policy"));
-    let consumer = consumer
-        .restrict_service_discovery::<IncrementalServiceService>(["demo.second-policy"], &[]);
-    assert!(!consumer.discovery_granted::<IncrementalServiceService>("demo.second-policy"));
-    host::register(
-        &mut builder,
-        consumer
-            .provide::<ProbeService>(0)
-            .provide_named::<IncrementalServiceService>("demo.exported#alternate", 0)
-            .uses_optional_named::<IncrementalServiceService>("demo.named#private", 0)
-            .uses_group::<IncrementalServiceService>("demo.group#steps", 0)
-            .uses_optional_named::<IncrementalServiceService>("demo.both#private", 0)
-            .uses_optional_named::<IncrementalServiceService>("demo.both", 0),
-        move |ctx| {
-            ctx.isolate_keys(&scope)
-                .provide_named::<IncrementalServiceService>("demo.named2", Endpoint("private"))?;
-            ctx.provide_named::<IncrementalServiceService>(
-                "demo.exported#alternate",
-                Endpoint("alternate"),
-            )?;
-            ctx.provide::<ProbeService>(Consumer)
-        },
-    )
+    let consumer = consumer.restrict_service_discovery::<Slot>(["demo.host-policy"], &[]);
+    assert!(!consumer.discovery_granted::<Slot>("demo.host-policy"));
+    let consumer = consumer.restrict_service_discovery::<Slot>(["demo.second-policy"], &[]);
+    assert!(!consumer.discovery_granted::<Slot>("demo.second-policy"));
+    host::register(&mut builder, family_routes(consumer), move |ctx| {
+        ctx.isolate_keys(&scope)
+            .provide_named::<Slot>("demo.named2", Endpoint("private"))?;
+        ctx.provide_named::<Slot>("demo.exported#alternate", Endpoint("alternate"))?;
+        ctx.provide::<ProbeService>(Consumer)
+    })
     .unwrap();
     let kernel = builder.build();
     kernel
@@ -395,15 +382,9 @@ async fn check_incremental_families(scoped: bool) {
             Box::pin(async move {
                 let outer = Ctx::from_invocation(raw);
                 let local = outer.isolate_keys(&scope);
-                assert_eq!(
-                    plugin_sdk::discovery::keys(&local).unwrap(),
-                    ["demo.named.extra", "memory"]
-                );
+                assert_eq!(keys(&local).unwrap(), ["demo.named.extra", "memory"]);
                 assert!(local.get("demo.named2").unwrap().is_none());
-                let explicit = local
-                    .get_named::<IncrementalServiceService>("demo.named2")
-                    .unwrap()
-                    .unwrap();
+                let explicit = local.get_named::<Slot>("demo.named2").unwrap().unwrap();
                 assert_eq!(
                     explicit.request("id".into(), Value::Null).await.unwrap(),
                     "private"
@@ -416,42 +397,18 @@ async fn check_incremental_families(scoped: bool) {
         .unwrap();
     handle
         .call(|_, raw| {
-            for key in [
-                "demo.named",
-                "demo.exported",
-                "demo.group",
-                "demo.internal#hidden",
-                "demo.host-policy",
-                "demo.second-policy",
-                "aios.native.incremental",
-            ] {
-                assert!(
-                    raw.get_discovered::<IncrementalServiceService>(key)
-                        .unwrap()
-                        .is_none(),
-                    "{key}"
-                );
-                assert!(
-                    raw.get_named::<IncrementalServiceService>(key).is_err(),
-                    "{key}"
-                );
+            for &key in BLOCKED {
+                assert!(raw.get_discovered::<Slot>(key).unwrap().is_none(), "{key}");
+                assert!(raw.get_named::<Slot>(key).is_err(), "{key}");
             }
             assert_eq!(
-                raw.discovered_names::<IncrementalServiceService>().unwrap(),
+                raw.discovered_names::<Slot>().unwrap(),
                 ["demo.named.extra", "demo.named2", "memory"]
             );
+            assert!(raw.get_discovered::<Slot>("demo.both").unwrap().is_none());
+            assert!(raw.get_named::<Slot>("demo.both").unwrap().is_some());
             assert!(
-                raw.get_discovered::<IncrementalServiceService>("demo.both")
-                    .unwrap()
-                    .is_none()
-            );
-            assert!(
-                raw.get_named::<IncrementalServiceService>("demo.both")
-                    .unwrap()
-                    .is_some()
-            );
-            assert!(
-                raw.get_discovered::<IncrementalServiceService>("demo.named.extra")
+                raw.get_discovered::<Slot>("demo.named.extra")
                     .unwrap()
                     .is_some()
             );
@@ -462,16 +419,24 @@ async fn check_incremental_families(scoped: bool) {
 #[cfg(feature = "wire")]
 #[test]
 fn sdk_catalog_filters_a_context_registered_directly_by_the_host() {
-    use plugin_sdk::discovery::{IncrementalServiceService, keys};
     let mut builder = host::KernelBuilder::new();
-    let names = ["demo#private", "memory", "other"];
+    let names = [
+        "demo#private",
+        "demo.both",
+        "demo.exported",
+        "demo.group",
+        "demo.named",
+        "memory",
+        "other",
+        "probe",
+    ];
     let services = names.iter().fold(Manifest::new("services"), |m, name| {
-        m.provide_named::<IncrementalServiceService>(name, 0)
+        m.provide_named::<Slot>(name, 0)
     });
     builder
         .register(services, move |ctx| {
             for name in names {
-                ctx.provide_named::<IncrementalServiceService>(name, Box::new(Endpoint(name)))?;
+                ctx.provide_named::<Slot>(name, Box::new(Endpoint(name)))?;
             }
             Ok(())
         })
@@ -479,12 +444,14 @@ fn sdk_catalog_filters_a_context_registered_directly_by_the_host() {
     // Deliberately bypass the SDK's host::register and prepare.
     builder
         .register(
-            Manifest::new("native")
+            family_routes(Manifest::new("native"))
                 .with_dynamic_lookups()
                 .uses_optional::<MemoryService>(2)
-                .provide::<ProbeService>(0)
-                .allow_scoped_service_discovery::<IncrementalServiceService>(),
-            |ctx| ctx.provide::<ProbeService>(Box::new(Reader)),
+                .allow_scoped_service_discovery::<Slot>(),
+            |ctx| {
+                ctx.provide_named::<Slot>("demo.exported#alternate", Box::new(Endpoint("alt")))?;
+                ctx.provide::<ProbeService>(Box::new(Reader))
+            },
         )
         .unwrap();
     let kernel = builder.build();
@@ -495,15 +462,24 @@ fn sdk_catalog_filters_a_context_registered_directly_by_the_host() {
         .service::<ProbeService>("main")
         .unwrap()
         .call(|_, raw| {
-            assert_eq!(
-                raw.discovered_names::<IncrementalServiceService>().unwrap(),
-                names
-            );
+            let raw_keys = raw.discovered_names::<Slot>().unwrap();
             let ctx = Ctx::from_invocation(raw);
             assert_eq!(keys(&ctx).unwrap(), ["other"]);
-            assert!(ctx.get("demo#private").unwrap().is_none());
-            assert!(ctx.get("memory").unwrap().is_none());
-            assert!(ctx.get("other").unwrap().is_some());
+            let alias = Manifest::new("local")
+                .provide_named::<Slot>("other#local", 0)
+                .exports[0]
+                .key();
+            let local = ctx.isolate_keys(&[(alias, ScopeLabel::new())]);
+            assert!(keys(&local).unwrap().is_empty());
+            assert!(local.get("other").unwrap().is_none());
+            for name in names {
+                assert_eq!(raw_keys.contains(&name), name != "demo.both", "{name}");
+                assert_eq!(
+                    ctx.get(name).unwrap().is_some(),
+                    matches!(name, "demo.both" | "other"),
+                    "{name}"
+                );
+            }
         })
         .unwrap();
 }

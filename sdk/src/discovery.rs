@@ -33,29 +33,38 @@ enum Binding<'a> {
 }
 
 #[cfg(not(plugin_image))]
-pub(crate) fn restrict(manifest: crate::Manifest) -> crate::Manifest {
+fn family(route: kernel::ServiceKey) -> Option<&'static str> {
     use kernel::Service;
+    let name = route.name?;
+    (route.service == IncrementalServiceService::ID)
+        .then(|| name.split_once('#').map_or(name, |(key, _)| key))
+}
+
+#[cfg(not(plugin_image))]
+pub(crate) fn restrict(manifest: crate::Manifest) -> crate::Manifest {
     if !manifest.has_discovery::<IncrementalServiceService>() {
         return manifest;
     }
     // Every declaration reserves its service type, just as resolve() does.
     // Incremental addresses additionally reserve the public part of "key#name".
-    let mut reserved = Vec::new();
-    for route in manifest
+    let reserved: Vec<_> = manifest
         .imports
         .iter()
         .map(|i| i.key())
         .chain(manifest.exports.iter().map(|e| e.key()))
-    {
-        if route.service == IncrementalServiceService::ID
-            && let Some(name) = route.name
-        {
-            reserved.push(name.split_once('#').map_or(name, |(key, _)| key));
-        }
-    }
+        .filter_map(family)
+        .collect();
     manifest
         .reserve_declared_service_names::<IncrementalServiceService>()
         .restrict_service_discovery::<IncrementalServiceService>(reserved, &['#'])
+}
+
+// A native caller can enter the SDK without going through restrict().
+#[cfg(not(plugin_image))]
+fn reserved(ctx: &Ctx<'_, Call>, name: &str) -> bool {
+    ctx.0
+        .local_service_keys()
+        .any(|k| k.service.name == name || family(k) == Some(name))
 }
 
 /// The kernel returns sorted, host-owned names in the invocation snapshot.
@@ -64,12 +73,7 @@ pub(crate) fn restrict(manifest: crate::Manifest) -> crate::Manifest {
 #[doc(hidden)]
 pub fn visible_service_keys(ctx: &Ctx<'_, Call>) -> Result<Vec<&'static str>> {
     let mut names = ctx.0.discovered_names::<IncrementalServiceService>()?;
-    // A host can wrap a native invocation without going through SDK
-    // registration. Keep the catalog consistent with resolve() there too.
-    let imports = ctx.0.declared_imports();
-    names.retain(|name| {
-        !name.contains('#') && !imports.iter().any(|i| i.key().service.name == *name)
-    });
+    names.retain(|name| !name.contains('#') && !reserved(ctx, name));
     Ok(names)
 }
 
@@ -217,6 +221,9 @@ pub(crate) fn resolve<'a>(ctx: &'a Ctx<'_, Call>, key: &str) -> Result<Option<Dy
         return Ok(Some(DynamicService {
             inner: Binding::Declared(Ctx(ctx.0.with_payload_floor(0)), codec),
         }));
+    }
+    if reserved(ctx, key) {
+        return Ok(None);
     }
     Ok(ctx
         .0
