@@ -7,7 +7,7 @@ use tokio::signal::unix::{SignalKind, signal};
 
 const USAGE: &str = concat!("see ", env!("CARGO_BIN_NAME"), " --help");
 
-enum Mode {
+pub(crate) enum Mode {
     Serve(Option<PluginSource>),
     Console(PluginSource),
     Managed(PluginSource, control::Endpoint),
@@ -54,25 +54,31 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Mode> {
 }
 
 pub(crate) fn run() -> Result<()> {
-    execute(parse(std::env::args_os().skip(1))?)
+    parse(std::env::args_os().skip(1))?.run()
 }
 
-pub(crate) fn start(directory: &std::path::Path, profile: &str, interactive: bool) -> Result<()> {
-    // SAFETY: both commands use the trusted installation and reviewed approvals
-    // selected locally by the operator. The control client cannot set a path.
-    let source = unsafe { PluginSource::trusted(directory, profile)? };
-    execute(if interactive {
-        Mode::Console(source)
-    } else {
-        Mode::Managed(source, control::Endpoint::bind(directory, profile)?)
-    })
-}
+impl Mode {
+    pub(crate) fn from_profile(
+        directory: &std::path::Path,
+        profile: &str,
+        interactive: bool,
+    ) -> Result<Self> {
+        // SAFETY: both commands use the trusted installation and reviewed approvals
+        // selected locally by the operator. The control client cannot set a path.
+        let source = unsafe { PluginSource::trusted(directory, profile)? };
+        Ok(if interactive {
+            Mode::Console(source)
+        } else {
+            Mode::Managed(source, control::Endpoint::bind(directory, profile)?)
+        })
+    }
 
-fn execute(mode: Mode) -> Result<()> {
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?
-        .block_on(serve(mode))
+    pub(crate) fn run(self) -> Result<()> {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?
+            .block_on(serve(self))
+    }
 }
 
 pub(crate) fn send(data: Value) -> Result<()> {

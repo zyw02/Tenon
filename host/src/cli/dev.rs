@@ -206,13 +206,16 @@ pub(super) fn run(home: &Path, name: &str, source: &Path, config: Option<Value>)
         profile,
         config,
     };
+    // Bind before publishing the directory. A status request or a fast
+    // first build can then queue even while the host is starting.
+    let host = process::Mode::from_profile(directory, PROFILE, false)?;
     process::send(
         json!({"state":"watching","source":session.source,"plugins":directory,"profile":PROFILE}),
     )?;
     thread::scope(|scope| {
         let (stop, rx) = mpsc::channel();
         scope.spawn(move || session.watch(rx));
-        let result = process::start(directory, PROFILE, false);
+        let result = host.run();
         drop(stop);
         result
     })

@@ -352,6 +352,13 @@ fn dev_reloads_dependencies_and_recovers_without_losing_the_last_generation() {
             .output()
             .unwrap()
     };
+    // The first status request needs no retry, even if the first build fails.
+    let initial = command(&["status"]);
+    assert!(initial.status.success(), "{initial:?}");
+    assert_eq!(
+        serde_json::from_slice::<Value>(&initial.stdout).unwrap()["pid"],
+        server.0.id()
+    );
     let wait = |expected: &str, error: &str| {
         let start = Instant::now();
         loop {

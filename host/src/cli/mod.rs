@@ -272,7 +272,7 @@ pub(crate) fn run() -> Result<()> {
             let kit = fs::File::open(&home)?;
             kit.try_lock_shared()
                 .map_err(|e| format!("runtime is being prepared: {e}"))?;
-            process::start(&directory, &selected, command == "console")
+            process::Mode::from_profile(&directory, &selected, command == "console")?.run()
         }
         "status" | "services" | "stop" | "manifest" | "load" | "remove" | "call" => {
             let n = match command.as_str() {
