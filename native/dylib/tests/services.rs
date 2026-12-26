@@ -171,21 +171,12 @@ fn compile_with_contracts(
     name: &str,
     cfgs: &[&str],
 ) -> (std::path::PathBuf, Vec<Shape>) {
-    use plugin_dylib_host::services::{CONTRACT_LINKER_SCRIPT, image_contracts};
+    use plugin_dylib_host::services::image_contracts;
     let (path, mut compiler) = lab.compiler(source, name);
     for &cfg in cfgs {
         compiler.args(["--cfg", cfg]);
     }
-    let script = lab.0.join("contracts.ld");
-    std::fs::write(&script, CONTRACT_LINKER_SCRIPT).unwrap();
-    assert!(
-        compiler
-            .arg("-Clink-arg=-T")
-            .arg(format!("-Clink-arg={}", script.display()))
-            .status()
-            .unwrap()
-            .success()
-    );
+    assert!(compiler.status().unwrap().success());
     let compiled = image_contracts(&path).unwrap();
     (path, compiled)
 }

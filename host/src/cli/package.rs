@@ -99,13 +99,8 @@ pub(super) fn compile(
     let output = dist.join(name);
     let filename = format!("{name}.so");
     let image = stage.0.join(&filename);
-    let script = stage.0.join("contracts.ld");
-    fs::write(&script, dylib_loader::services::CONTRACT_LINKER_SCRIPT)?;
     let mut rustc = compiler::rustc(home, false);
-    rustc
-        .env("PLUGIN_BUILD_NAME", name)
-        .arg("-Clink-arg=-T")
-        .arg(format!("-Clink-arg={}", script.display()));
+    rustc.env("PLUGIN_BUILD_NAME", name);
     if let Some(path) = dependencies {
         rustc.arg(format!("--emit=link,dep-info={}", path.display()));
     }
@@ -127,7 +122,6 @@ pub(super) fn compile(
             .arg("-o")
             .arg(&image),
     )?;
-    fs::remove_file(script)?;
     let declaration = describe(home, &image)?;
     let mut doc = Host::package_manifest(name, declaration.clone())?;
     doc["dylib"] =
@@ -138,7 +132,7 @@ pub(super) fn compile(
     dylib_loader::services::image_contracts(&image)?;
     doc["dylib"]["sha256"] = json!(sha);
     write_json(&stage.0.join("plugin.json"), &doc)?;
-    let _guard = files::lock(&dist)?;
+    let guard = files::lock(&dist)?;
     check_dir(&output)?;
     if output.try_exists()? {
         for file in fs::read_dir(&output)? {
@@ -155,6 +149,7 @@ pub(super) fn compile(
     } else {
         fs::rename(&stage.0, &output)?;
     }
+    drop(guard);
     // A watch build lives only until the reload. Do not advertise temporary
     // artifacts as a package or interleave them with the dev JSON stream.
     if dependencies.is_none() {

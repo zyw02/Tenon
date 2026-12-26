@@ -7,6 +7,7 @@ use syn::{Ident, ItemTrait, LitStr};
 /// The host reads these pointer-free records from the approved ELF without
 /// running plugin code. An empty method name terminates each record.
 pub(super) fn contract_record(
+    item: &Ident,
     key: &LitStr,
     version: &LitStr,
     metadata: &[TokenStream],
@@ -16,6 +17,13 @@ pub(super) fn contract_record(
             const RECORD: &str = concat!(#key, "\0", #version, "\0", #(#metadata)* "\0");
             #[used]
             #[unsafe(link_section = ".aios.contracts")]
+            // Exporting each record keeps it live in a Rust dylib, including
+            // a direct rustc build with section GC and multiple codegen units.
+            // Name the definition, not the key shared by independent modules.
+            #[unsafe(export_name = ::core::concat!(
+                "__aios_contract_", ::core::module_path!(), "_", ::core::stringify!(#item),
+                "_", ::core::line!(), "_", ::core::column!()
+            ))]
             static CONTRACT: [u8; RECORD.len()] = {
                 let mut bytes = [0; RECORD.len()];
                 bytes.copy_from_slice(RECORD.as_bytes());
@@ -59,7 +67,7 @@ impl Methods {
             aliases,
             scoped,
         } = self;
-        let record = contract_record(key, version, metadata);
+        let record = contract_record(name, key, version, metadata);
         quote! {
             #contract
             #vis struct #marker;

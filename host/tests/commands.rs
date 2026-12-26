@@ -571,6 +571,21 @@ fn legacy_discovery_stays_closed_until_an_explicit_grant_is_applied() {
         assert_eq!(request(&["load", "browser"])["replaced"], false);
         denied(&invoke, "service unavailable");
     }
+    // A new approval under the same omitted setting enables scoped lookup.
+    // Neither granting nor revoking access may silently alter a live caller.
+    assert!(approval["contracts"].is_array());
+    fs::write(&path, approval.to_string()).unwrap();
+    denied(&["load", "browser"], "discovery grants changed");
+    denied(&invoke, "service unavailable");
+    request(&["remove", "browser"]);
+    request(&["load", "browser"]);
+    assert_eq!(request(&invoke)["result"], "seen");
+    profile(Some(json!([])));
+    denied(&["load", "browser"], "discovery grants changed");
+    assert_eq!(request(&invoke)["result"], "seen");
+    request(&["remove", "browser"]);
+    request(&["load", "browser"]);
+    denied(&invoke, "service unavailable");
     profile(Some(json!(["example.echo"])));
     denied(&["load", "browser"], "discovery grants changed");
     denied(&invoke, "service unavailable");

@@ -5,6 +5,67 @@ use plugin_dylib_host::{Host, Tool};
 use std::{fs, path::Path};
 use support::*;
 
+#[cfg(feature = "services")]
+#[test]
+fn direct_rustc_keeps_unused_contracts_with_linker_gc() {
+    use object::ObjectSymbol;
+    use plugin_dylib_host::services::image_contracts;
+
+    let lab = Lab::new();
+    let source = lab.0.join("unused.rs");
+    let compile = |count| {
+        let methods: String = (0..count)
+            .map(|i| format!("async fn read{i}(&self) -> Result<()>;\n"))
+            .collect();
+        fs::write(
+            &source,
+            format!(
+                r#"#![allow(dead_code)]
+                extern crate plugin_abi as plugin_sdk;
+                use plugin_sdk::prelude::*;
+                mod unused {{
+                    use super::*;
+                    #[service(key = "cache", version = "1.0", wire)]
+                    pub trait Cache {{ {methods} }}
+                    #[accessor(key = "flag", version = "2.0", value = bool)]
+                    pub struct Flag;
+                }}
+                #[plugin(name = "unused")]
+                pub fn apply(_ctx: &mut Ctx<'_, Setup>) -> StartResult {{ Ok(()) }}"#
+            ),
+        )
+        .unwrap();
+        let (path, mut cmd) = lab.compiler(source.to_str().unwrap(), &format!("gc-{count}"));
+        let output = cmd
+            .args(["-Ccodegen-units=16", "-Clink-arg=-Wl,--gc-sections"])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let bytes = fs::read(&path).unwrap();
+        let elf = ElfFile64::<object::LittleEndian, _>::parse(&bytes[..]).unwrap();
+        let exports = elf.dynamic_symbols().filter(|symbol| {
+            symbol.is_definition()
+                && symbol
+                    .name()
+                    .is_ok_and(|n| n.starts_with("__aios_contract_"))
+        });
+        assert_eq!(exports.count(), 2);
+        image_contracts(&path)
+    };
+    let mut records = compile(1).unwrap();
+    records.sort_by(|a, b| a.key.cmp(&b.key));
+    assert_eq!(records.len(), 2);
+    assert_eq!(records[0].key, "cache");
+    assert_eq!(records[0].methods["read0"], 0);
+    assert_eq!(records[1].key, "flag");
+    assert_eq!(records[1].methods["get"], 0);
+    assert!(matches!(compile(129), Err(e) if e.to_string().contains("cache exceeds 128 methods")));
+}
+
 fn rejected(path: &Path, needle: &str) {
     let (k, h) = host("preflight", true);
     let err = k
