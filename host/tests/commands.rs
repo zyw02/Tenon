@@ -121,6 +121,7 @@ fn commands_target_a_specific_running_profile() {
 #[ignore = "requires PLUGIN_SDK_HOME from kernel prepare and rustc on PATH"]
 fn root_config_reload_distinguishes_types_with_identical_legacy_text() {
     use serde_json::json;
+    const PROFILE: &str = "typed";
     let home = PathBuf::from(std::env::var_os("PLUGIN_SDK_HOME").unwrap());
     let kernel = home.canonicalize().unwrap().join("kernel");
     let work =
@@ -170,22 +171,31 @@ fn root_config_reload_distinguishes_types_with_identical_legacy_text() {
             row["config"] = config;
         }
         fs::write(dir.join("input.json"), json!([row]).to_string()).unwrap();
-        run(dir, &["profile", "default", "--file", "input.json"]);
+        run(dir, &["profile", PROFILE, "--file", "input.json"]);
     };
     // Build and approve exactly once. Only the profile changes after startup.
     profile(Some(json!("123")));
     package(&["build", "settings", "--src", "settings.rs"]);
     let manifest = read("dist/settings/plugin.json");
     let digest = manifest["dylib"]["sha256"].as_str().unwrap();
-    package(&["install", "settings", "--sha256", digest, "--plugins", "."]);
+    package(&[
+        "install",
+        "settings",
+        "--sha256",
+        digest,
+        "--plugins",
+        ".",
+        "--profile",
+        PROFILE,
+    ]);
     let record = "settings.approved.json";
     let mut approval = read(record);
     let fallback = r#"{"fallback":true}"#;
     approval["config"] = json!(fallback);
     fs::write(dir.join(record), approval.to_string()).unwrap();
-    let mut host = start_with(Command::new(kernel), dir, "default");
+    let mut host = start_with(Command::new(kernel), dir, PROFILE);
     let snapshot = |typed: Value, text: &str| {
-        let status = run(dir, &["status"]);
+        let status = run(dir, &["status", "--profile", PROFILE]);
         assert_eq!(status["pid"], host.0.id());
         assert_eq!(status["selected"], json!({"settings":"settings"}));
         // This singleton has no in-flight calls. After load returns, verify
@@ -196,7 +206,10 @@ fn root_config_reload_distinguishes_types_with_identical_legacy_text() {
         assert_eq!(current["id"], "settings");
         assert_eq!(current.get("quarantine"), Some(&Value::Null));
         assert_eq!(
-            run(dir, &["call", "settings", "read", "null"])["result"],
+            run(
+                dir,
+                &["call", "settings", "read", "null", "--profile", PROFILE]
+            )["result"],
             json!([typed, text])
         );
         current["serial"].as_u64().unwrap()
@@ -209,7 +222,10 @@ fn root_config_reload_distinguishes_types_with_identical_legacy_text() {
         (None, json!({"fallback": true}), fallback),
     ] {
         profile(input);
-        assert_eq!(run(dir, &["load", "settings"])["replaced"], true);
+        assert_eq!(
+            run(dir, &["load", "settings", "--profile", PROFILE])["replaced"],
+            true
+        );
         let next = snapshot(typed, text);
         assert_ne!(serial, next);
         serial = next;
@@ -218,7 +234,7 @@ fn root_config_reload_distinguishes_types_with_identical_legacy_text() {
     // callable. Restoring its configuration must then be a no-op.
     profile(Some(json!([])));
     let rejected = cli(dir)
-        .args(["load", "settings", "--plugins"])
+        .args(["load", "settings", "--profile", PROFILE, "--plugins"])
         .arg(dir)
         .output()
         .unwrap();
@@ -227,9 +243,12 @@ fn root_config_reload_distinguishes_types_with_identical_legacy_text() {
     assert!(error.contains("settings reject arrays"), "{error}");
     assert_eq!(serial, snapshot(json!({"fallback": true}), fallback));
     profile(None);
-    assert_eq!(run(dir, &["load", "settings"])["replaced"], false);
+    assert_eq!(
+        run(dir, &["load", "settings", "--profile", PROFILE])["replaced"],
+        false
+    );
     assert_eq!(serial, snapshot(json!({"fallback": true}), fallback));
-    run(dir, &["stop"]);
+    run(dir, &["stop", "--profile", PROFILE]);
     assert!(host.0.wait().unwrap().success());
 }
 
