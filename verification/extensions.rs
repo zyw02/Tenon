@@ -13,8 +13,7 @@ verus! {
 pub open spec fn projected(compiled: Map<nat,nat>, grants: Set<nat>, reserved: Set<nat>)
     -> Map<nat,nat>
 {
-    Map::new(compiled.dom().intersect(grants).difference(reserved),
-             |k:nat| compiled[k])
+    compiled.restrict(grants.difference(reserved))
 }
 
 pub open spec fn accepted(shapes: Map<nat,nat>, catalog: Map<nat,nat>) -> bool {
@@ -107,6 +106,18 @@ pub proof fn cumulative_filters(candidates: Set<nat>, types: Set<nat>,
         restrict_names(candidates,types,host,adapter).contains(key) ==
             restrict_names(candidates,types,adapter,host).contains(key),
         !restrict_names(Set::empty(),types,host,adapter).contains(key),
+{}
+
+/// A later typed grant reserves its name in the enclosing manifest. A
+/// private view can hide further names without changing the parent's set.
+pub proof fn derived_discovery(candidates: Set<nat>, types: Set<nat>, late: nat,
+                              local: Set<nat>, host: Set<nat>, adapter: Set<nat>, key: nat)
+    ensures
+        restrict_names(candidates,types.insert(late),host,adapter).contains(key) <==>
+            restrict_names(candidates,types,host,adapter).contains(key) && key != late,
+        restrict_names(candidates,types.insert(late).union(local),host,adapter).contains(key) <==>
+            restrict_names(candidates,types.insert(late),host,adapter).contains(key)
+            && !local.contains(key),
 {}
 
 /// A path starts at a child and follows direct ownership (or required

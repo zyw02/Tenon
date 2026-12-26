@@ -174,19 +174,122 @@ async fn incremental_aliases_and_groups_reserve_exact_families() {
 }
 
 #[cfg(feature = "wire")]
-async fn check_incremental_families(scoped: bool) {
-    use plugin_sdk::discovery::{IncrementalService, IncrementalServiceService, keys};
-    use serde_json::Value;
+struct Endpoint(&'static str);
 
-    struct Endpoint(&'static str);
-    impl IncrementalService for Endpoint {
-        async fn request(&self, _: &Ctx<'_, Call>, _: String, _: Value) -> Result<Value> {
-            Ok(self.0.into())
-        }
-        async fn describe(&self) -> Result<Value> {
-            Ok(self.0.into())
+#[cfg(feature = "wire")]
+impl plugin_sdk::discovery::IncrementalService for Endpoint {
+    async fn request(
+        &self,
+        _: &Ctx<'_, Call>,
+        _: String,
+        _: plugin_sdk::Value,
+    ) -> Result<plugin_sdk::Value> {
+        Ok(self.0.into())
+    }
+    async fn describe(&self) -> Result<plugin_sdk::Value> {
+        Ok(self.0.into())
+    }
+}
+
+#[cfg(feature = "wire")]
+#[tokio::test]
+async fn injected_and_mounted_listeners_respect_a_late_typed_grant() {
+    use plugin_sdk::discovery::{IncrementalServiceService, keys};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[event(topic = "check", version = "1.0", dispatch = "emit", payload = AtomicUsize)]
+    struct Check;
+    fn listen(ctx: &mut Ctx<'_, Setup>) -> StartResult {
+        ctx.on_with_ctx::<Check>(|local, count| {
+            assert_eq!(keys(local)?, ["other"]);
+            assert!(local.get("other")?.is_some());
+            assert_eq!(local.get(MemoryService)?.unwrap().search("q")?, "typed:q");
+            count.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        })?;
+        Ok(())
+    }
+    struct Mount;
+    impl Probe for Mount {
+        async fn inspect(&self, ctx: &Ctx<'_, Call>) -> Result<String> {
+            ctx.inject::<MemoryService>(listen).await?;
+            Ok("mounted".into())
         }
     }
+    let mut builder = host::builder();
+    host::register(
+        &mut builder,
+        Manifest::new("provider")
+            .provide::<MemoryService>(2)
+            .emits::<Check>()
+            .provide_named::<IncrementalServiceService>("memory", 0)
+            .provide_named::<IncrementalServiceService>("other", 0),
+        |ctx| {
+            ctx.provide::<MemoryService>(Store("typed"))?;
+            ctx.provide_named::<IncrementalServiceService>("memory", Endpoint("shadow"))?;
+            ctx.provide_named::<IncrementalServiceService>("other", Endpoint("other"))
+        },
+    )
+    .unwrap();
+    host::register(
+        &mut builder,
+        Manifest::new("reader")
+            .observes::<Check>()
+            .provide::<ProbeService>(0)
+            .allow_scoped_service_discovery::<IncrementalServiceService>(),
+        |ctx| {
+            ctx.inject::<MemoryService>(listen)?;
+            ctx.provide::<ProbeService>(Mount)
+        },
+    )
+    .unwrap();
+    // This inserts a typed import *after* SDK registration.
+    builder.allow_lookup::<MemoryService>("reader").unwrap();
+    let kernel = builder.build();
+    let all = || host::Target::from_ids(&["reader", "provider"]);
+    kernel.set_target("main", all()).unwrap();
+    let handle = kernel.service::<ProbeService>("main").unwrap();
+    let check = |expected| {
+        handle
+            .call(|_, raw| {
+                assert!(
+                    raw.get_discovered::<IncrementalServiceService>("memory")
+                        .unwrap()
+                        .is_none()
+                );
+                assert!(
+                    raw.get_named::<IncrementalServiceService>("memory")
+                        .is_err()
+                );
+            })
+            .unwrap();
+        let calls = AtomicUsize::new(0);
+        kernel
+            .service::<MemoryService>("main")
+            .unwrap()
+            .call(|_, raw| raw.emit::<Check>(&calls))
+            .unwrap()
+            .unwrap();
+        assert_eq!(calls.load(Ordering::Relaxed), expected);
+    };
+    check(1);
+    assert_eq!(
+        ProbeService::bind(&handle).inspect().await.unwrap(),
+        "mounted"
+    );
+    check(2);
+    kernel
+        .set_target("main", host::Target::from_ids(&["reader"]))
+        .unwrap();
+    kernel.set_target("main", all()).unwrap();
+    check(2);
+}
+
+#[cfg(feature = "wire")]
+async fn check_incremental_families(scoped: bool) {
+    use plugin_sdk::discovery::{IncrementalServiceService, keys};
+    use serde_json::Value;
+
     struct Consumer;
     impl Probe for Consumer {
         async fn inspect(&self, ctx: &Ctx<'_, Call>) -> Result<String> {
@@ -197,7 +300,13 @@ async fn check_incremental_families(scoped: bool) {
             assert!(ctx.get("demo.host-policy")?.is_none());
             assert!(ctx.get("demo.second-policy")?.is_none());
             assert!(ctx.get("aios.native.incremental")?.is_none());
-            assert_eq!(keys(ctx)?, ["demo.named.extra", "demo.named2"]);
+            assert_eq!(keys(ctx)?, ["demo.named.extra", "demo.named2", "memory"]);
+            // A private typed route can exist without a manifest import.
+            // Its isolation must not hide the name in the outer context.
+            let private = ctx.isolate::<MemoryService>(None);
+            assert_eq!(keys(&private)?, ["demo.named.extra", "demo.named2"]);
+            assert!(private.get("memory")?.is_none());
+            assert!(ctx.get("memory")?.is_some());
             for key in ["demo.both", "demo.named.extra", "demo.named2"] {
                 let client = ctx.get(key)?.ok_or("missing default binding")?;
                 assert_eq!(client.call("id", Value::Null).await?, key);
@@ -218,6 +327,7 @@ async fn check_incremental_families(scoped: bool) {
         "aios.native.incremental",
         "demo.named.extra",
         "demo.named2",
+        "memory",
     ];
     let services = keys.iter().fold(Manifest::new("provider"), |m, key| {
         m.provide_named::<IncrementalServiceService>(key, 0)
@@ -234,7 +344,11 @@ async fn check_incremental_families(scoped: bool) {
         Manifest::new("consumer").allow_scoped_service_discovery::<IncrementalServiceService>()
     } else {
         Manifest::new("consumer")
-            .allow_discovery(&["demo.*".into(), "aios.native.incremental".into()])
+            .allow_discovery(&[
+                "demo.*".into(),
+                "aios.native.incremental".into(),
+                "memory".into(),
+            ])
             .unwrap()
     };
     let consumer =
@@ -291,7 +405,7 @@ async fn check_incremental_families(scoped: bool) {
             }
             assert_eq!(
                 raw.discovered_names::<IncrementalServiceService>().unwrap(),
-                ["demo.named.extra", "demo.named2"]
+                ["demo.named.extra", "demo.named2", "memory"]
             );
             assert!(
                 raw.get_discovered::<IncrementalServiceService>("demo.both")

@@ -393,6 +393,10 @@ GitHub Actions 使用 `sh verification/check.sh --mutations` 执行[模型清单
 
 [动态库装配](../native/dylib/src/services.rs)从镜像携带的契约中选出发现策略允许的增量服务，排除显式依赖、具名路由、组、自身导出和宿主内置服务。选中的契约按可选导入规则登记。镜像带有编译契约时，变更发现权限需要重新调用 `resolve_with_discovery`，包括原授权为空的情况。这样收窄范围会移除旧导入，扩大范围也会先校验新增的契约。[装配模型](../verification/extensions.rs)将完整契约抽象成标识，验证省略限制时沿用作用域可见性、显式列表只能缩小范围、空数组关闭发现，以及同一目录接纳的双方契约一致。[激活规则](../src/rules.rs)保证查询不构成启动依赖。实际的 ELF 读取、模式匹配和签名比较由[跨库回归](../native/dylib/tests/services.rs)覆盖。该用例还检查服务缺失、到达、撤回、恢复和启动时的可见性。
 
+[宿主追加授权](../src/assembly.rs)时，`Catalog::grant_lookup` 在写入强类型导入的同时保留它的服务名。仅采用共享名称空间的适配器启用此规则。[局部注入](../src/service/scoped.rs)和[运行中挂载](../src/service/scoped/control.rs)都经过 `Registration::create`。依赖必须来自登记清单或当前隔离标签。`activate` 沿用原所有者清单，分支的依赖只用于选择绑定，不会新增公开授权。私有类型的隔离标签只在该视图中遮蔽同名发现，外层权限不变。
+
+回归 `injected_and_mounted_listeners_respect_a_late_typed_grant` 在 SDK 登记后追加强类型 `memory`，并提供同名增量服务。启动时注入和运行时挂载的监听都能使用强类型绑定，枚举只返回另一个获准名称。撤回和恢复提供方后，两处监听仍然遵循原来的限制。
+
 **动态库登记和换版**
 
 [宿主](../host/src/runtime.rs)在启动和首次执行 `load` 时都调用 `Plugin::register_async`。[加载器](../native/dylib/src/services.rs)的 `resolve_description` 先把服务、组和导出写入实际清单，再由 `Plugin::factory` 将这份清单交给 SDK 的 `host::register_with_async`。同步入口 `Plugin::register` 走 `host::register_with`。两者都在 [`prepare`](../sdk/src/resident.rs) 中固定限制。此时尚未打开动态库，也没有选择内联或所有者线程回调。

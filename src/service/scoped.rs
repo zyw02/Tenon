@@ -165,6 +165,10 @@ impl Labels {
         }
         into[start..].reverse();
     }
+    pub(super) fn isolates_type(&self, name: &str) -> bool {
+        self.iter()
+            .any(|entry| matches!(entry, Attribute::Isolation(key, _) if key.service.name == name))
+    }
     pub(super) fn lookup(&self, key: ServiceKey) -> Option<ScopeLabel> {
         self.iter().find_map(|entry| match entry {
             Attribute::Isolation(k, label) if *k == key => Some(*label),
@@ -538,6 +542,8 @@ impl Registration {
         config: ConfigSpec,
         apply: Body,
     ) -> Result<Arc<Self>, CallError> {
+        // Both setup-time inject and CallContext::mount use this check.
+        // Required keys select dependencies, never additional public imports.
         for dep in &required {
             let key = dep.key();
             if labels.lookup(key).is_none()
@@ -784,6 +790,8 @@ impl Activations {
             let active = if let Some(active) = reused.filter(|_| reuse) {
                 active
             } else {
+                // Branches retain the same manifest, including typed name
+                // reservations. Private routes remain in the inherited labels.
                 let mut part = Started::new(owner.manifest.clone());
                 self.journal
                     .get_or_insert_default()

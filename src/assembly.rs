@@ -535,6 +535,9 @@ impl Catalog {
             });
         }
         if !manifest.imports.iter().any(|i| i.matches::<S>(key)) {
+            // KernelBuilder::allow_lookup can add a typed route after the
+            // adapter registered. Extend its reservations before activation.
+            manifest.reserve_added_lookup(S::ID.name);
             manifest
                 .imports
                 .push(Import::optional::<S>(S::CONTRACT.map_or(0, |c| c.0)));
