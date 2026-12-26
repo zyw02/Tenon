@@ -177,7 +177,7 @@ fn compile_with_contracts(
         compiler.args(["--cfg", cfg]);
     }
     assert!(compiler.status().unwrap().success());
-    let compiled = image_contracts(&path).unwrap();
+    let compiled = image_contracts(&path, false).unwrap();
     (path, compiled)
 }
 
@@ -509,11 +509,11 @@ async fn typed_get_uses_the_compiled_contract_without_an_image_import() {
         .staged()
         .resolve_with_discovery("typed-reader", routed, &compiled, Some(&grants))
         .unwrap();
-    let closed = catalog
+    catalog
         .staged()
         .resolve_with_discovery("typed-reader", reader.clone(), &compiled, Some(&[]))
         .unwrap();
-    let exact = catalog
+    catalog
         .staged()
         .resolve_with_discovery("typed-reader", reader.clone(), &compiled, Some(&grants))
         .unwrap();
@@ -547,9 +547,22 @@ async fn typed_get_uses_the_compiled_contract_without_an_image_import() {
 
     let mut batch = host::PluginBatch::new();
     let reader = plugin.register_async(&mut batch, &h).unwrap();
-    assert!(!reader.same_discovery(&denied));
-    assert!(!reader.same_discovery(&closed));
-    assert!(reader.same_discovery(&exact));
+    assert!(reader.validate_clients(&[]).is_err());
+    assert!(reader.validate_clients(&ambiguous).is_err());
+    reader.validate_clients(&compiled).unwrap();
+    reader.validate_clients(&repeated).unwrap();
+    // Rejected replacements must not exhaust the process-wide name budget.
+    for i in 0..1025 {
+        let extra = Shape {
+            key: format!("unapproved.{i}"),
+            ..expected.clone()
+        };
+        assert!(matches!(reader.validate_clients(&[extra]), Err(e)
+            if e.to_string().contains("compiled service bindings changed")));
+    }
+    let mut fresh = spec();
+    fresh.provide[0].key = "budget.available".into();
+    catalog.staged().resolve("text-provider", fresh).unwrap();
     let provider = catalog
         .resolve("text-provider", spec())
         .unwrap()

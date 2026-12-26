@@ -381,6 +381,13 @@ async fn a_denied_or_repeated_next_does_not_repeat_the_operation() -> Result<()>
 async fn compact_handlers_share_the_existing_event_and_lifecycle_paths() -> Result<()> {
     let lab = Lab::new();
     let path = lab.build("compact.rs", "compact");
+    let (business, mut cmd) = lab.compiler("compact.rs", "business");
+    assert!(
+        cmd.args(["--cfg", "business_ctx"])
+            .status()
+            .unwrap()
+            .success()
+    );
     let h = Host::new(BUDGET, 4, WAIT)?;
     let mut b = host::builder();
     let mut d = description();
@@ -389,12 +396,13 @@ async fn compact_handlers_share_the_existing_event_and_lifecycle_paths() -> Resu
     d.observes.insert(0, topic::<Notify>("parallel"));
     d.emits = vec![topic::<Around>("waterfall_async"), topic::<Audit>("emit")];
     d.hooks.truncate(1);
-    let deployment = contracts()
+    let registration = contracts()
         .resolve("bridge", d)?
-        .register_async(&mut b, &h)?
-        .select(SCOPE, artifact(&path, ""));
+        .register_async(&mut b, &h)?;
+    let deployment = registration.select(SCOPE, artifact(&path, ""));
+    let shadowed = registration.select(SCOPE, artifact(&business, ""));
     let k = b.build();
-    for _ in 0..2 {
+    for deployment in [&deployment, &deployment, &shadowed] {
         k.set_target_async(SCOPE, Target::new(&[deployment.selection()]))
             .await?;
         {

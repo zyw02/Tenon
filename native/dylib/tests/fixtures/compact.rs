@@ -1,18 +1,23 @@
 extern crate plugin_abi as plugin_sdk;
 include!("event_contracts.rs");
 
+#[cfg(business_ctx)]
 mod business {
     pub struct Ctx;
     impl Ctx {
         pub fn emit<E>(&self, _: &u64) {}
+        pub fn on<E>(&self, handler: impl FnOnce(u64, u64)) {
+            handler(1, 2);
+        }
     }
 }
 
 #[plugin(name = "bridge", observes(Notify), hook_phase(Around, "around"))]
 mod compact {
     use super::*;
+    #[cfg(business_ctx)]
     use crate::business::Ctx;
-    use plugin_sdk::prelude::Ctx as CallCtx;
+    use plugin_sdk::prelude::{Ctx as CallCtx, *};
     use std::sync::{
         Arc,
         atomic::{AtomicUsize, Ordering::SeqCst},
@@ -20,8 +25,15 @@ mod compact {
 
     struct Image(Arc<AtomicUsize>);
 
+    #[cfg(business_ctx)]
     fn log(bus: &Ctx) {
         bus.emit::<Secret>(&0);
+        bus.on::<Secret>(|_, _| {});
+    }
+    #[cfg(not(business_ctx))]
+    fn listen(ctx: &mut Ctx<'_, Setup>) -> StartResult {
+        ctx.on::<Record>(|| Ok(()))?;
+        Ok(())
     }
     impl Audit {
         fn send(ctx: &CallCtx<'_, Call>, id: &u64) -> StartResult {
@@ -43,6 +55,7 @@ mod compact {
     }
 
     async fn apply(ctx: _) {
+        #[cfg(business_ctx)]
         log(&Ctx);
         // These items only exist during setup, outside plugin_manifest.
         enum State {
@@ -82,7 +95,10 @@ mod compact {
             ctx.on(|_, _| {});
         }
         let hits = Arc::new(AtomicUsize::new(0));
+        #[cfg(business_ctx)]
         ctx.on::<Record>(|| Ok(()))?;
+        #[cfg(not(business_ctx))]
+        listen(ctx)?;
         ctx.plugin(|| Ok(()))?;
         ctx.inject::<()>(PluginConfig::new(4usize), |child| {
             assert_eq!(*child.config_snapshot::<usize>().unwrap(), 4);

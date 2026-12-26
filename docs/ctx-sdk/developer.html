@@ -573,7 +573,8 @@ pub fn apply(ctx: &amp;mut Ctx&lt;'_, Setup&gt;) -&gt; StartResult {
 </tr>
 </tbody>
 </table></div>
-<p>未指定 <code>--profile</code> 时使用 <code>default</code> 配置，初始内容为空。使用其他配置时，为安装、启动和后续管理命令指定同一个 <code>--profile NAME</code>。管理命令需要已有的 <code>kernel serve</code> 进程，详见<a href="#handbook-host--底座进程入口">底座进程入口</a>。</p>
+<p>未指定 <code>--profile</code> 时使用 <code>default</code> 配置，初始内容为空。使用其他配置时，为安装、启动和后续管理命令指定同一个 <code>--profile NAME</code>。</p>
+<p>管理命令连接已启动的 <a href="#handbook-host--底座进程入口"><code>kernel serve</code></a> 或 <a href="#handbook-runtime--本地开发与热加载"><code>kernel dev</code></a> 进程。管理开发会话时，将启动后首行 JSON 中的 <code>plugins</code> 路径存入变量 <code>DIR</code>，在命令中指定 <code>--plugins "$DIR"</code>。</p>
 <h3 id="handbook-runtime--5-构建插件">5. 构建插件</h3>
 <h4 id="handbook-runtime--准备构建环境">准备构建环境</h4>
 <p>插件和底座可以在不同机器上从源码独立构建。双方使用同一版 SDK 源码、依赖锁文件、Rust 1.98.1 和相同的目标平台，系统链接器及运行库须兼容。各自选择源码目录、Cargo 缓存和输出目录，无需容器或共享文件系统。</p>
@@ -752,7 +753,7 @@ done
 <div class="snippet"><div class="code-head">JSON<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-json">{ "id": "reader", "name": "reader-v1" }
 </code></pre></div>
 <p>需要限制调用方时再加 <code>discover</code>。例如，<code>"discover": ["example.echo"]</code> 只允许发现 <code>example.echo</code>。<code>"discover": []</code> 关闭对未声明服务的发现。限制同时适用于按名和强类型查询，已声明的依赖仍沿用原绑定。</p>
-<p><strong>升级提示</strong>　新版 <code>kernel install</code> 会保存动态库的契约。在 <code>profile.json</code> 中省略 <code>discover</code>，新安装的插件可以发现当前作用域内可见的增量服务。旧批准记录没有 <code>contracts</code> 字段时，省略 <code>discover</code> 仍关闭发现。旧版 <code>cordis.json</code> 省略该项以及仅有 <code>allowed-plugins.json</code> 时也保持关闭。若要在重新安装后保持关闭，请先设置 <code>"discover": []</code>。如需启用新默认，使用 <code>profile.json</code> 并通过新版 <code>kernel install</code> 重新安装。已加载的插件若授权范围改变，须先撤下再加载。</p>
+<p><strong>升级提示</strong>　新版 <code>kernel install</code> 会保存动态库的契约。在 <code>profile.json</code> 中省略 <code>discover</code>，新安装的插件可以发现当前作用域内可见的增量服务。旧批准记录没有 <code>contracts</code> 字段时，省略 <code>discover</code> 仍关闭发现，显式授权只允许按名查找。旧版 <code>cordis.json</code> 省略该项以及仅有 <code>allowed-plugins.json</code> 时也保持关闭。若要在重新安装后保持关闭，请先设置 <code>"discover": []</code>。如需启用新默认，使用 <code>profile.json</code> 并通过新版 <code>kernel install</code> 重新安装。已加载的插件若授权范围改变，须先撤下再加载。</p>
 <p><code>kernel build</code> 将编入动态库的服务契约随镜像打包。<code>kernel install</code> 校验镜像摘要后读取契约。宿主装配时只为授权范围内的增量服务建立默认绑定，并检查版本、方法名、参数个数和签名。宿主会检查发现范围内编入库中的全部契约，即使当前分支没有调用它们。显式声明的同键契约在首次装载和热替换时都要一致，关闭发现也不能跳过校验。已有的显式依赖、具名路由、组和自身导出优先。只声明具名实现时，<code>ctx.get("memory")</code> 和 <code>ctx.get(MemoryService)</code> 都不会从其他提供方补上默认实现。宿主内置服务仍沿用原声明。</p>
 <p>更改授权或已绑定的契约集合时，先撤回调用方，再重新加载。更换动态库 SDK 时，用 <code>kernel sdk-id</code> 核对兼容性并按目标 SDK 重编插件。</p>
 <h4 id="handbook-runtime--校验并安装插件">校验并安装插件</h4>
@@ -1363,8 +1364,9 @@ kernel stop
 </tr>
 </tbody>
 </table></div>
-<p><code>kernel status</code> 的 <code>workers</code> 是当前工作线程数。要确认宿主没有子进程，请同时检查 <code>children_complete</code> 为 <code>true</code> 且 <code>children</code> 为 <code>[]</code>。如果系统限制了进程可见范围，宿主无法查全时会返回 <code>children_complete: false</code> 和 <code>children: null</code>，仍会报告可见的工作线程。</p>
-<p>也可以单独启动 <code>kernel console --profile app</code>。命令直接写入控制台，例如 <code>status</code>、<code>load NAME</code>、<code>remove ID</code> 和 <code>stop</code>，关闭标准输入即可停机。控制台与常驻模式共用同一个程序和装配逻辑。只有 <code>serve</code> 打开本机管理通道。</p>
+<p><code>kernel status</code> 中的 <code>workers</code> 是动态库插件的工作线程数，等于共享线程数 <code>shared_workers</code> 与专用线程数 <code>dedicated_workers</code> 之和。</p>
+<p>宿主通过 Linux 的 <code>/proc</code> 逐个读取进程记录。扫描成功时，<code>children_scan_ok</code> 为 <code>true</code>，<code>children</code> 列出观察到的直接子进程 PID。空数组 <code>[]</code> 只表示本次未观察到子进程，子进程可能在两次采样之间启动并退出。若 <code>/proc</code> 限制进程可见范围或扫描失败，<code>children_scan_ok</code> 为 <code>false</code>，<code>children</code> 为 <code>null</code>，宿主仍会报告线程数。</p>
+<p><code>serve</code> 和 <a href="#handbook-runtime--本地开发与热加载"><code>dev</code></a> 都会打开本机管理通道。也可以单独启动 <code>kernel console --profile app</code>。控制台与常驻模式共用同一个程序和装配逻辑，直接从标准输入读取 <code>status</code>、<code>load NAME</code>、<code>remove ID</code> 和 <code>stop</code> 等命令。关闭标准输入也可停机。</p>
 <h3 id="handbook-host--在应用中嵌入宿主">在应用中嵌入宿主</h3>
 <p>已有 Rust 应用可以直接依赖 <code>plugin-host</code>，无需再启动一个进程。以下示例假定底座源码与应用目录并列，目录名为 <code>kernel</code>。</p>
 <div class="snippet"><div class="code-head">TOML<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-toml">[dependencies]
@@ -1521,6 +1523,7 @@ kernel.commit(candidate)?;
 <p><strong>宿主如何调用新服务。</strong> 使用强类型客户端调用 <code>ctx.echo().send(...)</code> 时，需要在编译时引用 <code>Echo</code>。通用管理入口可以使用 <code>contracts.services(&amp;kernel, scope)</code> 查看已就绪的增量服务，再通过 <code>contracts.call(&amp;kernel, scope, key, method, payload).await</code> 调用，无需引入业务契约。</p>
 <p><strong>插件如何获得发现权限。</strong> 动态库默认可发现当前作用域内可见的增量服务，profile 的 <code>discover</code> 可进一步限制范围。<code>kernel</code> 将授权和安装时读取的契约传给 <code>Contracts::resolve_with_discovery</code>，同时支持 <code>ctx.get("example.echo")?</code> 和 <code>ctx.get(EchoService)?</code>。内置模式下，宿主可以在登记入口前对调用方的声明设置相同授权。下面的 <code>browser</code> 使用<a href="#handbook-runtime--通用调用方源码">通用调用方源码</a>。</p>
 <p>新版 <code>kernel install</code> 会保存动态库的契约。在 <code>profile.json</code> 中省略 <code>discover</code>，新安装的插件可以发现当前作用域内可见的增量服务。旧批准记录没有 <code>contracts</code> 字段时，省略 <code>discover</code> 仍关闭发现。旧版 <code>cordis.json</code> 省略该项以及仅有 <code>allowed-plugins.json</code> 时也保持关闭。</p>
+<p>对没有 <code>contracts</code> 字段的旧记录，显式的 <code>discover</code> 列表只允许按名查询。比如，允许访问 <code>example.echo</code> 后，可以调用 <code>ctx.get("example.echo")?</code>。仅仅把 <code>EchoService</code> 编译进动态库并不会给旧插件新增强类型绑定。要用 <code>ctx.get(EchoService)?</code> 按需获取服务，请用匹配的 SDK 重编并安装，再撤下旧实例并加载新版。</p>
 <p>若要在重新安装后保持关闭，请先设置 <code>"discover": []</code>。如需启用新默认，使用 <code>profile.json</code> 并通过新版 <code>kernel install</code> 重新安装。已加载的插件若授权范围改变，须先撤下再加载。</p>
 <p><code>kernel check</code> 与 <code>kernel install</code> 按所选 profile 检查镜像中的契约。一个镜像为同一服务编入冲突契约时，安装会在替换旧制品前失败。宿主在装配和热加载时还会校验当前目录中的其他插件，单个包通过校验后仍可能与运行中的服务冲突。</p>
 <div class="snippet"><div class="code-head">RUST<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-rust">use plugin_sdk::{ManifestExt, host};

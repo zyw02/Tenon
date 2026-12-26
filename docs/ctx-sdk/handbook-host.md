@@ -66,9 +66,11 @@ kernel stop
 | 撤下指定插件 | `kernel remove ID --profile app` |
 | 退出并等待回收 | `kernel stop --profile app` |
 
-`kernel status` 的 `workers` 是当前工作线程数。要确认宿主没有子进程，请同时检查 `children_complete` 为 `true` 且 `children` 为 `[]`。如果系统限制了进程可见范围，宿主无法查全时会返回 `children_complete: false` 和 `children: null`，仍会报告可见的工作线程。
+`kernel status` 中的 `workers` 是动态库插件的工作线程数，等于共享线程数 `shared_workers` 与专用线程数 `dedicated_workers` 之和。
 
-也可以单独启动 `kernel console --profile app`。命令直接写入控制台，例如 `status`、`load NAME`、`remove ID` 和 `stop`，关闭标准输入即可停机。控制台与常驻模式共用同一个程序和装配逻辑。只有 `serve` 打开本机管理通道。
+宿主通过 Linux 的 `/proc` 逐个读取进程记录。扫描成功时，`children_scan_ok` 为 `true`，`children` 列出观察到的直接子进程 PID。空数组 `[]` 只表示本次未观察到子进程，子进程可能在两次采样之间启动并退出。若 `/proc` 限制进程可见范围或扫描失败，`children_scan_ok` 为 `false`，`children` 为 `null`，宿主仍会报告线程数。
+
+`serve` 和 [`dev`](handbook-runtime.md#本地开发与热加载) 都会打开本机管理通道。也可以单独启动 `kernel console --profile app`。控制台与常驻模式共用同一个程序和装配逻辑，直接从标准输入读取 `status`、`load NAME`、`remove ID` 和 `stop` 等命令。关闭标准输入也可停机。
 
 ## 在应用中嵌入宿主
 
@@ -181,6 +183,8 @@ let contracts = Contracts::new()
 **插件如何获得发现权限。** 动态库默认可发现当前作用域内可见的增量服务，profile 的 `discover` 可进一步限制范围。`kernel` 将授权和安装时读取的契约传给 `Contracts::resolve_with_discovery`，同时支持 `ctx.get("example.echo")?` 和 `ctx.get(EchoService)?`。内置模式下，宿主可以在登记入口前对调用方的声明设置相同授权。下面的 `browser` 使用[通用调用方源码](handbook-runtime.md#通用调用方源码)。
 
 新版 `kernel install` 会保存动态库的契约。在 `profile.json` 中省略 `discover`，新安装的插件可以发现当前作用域内可见的增量服务。旧批准记录没有 `contracts` 字段时，省略 `discover` 仍关闭发现。旧版 `cordis.json` 省略该项以及仅有 `allowed-plugins.json` 时也保持关闭。
+
+对没有 `contracts` 字段的旧记录，显式的 `discover` 列表只允许按名查询。比如，允许访问 `example.echo` 后，可以调用 `ctx.get("example.echo")?`。仅仅把 `EchoService` 编译进动态库并不会给旧插件新增强类型绑定。要用 `ctx.get(EchoService)?` 按需获取服务，请用匹配的 SDK 重编并安装，再撤下旧实例并加载新版。
 
 若要在重新安装后保持关闭，请先设置 `"discover": []`。如需启用新默认，使用 `profile.json` 并通过新版 `kernel install` 重新安装。已加载的插件若授权范围改变，须先撤下再加载。
 

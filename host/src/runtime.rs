@@ -29,6 +29,7 @@ struct Enrollment {
     description: Description,
     registration: Registered,
     discover: Option<Vec<String>>,
+    legacy: bool,
 }
 
 /// Snapshot for embedders. Selection does not imply dependency readiness.
@@ -139,17 +140,12 @@ impl Host {
                 let name = &entry.name;
                 let approval = approved(directory, name)?;
                 let image = approval.artifact(directory, name, entry.config.as_ref())?;
-                let (description, compiled, discover) = entry.bindings(approval);
-                let plugin = contracts.resolve_with_discovery(
-                    id,
-                    description.clone(),
-                    &compiled,
-                    discover,
-                )?;
+                let plugin = entry.resolve(&contracts, id, &approval)?;
                 let enrollment = Enrollment {
-                    description,
+                    discover: entry.grants(&approval).map(<[String]>::to_vec),
+                    legacy: approval.contracts.is_none(),
+                    description: approval.description,
                     registration: plugin.register_async(&mut builder, &loader)?,
-                    discover: discover.map(<[String]>::to_vec),
                 };
                 initial.push((id, name.clone(), image, enrollment));
             }
@@ -316,39 +312,37 @@ impl Host {
         let id = profile.slot(&approval.description.name)?;
         let row = &profile.0[id];
         let image = approval.artifact(&source.directory, name, row.config.as_ref())?;
-        let (description, compiled, discover) = row.bindings(approval);
+        let discover = row.grants(&approval);
+        let legacy = approval.contracts.is_none();
         let owner = row.owner.as_deref().map(|v| profile.slot(v)).transpose()?;
         let mut staged = None;
         let mut first = None;
         if let Some(existing) = self.registered.get(id) {
-            if existing.discover.as_deref() != discover {
+            // Under a nonempty allowlist a legacy factory grants names only.
+            // An identical contract-free selection is still a no-op. Never
+            // reuse that factory to activate a new typed client or vice versa.
+            let compiled = approval.contracts.as_deref().unwrap_or_default();
+            let mode_changed = legacy != existing.legacy
+                && discover.is_some_and(|names| !names.is_empty())
+                && (!compiled.is_empty() || self.active.get(id).is_none_or(|s| s.image != image));
+            if existing.discover.as_deref() != discover || mode_changed {
                 return Err(
                     "discovery grants changed; remove the plugin before reloading it".into(),
                 );
             }
-            if description != existing.description {
-                self.contracts.validate_replacement(id, description)?;
+            if approval.description != existing.description {
+                self.contracts
+                    .validate_replacement(id, approval.description)?;
                 return Err(
                     "incompatible plugin interface; review the new declaration first".into(),
                 );
             }
             // An unchanged declaration may still hide a changed client type,
             // even when the profile disables all undeclared service lookups.
-            let candidate = self.contracts.staged().resolve_with_discovery(
-                id,
-                description,
-                &compiled,
-                discover,
-            )?;
-            if !existing.registration.same_discovery(&candidate) {
-                return Err(
-                    "service contracts changed; remove the plugin before reloading it".into(),
-                );
-            }
+            existing.registration.validate_clients(compiled)?;
         } else {
             let catalog = self.contracts.staged();
-            let plugin =
-                catalog.resolve_with_discovery(id, description.clone(), &compiled, discover)?;
+            let plugin = row.resolve(&catalog, id, &approval)?;
             let mut batch = PluginBatch::new();
             let registration = plugin.register_async(&mut batch, &self.loader)?;
             first = Some(row.apply_groups(registration.select(scope, image.clone()))?);
@@ -356,9 +350,10 @@ impl Host {
             self.registered.insert(
                 id,
                 Enrollment {
-                    description,
+                    description: approval.description,
                     registration,
                     discover: discover.map(<[String]>::to_vec),
+                    legacy,
                 },
             );
             staged = Some(catalog);

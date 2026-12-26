@@ -759,18 +759,20 @@ impl Factory {
         &self,
         image: &crate::image::Image,
     ) -> crate::Result<Arc<[Shape]>> {
-        let compiled = image.contracts()?;
-        let selected = self
-            .policy
-            .select(&self.spec, &compiled)
+        self.validate_clients(&image.contracts()?)
             .map_err(|e| e.to_string())?;
+        Ok(self.discovered.clone())
+    }
+    fn validate_clients(&self, compiled: &[Shape]) -> Result<()> {
+        let selected = self.policy.select(&self.spec, compiled)?;
         if !selected.into_iter().eq(self.discovered.iter()) {
             return Err(format!(
-                "compiled service bindings changed for {}: resolve the plugin again before loading",
+                "compiled service bindings changed for {}: remove the plugin before reloading it",
                 self.id
-            ));
+            )
+            .into());
         }
-        Ok(self.discovered.clone())
+        Ok(())
     }
 
     fn origin<'a>(&'a self, ctx: &'a kernel::Context, index: usize) -> crate::host::Origin<'a> {
@@ -780,12 +782,14 @@ impl Factory {
             factory: self,
         }
     }
+    // Initial activation and each ReplicaImages::get share this service entry.
     fn open(&self, image: &Artifact, origin: &kernel::Context, index: usize) -> Result<Arc<Proxy>> {
         let (instance, declared) =
             self.loader
                 .load_image(self.id, image, true, Some(self.origin(origin, index)))?;
         self.validate(image, instance, declared)
     }
+    // Async activation and Deployment::replace_or_select both enter here.
     async fn open_async(
         &self,
         image: &Artifact,
@@ -901,11 +905,10 @@ pub struct Deployment {
     selection: ComponentSelection<'static>,
 }
 impl Registered {
-    /// Replacing code in-place must preserve the slot's approved bindings.
-    pub fn same_discovery(&self, candidate: &Plugin) -> bool {
-        // Both plans have already passed exact shape validation against the
-        // same catalog. Only additions or removals can differ at this point.
-        self.0.imports.keys().eq(candidate.imports.keys())
+    /// Verify a replacement under the original grants and declaration without
+    /// reserving permanent names for clients that cannot join the live slot.
+    pub fn validate_clients(&self, compiled: &[Shape]) -> Result<()> {
+        self.0.validate_clients(compiled)
     }
 
     /// Listeners and service exports must become visible in one kernel commit.

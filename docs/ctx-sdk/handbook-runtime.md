@@ -16,7 +16,9 @@
 | 调用 | `kernel call SERVICE METHOD JSON` | 向正在运行的底座提交一次服务调用 |
 | 停机 | `kernel stop` | 等待插件停用和资源回收 |
 
-未指定 `--profile` 时使用 `default` 配置，初始内容为空。使用其他配置时，为安装、启动和后续管理命令指定同一个 `--profile NAME`。管理命令需要已有的 `kernel serve` 进程，详见[底座进程入口](handbook-host.md#底座进程入口)。
+未指定 `--profile` 时使用 `default` 配置，初始内容为空。使用其他配置时，为安装、启动和后续管理命令指定同一个 `--profile NAME`。
+
+管理命令连接已启动的 [`kernel serve`](handbook-host.md#底座进程入口) 或 [`kernel dev`](#本地开发与热加载) 进程。管理开发会话时，将启动后首行 JSON 中的 `plugins` 路径存入变量 `DIR`，在命令中指定 `--plugins "$DIR"`。
 
 ## 5. 构建插件
 
@@ -162,7 +164,7 @@ echo-v1/
 
 需要限制调用方时再加 `discover`。例如，`"discover": ["example.echo"]` 只允许发现 `example.echo`。`"discover": []` 关闭对未声明服务的发现。限制同时适用于按名和强类型查询，已声明的依赖仍沿用原绑定。
 
-**升级提示**　新版 `kernel install` 会保存动态库的契约。在 `profile.json` 中省略 `discover`，新安装的插件可以发现当前作用域内可见的增量服务。旧批准记录没有 `contracts` 字段时，省略 `discover` 仍关闭发现。旧版 `cordis.json` 省略该项以及仅有 `allowed-plugins.json` 时也保持关闭。若要在重新安装后保持关闭，请先设置 `"discover": []`。如需启用新默认，使用 `profile.json` 并通过新版 `kernel install` 重新安装。已加载的插件若授权范围改变，须先撤下再加载。
+**升级提示**　新版 `kernel install` 会保存动态库的契约。在 `profile.json` 中省略 `discover`，新安装的插件可以发现当前作用域内可见的增量服务。旧批准记录没有 `contracts` 字段时，省略 `discover` 仍关闭发现，显式授权只允许按名查找。旧版 `cordis.json` 省略该项以及仅有 `allowed-plugins.json` 时也保持关闭。若要在重新安装后保持关闭，请先设置 `"discover": []`。如需启用新默认，使用 `profile.json` 并通过新版 `kernel install` 重新安装。已加载的插件若授权范围改变，须先撤下再加载。
 
 `kernel build` 将编入动态库的服务契约随镜像打包。`kernel install` 校验镜像摘要后读取契约。宿主装配时只为授权范围内的增量服务建立默认绑定，并检查版本、方法名、参数个数和签名。宿主会检查发现范围内编入库中的全部契约，即使当前分支没有调用它们。显式声明的同键契约在首次装载和热替换时都要一致，关闭发现也不能跳过校验。已有的显式依赖、具名路由、组和自身导出优先。只声明具名实现时，`ctx.get("memory")` 和 `ctx.get(MemoryService)` 都不会从其他提供方补上默认实现。宿主内置服务仍沿用原声明。
 

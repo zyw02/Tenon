@@ -221,6 +221,7 @@ impl Host {
                 &binary.sha256,
                 serial,
                 binary.shared() || direct_dispatch,
+                _origin.is_some(),
             )?);
             let ready = owner::Status {
                 output,

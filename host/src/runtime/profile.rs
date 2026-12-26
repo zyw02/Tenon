@@ -1,6 +1,6 @@
 use dylib_loader::{
     Artifact,
-    services::{Deployment, Description, Shape},
+    services::{Contracts, Deployment, Description, Plugin, Shape},
 };
 use plugin_sdk::{Manifest, ManifestExt, Result};
 use serde::Deserialize;
@@ -107,7 +107,7 @@ pub(super) struct Approved {
     digest: String,
     pub(super) description: Description,
     #[serde(default, deserialize_with = "present")]
-    contracts: Option<Vec<Shape>>,
+    pub(super) contracts: Option<Vec<Shape>>,
     shared: bool,
     #[serde(default)]
     config: String,
@@ -162,19 +162,29 @@ impl Row {
 
     // Old approvals predate scoped discovery. An empty contracts array is
     // a current approval, distinct from a missing field in an old record.
-    pub(super) fn bindings(
-        &self,
-        approval: Approved,
-    ) -> (Description, Vec<Shape>, Option<&[String]>) {
-        let discover: Option<&[String]> = match (self.discover.as_deref(), &approval.contracts) {
+    pub(super) fn grants(&self, approval: &Approved) -> Option<&[String]> {
+        match (self.discover.as_deref(), &approval.contracts) {
             (None, None) => Some(&[]),
             (grants, _) => grants,
-        };
-        (
-            approval.description,
-            approval.contracts.unwrap_or_default(),
-            discover,
-        )
+        }
+    }
+
+    pub(super) fn resolve(
+        &self,
+        catalog: &Contracts,
+        id: &'static str,
+        approval: &Approved,
+    ) -> Result<Plugin> {
+        let spec = approval.description.clone();
+        let grants = self.grants(approval);
+        match &approval.contracts {
+            Some(compiled) => catalog.resolve_with_discovery(id, spec, compiled, grants),
+            // Legacy grants authorize name lookup only. Unused client types in
+            // the image must not acquire bindings or invalidate a named grant.
+            None => catalog
+                .resolve(id, spec)?
+                .allow_discovery(grants.unwrap_or_default()),
+        }
     }
 
     pub(super) fn apply_groups(&self, mut deployment: Deployment) -> Result<Deployment> {

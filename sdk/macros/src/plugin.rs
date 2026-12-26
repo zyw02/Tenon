@@ -367,6 +367,22 @@ fn sdk_roots(items: &[Item], sdk: &Ident) -> Vec<Ident> {
 struct Contexts {
     roots: Vec<Ident>,
     names: BTreeSet<Ident>,
+    sdk_ctx: Vec<TokenStream>,
+    shadow_ctx: Vec<TokenStream>,
+}
+
+// Keep predicates for rustc. A cfg_attr can change the item arbitrarily.
+fn predicate(attrs: &[syn::Attribute]) -> Option<TokenStream> {
+    let mut tests = Vec::new();
+    for attr in attrs {
+        if attr.path().is_ident("cfg_attr") {
+            return None;
+        }
+        if attr.path().is_ident("cfg") {
+            tests.push(&attr.meta.require_list().ok()?.tokens);
+        }
+    }
+    Some(quote!(all(#(#tests),*)))
 }
 
 impl Contexts {
@@ -376,37 +392,56 @@ impl Contexts {
             // Keep the normal prelude and use super::* spellings. Explicit
             // imports and module items take precedence over wildcard imports.
             names: BTreeSet::from([parse_quote!(Ctx)]),
+            sdk_ctx: vec![],
+            shadow_ctx: vec![],
         };
         let mut other = BTreeSet::new();
         for item in items {
-            let name = match item {
+            let (name, attrs) = match item {
                 Item::Use(u) => {
-                    contexts.import(&u.tree, None, calls::conditional(&u.attrs), &mut other);
+                    contexts.import(&u.tree, None, &u.attrs, &mut other);
                     continue;
                 }
-                Item::Struct(i) => &i.ident,
-                Item::Enum(i) => &i.ident,
-                Item::Union(i) => &i.ident,
+                Item::Struct(i) => (&i.ident, &i.attrs),
+                Item::Enum(i) => (&i.ident, &i.attrs),
+                Item::Union(i) => (&i.ident, &i.attrs),
                 Item::Type(i) if matches!(&*i.ty, Type::Path(p) if contexts.qualified(p)) => {
+                    if i.ident == "Ctx" {
+                        contexts.sdk_ctx.extend(predicate(&i.attrs));
+                    }
                     if !calls::conditional(&i.attrs) {
                         contexts.names.insert(i.ident.clone());
                     }
                     continue;
                 }
-                Item::Type(i) => &i.ident,
+                Item::Type(i) => (&i.ident, &i.attrs),
                 _ => continue,
             };
-            other.insert(name.clone());
+            contexts.shadow(name, attrs, &mut other);
+        }
+        if !contexts.shadow_ctx.is_empty() && contexts.sdk_ctx.is_empty() {
+            other.insert(parse_quote!(Ctx));
         }
         contexts.names.retain(|name| !other.contains(name));
         contexts
     }
 
+    fn shadow(&mut self, name: &Ident, attrs: &[syn::Attribute], other: &mut BTreeSet<Ident>) {
+        if name == "Ctx"
+            && calls::conditional(attrs)
+            && let Some(test) = predicate(attrs)
+        {
+            self.shadow_ctx.push(test);
+        } else {
+            other.insert(name.clone());
+        }
+    }
+
     fn import(
         &mut self,
         tree: &syn::UseTree,
-        root: Option<&Ident>,
-        conditional: bool,
+        sdk: Option<bool>,
+        attrs: &[syn::Attribute],
         other: &mut BTreeSet<Ident>,
     ) {
         use syn::UseTree;
@@ -414,22 +449,34 @@ impl Contexts {
             UseTree::Name(n) => (&n.ident, &n.ident),
             UseTree::Rename(r) => (&r.ident, &r.rename),
             UseTree::Path(p) => {
-                return self.import(&p.tree, root.or(Some(&p.ident)), conditional, other);
+                let from_sdk = match sdk {
+                    None => self.roots.contains(&p.ident),
+                    Some(known) => known && (p.ident == "prelude" || p.ident == "services"),
+                };
+                return self.import(&p.tree, Some(from_sdk), attrs, other);
             }
             UseTree::Group(g) => {
                 for item in &g.items {
-                    self.import(item, root, conditional, other);
+                    self.import(item, sdk, attrs, other);
                 }
                 return;
             }
-            UseTree::Glob(_) => return,
+            UseTree::Glob(_) => {
+                if sdk == Some(true) {
+                    self.sdk_ctx.extend(predicate(attrs));
+                }
+                return;
+            }
         };
-        if source == "Ctx" && root.is_some_and(|r| self.roots.contains(r)) {
-            if !conditional {
+        if source == "Ctx" && sdk == Some(true) {
+            if local == "Ctx" {
+                self.sdk_ctx.extend(predicate(attrs));
+            }
+            if !calls::conditional(attrs) {
                 self.names.insert(local.clone());
             }
         } else {
-            other.insert(local.clone());
+            self.shadow(local, attrs, other);
         }
     }
 
@@ -441,7 +488,7 @@ impl Contexts {
             && path.last().is_some_and(|s| s.ident == "Ctx")
     }
 
-    fn recognizes(&self, ty: &Type) -> bool {
+    fn recognizes(&self, ty: &Type, plain_ctx: bool) -> bool {
         let Type::Reference(r) = ty else { return false };
         let Type::Path(p) = &*r.elem else {
             return false;
@@ -449,6 +496,7 @@ impl Contexts {
         self.qualified(p)
             || (p.qself.is_none()
                 && p.path.segments.len() == 1
+                && (plain_ctx || p.path.segments[0].ident != "Ctx")
                 && self.names.contains(&p.path.segments[0].ident))
     }
 }
@@ -464,22 +512,42 @@ fn scan_helper(
     if !sig.generics.params.is_empty() {
         return;
     }
-    let arguments = sig.inputs.iter().filter_map(|input| {
-        if let FnArg::Typed(arg) = input
-            && let Pat::Ident(ctx) = &*arg.pat
-        {
-            let kind = if contexts.recognizes(&arg.ty) {
-                Binding::View
+    let arguments = |plain_ctx| {
+        sig.inputs.iter().filter_map(move |input| {
+            if let FnArg::Typed(arg) = input
+                && let Pat::Ident(ctx) = &*arg.pat
+            {
+                let kind = if contexts.recognizes(&arg.ty, plain_ctx) {
+                    Binding::View
+                } else {
+                    Binding::Other
+                };
+                Some((ctx.ident.clone(), kind))
             } else {
-                Binding::Other
-            };
-            Some((ctx.ident.clone(), kind))
-        } else {
-            None
-        }
-    });
+                None
+            }
+        })
+    };
     let start = inferred.len();
-    calls::expand(body, arguments, owner, inferred);
+    if !contexts.shadow_ctx.is_empty() && arguments(true).ne(arguments(false)) {
+        // One choice for all bare Ctx parameters. Keep business callbacks
+        // intact and condition SDK shorthand and grants on the same imports.
+        let known = &contexts.sdk_ctx;
+        let shadow = &contexts.shadow_ctx;
+        let test = quote!(all(any(#(#known),*), not(any(#(#shadow),*))));
+        let mut other = body.clone();
+        calls::expand(&mut other, arguments(false), owner, inferred);
+        calls::guard(inferred, start, &[parse_quote!(#[cfg(not(#test))])]);
+        let here = inferred.len();
+        calls::expand(body, arguments(true), owner, inferred);
+        calls::guard(inferred, here, &[parse_quote!(#[cfg(#test)])]);
+        *body = parse_quote!({
+            #[cfg(not(#test))] #other
+            #[cfg(#test)] #body
+        });
+    } else {
+        calls::expand(body, arguments(true), owner, inferred);
+    }
     calls::guard(inferred, start, attrs);
 }
 
@@ -615,9 +683,9 @@ mod tests {
             ),
         ];
         let contexts = Contexts::new(&items, &parse_quote!(plugin_sdk));
-        assert!(!contexts.recognizes(&parse_quote!(&Ctx)));
-        assert!(contexts.recognizes(&parse_quote!(&CallCtx<'_, Call>)));
-        assert!(contexts.recognizes(&parse_quote!(&mut SetupCtx<'_>)));
+        assert!(!contexts.recognizes(&parse_quote!(&Ctx), true));
+        assert!(contexts.recognizes(&parse_quote!(&CallCtx<'_, Call>), true));
+        assert!(contexts.recognizes(&parse_quote!(&mut SetupCtx<'_>), true));
     }
 
     #[test]

@@ -317,7 +317,7 @@ fn admission_rejects_mixed_image_before_replacing_an_approved_package() {
     let original = read();
     // Even an unused service must survive linker garbage collection. Reading
     // its contract must not add it to the portable list of dependencies.
-    let compiled = dylib_loader::services::image_contracts(&dir.join("reader.so")).unwrap();
+    let compiled = dylib_loader::services::image_contracts(&dir.join("reader.so"), false).unwrap();
     let mut keys: Vec<_> = compiled.iter().map(|shape| shape.key.as_str()).collect();
     keys.sort_unstable();
     assert_eq!(keys, ["cache", "enabled", "fixed", "memory"]);
@@ -373,9 +373,8 @@ fn admission_rejects_mixed_image_before_replacing_an_approved_package() {
             .unwrap()
     };
     let started = direct.join("reader-started");
-    // Keep the manifest valid and approve the changed digest. Only the
-    // retained metadata can reject either of these otherwise valid files.
-    use object::{Object, ObjectSection, read::elf::ElfFile64};
+    // Keep the manifest valid and approve each changed digest.
+    use object::{Object, ObjectSection, ObjectSymbol, read::elf::ElfFile64};
     use ring::digest;
     let [image, manifest] = good;
     let elf = ElfFile64::<object::LittleEndian, _>::parse(&image[..]).unwrap();
@@ -399,6 +398,15 @@ fn admission_rejects_mixed_image_before_replacing_an_approved_package() {
         assert!(!output.status.success() && err.contains(error), "{err}");
         assert!(!started.exists());
     };
+    let entry = elf
+        .dynamic_symbols()
+        .find(|s| s.name().ok() == Some("aios_describe_v1"))
+        .unwrap();
+    change(
+        entry.name_bytes().unwrap(),
+        b'_',
+        "expected a service image",
+    );
     change(
         section.name_bytes().unwrap(),
         b'_',
@@ -492,8 +500,9 @@ fn commands_target_a_specific_running_profile() {
 fn legacy_discovery_stays_closed_until_an_explicit_grant_is_applied() {
     use serde_json::json;
     const PROFILE: &str = "legacy";
-    let work =
-        Workspace(std::env::temp_dir().join(format!("kernel grants {}", std::process::id())));
+    let work = Workspace(
+        std::env::temp_dir().join(format!("kernel legacy grants {}", std::process::id())),
+    );
     let dir = &work.0;
     fs::create_dir(dir).unwrap();
     let profile = |grants: Option<Value>| {
@@ -517,10 +526,16 @@ fn legacy_discovery_stays_closed_until_an_explicit_grant_is_applied() {
         );
     };
     profile(None);
-    for name in ["echo", "browser"] {
-        let source = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../sdk/interop/basic")
-            .join(format!("{name}.rs"));
+    let basic = Path::new(env!("CARGO_MANIFEST_DIR")).join("../sdk/interop/basic");
+    // An unused typed client in the image must not invalidate the legacy
+    // browser's explicit grant to look up that same service by name.
+    fs::copy(basic.join("api.rs"), dir.join("api.rs")).unwrap();
+    let browser = fs::read_to_string(basic.join("browser.rs")).unwrap();
+    fs::write(dir.join("browser.rs"), format!("{browser}\nmod api;\n")).unwrap();
+    for (name, source) in [
+        ("echo", basic.join("echo.rs")),
+        ("browser", dir.join("browser.rs")),
+    ] {
         package(&["build", name, "--src", source.to_str().unwrap()]);
         let file = dir.join("dist").join(name).join("plugin.json");
         let doc: Value = serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
@@ -571,9 +586,26 @@ fn legacy_discovery_stays_closed_until_an_explicit_grant_is_applied() {
         assert_eq!(request(&["load", "browser"])["replaced"], false);
         denied(&invoke, "service unavailable");
     }
+    profile(Some(json!(["example.echo"])));
+    request(&["remove", "browser"]);
+    request(&["load", "browser"]);
+    assert_eq!(request(&invoke)["result"], "seen");
+    fs::write(&path, approval.to_string()).unwrap();
+    denied(&["load", "browser"], "discovery grants changed");
+    assert_eq!(request(&invoke)["result"], "seen");
+    request(&["remove", "browser"]);
+    fs::write(&path, legacy.to_string()).unwrap();
+    profile(None);
+    request(&["load", "browser"]);
     // A new approval under the same omitted setting enables scoped lookup.
     // Neither granting nor revoking access may silently alter a live caller.
-    assert!(approval["contracts"].is_array());
+    assert!(
+        approval["contracts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["key"] == "example.echo")
+    );
     fs::write(&path, approval.to_string()).unwrap();
     denied(&["load", "browser"], "discovery grants changed");
     denied(&invoke, "service unavailable");

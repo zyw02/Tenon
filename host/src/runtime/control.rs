@@ -261,10 +261,7 @@ impl Host {
                 let approval = approved(&source.directory, name)?;
                 let profile = Profile::read(&source.directory, &source.profile)?;
                 let id = profile.slot(&approval.description.name)?;
-                let (description, compiled, discover) = profile.0[id].bindings(approval);
-                let plugin = self.contracts.staged().resolve_with_discovery(
-                    id, description, &compiled, discover,
-                )?;
+                let plugin = profile.0[id].resolve(&self.contracts.staged(), id, &approval)?;
                 plugin.plugin_json(name, "0.1.0")
             }
             #[cfg(feature = "examples")]

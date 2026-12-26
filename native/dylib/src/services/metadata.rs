@@ -7,9 +7,11 @@ use object::{
 };
 use std::{fs::File, path::Path};
 
-/// Read the private, digest-checked image before publishing an approval.
-pub fn image_contracts(path: &Path) -> Result<Vec<Shape>> {
-    file_contracts(&File::open(path)?)
+/// Apply the loader's read-only checks before publishing a service image.
+pub fn image_contracts(path: &Path, shared: bool) -> Result<Vec<Shape>> {
+    let file = File::open(path)?;
+    crate::image::preflight(&file, shared, true)?;
+    file_contracts(&file)
 }
 
 pub(crate) fn file_contracts(file: &File) -> Result<Vec<Shape>> {
