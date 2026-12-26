@@ -9,11 +9,10 @@ esac
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
 
-jar=${AIOS_TLA_JAR:-"$scratch/tla2tools.jar"}
-if [ -z "${AIOS_TLA_JAR:-}" ]; then
-    curl --fail --silent --show-error --location \
-        https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar \
-        --output "$jar"
+jar=${AIOS_TLA_JAR:-"$PWD/target/tla2tools.jar"}
+if [ ! -f "$jar" ]; then
+    echo "Set AIOS_TLA_JAR to tla2tools.jar 1.7.4. See verification/README.md" >&2
+    exit 1
 fi
 printf '%s  %s\n' '936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88' "$jar" | sha256sum --check
 
