@@ -489,10 +489,12 @@ impl Contexts {
     }
 
     fn recognizes(&self, ty: &Type, plain_ctx: bool) -> bool {
-        let Type::Reference(r) = ty else { return false };
-        let Type::Path(p) = &*r.elem else {
-            return false;
+        // Async mounts own their setup context. Synchronous callbacks borrow it.
+        let ty = match ty {
+            Type::Reference(r) => &r.elem,
+            _ => ty,
         };
+        let Type::Path(p) = ty else { return false };
         self.qualified(p)
             || (p.qself.is_none()
                 && p.path.segments.len() == 1
@@ -673,6 +675,35 @@ mod tests {
     }
 
     #[test]
+    fn async_mounts_can_take_a_context_by_value_without_exporting_child_services() {
+        let module = parse_quote! {
+            mod plugin {
+                use plugin_sdk::prelude::*;
+                fn apply(ctx: _) {
+                    ctx.plugin_async(mount)?;
+                }
+                fn mount<'a>(mut child: Ctx<'a, Setup>) -> ServiceFuture<'a, StartResult> {
+                    Box::pin(async move {
+                        child.once::<Tick>(|ctx, id| ctx.emit::<Reply>(id))?;
+                        child.provide::<Private>(Service)?;
+                        Ok(())
+                    })
+                }
+                fn business(other: other::Ctx) {
+                    other.once::<Unrelated>(|_, _| ());
+                }
+            }
+        };
+        let expanded = expand(quote!(), module, true, &parse_quote!(plugin_sdk))
+            .unwrap()
+            .to_string();
+        assert_eq!(expanded.matches("infer_listener").count(), 1);
+        assert_eq!(expanded.matches("infer_emitter").count(), 1);
+        assert_eq!(expanded.matches("once_with_ctx").count(), 1);
+        assert!(!expanded.contains("infer_provider"));
+    }
+
+    #[test]
     fn explicit_context_names_override_the_prelude() {
         let items = [
             parse_quote!(
@@ -690,6 +721,8 @@ mod tests {
         ];
         let contexts = Contexts::new(&items, &parse_quote!(plugin_sdk));
         assert!(!contexts.recognizes(&parse_quote!(&Ctx), true));
+        assert!(!contexts.recognizes(&parse_quote!(Ctx), true));
+        assert!(contexts.recognizes(&parse_quote!(SetupCtx<'_>), true));
         assert!(contexts.recognizes(&parse_quote!(&CallCtx<'_, Call>), true));
         assert!(contexts.recognizes(&parse_quote!(&mut SetupCtx<'_>), true));
     }

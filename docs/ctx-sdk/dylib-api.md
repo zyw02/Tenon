@@ -40,7 +40,7 @@ fn apply(ctx: _, config: plugin_sdk::Value) {
 - `kernel build NAME` 和 `kernel dev NAME` 使用 NAME 作为默认插件 ID。若同一插件有多个构建名，请显式指定稳定的 `name`。
 - `ctx: _` 由宏补全为启动上下文。配置参数可省略。省略返回类型时，入口可以用带分号的语句、`for`、`while` 或没有 `else` 的 `if` 结尾，宏会补上 `Ok(())`。在普通代码块、`#[cfg]` 代码块或 `if/else` 的各分支中也可以这样写。其他尾表达式须返回 `StartResult`，其中的错误会交给宿主处理。
 - 宏从入口上下文直接调用的 `provide::<S>` 推导公开服务，从 `on`、`once` 等推导监听。根据事件的分发模式区分通知和 Hook。显式阶段保留，重复使用同一契约只生成一条对应方向的声明。隔离视图或子插件中的私有提供不会变成公开导出。
-- 若服务方法中还会 `emit`、`serial`、`bail` 或 `waterfall`，把 `#[plugin]` 放在包含 `apply` 和实现的内联模块上，例如 `#[plugin] mod greeter { … }`。宏可以读取该模块里非泛型函数和方法对 `&Ctx` 参数的直接调用，保留局部 `use`、类型别名和 `#[cfg]` 条件。辅助函数中的公开服务、其他文件、动态别名、`cfg_attr` 或另一个宏生成的调用请显式声明。
+- 若服务方法中还会 `emit`、`serial`、`bail` 或 `waterfall`，把 `#[plugin]` 放在包含 `apply` 和实现的内联模块上，例如 `#[plugin] mod greeter { … }`。宏能识别模块内非泛型函数和方法里直接使用 `Ctx`、`&Ctx` 或 `&mut Ctx` 参数的调用，包括 `plugin_async` 和 `inject_async` 按值传入的上下文。局部 `use`、类型别名和 `#[cfg]` 条件会保留。辅助函数中的公开服务、其他文件、动态别名、`cfg_attr` 或另一个宏生成的调用请显式声明。
 - 在内联模块里可使用预导入的 `Ctx` 或完整路径 `plugin_sdk::Ctx`。如果业务代码也有 `Ctx`，在模块内写 `use plugin_sdk::prelude::Ctx as CallCtx`，让宏识别 `&CallCtx`。只写 `use super::Ctx` 时，宏看不到类型来源，需显式声明事件。按条件切换上下文时，把声明和调用放在同一 `#[cfg(...)]` 块内，或使用不同的变量名。
 - 交换两个独立的 `ctx.provide` 调用不会改变推导出的服务清单。代码仍按书写顺序执行，手写声明保留原来的顺序。
 - 上述范围内的监听、异步 Hook 续体、局部挂载和清理回调可以直接返回 `async move { … }`。宏为它们补齐装箱，对 `inject`、`plugin` 和 `defer` 选择对应的异步接口。原有显式声明和 `Box::pin` 写法仍可使用。推导在编译期完成，宿主在启动前检查产物中的声明。
