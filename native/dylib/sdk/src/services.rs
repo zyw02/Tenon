@@ -395,6 +395,9 @@ pub struct Setup {
     pub(crate) slots: Mutex<Vec<Weak<crate::child::Binding>>>,
     pub(crate) tasks: Mutex<Vec<Weak<crate::task::Binding>>>,
     pub(crate) startup: Option<Box<ReturnPath>>,
+    // The startup port already borrows the child's mounted view. Only a
+    // further isolation in this apply can shadow a binding on that port.
+    pub(crate) inherited: Scopes,
     pub(crate) offers: BTreeMap<String, crate::provision::Offer>,
     pub(crate) status: CleanupStatus,
     pub(crate) description: Description,
@@ -418,6 +421,7 @@ impl Setup {
     ) -> Self {
         Self {
             startup: None,
+            inherited: vec![],
             slots: Mutex::default(),
             tasks: Mutex::default(),
             status,
@@ -463,7 +467,7 @@ impl Source<'_> {
         match self {
             Source::Call(ctx) => Box::pin(ctx.request(key, op, value, alias)),
             Source::Setup(ctx) => {
-                Box::pin(async move { ctx.startup()?.request(key, op, value, alias).await })
+                Box::pin(async move { ctx.startup(key)?.request(key, op, value, alias).await })
             }
             Source::Cleanup(ctx) => Box::pin(async move {
                 let path = ctx.retiring().ok_or("no bound cleanup dependency")?;
@@ -629,11 +633,7 @@ impl TypedGet for Ctx<'_, Call> {
 }
 impl TypedGet for Ctx<'_, Setup> {
     fn get<S: Contract>(&self) -> Result<Option<S::Client<'_>>> {
-        if !self.has_binding(S::KEY) {
-            return Ok(None);
-        }
-        let (path, scopes) = self.startup_path()?;
-        Ok(path.visible(scopes, S::KEY)?.then(|| self.service::<S>()))
+        Ok(self.startup_visible(S::KEY)?.then(|| self.service::<S>()))
     }
 }
 impl TypedGet for Ctx<'_, crate::Cleanup> {
@@ -690,21 +690,30 @@ impl Ctx<'_, crate::Cleanup> {
     }
 }
 impl Ctx<'_, Setup> {
-    fn startup_path(&self) -> Result<(&ReturnPath, &Scopes)> {
-        let View::Setup(s, scopes) = &self.0 else {
+    fn startup_path(&self) -> Result<&ReturnPath> {
+        let View::Setup(s, _) = &self.0 else {
             unreachable!()
         };
-        Ok((
-            s.startup.as_deref().ok_or(
-                "service lookup in apply requires async registration and declared dependencies",
-            )?,
-            scopes,
-        ))
+        s.startup.as_deref().ok_or_else(|| {
+            "service lookup in apply requires async registration and a bound service".into()
+        })
     }
-    fn startup(&self) -> Result<Ctx<'_, Call>> {
-        let (path, scopes) = self.startup_path()?;
+    fn shadowed(&self, key: &str) -> bool {
+        let View::Setup(state, scopes) = &self.0 else {
+            unreachable!()
+        };
+        scopes
+            .iter()
+            .any(|entry| entry.0.key == key && !state.inherited.contains(entry))
+    }
+    fn startup(&self, key: &str) -> Result<Ctx<'_, Call>> {
+        if self.shadowed(key) {
+            return Err(format!("unavailable service {key}"));
+        }
+        // The host resolves requests against the mount snapshot. Sending
+        // those labels again would attempt to isolate an already bound view.
         Ok(Ctx(
-            View::Owner(path, None, scopes.clone()),
+            View::Owner(self.startup_path()?, None, vec![]),
             std::marker::PhantomData,
             self.2.clone(),
         ))
@@ -713,40 +722,45 @@ impl Ctx<'_, Setup> {
     pub fn service<S: Contract>(&self) -> S::Client<'_> {
         S::client(Client(Source::Setup(self), Cow::Borrowed(S::KEY), None))
     }
-    fn has_binding(&self, key: &str) -> bool {
+    fn startup_visible(&self, key: &str) -> Result<bool> {
+        if self.shadowed(key) {
+            return Ok(false);
+        }
         let View::Setup(setup, _) = &self.0 else {
             unreachable!()
         };
         if let Some(path) = &setup.startup {
-            return path.declared(key).is_some();
+            return Ok(path.declared(key).unwrap_or(false));
         }
         // Preserve the diagnostic for declared imports without a startup port.
-        setup
+        if setup
             .description
             .inject
             .iter()
             .chain(&setup.description.optional)
             .any(|s| s.key == key)
+        {
+            self.startup_path()?;
+        }
+        Ok(false)
     }
     #[doc(hidden)]
     pub fn discovered_client(&self, key: &str) -> Result<Option<NamedClient<'_>>> {
-        if key.contains('#') || !self.has_binding(key) {
+        if key.contains('#') || !self.startup_visible(key)? {
             return Ok(None);
         }
-        let (path, scopes) = self.startup_path()?;
-        let found = path.scoped(scopes, key)?.unwrap_or(false);
-        Ok(found.then(|| NamedClient(Source::Setup(self), key.to_owned())))
+        Ok(Some(NamedClient(Source::Setup(self), key.to_owned())))
     }
     pub fn get_named<S: Contract>(&self, name: &'static str) -> Result<Option<S::Client<'_>>> {
         let key = named(S::KEY, name)?;
-        let (path, scopes) = self.startup_path()?;
-        Ok(path
-            .visible(scopes, &key)?
+        Ok(self
+            .startup_path()?
+            .visible(&vec![], &key)?
             .then(|| S::client(Client(Source::Setup(self), Cow::Owned(key), None))))
     }
     pub fn get_group<S: Contract>(&self, name: &'static str) -> Result<Vec<S::Client<'_>>> {
         let key = named(S::KEY, name)?;
-        let (path, _) = self.startup_path()?;
+        let path = self.startup_path()?;
         let (key, count) = path
             .groups
             .iter()
