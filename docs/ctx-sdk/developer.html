@@ -1515,6 +1515,8 @@ kernel.commit(candidate)?;
 <p><strong>宿主如何更新插件。</strong> 调用 <code>deployment.replace_or_select(image).await?</code>。返回 <code>Replacement::Applied(changed)</code> 时，服务更新已经结束。返回 <code>Replacement::Target(next)</code> 时，保留其他插件的选择，用 <code>next.selection()</code> 替换目标插件并提交完整 <code>Target</code>。提交成功后保存 <code>next</code>。如果新版新增局部插件或清理动作，<code>next</code> 可能已经完成初始化，重新调用 <code>select</code> 会重复初始化。</p>
 <p><strong>宿主如何调用新服务。</strong> 使用强类型客户端调用 <code>ctx.echo().send(...)</code> 时，需要在编译时引用 <code>Echo</code>。通用管理入口可以使用 <code>contracts.services(&amp;kernel, scope)</code> 查看已就绪的增量服务，再通过 <code>contracts.call(&amp;kernel, scope, key, method, payload).await</code> 调用，无需引入业务契约。</p>
 <p><strong>插件如何获得发现权限。</strong> 动态库默认可发现当前作用域内可见的增量服务，profile 的 <code>discover</code> 可进一步限制范围。<code>kernel</code> 将授权和安装时读取的契约传给 <code>Contracts::resolve_with_discovery</code>，同时支持 <code>ctx.get("example.echo")?</code> 和 <code>ctx.get(EchoService)?</code>。内置模式下，宿主可以在登记入口前对调用方的声明设置相同授权。下面的 <code>browser</code> 使用<a href="#handbook-runtime--通用调用方源码">通用调用方源码</a>。</p>
+<p>显式 profile 中省略 <code>discover</code> 会允许发现当前作用域内的增量服务。升级时如需保持关闭，请设置 <code>"discover": []</code>。旧式 <code>allowed-plugins.json</code> 继续关闭发现。</p>
+<p><code>kernel check</code> 与 <code>kernel install</code> 按所选 profile 检查镜像中的契约。一个镜像为同一服务编入冲突契约时，安装会在替换旧制品前失败。宿主在装配和热加载时还会校验当前目录中的其他插件，单个包通过校验后仍可能与运行中的服务冲突。</p>
 <div class="snippet"><div class="code-head">RUST<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-rust">use plugin_sdk::{ManifestExt, host};
 
 let mut builder = host::builder();
@@ -7990,7 +7992,7 @@ pub fn apply(ctx: &amp;mut Ctx&lt;'_, Setup&gt;) -&gt; StartResult {
 </tr>
 <tr>
 <td>计算属性</td>
-<td>用 <code>#[accessor(key="counter", version="1.0", value=u32, writable)]</code> 声明可写属性。动态库入口直接调用 <code>ctx.accessor::&lt;Counter&gt;(…)</code> 或 <code>ctx.accessor_with_handle::&lt;Counter&gt;(…)</code> 会推导公开提供。调用方可用 <code>ctx.get(Counter)?</code> 或 <code>ctx.inject::&lt;Counter&gt;(…)</code>，发现范围和契约检查与普通服务一致。只读属性不提供写接口。</td>
+<td>用 <code>#[accessor(key="counter", version="1.0", value=u32, writable)]</code> 声明可写属性。动态库入口直接调用 <code>ctx.accessor::&lt;Counter&gt;(…)</code> 或 <code>ctx.accessor_with_handle::&lt;Counter&gt;(…)</code> 会推导公开提供。调用方可用 <code>ctx.get(Counter)?</code> 或 <code>ctx.inject::&lt;Counter&gt;(…)</code>，发现范围和契约检查与普通服务一致。只读属性不提供写接口。动态库通过通用的 <code>provide</code>、<code>ctx.set</code> 或 <code>Provision::set</code> 注册和替换属性时，也会检查实现是否提供了声明所需的 setter。读写能力不匹配时返回错误，原有属性保持可用。</td>
 </tr>
 <tr>
 <td>本地信息与服务策略</td>
