@@ -71,6 +71,8 @@ impl Image {
         if sha.finish().as_ref() != sha256 {
             return Err("plugin SHA-256 mismatch".into());
         }
+        // Only construct an Image after checking the sealed copy's SDK.
+        // Handle::open needs this Image, including on the reload path.
         preflight(&file, shared)?;
         let stat = file.metadata().map_err(err)?;
         let image = Self {
@@ -141,8 +143,8 @@ fn preflight(file: &File, shared: bool) -> Result<()> {
         .ok_or("missing Rust SDK fingerprint")?
         .data()
         .map_err(err)?;
-    // Keep a real import of the SDK in optimised hosts. The SDK must already
-    // belong to this process, rather than first appearing with a plugin.
+    // Check the plugin and the loaded SDK before passing setup state across
+    // the plugin ABI. runtime_id keeps the SDK import in optimized hosts.
     if id != bridge::ID.as_bytes() || bridge::runtime_id() != bridge::ID {
         return Err("Rust SDK fingerprint mismatch".into());
     }
@@ -248,7 +250,8 @@ impl Handle {
     /// # Safety
     /// Only an audited plugin matching the current SDK and threading contract.
     pub unsafe fn open(image: &Image) -> Result<Self> {
-        // SAFETY: sealed approved image pinned up to close or quarantine.
+        // SAFETY: Image::prepare verified the SDK before any constructor can
+        // run. Its sealed approved bytes stay pinned until close or quarantine.
         let ptr = unsafe { libc::dlopen(image.path().as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
         NonNull::new(ptr)
             .map(Self)
