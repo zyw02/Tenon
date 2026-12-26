@@ -234,7 +234,7 @@ ctx.provide_factory::<WorkerService>(None, |index| Ok(Replica(index).into()))
 |---|---|
 | 暂停或恢复单项服务 | `provision.state()` 查询状态。`set(value).await` 发布或替换，`unset().await` 暂停，`notify().await` 重新判断条件，`dispose().await` 永久撤销本次登记。 |
 | 多个实现 | `ctx.set_named::<S>("a", value)` 只更新本挂载的指定实现。profile 的 `groups` 可以包含 `{"service":"format","name":"steps","members":["b","a"]}`，按 b、a 的次序返回客户端。 |
-| 计算属性 | 用 `#[accessor(key="counter", version="1.0", value=u32, writable)]` 声明可写属性。动态库入口直接调用 `ctx.accessor::<Counter>(…)` 或 `ctx.accessor_with_handle::<Counter>(…)` 会推导公开提供。调用方可用 `ctx.get(Counter)?` 或 `ctx.inject::<Counter>(…)`，发现范围和契约检查与普通服务一致。只读属性不提供写接口。 |
+| 计算属性 | 用 `#[accessor(key="counter", version="1.0", value=u32, writable)]` 声明可写属性。动态库入口直接调用 `ctx.accessor::<Counter>(…)` 或 `ctx.accessor_with_handle::<Counter>(…)` 会推导公开提供。调用方可用 `ctx.get(Counter)?` 或 `ctx.inject::<Counter>(…)`，发现范围和契约检查与普通服务一致。只读属性不提供写接口。动态库通过通用的 `provide`、`ctx.set` 或 `Provision::set` 注册和替换属性时，也会检查实现是否提供了声明所需的 setter。读写能力不匹配时返回错误，原有属性保持可用。 |
 | 本地信息与服务策略 | 用 `ctx.extend(value)` 派生视图，`ctx.meta::<T>()` 读取本地信息。`ctx.intercept::<P>(value)` 指定服务策略，服务方通过 `ctx.resolve_intercept::<P>()` 获取合并值。跨库策略应使用明确的 `ServicePolicy::KEY` 和可序列化的值。 |
 | 方法别名 | `#[method(mixin = "say")]` 生成快捷调用。`#[method(scoped_mixin = "short")]` 还须通过 `ctx.mixin` 启用。撤销别名不影响原有方法。 |
 | 局部挂载及资源 | `ctx.fiber()` 查看当前挂载，`ctx.registry()` 查询局部登记。`ctx.effect_group`、`ctx.effect_async`、`ctx.get_effects` 管理成组清理。`ctx.defer` 和 `ctx.defer_async` 在启动阶段登记退出回调。 |
