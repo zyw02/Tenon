@@ -237,13 +237,11 @@ async fn check_incremental_families(scoped: bool) {
             .allow_discovery(&["demo.*".into(), "aios.native.incremental".into()])
             .unwrap()
     };
-    let consumer = consumer.restrict_service_discovery::<IncrementalServiceService>([], |key| {
-        key != "demo.host-policy"
-    });
+    let consumer =
+        consumer.restrict_service_discovery::<IncrementalServiceService>(["demo.host-policy"], &[]);
     assert!(!consumer.discovery_granted::<IncrementalServiceService>("demo.host-policy"));
-    let consumer = consumer.restrict_service_discovery::<IncrementalServiceService>([], |key| {
-        key != "demo.second-policy"
-    });
+    let consumer = consumer
+        .restrict_service_discovery::<IncrementalServiceService>(["demo.second-policy"], &[]);
     assert!(!consumer.discovery_granted::<IncrementalServiceService>("demo.second-policy"));
     host::register(
         &mut builder,
