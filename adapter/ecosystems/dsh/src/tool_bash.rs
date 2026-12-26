@@ -3,14 +3,10 @@
 use std::time::Duration;
 
 use aios_adapter_interop::{CallOptions, InteropError, WorkerHandle};
-use plugin_sdk::prelude::*;
 use serde_json::{Value, json};
 
 use crate::{
-    contracts::{
-        DshTerminalsService, DshToolsService, DshWorkingDirectoryService, TOOL_BASH_CONTRACTS,
-        WORKER_MOUNT_CONTRACT,
-    },
+    contracts::{TOOL_BASH_CONTRACTS, WORKER_MOUNT_CONTRACT},
     tool_fs::{WORKER_DESCRIBE_METHOD, WORKER_MOUNT_METHOD, WORKER_UNMOUNT_METHOD},
 };
 
@@ -45,7 +41,7 @@ pub async fn mount(
         .await
 }
 
-async fn unmount(
+pub(crate) async fn unmount(
     worker: &WorkerHandle,
     timeout: Duration,
 ) -> std::result::Result<(), InteropError> {
@@ -78,35 +74,6 @@ async fn unmount(
         }
     }
     Ok(())
-}
-
-pub fn register(
-    builder: &mut impl plugin_sdk::host::PluginRegistry,
-    worker: WorkerHandle,
-    timeout: Duration,
-) -> std::result::Result<(), kernel::AssemblyError> {
-    let manifest = Manifest::new(crate::contracts::TOOL_BASH_COMPONENT)
-        .inject::<DshToolsService>(0)
-        .inject::<DshTerminalsService>(0)
-        .inject::<DshWorkingDirectoryService>(0);
-    plugin_sdk::host::register_async(builder, manifest, move |mut ctx| {
-        let worker = worker.clone();
-        Box::pin(async move {
-            let _ = ctx.get(DshToolsService)?;
-            let _ = ctx.get(DshTerminalsService)?;
-            let _ = ctx.get(DshWorkingDirectoryService)?;
-            ctx.defer_async(move |_| {
-                let worker = worker.clone();
-                Box::pin(async move {
-                    unmount(&worker, timeout)
-                        .await
-                        .map_err(|error| Box::new(error) as plugin_sdk::ComponentError)?;
-                    Ok(())
-                })
-            });
-            Ok(())
-        })
-    })
 }
 
 #[cfg(test)]

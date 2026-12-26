@@ -1,0 +1,857 @@
+//! Mirror real Cordis service snapshots through the native Rust Kernel.
+//!
+//! Proxy factories are declared up front, but enter the target only after the
+//! corresponding native service is reported. Removal first lets the receiving
+//! Cordis retire its dependents, then removes the Kernel proxy from the target.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::{Arc, Mutex},
+};
+
+use aios_adapter_interop::{
+    BoxFuture, Contract, ContractInvoker, Interop, InteropError, Method, Result as InteropResult,
+    RoutedCall, WorkerHandle,
+};
+use kernel::{Kernel, Target, TargetReport};
+use plugin_sdk::{host, prelude::*};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tokio::sync::Mutex as AsyncMutex;
+
+use crate::{
+    contracts::{
+        ContractDescriptor, DshFsService, DshSystemPromptService, DshTerminalsService,
+        DshToolRootService, DshToolsService, DshWorkingDirectoryService, FS_CONTRACT,
+        SYSTEM_PROMPT_CONTRACT, TERMINALS_CONTRACT, TOOLS_CONTRACT, TOOLS_ROOT_CONTRACT,
+        WORKING_DIRECTORY_CONTRACT, WireContractDescriptor,
+    },
+    standin::Standin,
+};
+
+pub const HOST_CONSUMER: &str = "adapter.dsh.host";
+pub const SYNC_SERVICE: &str = "adapter.dsh.sync";
+pub const MIRROR_SERVICE: &str = "adapter.dsh.mirror";
+pub const CONTRACT_VERSION: &str = "1";
+
+pub fn sync_contract() -> Contract {
+    Contract::new(
+        SYNC_SERVICE,
+        CONTRACT_VERSION,
+        vec![Method::new("report", false)],
+    )
+}
+
+pub fn mirror_contract() -> Contract {
+    Contract::new(
+        MIRROR_SERVICE,
+        CONTRACT_VERSION,
+        vec![
+            Method::new("flush", false),
+            Method::new("replace", false),
+            Method::new("describe", false),
+            Method::new("close", false),
+        ],
+    )
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub enum MirrorOrigin {
+    A,
+    B,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub enum MirrorDirection {
+    ToA,
+    ToB,
+}
+
+impl MirrorDirection {
+    fn source(self) -> MirrorOrigin {
+        match self {
+            Self::ToA => MirrorOrigin::B,
+            Self::ToB => MirrorOrigin::A,
+        }
+    }
+
+    pub fn component_suffix(self) -> &'static str {
+        match self {
+            Self::ToA => "to-a",
+            Self::ToB => "to-b",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub enum MirrorService {
+    Fs,
+    Tools,
+    ToolRoot,
+    SystemPrompt,
+    Terminals,
+    WorkingDirectory,
+}
+
+impl MirrorService {
+    pub const ALL: [Self; 6] = [
+        Self::Fs,
+        Self::Tools,
+        Self::ToolRoot,
+        Self::SystemPrompt,
+        Self::Terminals,
+        Self::WorkingDirectory,
+    ];
+
+    pub fn descriptor(self) -> &'static ContractDescriptor {
+        match self {
+            Self::Fs => &FS_CONTRACT,
+            Self::Tools => &TOOLS_CONTRACT,
+            Self::ToolRoot => &TOOLS_ROOT_CONTRACT,
+            Self::SystemPrompt => &SYSTEM_PROMPT_CONTRACT,
+            Self::Terminals => &TERMINALS_CONTRACT,
+            Self::WorkingDirectory => &WORKING_DIRECTORY_CONTRACT,
+        }
+    }
+
+    fn from_wire(wire: &WireContractDescriptor) -> InteropResult<Self> {
+        let service = match wire.service.as_str() {
+            "dsh.fs" => Self::Fs,
+            "dsh.tools" => Self::Tools,
+            "dsh.tools.root" => Self::ToolRoot,
+            "dsh.systemPrompt" => Self::SystemPrompt,
+            "dsh.terminals" => Self::Terminals,
+            "dsh.workingDirectory" => Self::WorkingDirectory,
+            _ => {
+                return Err(invalid(format!(
+                    "unsupported mirrored service: {}",
+                    wire.service
+                )));
+            }
+        };
+        if !wire.exactly_matches(service.descriptor()) {
+            return Err(invalid(format!(
+                "service descriptor differs from the authorized contract: {}",
+                wire.service
+            )));
+        }
+        Ok(service)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+struct MirrorRoute {
+    direction: MirrorDirection,
+    service: MirrorService,
+}
+
+impl MirrorRoute {
+    fn component_id(self) -> &'static str {
+        match (self.direction, self.service) {
+            (MirrorDirection::ToA, MirrorService::Fs) => "adapter.dsh.mirror.to-a.fs",
+            (MirrorDirection::ToA, MirrorService::Tools) => "adapter.dsh.mirror.to-a.tools",
+            (MirrorDirection::ToA, MirrorService::ToolRoot) => "adapter.dsh.mirror.to-a.tools-root",
+            (MirrorDirection::ToA, MirrorService::SystemPrompt) => {
+                "adapter.dsh.mirror.to-a.system-prompt"
+            }
+            (MirrorDirection::ToA, MirrorService::Terminals) => "adapter.dsh.mirror.to-a.terminals",
+            (MirrorDirection::ToA, MirrorService::WorkingDirectory) => {
+                "adapter.dsh.mirror.to-a.working-directory"
+            }
+            (MirrorDirection::ToB, MirrorService::Fs) => "adapter.dsh.mirror.to-b.fs",
+            (MirrorDirection::ToB, MirrorService::Tools) => "adapter.dsh.mirror.to-b.tools",
+            (MirrorDirection::ToB, MirrorService::ToolRoot) => "adapter.dsh.mirror.to-b.tools-root",
+            (MirrorDirection::ToB, MirrorService::SystemPrompt) => {
+                "adapter.dsh.mirror.to-b.system-prompt"
+            }
+            (MirrorDirection::ToB, MirrorService::Terminals) => "adapter.dsh.mirror.to-b.terminals",
+            (MirrorDirection::ToB, MirrorService::WorkingDirectory) => {
+                "adapter.dsh.mirror.to-b.working-directory"
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+struct MirrorState {
+    native_a: BTreeMap<MirrorService, ContractDescriptor>,
+    native_b: BTreeMap<MirrorService, ContractDescriptor>,
+    mirrored_a: BTreeMap<MirrorService, ContractDescriptor>,
+    mirrored_b: BTreeMap<MirrorService, ContractDescriptor>,
+    selected: BTreeSet<MirrorRoute>,
+    stopped_epochs: BTreeMap<MirrorOrigin, u64>,
+}
+
+impl MirrorState {
+    fn native(&self, origin: MirrorOrigin) -> &BTreeMap<MirrorService, ContractDescriptor> {
+        match origin {
+            MirrorOrigin::A => &self.native_a,
+            MirrorOrigin::B => &self.native_b,
+        }
+    }
+
+    fn set_native(
+        &mut self,
+        origin: MirrorOrigin,
+        snapshot: BTreeMap<MirrorService, ContractDescriptor>,
+    ) {
+        match origin {
+            MirrorOrigin::A => self.native_a = snapshot,
+            MirrorOrigin::B => self.native_b = snapshot,
+        }
+    }
+
+    fn desired(&self, route: MirrorRoute) -> bool {
+        self.native(route.direction.source())
+            .contains_key(&route.service)
+    }
+
+    fn mirrored(&self, direction: MirrorDirection) -> &BTreeMap<MirrorService, ContractDescriptor> {
+        match direction {
+            MirrorDirection::ToA => &self.mirrored_a,
+            MirrorDirection::ToB => &self.mirrored_b,
+        }
+    }
+
+    fn set_mirrored(
+        &mut self,
+        direction: MirrorDirection,
+        snapshot: BTreeMap<MirrorService, ContractDescriptor>,
+    ) {
+        match direction {
+            MirrorDirection::ToA => self.mirrored_a = snapshot,
+            MirrorDirection::ToB => self.mirrored_b = snapshot,
+        }
+    }
+}
+
+#[derive(Default)]
+struct ReconcilePlan {
+    additions: Vec<MirrorRoute>,
+    removals: Vec<MirrorRoute>,
+}
+
+fn plan(state: &MirrorState) -> ReconcilePlan {
+    let mut result = ReconcilePlan::default();
+    for direction in [MirrorDirection::ToA, MirrorDirection::ToB] {
+        for service in MirrorService::ALL {
+            let route = MirrorRoute { direction, service };
+            let desired = state.desired(route);
+            let selected = state.selected.contains(&route);
+            if desired && !selected {
+                result.additions.push(route);
+            } else if !desired && selected {
+                result.removals.push(route);
+            }
+        }
+    }
+    result
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SnapshotPayload {
+    epoch: u64,
+    services: Vec<WireContractDescriptor>,
+}
+
+struct Snapshot {
+    epoch: u64,
+    services: BTreeMap<MirrorService, ContractDescriptor>,
+}
+
+fn parse_snapshot(payload: Value) -> InteropResult<Snapshot> {
+    let payload: SnapshotPayload = serde_json::from_value(payload)
+        .map_err(|error| invalid(format!("invalid service snapshot: {error}")))?;
+    let mut result = BTreeMap::new();
+    for wire in payload.services {
+        let service = MirrorService::from_wire(&wire)?;
+        if result.insert(service, *service.descriptor()).is_some() {
+            return Err(invalid(format!(
+                "duplicate service in snapshot: {}",
+                service.descriptor().service
+            )));
+        }
+    }
+    Ok(Snapshot {
+        epoch: payload.epoch,
+        services: result,
+    })
+}
+
+fn invalid(message: impl Into<String>) -> InteropError {
+    InteropError::new("invalid_request", message)
+}
+
+fn permission(message: impl Into<String>) -> InteropError {
+    InteropError::new("permission_denied", message)
+}
+
+fn assembly_error(error: impl std::fmt::Display) -> InteropError {
+    InteropError::new("assembly_failed", error.to_string())
+}
+
+fn ensure_mounted(report: &TargetReport) -> InteropResult<()> {
+    if !report.startup_failures.is_empty()
+        || !report.failed.is_empty()
+        || !report.unregistered.is_empty()
+        || !report.suspended.is_empty()
+        || report.last_error.is_some()
+        || report.last_reclamation_failure.is_some()
+    {
+        return Err(assembly_error(format!(
+            "mirror target did not activate: {report:?}"
+        )));
+    }
+    Ok(())
+}
+
+/// Declare both directions without activating either. Actual Standin routes use
+/// the current worker identities; no direction assumes B is always the provider.
+pub fn register_proxy_components(
+    builder: &mut impl host::PluginRegistry,
+    interop: Arc<Interop>,
+    plugin_id: &str,
+    provider_id: &str,
+) -> std::result::Result<(), kernel::AssemblyError> {
+    for direction in [MirrorDirection::ToA, MirrorDirection::ToB] {
+        let (consumer, provider) = match direction {
+            MirrorDirection::ToA => (plugin_id, provider_id),
+            MirrorDirection::ToB => (provider_id, plugin_id),
+        };
+        for service in MirrorService::ALL {
+            let route = MirrorRoute { direction, service };
+            let standin = Standin::new(interop.clone(), consumer.into(), provider.into());
+            let id = route.component_id();
+            macro_rules! register {
+                ($marker:ty) => {{
+                    let manifest = Manifest::new(id).provide::<$marker>(0);
+                    plugin_sdk::host::register(builder, manifest, move |ctx| {
+                        ctx.provide::<$marker>(standin.clone())
+                    })?;
+                }};
+            }
+            match service {
+                MirrorService::Fs => register!(DshFsService),
+                MirrorService::Tools => register!(DshToolsService),
+                MirrorService::ToolRoot => register!(DshToolRootService),
+                MirrorService::SystemPrompt => register!(DshSystemPromptService),
+                MirrorService::Terminals => register!(DshTerminalsService),
+                MirrorService::WorkingDirectory => register!(DshWorkingDirectoryService),
+            }
+        }
+    }
+    Ok(())
+}
+
+#[derive(Clone)]
+pub struct ServiceMirror {
+    interop: Arc<Interop>,
+    kernel: Arc<Kernel>,
+    scope: String,
+    plugin: WorkerHandle,
+    provider: WorkerHandle,
+    current_provider: Arc<Mutex<WorkerHandle>>,
+    state: Arc<Mutex<MirrorState>>,
+    reconcile: Arc<AsyncMutex<()>>,
+}
+
+impl ServiceMirror {
+    pub fn new(
+        interop: Arc<Interop>,
+        kernel: Arc<Kernel>,
+        scope: impl Into<String>,
+        plugin: WorkerHandle,
+        provider: WorkerHandle,
+    ) -> Self {
+        Self {
+            interop,
+            kernel,
+            scope: scope.into(),
+            plugin,
+            provider: provider.clone(),
+            current_provider: Arc::new(Mutex::new(provider)),
+            state: Arc::new(Mutex::new(MirrorState::default())),
+            reconcile: Arc::new(AsyncMutex::new(())),
+        }
+    }
+
+    pub fn install_bindings(self: &Arc<Self>) -> InteropResult<()> {
+        for worker in [&self.plugin, &self.provider] {
+            self.interop
+                .bind(worker.id(), HOST_CONSUMER, sync_contract(), self.clone())?;
+            self.interop
+                .bind_remote(HOST_CONSUMER, worker.id(), mirror_contract())?;
+            self.interop
+                .bind_remote(worker.id(), worker.id(), mirror_contract())?;
+        }
+        Ok(())
+    }
+
+    fn origin(&self, worker: &str) -> Option<MirrorOrigin> {
+        if worker == self.plugin.id() {
+            Some(MirrorOrigin::A)
+        } else if worker == self.provider.id() {
+            Some(MirrorOrigin::B)
+        } else {
+            None
+        }
+    }
+
+    fn worker(&self, direction: MirrorDirection) -> WorkerHandle {
+        match direction {
+            MirrorDirection::ToA => self.plugin.clone(),
+            MirrorDirection::ToB => self
+                .current_provider
+                .lock()
+                .expect("current provider poisoned")
+                .clone(),
+        }
+    }
+
+    pub fn scope(&self, direction: MirrorDirection) -> String {
+        format!("{}.{}", self.scope, direction.component_suffix())
+    }
+
+    async fn apply_selected(&self, selected: BTreeSet<MirrorRoute>) -> InteropResult<()> {
+        for direction in [MirrorDirection::ToA, MirrorDirection::ToB] {
+            let ids = selected
+                .iter()
+                .filter(|route| route.direction == direction)
+                .map(|route| route.component_id())
+                .collect::<Vec<_>>();
+            let report = self
+                .kernel
+                .set_target_async(&self.scope(direction), Target::from_ids(&ids))
+                .await
+                .map_err(assembly_error)?;
+            ensure_mounted(&report)?;
+            {
+                let mut state = self.state.lock().expect("mirror state poisoned");
+                state.selected.retain(|route| route.direction != direction);
+                state.selected.extend(
+                    selected
+                        .iter()
+                        .filter(|route| route.direction == direction)
+                        .copied(),
+                );
+            }
+        }
+        Ok(())
+    }
+
+    fn snapshot_for(
+        &self,
+        direction: MirrorDirection,
+    ) -> BTreeMap<MirrorService, ContractDescriptor> {
+        let state = self.state.lock().expect("mirror state poisoned");
+        state
+            .native(direction.source())
+            .iter()
+            .filter(|(service, _)| {
+                state.desired(MirrorRoute {
+                    direction,
+                    service: **service,
+                })
+            })
+            .map(|(service, descriptor)| (*service, *descriptor))
+            .collect()
+    }
+
+    async fn push(&self, direction: MirrorDirection) -> InteropResult<()> {
+        let worker = self.worker(direction);
+        if !worker.healthy() {
+            self.state
+                .lock()
+                .expect("mirror state poisoned")
+                .set_mirrored(direction, BTreeMap::new());
+            return Ok(());
+        }
+        let snapshot = self.snapshot_for(direction);
+        let services = snapshot.values().collect::<Vec<_>>();
+        self.interop
+            .call_remote(RoutedCall {
+                consumer: HOST_CONSUMER.into(),
+                provider: worker.id().into(),
+                contract: mirror_contract(),
+                method: "replace".into(),
+                payload: json!({ "services": services }),
+                parent: None,
+                deadline: None,
+            })
+            .await?;
+        self.state
+            .lock()
+            .expect("mirror state poisoned")
+            .set_mirrored(direction, snapshot);
+        Ok(())
+    }
+
+    async fn reconcile_locked(&self) -> InteropResult<()> {
+        let current_plan = {
+            let state = self.state.lock().expect("mirror state poisoned");
+            plan(&state)
+        };
+        if !current_plan.additions.is_empty() {
+            let next_selected = {
+                let state = self.state.lock().expect("mirror state poisoned");
+                let mut selected = state.selected.clone();
+                selected.extend(current_plan.additions.iter().copied());
+                selected
+            };
+            self.apply_selected(next_selected.clone()).await?;
+            self.state.lock().expect("mirror state poisoned").selected = next_selected;
+        }
+
+        // Removals are deliberately still selected here. The receiving Cordis
+        // can finish dependent cleanup before Rust withdraws its proxy.
+        self.push(MirrorDirection::ToA).await?;
+        self.push(MirrorDirection::ToB).await?;
+
+        if !current_plan.removals.is_empty() {
+            let next_selected = {
+                let state = self.state.lock().expect("mirror state poisoned");
+                let mut selected = state.selected.clone();
+                for route in &current_plan.removals {
+                    selected.remove(route);
+                }
+                selected
+            };
+            self.apply_selected(next_selected.clone()).await?;
+            self.state.lock().expect("mirror state poisoned").selected = next_selected;
+        }
+        Ok(())
+    }
+
+    async fn replace_from(
+        &self,
+        origin: MirrorOrigin,
+        snapshot: BTreeMap<MirrorService, ContractDescriptor>,
+    ) -> InteropResult<()> {
+        let _guard = self.reconcile.lock().await;
+        let stopped_epoch = match origin {
+            MirrorOrigin::A => self.plugin.epoch(),
+            MirrorOrigin::B => self
+                .current_provider
+                .lock()
+                .expect("current provider poisoned")
+                .epoch(),
+        };
+        self.state
+            .lock()
+            .expect("mirror state poisoned")
+            .stopped_epochs
+            .insert(origin, stopped_epoch);
+        self.state
+            .lock()
+            .expect("mirror state poisoned")
+            .set_native(origin, snapshot);
+        self.reconcile_locked().await
+    }
+
+    async fn replace_report(
+        &self,
+        origin: MirrorOrigin,
+        epoch: u64,
+        snapshot: BTreeMap<MirrorService, ContractDescriptor>,
+    ) -> InteropResult<()> {
+        let _guard = self.reconcile.lock().await;
+        let current = match origin {
+            MirrorOrigin::A => self.plugin.epoch(),
+            MirrorOrigin::B => self
+                .current_provider
+                .lock()
+                .expect("current provider poisoned")
+                .epoch(),
+        };
+        if epoch != current {
+            return Err(InteropError::new(
+                "binding_retired",
+                format!("service snapshot epoch {epoch} is older than current epoch {current}"),
+            ));
+        }
+        let stopped = self
+            .state
+            .lock()
+            .expect("mirror state poisoned")
+            .stopped_epochs
+            .get(&origin)
+            .copied();
+        if stopped.is_some_and(|stopped| epoch <= stopped) {
+            return Err(InteropError::new(
+                "binding_retired",
+                format!("service snapshot epoch {epoch} was revoked at {stopped:?}"),
+            ));
+        }
+        self.state
+            .lock()
+            .expect("mirror state poisoned")
+            .set_native(origin, snapshot);
+        self.reconcile_locked().await
+    }
+
+    pub async fn flush(&self, worker: &WorkerHandle) -> InteropResult<Value> {
+        self.interop
+            .call_remote(RoutedCall {
+                consumer: HOST_CONSUMER.into(),
+                provider: worker.id().into(),
+                contract: mirror_contract(),
+                method: "flush".into(),
+                payload: json!({}),
+                parent: None,
+                deadline: None,
+            })
+            .await
+    }
+
+    pub async fn worker_stopped(&self, worker_id: &str) -> InteropResult<()> {
+        let origin = self
+            .origin(worker_id)
+            .ok_or_else(|| permission("cannot clear services for an unrelated worker"))?;
+        self.replace_from(origin, BTreeMap::new()).await
+    }
+
+    /// Install B's fresh epoch handle without discarding A's native/mirrored
+    /// state. The stable worker id is unchanged; only the live handle advances.
+    pub async fn provider_restarted(&self, worker: WorkerHandle) -> InteropResult<()> {
+        let _guard = self.reconcile.lock().await;
+        if worker.id() != self.provider.id() {
+            return Err(permission("restarted provider has a different worker id"));
+        }
+        let mut current = self
+            .current_provider
+            .lock()
+            .expect("current provider poisoned");
+        if worker.epoch() <= current.epoch() {
+            return Err(invalid("restarted provider epoch did not advance"));
+        }
+        *current = worker;
+        Ok(())
+    }
+
+    pub async fn native(&self, origin: MirrorOrigin) -> Value {
+        let state = self.state.lock().expect("mirror state poisoned");
+        json!({ "services": state.native(origin).values().collect::<Vec<_>>() })
+    }
+
+    pub async fn mirrored(&self, direction: MirrorDirection) -> Value {
+        let state = self.state.lock().expect("mirror state poisoned");
+        json!({ "services": state.mirrored(direction).values().collect::<Vec<_>>() })
+    }
+
+    pub async fn describe(&self) -> Value {
+        let state = self.state.lock().expect("mirror state poisoned");
+        json!({
+            "nativeA": { "services": state.native_a.values().collect::<Vec<_>>() },
+            "nativeB": { "services": state.native_b.values().collect::<Vec<_>>() },
+            "mirroredA": { "services": state.mirrored_a.values().collect::<Vec<_>>() },
+            "mirroredB": { "services": state.mirrored_b.values().collect::<Vec<_>>() },
+            "selected": state.selected.iter().map(|route| route.component_id()).collect::<Vec<_>>(),
+            "stoppedEpochs": state.stopped_epochs.iter().map(|(origin, epoch)| {
+                (format!("{origin:?}"), epoch)
+            }).collect::<BTreeMap<_, _>>(),
+        })
+    }
+}
+
+impl ContractInvoker for ServiceMirror {
+    fn call(&self, call: RoutedCall) -> BoxFuture {
+        let this = self.clone();
+        Box::pin(async move {
+            if call.method != "report" {
+                return Err(permission(
+                    "only the service snapshot report operation is allowed",
+                ));
+            }
+            let origin = this
+                .origin(&call.consumer)
+                .ok_or_else(|| permission("service snapshot consumer is not an attached worker"))?;
+            let snapshot = parse_snapshot(call.payload)?;
+            this.replace_report(origin, snapshot.epoch, snapshot.services)
+                .await?;
+            Ok(this.describe().await)
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::contracts::DshFsService;
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn wire_descriptors_match_all_known_contracts_exactly() {
+        for service in MirrorService::ALL {
+            let wire: WireContractDescriptor =
+                serde_json::from_value(json!(service.descriptor())).unwrap();
+            assert_eq!(MirrorService::from_wire(&wire).unwrap(), service);
+        }
+        let mut wrong: WireContractDescriptor = serde_json::from_value(json!(FS_CONTRACT)).unwrap();
+        wrong.methods[0].sync = !wrong.methods[0].sync;
+        assert!(MirrorService::from_wire(&wrong).is_err());
+        let unknown: WireContractDescriptor = serde_json::from_value(json!({
+            "service": "remote.call",
+            "version": 1,
+            "methods": [{"name": "call", "sync": false}],
+        }))
+        .unwrap();
+        assert!(MirrorService::from_wire(&unknown).is_err());
+    }
+
+    #[test]
+    fn duplicate_services_and_bad_snapshot_shapes_are_rejected() {
+        let descriptor = json!(FS_CONTRACT);
+        let duplicate = parse_snapshot(json!({
+            "epoch": 1,
+            "services": [descriptor.clone(), descriptor],
+        }));
+        assert!(duplicate.is_err());
+        assert!(parse_snapshot(json!({ "services": [{"service": "dsh.fs"}] })).is_err());
+    }
+
+    #[test]
+    fn an_identical_snapshot_has_no_reconcile_work() {
+        let mut state = MirrorState::default();
+        state.native_a.insert(MirrorService::Fs, FS_CONTRACT);
+        let route = MirrorRoute {
+            direction: MirrorDirection::ToB,
+            service: MirrorService::Fs,
+        };
+        state.selected.insert(route);
+        let repeated = plan(&state);
+        assert!(repeated.additions.is_empty());
+        assert!(repeated.removals.is_empty());
+        assert_eq!(plan(&state).additions.len(), 0);
+    }
+
+    #[test]
+    fn uncommitted_changes_remain_in_the_next_reconcile_plan() {
+        let mut state = MirrorState::default();
+        state.native_b.insert(MirrorService::Fs, FS_CONTRACT);
+        let route = MirrorRoute {
+            direction: MirrorDirection::ToA,
+            service: MirrorService::Fs,
+        };
+        assert_eq!(plan(&state).additions, vec![route]);
+        // A failed Kernel commit leaves selected untouched, so the same
+        // addition must be attempted by a later snapshot.
+        assert_eq!(plan(&state).additions, vec![route]);
+        state.selected.insert(route);
+        state.native_b.clear();
+        assert_eq!(plan(&state).removals, vec![route]);
+        // The same rule applies when the removal commit fails.
+        assert_eq!(plan(&state).removals, vec![route]);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn stopped_snapshot_epoch_cannot_republish_before_restart() {
+        let temp = tempfile::tempdir().unwrap();
+        let interop = Arc::new(Interop::new(temp.path()).unwrap());
+        let node = std::env::var_os("AIOS_NODE").map_or_else(
+            || PathBuf::from("/home/10361094/.config/nvm/versions/node/v24.22.3/bin/node"),
+            Into::into,
+        );
+        let worker =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../interop/tests/fixtures/worker.mjs");
+        let spec = |cwd: &Path| aios_adapter_interop::WorkerSpec {
+            program: node.clone(),
+            args: vec![worker.display().to_string()],
+            cwd: Some(cwd.to_path_buf()),
+            ..Default::default()
+        };
+        let plugin = interop.spawn(spec(temp.path())).await.unwrap();
+        let provider = interop.spawn(spec(temp.path())).await.unwrap();
+        let mirror = ServiceMirror::new(
+            interop.clone(),
+            Arc::new(host::builder().build()),
+            "mirror-test",
+            plugin.clone(),
+            provider.clone(),
+        );
+        interop.stop(plugin.id()).await.unwrap();
+        interop.stop(provider.id()).await.unwrap();
+        mirror.worker_stopped(provider.id()).await.unwrap();
+        let error = mirror
+            .replace_report(
+                MirrorOrigin::B,
+                provider.epoch(),
+                BTreeMap::from([(MirrorService::Fs, FS_CONTRACT)]),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), "binding_retired");
+        assert!(
+            mirror.describe().await["nativeB"]["services"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+        interop.shutdown().await.unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn stale_snapshot_epoch_cannot_republish_after_restart() {
+        let temp = tempfile::tempdir().unwrap();
+        let interop = Arc::new(Interop::new(temp.path()).unwrap());
+        let node = std::env::var_os("AIOS_NODE").map_or_else(
+            || PathBuf::from("/home/10361094/.config/nvm/versions/node/v24.22.3/bin/node"),
+            Into::into,
+        );
+        let worker =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../interop/tests/fixtures/worker.mjs");
+        let spec = |cwd: &Path| aios_adapter_interop::WorkerSpec {
+            program: node.clone(),
+            args: vec![worker.display().to_string()],
+            cwd: Some(cwd.to_path_buf()),
+            ..Default::default()
+        };
+        let plugin = interop.spawn(spec(temp.path())).await.unwrap();
+        let provider = interop.spawn(spec(temp.path())).await.unwrap();
+        let mirror = ServiceMirror::new(
+            interop.clone(),
+            Arc::new(host::builder().build()),
+            "mirror-test",
+            plugin,
+            provider.clone(),
+        );
+        let next = interop.restart(provider.id()).await.unwrap();
+        mirror.provider_restarted(next).await.unwrap();
+        let error = mirror
+            .replace_report(
+                MirrorOrigin::B,
+                provider.epoch(),
+                BTreeMap::from([(MirrorService::Fs, FS_CONTRACT)]),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), "binding_retired");
+        assert!(
+            mirror.describe().await["nativeB"]["services"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+        interop.shutdown().await.unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn unselected_proxy_does_not_provide_a_kernel_service() {
+        let temp = tempfile::tempdir().unwrap();
+        let interop = Arc::new(Interop::new(temp.path()).unwrap());
+        let mut builder = host::builder();
+        register_proxy_components(&mut builder, interop.clone(), "a", "b").unwrap();
+        let kernel = Arc::new(builder.build());
+        assert!(kernel.service::<DshFsService>("mirror-test").is_none());
+        let report = kernel
+            .set_target_async(
+                "mirror-test",
+                Target::from_ids(&["adapter.dsh.mirror.to-a.fs"]),
+            )
+            .await
+            .unwrap();
+        ensure_mounted(&report).unwrap();
+        assert!(kernel.service::<DshFsService>("mirror-test").is_some());
+        interop.shutdown().await.unwrap();
+    }
+}

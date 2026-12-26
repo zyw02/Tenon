@@ -380,3 +380,33 @@ test("endpoint codecs preserve identity across service boundaries", TEST_OPTIONS
   assert.strictEqual(ownerCodec.decode(toolsCodec.encode(remoteAgent)), agent);
   assert.strictEqual(agent.ensureDirectory(), "/workspace");
 });
+
+test("callback signal cleanup is scoped and shares derived clones", TEST_OPTIONS, async t => {
+  const { a, b } = await createEndpointPair(t);
+  const aCodec = createValueCodec(a, { cleanupSignals: true });
+  const bCodec = createValueCodec(b, { cleanupSignals: true });
+  const reference = aCodec.encode(async (left, right) => {
+    assert.strictEqual(left.signal, right.signal, "shared options must share one derived signal");
+    await delay(20);
+    return left.signal.aborted;
+  }).$aiosRef;
+  const callback = bCodec.decode({ $aiosRef: reference });
+  const parent = new AbortController();
+  const options = { signal: parent.signal };
+  const result = await callback(options, options);
+  assert.equal(result, false);
+  assert.equal(parent.signal.aborted, false, "cleanup must not abort the parent execution");
+
+  const shortParent = new AbortController();
+  const longParent = new AbortController();
+  const short = callback({ signal: shortParent.signal }, { signal: shortParent.signal });
+  const long = callback({ signal: longParent.signal }, { signal: longParent.signal });
+  await short;
+  assert.equal(shortParent.signal.aborted, false);
+  assert.equal(longParent.signal.aborted, false, "a short callback must not abort a concurrent one");
+  await long;
+  assert.equal(aCodec.referenceStats().localSignals, 0);
+  assert.equal(bCodec.referenceStats().localSignals, 0);
+  assert.equal(aCodec.referenceStats().remoteSignals, 0);
+  assert.equal(bCodec.referenceStats().remoteSignals, 0);
+});

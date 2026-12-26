@@ -109,14 +109,18 @@ function normalizeCall(optionsOrVersion, explicitVersion, inherited) {
   if (timeoutMs !== Infinity && (!Number.isFinite(timeoutMs) || timeoutMs < 0)) {
     throw new TypeError("timeoutMs must be a non-negative finite number or Infinity");
   }
-  if (options.parentRequestId !== undefined && typeof options.parentRequestId !== "string") {
-    throw new TypeError("parentRequestId must be a string");
+  if (options.parentRequestId !== undefined && options.parentRequestId !== null
+    && typeof options.parentRequestId !== "string") {
+    throw new TypeError("parentRequestId must be a string or null");
   }
+  const independent = options.parentRequestId === null;
   const requestedDeadline = timeoutMs === Infinity ? undefined : Date.now() + timeoutMs;
   if (requestedDeadline !== undefined && !Number.isSafeInteger(requestedDeadline)) {
     throw new TypeError("timeoutMs produces an unsafe deadline");
   }
-  const deadline = inherited?.deadline === undefined
+  const deadline = independent
+    ? requestedDeadline
+    : inherited?.deadline === undefined
     ? requestedDeadline
     : requestedDeadline === undefined
       ? inherited.deadline
@@ -125,7 +129,7 @@ function normalizeCall(optionsOrVersion, explicitVersion, inherited) {
     version,
     deadline,
     signal: options.signal,
-    parentRequestId: options.parentRequestId ?? inherited?.requestId,
+    parentRequestId: independent ? undefined : options.parentRequestId ?? inherited?.requestId,
   };
 }
 
@@ -143,8 +147,10 @@ export async function connectEndpoint({
   token,
   handlers,
   onClose,
+  ready,
 } = {}) {
   if (typeof worker !== "string" || worker.length === 0) throw new TypeError("worker must be a non-empty string");
+  if (ready !== undefined && typeof ready.then !== "function") throw new TypeError("ready must be a Promise");
   if (typeof socketPath !== "string" || socketPath.length === 0) throw new TypeError("socketPath is required");
   if (typeof token !== "string" || token.length === 0) throw new TypeError("token must be a non-empty string");
   if (onClose !== undefined && typeof onClose !== "function") throw new TypeError("onClose must be a function");
@@ -686,13 +692,6 @@ export async function connectEndpoint({
   );
   try {
     await control.open();
-    control.send({
-      ...common,
-      kind: "hello",
-      token,
-      pid: process.pid,
-      channel: "control",
-    });
     if (syncSocketPath) await openSync();
   } catch (error) {
     await close();
@@ -712,5 +711,18 @@ export async function connectEndpoint({
       },
     },
   };
-  return endpoint;
+  try {
+    if (ready) await ready;
+    control.send({
+      ...common,
+      kind: "hello",
+      token,
+      pid: process.pid,
+      channel: "control",
+    });
+    return endpoint;
+  } catch (error) {
+    await close();
+    throw error;
+  }
 }

@@ -1,13 +1,7 @@
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { connectEndpoint } from '../../../interop/node/endpoint.mjs';
-import {
-  createServiceProxy,
-  createValueCodec,
-  endpointReferenceStats,
-} from '../../../interop/node/proxy.mjs';
-import { isSyncToolCallback, toolRootValueSync } from './tool-root-sync.mjs';
+import { createServiceMirror } from './service-mirror.mjs';
 
 const COMPONENT_MODULES = Object.freeze({
   'tool-fs': '@deepseek-ai/dsh-tool-fs',
@@ -21,7 +15,6 @@ const COMPONENT_SERVICES = Object.freeze({
   filesystem: [],
   'tool-registry-native': ['dsh.tools.root'],
 });
-const CONTRACT_VERSION = '1';
 const COMPONENT_EXPORTS = Object.freeze({
   filesystem: [{
     service: 'dsh.fs',
@@ -33,14 +26,6 @@ const COMPONENT_EXPORTS = Object.freeze({
       { name: 'processPath', sync: true },
     ],
   }],
-});
-const SERVICE_PROPERTIES = Object.freeze({
-  'dsh.fs': 'fs',
-  'dsh.tools': 'tools',
-  'dsh.tools.root': 'tools',
-  'dsh.systemPrompt': 'systemPrompt',
-  'dsh.terminals': 'terminals',
-  'dsh.workingDirectory': 'workingDirectory',
 });
 const READ_ONLY_CONFIG = Object.freeze({
   read: true,
@@ -56,18 +41,6 @@ const PERSISTENT_BASH_CONFIG = Object.freeze({
   description: 'Run commands in a persistent bash shell.',
 });
 const TOOL_REGISTRY_CONFIG = Object.freeze({ allow: ['read'] });
-
-function syncCallback(path, value) {
-  if (path.length === 0 || (path[0] === 'dsh.tools.root' && path[1] === 'setRoot')) {
-    return toolRootValueSync(path, value);
-  }
-  const [service, method, , , ...nested] = path;
-  if (service === 'dsh.tools' && method === 'register') {
-    return isSyncToolCallback(nested);
-  }
-  return service === 'dsh.systemPrompt' && method === 'section'
-    && nested.length === 1 && nested[0] === 'text';
-}
 
 function invalidRequest(message) {
   return Object.assign(new Error(message), {
@@ -86,14 +59,22 @@ function connectionOptions() {
   };
 }
 
-async function loadDsh(root, moduleName) {
+function dshRequire(root) {
   if (typeof root !== 'string' || root.length === 0) {
     throw invalidRequest('mount requires AIOS_DSH_ROOT, a dshRoot argument, or payload.dshRoot');
   }
-  const require = createRequire(resolve(root, 'package.json'));
+  return createRequire(resolve(root, 'package.json'));
+}
+
+async function loadCordis(root) {
+  const require = dshRequire(root);
   const { Context } = await Promise.resolve().then(() => require('@deepseek-ai/cordis'));
-  const plugin = await import(pathToFileURL(require.resolve(moduleName)).href);
-  return { Context, plugin };
+  return Context;
+}
+
+async function loadPlugin(root, moduleName) {
+  const require = dshRequire(root);
+  return import(pathToFileURL(require.resolve(moduleName)).href);
 }
 
 function descriptorsFrom(payload, instance) {
@@ -147,27 +128,32 @@ function mountDescription(instance, mounted) {
       version: descriptor.version,
       methods: descriptor.methods,
     })),
-    calls: Object.fromEntries(mounted.calls ?? []),
     fiberState: mounted.fiber.state,
-    cleanup: mounted.cleanup,
+    cleanup: mounted.cleanup ?? (mounted.fiber.state === 2 ? 'active' : 'pending'),
+    ...(mounted.fiber._error ? { startupError: String(mounted.fiber._error.stack ?? mounted.fiber._error) } : {}),
     ...(mounted.disposeError ? { disposeError: mounted.disposeError } : {}),
   };
 }
 
 function isRevokedCleanup(error) {
-  return ['dependency_unavailable', 'binding_retired', 'outcome_unknown'].includes(error?.code);
+  if (['dependency_unavailable', 'binding_retired', 'outcome_unknown'].includes(error?.code)) {
+    return true;
+  }
+  return Array.isArray(error?.errors) && error.errors.length > 0
+    && error.errors.every(isRevokedCleanup);
 }
 
 export async function startWorker(options = {}) {
   const mounts = new Map();
   let endpoint;
+  let mirror;
+  let ctx;
   let shuttingDown = false;
   let dshRoot = options.dshRoot ?? process.env.AIOS_DSH_ROOT ?? process.argv[2];
 
   async function disposeMounted(mounted) {
     if (!mounted) return;
     mounted.closed = true;
-    for (const address of mounted.exportHandlers ?? []) handlers.delete(address);
     let failure;
     for (const disposer of mounted.disposers.splice(0).reverse()) {
       try {
@@ -177,13 +163,16 @@ export async function startWorker(options = {}) {
       }
     }
     try {
-      await mounted.ctx.fiber.dispose();
+      await mirror.disposeCaller(mounted.fiber);
+    } catch (error) {
+      failure ??= error;
+    }
+    try {
+      await mounted.fiber.dispose();
     } catch (error) {
       failure ??= error;
     }
     if (failure) {
-      // A dead provider has already removed its side of the registration. Only
-      // accept that outcome when Cordis confirms the local fiber is DISPOSED.
       if (isRevokedCleanup(failure) && mounted.fiber.state === 4) {
         mounted.cleanup = 'revoked';
         return;
@@ -200,112 +189,35 @@ export async function startWorker(options = {}) {
     const instance = payload.instance ?? 'tool-fs';
     const descriptors = descriptorsFrom(payload, instance);
     const exports = exportsFrom(payload, instance);
-    if (typeof instance !== 'string' || instance.length === 0) {
-      throw invalidRequest('mount instance must be a non-empty string');
-    }
     if (mounts.has(instance)) throw invalidRequest(`duplicate mount instance: ${instance}`);
-
     dshRoot = payload.dshRoot ?? dshRoot;
-    const { Context, plugin } = await loadDsh(dshRoot, COMPONENT_MODULES[instance]);
+    const plugin = await loadPlugin(dshRoot, COMPONENT_MODULES[instance]);
     const config = instance === 'persistent-bash'
       ? PERSISTENT_BASH_CONFIG
-      : instance === 'filesystem' ? {}
-        : instance === 'tool-registry-native' ? TOOL_REGISTRY_CONFIG : READ_ONLY_CONFIG;
+      : instance === 'tool-registry-native' ? TOOL_REGISTRY_CONFIG
+        : instance === 'filesystem' ? {} : READ_ONLY_CONFIG;
     const componentPlugin = instance === 'filesystem' ? plugin.default : plugin;
-    const ctx = new Context();
-    const services = [];
-    const disposers = [];
-    const exportHandlers = [];
-    let fiber;
+    const fiber = ctx.plugin(componentPlugin, { ...config });
+    const mounted = {
+      fiber,
+      services: descriptors.map(descriptor => descriptor.service),
+      exports,
+      module: COMPONENT_MODULES[instance],
+      config: { ...config },
+      supportPlugins: [],
+      disposers: [],
+      cleanup: undefined,
+      closed: false,
+    };
+    // Publish the real fiber immediately so describe can observe PENDING while
+    // native Cordis waits for synchronized services.
+    mounts.set(instance, mounted);
     try {
-      for (const descriptor of descriptors) {
-        const property = SERVICE_PROPERTIES[descriptor.service];
-        const proxy = createServiceProxy(endpoint, descriptor, {
-          version: CONTRACT_VERSION,
-          isSync: syncCallback,
-          requestTimeoutMs: instance === 'persistent-bash' ? 305_000 : 30_000,
-        });
-        if (['dsh.tools', 'dsh.tools.root', 'dsh.systemPrompt'].includes(descriptor.service)) {
-          const method = descriptor.service === 'dsh.tools' ? 'register'
-            : descriptor.service === 'dsh.tools.root' ? 'setRoot' : 'section';
-          const register = proxy[method];
-          proxy[method] = (...args) => {
-            const disposer = Reflect.apply(register, proxy, args);
-            if (typeof disposer === 'function') {
-              // Native registration returns a disposer whose lifetime belongs
-              // to this mount. Track and invoke it explicitly so failures stay
-              // observable instead of disappearing through Cordis logging.
-              disposers.push(disposer);
-            }
-            return disposer;
-          };
-        }
-        ctx.provide(property, proxy);
-        services.push(descriptor.service);
-      }
-      fiber = await ctx.plugin(componentPlugin, { ...config });
-      if (fiber.state !== 2) {
-        await fiber.dispose();
-        throw new Error(`${instance} did not activate with the supplied native service proxies`);
-      }
-      const calls = new Map();
-      const codecs = new Map();
-      for (const descriptor of exports) {
-        const target = ctx[SERVICE_PROPERTIES[descriptor.service]];
-        for (const method of descriptor.methods) {
-          const address = `${descriptor.service}.${method.name}`;
-          if (typeof target?.[method.name] !== 'function') {
-            throw invalidRequest(`native export is unavailable: ${address}`);
-          }
-          const codec = createValueCodec(endpoint, {
-            isSync: method.sync,
-            requestTimeoutMs: 30_000,
-          });
-          codecs.set(address, codec);
-          exportHandlers.push(address);
-          handlers.set(address, (payload, requestContext) => {
-            if (requestContext.version !== String(descriptor.version)) {
-              throw invalidRequest(`unsupported ${descriptor.service} contract version`);
-            }
-            if (requestContext.sync !== method.sync) {
-              throw invalidRequest(`${address} used the wrong transport channel`);
-            }
-            if (!payload || !Array.isArray(payload.args)) {
-              throw invalidRequest(`${address} requires an args array`);
-            }
-            calls.set(address, (calls.get(address) ?? 0) + 1);
-            const args = payload.args.map(value => codec.decode(value));
-            const result = Reflect.apply(target[method.name], target, args);
-            if (method.sync) {
-              if (result !== null && typeof result === 'object' && typeof result.then === 'function') {
-                throw invalidRequest(`${address} returned a Promise on the sync contract`);
-              }
-              return codec.encode(result);
-            }
-            return Promise.resolve(result).then(value => codec.encode(value));
-          });
-        }
-      }
-      const mounted = {
-        ctx,
-        fiber,
-        services,
-        exports,
-        calls,
-        codecs,
-        exportHandlers,
-        module: COMPONENT_MODULES[instance],
-        config: { ...config },
-        supportPlugins: [],
-        disposers,
-        cleanup: 'active',
-        closed: false,
-      };
-      mounts.set(instance, mounted);
+      await fiber;
       return mountDescription(instance, mounted);
     } catch (error) {
-      for (const address of exportHandlers) handlers.delete(address);
-      await ctx.fiber.dispose().catch(() => {});
+      mounts.delete(instance);
+      await fiber.dispose().catch(() => {});
       throw error;
     }
   }
@@ -326,7 +238,7 @@ export async function startWorker(options = {}) {
       pid: process.pid,
       mounts: [...mounts].map(([instance, mounted]) => mountDescription(instance, mounted)),
       nativeDependencies: [...mounts.values()].flatMap(mounted => mounted.supportPlugins.slice()),
-      references: endpointReferenceStats(endpoint),
+      mirror: mirror?.describe() ?? null,
     };
   }
 
@@ -334,16 +246,25 @@ export async function startWorker(options = {}) {
     const instances = [...mounts.keys()].reverse();
     const results = await Promise.allSettled(instances.map(instance => unmount({ instance })));
     const errors = results.filter(result => result.status === 'rejected').map(result => result.reason);
-    if (errors.length > 0) throw new AggregateError(errors, 'failed to dispose DSH mounts');
+    if (errors.length > 0) {
+      throw new AggregateError(errors, `failed to dispose DSH mounts: ${errors.map(error => error?.stack ?? error).join('\n')}`);
+    }
   }
 
   async function shutdown() {
     if (!shuttingDown) {
       shuttingDown = true;
-      await disposeAll();
-      setImmediate(() => {
-        void endpoint.close();
-      });
+      try {
+        await disposeAll();
+        // Root disposal runs the mirror's own native effect and closes the
+        // endpoint. No adapter-owned component state machine is involved.
+        await ctx.fiber.dispose();
+      } catch (error) {
+        // A cleanup failure remains retryable. The next shutdown must not be
+        // reduced to replaying a cached rejection.
+        shuttingDown = false;
+        throw error;
+      }
     }
     return describe();
   }
@@ -355,20 +276,29 @@ export async function startWorker(options = {}) {
     'adapter.dsh.worker.shutdown': shutdown,
   }));
 
-  endpoint = await connectEndpoint({
-    ...connectionOptions(),
-    ...options.connection,
+  const Context = await loadCordis(dshRoot);
+  ctx = new Context();
+  mirror = await createServiceMirror({
+    ctx,
     handlers,
-    onClose(error) {
-      options.onClose?.(error);
-      if (!shuttingDown) {
-        shuttingDown = true;
-        void disposeAll().catch(disposeError => {
-          process.stderr.write(`DSH worker cleanup failed: ${disposeError.message}\n`);
-        });
-      }
+    connection: {
+      ...connectionOptions(),
+      ...options.connection,
+      onClose(error) {
+        options.onClose?.(error);
+        if (!shuttingDown) {
+          shuttingDown = true;
+          void disposeAll()
+            .then(() => ctx.fiber.dispose())
+            .catch(disposeError => {
+              process.stderr.write(`DSH worker cleanup failed: ${disposeError.message}\n`);
+            });
+        }
+      },
     },
+    dshRoot,
   });
+  endpoint = mirror.endpoint;
   return { endpoint, mount, unmount, describe, shutdown };
 }
 

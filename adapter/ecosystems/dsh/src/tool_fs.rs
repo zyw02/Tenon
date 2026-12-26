@@ -3,13 +3,9 @@
 use std::time::Duration;
 
 use aios_adapter_interop::{CallOptions, Contract, InteropError, Method, WorkerHandle};
-use plugin_sdk::prelude::*;
 use serde_json::{Value, json};
 
-use crate::contracts::{
-    DshFsService, DshSystemPromptService, DshToolsService, DshWorkingDirectoryService,
-    TOOL_FS_CONTRACTS, WORKER_MOUNT_CONTRACT,
-};
+use crate::contracts::{TOOL_FS_CONTRACTS, WORKER_MOUNT_CONTRACT};
 
 pub const WORKER_MOUNT_METHOD: &str = "mount";
 pub const WORKER_UNMOUNT_METHOD: &str = "unmount";
@@ -25,6 +21,7 @@ pub fn worker_lifecycle_contract() -> Contract {
             Method::new(WORKER_MOUNT_METHOD, false),
             Method::new(WORKER_UNMOUNT_METHOD, false),
             Method::new(WORKER_DESCRIBE_METHOD, false),
+            Method::new("shutdown", false),
         ],
     )
 }
@@ -45,8 +42,8 @@ fn call_options(timeout: Duration) -> CallOptions {
     }
 }
 
-/// Mount only after the kernel has committed the provider branch. This avoids
-/// borrowing activation-local clients or looking up a revision-zero registry.
+/// Mount through the worker's native Cordis registry. Synchronized services
+/// decide whether this fiber becomes ACTIVE or remains PENDING.
 pub async fn mount(
     worker: &WorkerHandle,
     timeout: Duration,
@@ -62,7 +59,7 @@ pub async fn mount(
         .await
 }
 
-async fn unmount(
+pub(crate) async fn unmount(
     worker: &WorkerHandle,
     timeout: Duration,
 ) -> std::result::Result<(), InteropError> {
@@ -99,40 +96,6 @@ async fn unmount(
     Ok(())
 }
 
-/// Register the consumer branch. Required Rust imports make B withdrawal
-/// revoke this component, whose cleanup unmounts only tool-fs in A. The A
-/// process itself remains independently supervised by interop.
-pub fn register(
-    builder: &mut impl plugin_sdk::host::PluginRegistry,
-    worker: WorkerHandle,
-    timeout: Duration,
-) -> std::result::Result<(), kernel::AssemblyError> {
-    let manifest = Manifest::new(crate::contracts::TOOL_FS_COMPONENT)
-        .inject::<DshFsService>(0)
-        .inject::<DshToolsService>(0)
-        .inject::<DshSystemPromptService>(0)
-        .inject::<DshWorkingDirectoryService>(0);
-    plugin_sdk::host::register_async(builder, manifest, move |mut ctx| {
-        let worker = worker.clone();
-        Box::pin(async move {
-            let _ = ctx.get(DshFsService)?;
-            let _ = ctx.get(DshToolsService)?;
-            let _ = ctx.get(DshSystemPromptService)?;
-            let _ = ctx.get(DshWorkingDirectoryService)?;
-            ctx.defer_async(move |_| {
-                let worker = worker.clone();
-                Box::pin(async move {
-                    unmount(&worker, timeout)
-                        .await
-                        .map_err(|error| Box::new(error) as plugin_sdk::ComponentError)?;
-                    Ok(())
-                })
-            });
-            Ok(())
-        })
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -158,6 +121,7 @@ mod tests {
         assert!(contract.method("mount").is_some());
         assert!(contract.method("unmount").is_some());
         assert!(contract.method("describe").is_some());
+        assert!(contract.method("shutdown").is_some());
         assert!(contract.method("call").is_none());
         assert!(contract.methods.iter().all(|method| !method.sync));
     }

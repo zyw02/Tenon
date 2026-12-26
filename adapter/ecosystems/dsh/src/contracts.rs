@@ -5,7 +5,7 @@
 //! object references without making those references part of the Rust API.
 
 use plugin_sdk::prelude::*;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// The interop major version shared by the DSH M0 contracts.
@@ -32,6 +32,38 @@ pub struct ContractDescriptor {
     pub service: &'static str,
     pub version: u16,
     pub methods: &'static [MethodDescriptor],
+}
+
+/// Owned wire form of one service snapshot entry. Static descriptors remain the
+/// authorization source; this form is only used to validate untrusted reports.
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireMethodDescriptor {
+    pub name: String,
+    pub sync: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireContractDescriptor {
+    pub service: String,
+    pub version: u16,
+    pub methods: Vec<WireMethodDescriptor>,
+}
+
+impl WireContractDescriptor {
+    pub fn exactly_matches(&self, expected: &ContractDescriptor) -> bool {
+        self.service == expected.service
+            && self.version == expected.version
+            && self.methods.len() == expected.methods.len()
+            && self
+                .methods
+                .iter()
+                .zip(expected.methods)
+                .all(|(actual, expected)| {
+                    actual.name == expected.name && actual.sync == expected.sync
+                })
+    }
 }
 
 pub const FS_METHODS: &[MethodDescriptor] = &[

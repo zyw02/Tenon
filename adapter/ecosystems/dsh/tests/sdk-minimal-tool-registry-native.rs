@@ -235,7 +235,9 @@ async fn scripted_tool_root_read_restart_withdrawal_and_cleanup() -> TestResult<
     assert!(host.plugin_worker().healthy);
     assert_eq!(host.plugin_worker().pid, plugin.pid);
     assert!(!process_alive(first_provider.pid));
-    assert!(mounts(&host.describe_plugin().await?).is_empty());
+    let stopped = host.describe_plugin().await?;
+    assert_eq!(mounts(&stopped).len(), 1);
+    assert_eq!(stopped["mounts"][0]["fiberState"], 0);
     let restarted = host.restart_provider().await?;
     assert_eq!(restarted.epoch, first_provider.epoch + 1);
     assert_ne!(restarted.pid, first_provider.pid);
@@ -269,7 +271,7 @@ async fn scripted_tool_root_read_restart_withdrawal_and_cleanup() -> TestResult<
         0
     );
     assert_eq!(
-        host.describe_plugin().await?["references"]["remoteSignals"],
+        host.describe_plugin().await?["mirror"]["references"]["remoteSignals"],
         0
     );
 

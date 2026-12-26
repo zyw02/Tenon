@@ -1,8 +1,8 @@
-//! Real kernel assembly and independent process supervision for the DSH M0.
+//! Real kernel assembly and independent process supervision for DSH splits.
 
 use std::{path::Path, sync::Arc, time::Duration};
 
-use aios_adapter_interop::{Contract, Interop, Method, WorkerHandle, WorkerSpec};
+use aios_adapter_interop::{CallOptions, Contract, Interop, Method, WorkerHandle, WorkerSpec};
 use kernel::{Kernel, Target, TargetReport};
 use plugin_sdk::host;
 use serde_json::{Value, json};
@@ -10,19 +10,15 @@ use tokio::process::{ChildStdin, ChildStdout};
 use tokio::sync::Mutex;
 
 use crate::{
-    contracts::{
-        ContractDescriptor, FS_LOCAL_COMPONENT, FS_LOCAL_CONTRACTS, STANDIN_COMPONENT,
-        TOOL_BASH_COMPONENT, TOOL_BASH_CONTRACTS, TOOL_FS_COMPONENT, TOOL_FS_CONTRACTS,
-        TOOL_REGISTRY_COMPONENT, TOOL_REGISTRY_CONTRACTS, WORKER_MOUNT_CONTRACT,
-    },
+    contracts::WORKER_MOUNT_CONTRACT,
     invoker::KernelInvoker,
-    standin::{Standin, interop_contract},
+    mirror::{MirrorDirection, MirrorService, ServiceMirror, register_proxy_components},
+    standin::interop_contract,
     tool_fs::{WORKER_DESCRIBE_METHOD, worker_lifecycle_contract},
 };
 
 pub const DEFAULT_SCOPE: &str = "adapter.dsh.sdk-minimal";
 pub const DEFAULT_CALL_TIMEOUT: Duration = Duration::from_secs(30);
-
 pub type DshResult<T> = std::result::Result<T, plugin_sdk::ComponentError>;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -34,39 +30,31 @@ pub enum SplitComponent {
 }
 
 impl SplitComponent {
-    fn component_id(self) -> &'static str {
+    fn allows(self, direction: MirrorDirection, service: MirrorService) -> bool {
         match self {
-            Self::ToolFs => TOOL_FS_COMPONENT,
-            Self::ToolBashPersistent => TOOL_BASH_COMPONENT,
-            Self::FsLocal => FS_LOCAL_COMPONENT,
-            Self::ToolRegistryNative => TOOL_REGISTRY_COMPONENT,
-        }
-    }
-
-    fn contracts(self) -> &'static [ContractDescriptor] {
-        match self {
-            Self::ToolFs => TOOL_FS_CONTRACTS,
-            Self::ToolBashPersistent => TOOL_BASH_CONTRACTS,
-            Self::FsLocal => FS_LOCAL_CONTRACTS,
-            Self::ToolRegistryNative => TOOL_REGISTRY_CONTRACTS,
-        }
-    }
-
-    fn is_reverse(self) -> bool {
-        matches!(self, Self::FsLocal)
-    }
-
-    fn register(
-        self,
-        builder: &mut impl host::PluginRegistry,
-        worker: WorkerHandle,
-        timeout: Duration,
-    ) -> std::result::Result<(), kernel::AssemblyError> {
-        match self {
-            Self::ToolFs => crate::tool_fs::register(builder, worker, timeout),
-            Self::ToolBashPersistent => crate::tool_bash::register(builder, worker, timeout),
-            Self::FsLocal => crate::fs_local::register(builder, worker, timeout),
-            Self::ToolRegistryNative => crate::tool_registry::register(builder, worker, timeout),
+            Self::ToolFs => {
+                direction == MirrorDirection::ToA
+                    && matches!(
+                        service,
+                        MirrorService::Fs
+                            | MirrorService::Tools
+                            | MirrorService::SystemPrompt
+                            | MirrorService::WorkingDirectory
+                    )
+            }
+            Self::ToolBashPersistent => {
+                direction == MirrorDirection::ToA
+                    && matches!(
+                        service,
+                        MirrorService::Tools
+                            | MirrorService::Terminals
+                            | MirrorService::WorkingDirectory
+                    )
+            }
+            Self::FsLocal => direction == MirrorDirection::ToB && service == MirrorService::Fs,
+            Self::ToolRegistryNative => {
+                direction == MirrorDirection::ToA && service == MirrorService::ToolRoot
+            }
         }
     }
 
@@ -74,12 +62,25 @@ impl SplitComponent {
         self,
         worker: &WorkerHandle,
         timeout: Duration,
-    ) -> std::result::Result<Value, aios_adapter_interop::InteropError> {
+    ) -> Result<Value, aios_adapter_interop::InteropError> {
         match self {
             Self::ToolFs => crate::tool_fs::mount(worker, timeout).await,
             Self::ToolBashPersistent => crate::tool_bash::mount(worker, timeout).await,
             Self::FsLocal => crate::fs_local::mount(worker, timeout).await,
             Self::ToolRegistryNative => crate::tool_registry::mount(worker, timeout).await,
+        }
+    }
+
+    async fn unmount(
+        self,
+        worker: &WorkerHandle,
+        timeout: Duration,
+    ) -> Result<(), aios_adapter_interop::InteropError> {
+        match self {
+            Self::ToolFs => crate::tool_fs::unmount(worker, timeout).await,
+            Self::ToolBashPersistent => crate::tool_bash::unmount(worker, timeout).await,
+            Self::FsLocal => crate::fs_local::unmount(worker, timeout).await,
+            Self::ToolRegistryNative => crate::tool_registry::unmount(worker, timeout).await,
         }
     }
 }
@@ -108,9 +109,8 @@ struct ProviderState {
     mounted: bool,
 }
 
-/// Owns one Rust kernel and two workers with independent failure domains.
-/// Removing B changes only the kernel provider branch; A is stopped exclusively
-/// by interop shutdown or an explicit A lifecycle operation.
+/// Owns two native Cordis runtimes and one Rust Kernel. Service availability is
+/// mirrored from real native snapshots; business fibers remain owned by Cordis.
 pub struct DshHost {
     interop: Arc<Interop>,
     kernel: Arc<Kernel>,
@@ -118,6 +118,7 @@ pub struct DshHost {
     plugin: WorkerHandle,
     component: SplitComponent,
     provider: Mutex<ProviderState>,
+    mirror: Arc<ServiceMirror>,
     timeout: Duration,
 }
 
@@ -136,7 +137,22 @@ impl DshHost {
         provider_spec: WorkerSpec,
         component: SplitComponent,
     ) -> DshResult<Self> {
-        Self::start_component_in_scope(
+        let host =
+            Self::start_component_unmounted(root, plugin_spec, provider_spec, component).await?;
+        host.mount_plugin().await?;
+        host.wait_plugin_active().await?;
+        Ok(host)
+    }
+
+    /// Start only the native Cordis mirrors. The caller decides when to insert
+    /// the business fiber, making genuine PENDING dependency states observable.
+    pub async fn start_component_unmounted(
+        root: impl AsRef<Path>,
+        plugin_spec: WorkerSpec,
+        provider_spec: WorkerSpec,
+        component: SplitComponent,
+    ) -> DshResult<Self> {
+        Self::start_component_unmounted_in_scope(
             root,
             plugin_spec,
             provider_spec,
@@ -154,7 +170,7 @@ impl DshHost {
         scope: impl Into<String>,
         timeout: Duration,
     ) -> DshResult<Self> {
-        Self::start_component_in_scope(
+        let host = Self::start_component_unmounted_in_scope(
             root,
             plugin_spec,
             provider_spec,
@@ -162,10 +178,13 @@ impl DshHost {
             scope,
             timeout,
         )
-        .await
+        .await?;
+        host.mount_plugin().await?;
+        host.wait_plugin_active().await?;
+        Ok(host)
     }
 
-    pub async fn start_component_in_scope(
+    async fn start_component_unmounted_in_scope(
         root: impl AsRef<Path>,
         plugin_spec: WorkerSpec,
         provider_spec: WorkerSpec,
@@ -187,8 +206,6 @@ impl DshHost {
         match startup {
             Ok(host) => Ok(host),
             Err(error) => {
-                // Startup is transactional at the process boundary even when a
-                // worker or a later kernel mount failed after partial progress.
                 let _ = interop.shutdown().await;
                 Err(error)
             }
@@ -208,56 +225,69 @@ impl DshHost {
         let plugin_id = plugin.id().to_owned();
         let provider_id = provider.id().to_owned();
 
-        // Worker A exposes only host lifecycle operations. Each selected
-        // component receives its own direction-specific service bindings below.
         interop.bind_remote(
             plugin_id.clone(),
             plugin_id.clone(),
             worker_lifecycle_contract(),
         )?;
+        let mut builder = host::builder();
+        register_proxy_components(&mut builder, interop.clone(), &plugin_id, &provider_id)?;
+        let kernel = Arc::new(builder.build());
+        let empty = kernel.set_target_async(&scope, Target::default()).await?;
+        ensure_mounted(&empty)?;
+        let mirror = Arc::new(ServiceMirror::new(
+            interop.clone(),
+            kernel.clone(),
+            scope.clone(),
+            plugin.clone(),
+            provider.clone(),
+        ));
+        mirror.install_bindings()?;
+
+        for service in MirrorService::ALL {
+            if !component.allows(MirrorDirection::ToA, service)
+                && !component.allows(MirrorDirection::ToB, service)
+            {
+                continue;
+            }
+            let descriptor = service.descriptor();
+            for (direction, consumer, provider) in [
+                (MirrorDirection::ToA, &plugin_id, &provider_id),
+                (MirrorDirection::ToB, &provider_id, &plugin_id),
+            ] {
+                if !component.allows(direction, service) {
+                    continue;
+                }
+                interop.bind(
+                    consumer.clone(),
+                    provider.clone(),
+                    interop_contract(descriptor),
+                    Arc::new(KernelInvoker::new(
+                        kernel.clone(),
+                        mirror.scope(direction),
+                        descriptor,
+                    )),
+                )?;
+            }
+        }
         interop.bind_remote(
             provider_id.clone(),
             provider_id.clone(),
             Contract::new(
-                "adapter.dsh.standin",
+                "adapter.dsh.test.nativeProvider",
                 "1",
-                vec![Method::new("describe", false)],
+                vec![
+                    Method::new("mount", false),
+                    Method::new("unmount", false),
+                    Method::new("describe", false),
+                ],
             ),
         )?;
-        let (consumer, route_provider) = if component.is_reverse() {
-            (provider_id.clone(), plugin_id.clone())
-        } else {
-            (plugin_id.clone(), provider_id.clone())
-        };
-        let standin = Standin::new(interop.clone(), consumer.clone(), route_provider.clone());
-        let mut builder = host::builder();
-        if component.is_reverse() {
-            crate::standin::register_fs(&mut builder, standin)?;
-        } else {
-            crate::standin::register(&mut builder, standin)?;
-        }
-        component.register(&mut builder, plugin.clone(), timeout)?;
-        let kernel = Arc::new(builder.build());
-        for descriptor in component.contracts() {
-            interop.bind(
-                consumer.clone(),
-                route_provider.clone(),
-                interop_contract(descriptor),
-                Arc::new(KernelInvoker::new(
-                    kernel.clone(),
-                    scope.clone(),
-                    descriptor,
-                )),
-            )?;
-        }
-        let report = kernel
-            .set_target_async(
-                &scope,
-                Target::from_ids(&[STANDIN_COMPONENT, component.component_id()]),
-            )
-            .await?;
-        ensure_mounted(&report)?;
-        component.mount(&plugin, timeout).await?;
+
+        // Flush only after every binding exists. Reports are full snapshots of
+        // actual ACTIVE native services, never declarations from a config file.
+        mirror.flush(&provider).await?;
+        mirror.flush(&plugin).await?;
 
         Ok(Self {
             interop,
@@ -269,6 +299,7 @@ impl DshHost {
                 handle: provider,
                 mounted: true,
             }),
+            mirror,
             timeout,
         })
     }
@@ -281,6 +312,10 @@ impl DshHost {
         &self.scope
     }
 
+    pub fn service_mirror(&self) -> Arc<ServiceMirror> {
+        self.mirror.clone()
+    }
+
     pub fn plugin_worker(&self) -> WorkerSnapshot {
         WorkerSnapshot::from(&self.plugin)
     }
@@ -289,27 +324,43 @@ impl DshHost {
         WorkerSnapshot::from(&self.provider.lock().await.handle)
     }
 
-    /// Return A's stable epoch handle for explicit authorization counterexamples.
     pub fn plugin_handle(&self) -> WorkerHandle {
         self.plugin.clone()
     }
 
-    /// Return B's current epoch handle for authorization and stale-epoch tests.
     pub async fn provider_handle(&self) -> WorkerHandle {
         self.provider.lock().await.handle.clone()
     }
 
-    /// Inspect B's actual native services and invocation counts.
+    pub async fn mount_plugin(&self) -> DshResult<Value> {
+        Ok(self.component.mount(&self.plugin, self.timeout).await?)
+    }
+
+    async fn wait_plugin_active(&self) -> DshResult<()> {
+        tokio::time::timeout(self.timeout, async {
+            loop {
+                let description = self.describe_plugin().await?;
+                match description["mounts"][0]["fiberState"].as_u64() {
+                    Some(2) => return Ok(()),
+                    Some(3) => return Err(format!("plugin entered FAILED: {description}").into()),
+                    _ => tokio::time::sleep(Duration::from_millis(25)).await,
+                }
+            }
+        })
+        .await
+        .map_err(|_| "plugin did not become ACTIVE before the mount timeout")?
+    }
+
     pub async fn describe_provider(&self) -> DshResult<Value> {
         let provider = self.provider.lock().await;
         Ok(provider
             .handle
             .call(
-                "adapter.dsh.standin",
+                "adapter.dsh.mirror",
                 "1",
                 "describe",
                 json!({}),
-                aios_adapter_interop::CallOptions {
+                CallOptions {
                     timeout: Some(self.timeout),
                     parent_request_id: None,
                 },
@@ -317,7 +368,6 @@ impl DshHost {
             .await?)
     }
 
-    /// Take B's private SDK JSON-RPC streams. Interop frames never use them.
     pub async fn take_provider_stdio(&self) -> DshResult<(ChildStdin, ChildStdout)> {
         let provider = self.provider.lock().await;
         let stdin = provider
@@ -331,7 +381,6 @@ impl DshHost {
         Ok((stdin, stdout))
     }
 
-    /// Inspect A's actual Cordis mounts, not the Rust target's intentions.
     pub async fn describe_plugin(&self) -> DshResult<Value> {
         Ok(self
             .plugin
@@ -340,7 +389,7 @@ impl DshHost {
                 "1",
                 WORKER_DESCRIBE_METHOD,
                 json!({}),
-                aios_adapter_interop::CallOptions {
+                CallOptions {
                     timeout: Some(self.timeout),
                     parent_request_id: None,
                 },
@@ -348,21 +397,13 @@ impl DshHost {
             .await?)
     }
 
-    /// Retire only A's mounted branch while B remains available. This is used
-    /// by lifecycle tests and by products that remove a tool intentionally.
     pub async fn unmount_plugin(&self) -> DshResult<()> {
-        let report = self
-            .kernel
-            .set_target_async(&self.scope, Target::from_ids(&[STANDIN_COMPONENT]))
-            .await?;
-        if let Some(failures) = startup_failure(&report) {
-            return Err(failures.into());
-        }
+        self.component.unmount(&self.plugin, self.timeout).await?;
         Ok(())
     }
 
-    /// Stop B, fail its in-flight calls, and withdraw the provider/consumer
-    /// branch without stopping or restarting A.
+    /// Stop B and clear only the services that its real process supplied. A's
+    /// native Cordis decides how dependent fibers unload and wait.
     pub async fn stop_provider(&self) -> DshResult<()> {
         let mut provider = self.provider.lock().await;
         if !provider.mounted {
@@ -370,23 +411,12 @@ impl DshHost {
         }
         self.interop.stop(provider.handle.id()).await?;
         provider.mounted = false;
-        let report = self
-            .kernel
-            .set_target_async(
-                &self.scope,
-                Target::from_ids(&[self.component.component_id()]),
-            )
-            .await?;
-        // A missing required provider is the expected suspended state here;
-        // startup failures are not.
-        if let Some(failures) = startup_failure(&report) {
-            return Err(failures.into());
-        }
+        self.mirror.worker_stopped(provider.handle.id()).await?;
         Ok(())
     }
 
-    /// Start a fresh B epoch and let the kernel reactivate the selected
-    /// component, which issues a new mount rather than replaying old work.
+    /// Advance B's epoch and synchronize its fresh native snapshot. A keeps
+    /// its existing pending fiber and Cordis performs any native reactivation.
     pub async fn restart_provider(&self) -> DshResult<WorkerSnapshot> {
         let mut provider = self.provider.lock().await;
         if provider.mounted {
@@ -394,33 +424,42 @@ impl DshHost {
         }
         let next = self.interop.restart(provider.handle.id()).await?;
         let snapshot = WorkerSnapshot::from(&next);
+        self.mirror.provider_restarted(next.clone()).await?;
         provider.handle = next;
-        let report = self
-            .kernel
-            .set_target_async(
-                &self.scope,
-                Target::from_ids(&[STANDIN_COMPONENT, self.component.component_id()]),
-            )
-            .await?;
-        ensure_mounted(&report)?;
-        self.component.mount(&self.plugin, self.timeout).await?;
         provider.mounted = true;
+        self.mirror.flush(&provider.handle).await?;
+        if self.describe_plugin().await?["mounts"]
+            .as_array()
+            .is_none_or(Vec::is_empty)
+        {
+            self.mount_plugin().await?;
+        }
+        self.wait_plugin_active().await?;
         Ok(snapshot)
     }
 
-    /// Unmount A before closing either process, then reap kernel cleanup and
-    /// remove both workers' sockets through the interop supervisor.
     pub async fn shutdown(self) -> DshResult<()> {
-        let mut failure: Option<plugin_sdk::ComponentError> = match self
-            .kernel
-            .set_target_async(&self.scope, Target::default())
-            .await
-        {
-            Ok(report) => startup_failure(&report).map(|message| {
-                Box::new(std::io::Error::other(message)) as plugin_sdk::ComponentError
-            }),
-            Err(error) => Some(Box::new(error) as plugin_sdk::ComponentError),
-        };
+        let mut failure: Option<plugin_sdk::ComponentError> = None;
+        for direction in [MirrorDirection::ToA, MirrorDirection::ToB] {
+            match self
+                .kernel
+                .set_target_async(&self.mirror.scope(direction), Target::default())
+                .await
+            {
+                Ok(report) => {
+                    if failure.is_none() {
+                        failure = startup_failure(&report).map(|message| {
+                            Box::new(std::io::Error::other(message)) as plugin_sdk::ComponentError
+                        });
+                    }
+                }
+                Err(error) => {
+                    if failure.is_none() {
+                        failure = Some(Box::new(error) as plugin_sdk::ComponentError);
+                    }
+                }
+            }
+        }
         self.kernel.collect_retired_async().await;
         if let Err(error) = self.interop.shutdown().await
             && failure.is_none()
@@ -479,7 +518,7 @@ mod tests {
     fn report_validation_rejects_partial_or_failed_mounts() {
         let mut report = TargetReport::default();
         report.suspended.push(kernel::Suspension {
-            component: TOOL_FS_COMPONENT,
+            component: "adapter.dsh.tool-fs",
             reason: kernel::SuspensionReason::Unavailable,
         });
         assert!(ensure_mounted(&report).is_err());
@@ -487,10 +526,7 @@ mod tests {
         let mut report = TargetReport::default();
         report
             .startup_failures
-            .insert(STANDIN_COMPONENT, "boom".into());
-        assert_eq!(
-            startup_failure(&report).unwrap(),
-            "adapter.dsh.standin: boom"
-        );
+            .insert("adapter.dsh.tool-fs", "boom".into());
+        assert!(ensure_mounted(&report).is_err());
     }
 }

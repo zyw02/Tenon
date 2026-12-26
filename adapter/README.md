@@ -9,9 +9,9 @@ kernel's default build and adds no host `main.rs`.
 ```text
 Rust DshHost + Kernel + interop supervisor
        │ contract calls / references / cancellation / epochs
-       ├── UDS control + sync ── A: native Cordis + one original tool + proxies
+       ├── UDS control + sync ── A: native Cordis + original tool + mirrored proxies
        └── UDS control + sync ── B: official dsh --profile sdk-minimal
-                                   + native standin + scripted or live model
+                                   + native service mirror + scripted or live model
 ```
 
 - A mounts only the unmodified DSH 0.3.0-rc.4 `tool-fs` with read enabled and
@@ -29,6 +29,20 @@ Rust DshHost + Kernel + interop supervisor
 - Calls enter dedicated `KernelInvoker` services, then use `call_remote` to the
   native provider. This avoids bypassing the kernel and avoids invoker
   recursion.
+- Each native Cordis reports full snapshots of services whose providers are
+  actually `ACTIVE`. Rust selects predeclared typed proxy components into the
+  corresponding target, then mirrors those services into the other process's
+  native Cordis with `ctx.provide` and native disposal. No proxy is provided
+  before the real service exists, and no adapter-owned lifecycle state machine
+  decides when a business fiber starts, stops, or resumes.
+- ToA and ToB use independent Kernel scopes. Service discovery does not widen
+  the component-specific method bindings: `tool-fs`, persistent Bash, reverse
+  fs-local, and the native tool root each retain their authorized contracts.
+- Tool callbacks and short service calls pass derived child AbortSignals.
+  Cleanup aborts/releases only those derived signals, leaving the parent tool
+  execution and its final result intact. Long-lived terminal operations keep
+  their native operation-scoped cancellation rather than being cancelled at
+  method return.
 - B stdin/stdout remains native SDK JSON-RPC. Interop frames never use it.
 
 The adapter leaf protocol is not `aios-bridge/1`, S3, or Rutis protocol 5. It
@@ -55,6 +69,14 @@ cargo test --manifest-path adapter/Cargo.toml --workspace --all-targets
 
 python3 verification/check_layout.py
 ```
+
+The additional `sdk-minimal-service-sync` integration mounts no model or fake
+provider. A test controller mounts and disposes the real `dsh-fs-local` in B,
+while A's original tool-fs is observed moving through native Cordis
+`PENDING → ACTIVE → PENDING → ACTIVE`. The test proves that a missing service
+blocks activation, a later real provider releases it, a single-service
+withdrawal revokes dependents without killing B, and restoration uses the same
+pending fiber. Explicit disposal is tested separately as non-recoverable.
 
 The real `sdk-minimal-tool-fs` integration covers:
 

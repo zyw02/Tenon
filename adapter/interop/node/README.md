@@ -98,7 +98,15 @@ those shared remote tables exactly once; adapters must use it for aggregate
 diagnostics instead of summing remote counts per codec. Abort cleanup also removes
 the corresponding remote-map entry. Adapters forwarding a fresh request-scoped
 AbortSignal must notify `signalAbort` after settlement to clear grantee caches
-and then release the owner tag; this prevents per-call leaks. The host compacts
+and then release the owner tag; this prevents per-call leaks. Callback and
+short-call adapters derive a child AbortSignal first, so this cleanup does not
+abort the parent tool execution or change its result into a cancellation.
+Exports are tracked per callback invocation with `AsyncLocalStorage`, preventing
+one concurrent callback from aborting another. Repeated argument objects share
+their derived clone. Control-plane snapshots can use `parentRequestId: null` to remain independent
+of the business request that happened to trigger them. `connectEndpoint` also
+accepts an optional `ready` Promise; its control hello is sent only after the
+endpoint object, sync channel, and caller's initialization are complete. The host compacts
 sequential retired tokens into ranges rather than dropping their anti-replay
 tombstones.
 Business handlers remain responsible for decoding arguments and encoding results:

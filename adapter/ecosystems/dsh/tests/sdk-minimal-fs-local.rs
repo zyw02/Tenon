@@ -108,7 +108,9 @@ fn read_prompt(path: &Path) -> String {
 async fn shutdown_split(host: DshHost, mut sdk: SdkClient, root: &Path) -> TestResult<()> {
     let plugin = host.plugin_worker();
     let provider = host.provider_worker().await;
-    sdk.request("shutdown", json!({})).await?;
+    sdk.request("shutdown", json!({}))
+        .await
+        .map_err(|error| format!("native SDK shutdown failed: {error}"))?;
     drop(sdk);
     tokio::time::timeout(Duration::from_secs(10), async {
         while process_alive(provider.pid) {
@@ -117,14 +119,15 @@ async fn shutdown_split(host: DshHost, mut sdk: SdkClient, root: &Path) -> TestR
     })
     .await
     .map_err(|_| "reverse split B did not exit after SDK shutdown")?;
-    host.stop_provider().await?;
-    assert!(
-        host.describe_plugin().await?["mounts"]
-            .as_array()
-            .unwrap()
-            .is_empty()
-    );
-    host.shutdown().await?;
+    host.stop_provider()
+        .await
+        .map_err(|error| format!("stop provider during split shutdown failed: {error}"))?;
+    let stopped = host.describe_plugin().await?;
+    assert_eq!(stopped["mounts"].as_array().unwrap().len(), 1);
+    assert_eq!(stopped["mounts"][0]["fiberState"], 2);
+    host.shutdown()
+        .await
+        .map_err(|error| format!("final split host shutdown failed: {error}"))?;
     assert!(!process_alive(plugin.pid));
     assert!(!process_alive(provider.pid));
     assert!(!root.join(&plugin.id).exists());
@@ -176,9 +179,22 @@ async fn scripted_fs_local_read_failure_restart_and_cleanup() -> TestResult<()> 
     assert_eq!(mounts(&description)[0]["services"], json!([]));
     assert_eq!(mounts(&description)[0]["exports"][0]["service"], "dsh.fs");
     assert_eq!(description["nativeDependencies"], json!([]));
+    assert_eq!(
+        description["mirror"]["nativeServices"][0]["service"],
+        "dsh.fs"
+    );
     let provider_description = host.describe_provider().await?;
-    assert_eq!(provider_description["services"][0]["service"], "dsh.fs");
-    assert_eq!(provider_description["nativeDependencies"], json!([]));
+    assert_eq!(
+        provider_description["mirroredServices"][0]["service"],
+        "dsh.fs"
+    );
+    assert!(
+        provider_description["nativeServices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|service| service["service"] != "dsh.fs")
+    );
 
     let error = host
         .plugin_handle()
@@ -191,7 +207,7 @@ async fn scripted_fs_local_read_failure_restart_and_cleanup() -> TestResult<()> 
         )
         .await
         .unwrap_err();
-    assert_eq!(error.code(), "permission_denied");
+    assert_eq!(error.code(), "permission_denied", "{error:?}");
     let target = stale_provider
         .call(
             "dsh.fs",
@@ -252,7 +268,7 @@ async fn scripted_fs_local_read_failure_restart_and_cleanup() -> TestResult<()> 
     );
     let description = host.describe_plugin().await?;
     assert!(
-        description["mounts"][0]["calls"]["dsh.fs.readText"]
+        description["mirror"]["calls"]["dsh.fs.readText"]
             .as_u64()
             .unwrap_or(0)
             >= 1
@@ -303,8 +319,8 @@ async fn scripted_fs_local_read_failure_restart_and_cleanup() -> TestResult<()> 
         .await?;
     assert_read_turn(&notifications, FINAL_TEXT);
     let description = host.describe_plugin().await?;
-    assert_eq!(description["references"]["remoteSignals"], 0);
-    assert_eq!(description["references"]["remoteReferences"], 0);
+    assert_eq!(description["mirror"]["references"]["remoteSignals"], 0);
+    assert_eq!(description["mirror"]["references"]["remoteReferences"], 0);
     assert_eq!(
         host.describe_provider().await?["references"]["localSignals"],
         0
@@ -396,7 +412,7 @@ async fn real_deepseek_native_and_reverse_split_fs_local_read() -> TestResult<()
     );
     let description = host.describe_plugin().await?;
     assert!(
-        description["mounts"][0]["calls"]["dsh.fs.readText"]
+        description["mirror"]["calls"]["dsh.fs.readText"]
             .as_u64()
             .unwrap_or(0)
             >= 1

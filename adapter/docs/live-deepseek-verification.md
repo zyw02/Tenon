@@ -31,13 +31,25 @@ All seven ignored tests below were explicitly executed and passed.
 Commands are listed in `adapter/README.md`. They remain `#[ignore]` by default
 so ordinary offline tests never require a credential or external network.
 
+## Native service-synchronization evidence
+
+`native_service_sync_gates_tool_fs_without_fake_providers` is a separate
+model-free integration case. A test controller mounts and disposes the real
+`dsh-fs-local` in B while A's original tool-fs follows native Cordis
+`PENDING → ACTIVE → PENDING → ACTIVE`. Missing services never receive a
+placeholder proxy; activation, withdrawal, and recovery are driven by the
+actual providers' strict `ACTIVE` snapshots. Explicit disposal is distinguished
+from dependency loss.
+
 ## Regression evidence after the live cases
 
-- Adapter default Rust tests: **49 passed**; live/slow opt-in cases excluded.
-- Node tests: **20 passed**, including root sync rules and non-duplicated
+- Adapter default Rust tests: **58 passed**; live/slow opt-in cases excluded.
+- Node tests: **27 passed**, including root sync rules, non-duplicated
   endpoint reference accounting.
 - Original Claude Code plugin test: **1 passed**.
 - Kernel `extension_contract`: **21 passed**.
+- The explicit 31-second persistent Bash callback test also passed; it was not
+  cut off by the old 30-second callback timeout.
 - Adapter Clippy with warnings denied, formatting, and kernel layout checks:
   passed.
 - Independent focused reviews of the direct tools and new DSH splits found no

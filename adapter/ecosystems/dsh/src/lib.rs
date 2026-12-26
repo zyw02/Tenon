@@ -6,6 +6,7 @@ mod direct_tool;
 mod fs_local;
 mod host;
 mod invoker;
+pub mod mirror;
 mod specs;
 mod standin;
 mod tool_bash;

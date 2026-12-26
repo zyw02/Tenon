@@ -567,7 +567,9 @@ async fn scripted_bash_failure_restart_and_cleanup() -> TestResult<()> {
     assert_eq!(host.plugin_worker().pid, plugin.pid);
     assert_eq!(host.plugin_worker().epoch, plugin.epoch);
     assert!(!process_alive(first_provider.pid));
-    assert!(mounts(&host.describe_plugin().await?).is_empty());
+    let stopped = host.describe_plugin().await?;
+    assert_eq!(mounts(&stopped).len(), 1);
+    assert_eq!(stopped["mounts"][0]["fiberState"], 0);
 
     let restarted = host.restart_provider().await?;
     assert_eq!(restarted.id, first_provider.id);

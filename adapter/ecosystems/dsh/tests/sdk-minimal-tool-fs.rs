@@ -382,7 +382,9 @@ async fn scripted_read_failure_restart_and_cleanup() -> TestResult<()> {
     assert!(process_alive(plugin.pid));
     assert!(!host.provider_worker().await.healthy);
     assert!(!process_alive(provider.pid));
-    assert!(mounts(&host.describe_plugin().await?).is_empty());
+    let stopped = host.describe_plugin().await?;
+    assert_eq!(mounts(&stopped).len(), 1);
+    assert_eq!(stopped["mounts"][0]["fiberState"], 0);
     assert!(
         !interop_root
             .join(&provider.id)
@@ -442,7 +444,9 @@ async fn scripted_read_failure_restart_and_cleanup() -> TestResult<()> {
     let provider_directory = interop_root.join(&provider.id);
     assert_eq!(mounts(&host.describe_plugin().await?).len(), 1);
     host.stop_provider().await?;
-    assert!(mounts(&host.describe_plugin().await?).is_empty());
+    let stopped = host.describe_plugin().await?;
+    assert_eq!(mounts(&stopped).len(), 1);
+    assert_eq!(stopped["mounts"][0]["fiberState"], 0);
     assert!(!host.provider_worker().await.healthy);
     assert!(!process_alive(restarted.pid));
     assert!(host.plugin_worker().healthy);
@@ -498,11 +502,18 @@ async fn disposal_failure_remains_observable_and_does_not_fake_cleanup() -> Test
     let plugin = host.plugin_worker();
     let provider_snapshot = host.provider_worker().await;
 
+    assert_eq!(
+        host.describe_plugin().await?["mirror"]["callerRegistrations"],
+        1
+    );
+    assert_eq!(host.describe_provider().await?["nativeRegistrations"], 1);
     std::fs::write(&dispose_error, "fail")?;
     assert!(host.unmount_plugin().await.is_err());
     let description = host.describe_plugin().await?;
     assert_eq!(mounts(&description).len(), 1);
     assert_eq!(mounts(&description)[0]["cleanup"], "failed");
+    assert_eq!(description["mirror"]["callerRegistrations"], 1);
+    assert_eq!(host.describe_provider().await?["nativeRegistrations"], 1);
     assert!(
         mounts(&description)[0]["disposeError"]
             .as_str()
@@ -510,9 +521,106 @@ async fn disposal_failure_remains_observable_and_does_not_fake_cleanup() -> Test
             .contains("injected disposer failure")
     );
 
+    // The same registration remains retryable after a fail-once error. A
+    // disposed fiber alone is not proof that B's native registration was gone.
+    host.unmount_plugin()
+        .await
+        .map_err(|error| format!("second unmount failed: {error}"))?;
+    let description = host.describe_plugin().await?;
+    assert!(mounts(&description).is_empty());
+    assert_eq!(description["mirror"]["callerRegistrations"], 0);
+    assert_eq!(description["mirror"]["callerRegistrationOwners"], 0);
+    assert_eq!(host.describe_provider().await?["nativeRegistrations"], 0);
+
     // Shutdown may legitimately report the same cleanup failure. It must still
     // reap both workers and never reinterpret the failed disposal as success.
-    let _ = host.shutdown().await;
+    let _ = host
+        .shutdown()
+        .await
+        .map_err(|error| format!("shutdown after retry failed: {error}"));
+    assert!(!process_alive(plugin.pid));
+    assert!(!process_alive(provider_snapshot.pid));
+    assert!(!interop_root.join(&plugin.id).exists());
+    assert!(!interop_root.join(&provider_snapshot.id).exists());
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn caller_close_failure_is_retryable() -> TestResult<()> {
+    let node = node_24();
+    let dsh_root = default_dsh_root();
+    let worker_script = manifest_path("node/worker.mjs");
+    let temp = tempfile::tempdir()?;
+    let interop_root = temp.path().join("interop");
+    let home = temp.path().join("home");
+    let work = temp.path().join("work");
+    std::fs::create_dir(&home)?;
+    std::fs::create_dir(&work)?;
+    let marker = work.join("marker.txt");
+    std::fs::write(&marker, MARKER)?;
+    let requests = temp.path().join("requests.jsonl");
+    let overlay = generate_overlay(temp.path())?;
+    let dispose_error = temp.path().join("dispose-error.flag");
+    let mut provider = provider_worker_spec(ProviderWorkerOptions {
+        node: &node,
+        dsh_root: &dsh_root,
+        overlay: &overlay,
+        dsh_home: &home,
+        cwd: &work,
+        read_path: &marker,
+        requests_file: &requests,
+        final_text: FINAL_TEXT,
+    });
+    provider.env.insert(
+        "AIOS_DSH_TEST_DISPOSE_ERROR".into(),
+        dispose_error.display().to_string(),
+    );
+    let host = DshHost::start(
+        &interop_root,
+        plugin_worker_spec(&node, &worker_script, &work, &dsh_root),
+        provider,
+    )
+    .await?;
+    let plugin = host.plugin_worker();
+    let provider_snapshot = host.provider_worker().await;
+    let plugin_handle = host.plugin_handle();
+
+    std::fs::write(&dispose_error, "fail")?;
+    assert_eq!(host.describe_provider().await?["nativeRegistrations"], 1);
+    let error = plugin_handle
+        .call(
+            "adapter.dsh.mirror",
+            "1",
+            "close",
+            json!({}),
+            CallOptions::default(),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        error.code() == "outcome_unknown"
+            || format!("{error:?}").contains("injected disposer failure"),
+        "{error:?}"
+    );
+    assert_eq!(host.describe_provider().await?["nativeRegistrations"], 1);
+
+    let second = plugin_handle
+        .call(
+            "adapter.dsh.mirror",
+            "1",
+            "close",
+            json!({}),
+            CallOptions::default(),
+        )
+        .await;
+    if let Err(error) = second {
+        assert_eq!(error.code(), "outcome_unknown", "{error:?}");
+    }
+    assert_eq!(host.describe_provider().await?["nativeRegistrations"], 0);
+
+    host.shutdown()
+        .await
+        .map_err(|error| format!("final host shutdown after mirror close failed: {error}"))?;
     assert!(!process_alive(plugin.pid));
     assert!(!process_alive(provider_snapshot.pid));
     assert!(!interop_root.join(&plugin.id).exists());

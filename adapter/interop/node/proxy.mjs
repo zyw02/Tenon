@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { kEndpointState } from "./endpoint.mjs";
 import { hasOwn, protocolError } from "./protocol.mjs";
@@ -7,6 +8,14 @@ const BIGINT_KEY = "$aiosBigInt";
 const REFERENCE_SERVICE = "interop.reference";
 const REFERENCE_VERSION = "1.0";
 const codecRegistries = new WeakMap();
+const callbackScopes = new AsyncLocalStorage();
+
+function trackCallbackSignal(tag) {
+  const scope = callbackScopes.getStore();
+  if (scope && tag.kind === "signal") {
+    scope.references.set(referenceKey(tag), tag);
+  }
+}
 
 function isPlainObject(value) {
   if (value === null || typeof value !== "object") return false;
@@ -112,7 +121,11 @@ export function endpointReferenceStats(endpoint) {
   return total;
 }
 
-export function createValueCodec(endpoint, { isSync = false, requestTimeoutMs = 30_000 } = {}) {
+export function createValueCodec(endpoint, {
+  isSync = false,
+  requestTimeoutMs = 30_000,
+  cleanupSignals = false,
+} = {}) {
   if (!endpoint?.identity || typeof endpoint.request !== "function"
     || typeof endpoint.requestSync !== "function") {
     throw new TypeError("endpoint must provide identity, request, and requestSync");
@@ -147,6 +160,7 @@ export function createValueCodec(endpoint, { isSync = false, requestTimeoutMs = 
     let tags = registry.get(value);
     const existing = tags?.get(synchronous);
     if (existing) {
+      trackCallbackSignal(existing);
       if (kind === "signal" && value.aborted) queueMicrotask(() => notifyAbort(existing));
       return existing;
     }
@@ -162,6 +176,7 @@ export function createValueCodec(endpoint, { isSync = false, requestTimeoutMs = 
       sync: synchronous,
     });
     const entry = { tag, value, onAbort: undefined };
+    trackCallbackSignal(tag);
     locals.set(tag.token, entry);
     tags.set(synchronous, tag);
     if (kind === "signal") {
@@ -237,6 +252,103 @@ export function createValueCodec(endpoint, { isSync = false, requestTimeoutMs = 
     return typeof method === "string" && /(?:^|\.)(?:then|catch|finally)$/.test(method);
   }
 
+  function deriveArguments(args) {
+    const signals = [];
+    const controllers = [];
+    const clones = new WeakMap();
+    const visit = value => {
+      if (value !== null && typeof value === 'object' && clones.has(value)) {
+        return clones.get(value);
+      }
+      let signal = false;
+      try {
+        signal = isAbortSignal(value);
+      } catch {
+        return value;
+      }
+      if (signal) {
+        const controller = new AbortController();
+        const forwardAbort = () => controller.abort(value.reason);
+        if (value.aborted) {
+          forwardAbort();
+        } else {
+          value.addEventListener('abort', forwardAbort, { once: true });
+          controller.signal.addEventListener('abort', () => {
+            value.removeEventListener('abort', forwardAbort);
+          }, { once: true });
+        }
+        signals.push(controller.signal);
+        controllers.push(controller);
+        callbackScopes.getStore()?.controllers.add(controller);
+        clones.set(value, controller.signal);
+        return controller.signal;
+      }
+      if (value === null || typeof value !== 'object') return value;
+      if (Array.isArray(value)) {
+        const result = [];
+        clones.set(value, result);
+        for (const item of value) result.push(visit(item));
+        return result;
+      }
+      if (isPlainObject(value)) {
+        const result = {};
+        clones.set(value, result);
+        for (const [key, item] of Object.entries(value)) result[key] = visit(item);
+        return result;
+      }
+      const descriptor = Object.getOwnPropertyDescriptor(value, 'signal');
+      if (descriptor && 'value' in descriptor) {
+        const next = visit(descriptor.value);
+        if (next !== descriptor.value) {
+          const clone = Object.create(Object.getPrototypeOf(value), Object.getOwnPropertyDescriptors(value));
+          Object.defineProperty(clone, 'signal', { ...descriptor, value: next });
+          clones.set(value, clone);
+          return clone;
+        }
+      }
+      clones.set(value, value);
+      return value;
+    };
+    return { args: visit(args), signals, controllers };
+  }
+
+  async function settleCallback(pending, scope) {
+    let outcome;
+    let failure;
+    try {
+      outcome = await pending;
+    } catch (error) {
+      failure = error;
+    }
+    const references = new Map(scope.references);
+    let cleanupFailure;
+    for (const reference of references.values()) {
+      try {
+        await endpoint.request(REFERENCE_SERVICE, "signalAbort", { reference }, {
+          timeoutMs: 10_000,
+          parentRequestId: null,
+        }, REFERENCE_VERSION);
+      } catch (error) {
+        cleanupFailure ??= error;
+      }
+      try {
+        await endpoint.request(REFERENCE_SERVICE, "release", { references: [reference] }, {
+          timeoutMs: 10_000,
+          parentRequestId: null,
+        }, REFERENCE_VERSION);
+      } catch (error) {
+        cleanupFailure ??= error;
+      }
+    }
+    for (const controller of scope.controllers) controller.abort();
+    if (failure && cleanupFailure) {
+      throw new AggregateError([failure, cleanupFailure], "callback and signal cleanup failed");
+    }
+    if (failure) throw failure;
+    if (cleanupFailure) throw cleanupFailure;
+    return outcome;
+  }
+
   function invokeRemote(tag, method, args) {
     if (disposed) {
       throw protocolError("binding_retired", "Reference codec is closed", {
@@ -245,19 +357,41 @@ export function createValueCodec(endpoint, { isSync = false, requestTimeoutMs = 
       });
     }
     const asynchronous = tag.kind === "promise" || isPromiseMethod(method);
-    const payload = {
-      reference: tag,
-      method,
-      args: args.map((item, index) => encode(item, ["args", index], asynchronous)),
-    };
+    const cleanup = cleanupSignals && tag.kind === "callback" && method === null && !tag.sync;
+    const scope = { references: new Map(), controllers: new Set() };
+    const derived = cleanup
+      ? callbackScopes.run(scope, () => deriveArguments(args))
+      : { args, signals: [], controllers: [] };
+    const payload = cleanup
+      ? callbackScopes.run(scope, () => ({
+        reference: tag,
+        method,
+        args: derived.args.map((item, index) => encode(item, ["args", index], asynchronous)),
+      }))
+      : {
+        reference: tag,
+        method,
+        args: derived.args.map((item, index) => encode(item, ["args", index], asynchronous)),
+      };
     if (tag.sync && !asynchronous) {
       return decode(endpoint.requestSync(REFERENCE_SERVICE, "invoke", payload, {
         timeoutMs: requestTimeoutMs,
       }, REFERENCE_VERSION));
     }
-    return endpoint.request(REFERENCE_SERVICE, "invoke", payload, {
-      timeoutMs: requestTimeoutMs,
-    }, REFERENCE_VERSION).then(result => decode(result));
+    const request = cleanup
+      ? callbackScopes.run(scope, () => endpoint.request(REFERENCE_SERVICE, "invoke", payload, {
+        timeoutMs: requestTimeoutMs,
+      }, REFERENCE_VERSION))
+      : endpoint.request(REFERENCE_SERVICE, "invoke", payload, {
+        timeoutMs: requestTimeoutMs,
+      }, REFERENCE_VERSION);
+    const pending = (cleanup
+      ? settleCallback(request, scope)
+      : request).then(result => decode(result));
+    // Callers may abandon a derived branch during teardown. Observe rejection
+    // here without changing the error delivered to the original caller.
+    pending.catch(() => {});
+    return pending;
   }
 
   function remoteHandle(tag, path = []) {
@@ -444,6 +578,16 @@ export function createValueCodec(endpoint, { isSync = false, requestTimeoutMs = 
     if (operation === "release") return releaseLocal(payload);
     if (operation === "signalAbort") return abortRemote(payload);
     if (context?.sync) return invokeLocalSync(payload, context);
+    if (cleanupSignals && payload.method === null) {
+      const tag = validateTag(payload.reference);
+      if (tag.kind === 'callback' && !tag.sync) {
+        const scope = { references: new Map(), controllers: new Set() };
+        return callbackScopes.run(scope, () => {
+          const { invoke } = decodeInvocation(payload, false);
+          return settleCallback(Promise.resolve().then(invoke).then(result => encode(result)), scope);
+        });
+      }
+    }
     const { invoke } = decodeInvocation(payload, false);
     return Promise.resolve().then(invoke).then(result => encode(result));
   }

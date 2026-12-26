@@ -72,10 +72,32 @@ Registration cleanup suppresses a revoked/unknown unregister result only when
 the provider's actual child process has exited (`try_wait`). A closed interop
 channel with a live SDK process is an error, not proof of native withdrawal.
 Request-scoped AbortSignals are notified with `signalAbort` after callback
-settlement to clear grantee caches, then released by their owner. Per-codec
-`referenceStats()` supports local ownership checks; aggregate diagnostics use
-`endpointReferenceStats(endpoint)` so shared remote tables are not counted once
-per codec.
+settlement to clear grantee caches, then released by their owner. Tool
+callbacks and short service calls first derive a child signal with explicit
+abort-event forwarding, so this cleanup cannot abort the parent tool execution
+or turn a completed result into a cancellation. Long-lived operations such as
+`terminals.startSend` retain operation-scoped cancellation. Cleanup is scoped to the
+current callback invocation with `AsyncLocalStorage`, so a short concurrent
+callback cannot abort another callback's signals; repeated argument objects
+share their derived clone. Long-lived operations retain their native cancellation and are not aborted
+at method return. Per-codec `referenceStats()` supports local ownership checks;
+aggregate diagnostics use `endpointReferenceStats(endpoint)` so shared remote
+tables are not counted once per codec.
+
+The DSH service mirror takes full snapshots from native Cordis
+`internal/service` notifications, accepting only strict `ACTIVE` providers and
+excluding its own remote proxies. Rust selects typed proxy components into
+independent ToA/ToB targets and pushes those snapshots to the other native
+Cordis. A mirrored service is provided only after the real provider exists;
+withdrawal first lets the receiving Cordis unload dependents, then removes the
+Kernel proxy. Component-specific business bindings remain narrower than the
+mirrored catalog. Snapshot reports carry the source epoch and are fenced at
+commit time against both the current and stopped epochs, so an accepted older
+report cannot be republished after a stop or restart. Endpoint initialization
+has an optional ready gate: the object and sync channel are complete before the
+control hello authorizes host calls, preventing startup-time undefined-endpoint
+requests. Reports use `parentRequestId: null` because they are independent
+control notifications, not children of a just-finished business call.
 
 An async contract method is rejected on the sync channel and a synchronous
 method is rejected on the control channel. The synchronous channel uses an I/O
