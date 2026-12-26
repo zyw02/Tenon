@@ -407,9 +407,6 @@ pub struct Setup {
     config: String,
 }
 impl Setup {
-    pub(crate) fn imports(&self, shape: &Shape) -> bool {
-        self.description.imports(shape) || self.status.discovered.contains(shape)
-    }
     pub(crate) fn new(
         description: Description,
         config: String,
@@ -733,13 +730,12 @@ impl Ctx<'_, Setup> {
             return Ok(path.declared(key).unwrap_or(false));
         }
         // Synchronously opened replicas have no startup port. An assembled
-        // import cannot be treated as absent just because it was implicit.
+        // import cannot be treated as absent in that case.
         if setup
             .description
             .inject
             .iter()
             .chain(&setup.description.optional)
-            .chain(setup.status.discovered.iter())
             .any(|s| s.key == key)
         {
             self.startup_path()?;

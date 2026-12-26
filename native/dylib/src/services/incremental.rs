@@ -19,7 +19,7 @@ const MAX_CONTRACTS: usize = 1024;
 // names, with a process-wide bound. Shapes stay owned by their host catalog.
 static NAMES: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
 
-pub(super) fn base(key: &str) -> &str {
+fn base(key: &str) -> &str {
     key.split_once('#').map_or(key, |(key, _)| key)
 }
 
@@ -120,19 +120,10 @@ impl Catalog {
 }
 
 impl super::Plugin {
-    /// Grant name-based lookups after Contracts::resolve. A compiled client
-    /// must be resolved with its final grants so its imports match the policy.
+    /// Only the product can expand lookup permissions. This is deliberately
+    /// not inferred from a plugin's description or from services it provides.
     pub fn allow_discovery(mut self, grants: &[String]) -> Result<Self> {
-        if self.compiled_discovery.is_some() {
-            return Err(
-                "change grants for compiled contracts by calling resolve_with_discovery again"
-                    .into(),
-            );
-        }
         self.manifest = self.manifest.allow_discovery(grants)?;
-        // An image deployed later can contain a client even when resolution
-        // saw none. Check that image against the final grants, including clears.
-        self.policy.grants = self.manifest.clone();
         Ok(self)
     }
 }
@@ -269,16 +260,6 @@ impl super::Deployment {
     }
 }
 
-pub(super) fn portable(shape: &Shape, version_field: &str) -> Value {
-    let mut item =
-        json!({"key":base(&shape.key),"methods":shape.methods.keys().collect::<Vec<_>>()});
-    if let Some((_, alias)) = shape.key.split_once('#') {
-        item["name"] = json!(alias);
-    }
-    item[version_field] = json!(shape.version);
-    item
-}
-
 impl Contract {
     pub(super) fn declare(
         self: &Arc<Self>,
@@ -310,6 +291,16 @@ impl Contract {
 
     pub(super) fn name(&self) -> &'static str {
         self.name
+    }
+
+    pub(super) fn portable(&self, version_field: &str) -> Value {
+        let mut item =
+            json!({"key":base(self.name),"methods":self.shape.methods.keys().collect::<Vec<_>>()});
+        if let Some((_, alias)) = self.name.split_once('#') {
+            item["name"] = json!(alias);
+        }
+        item[version_field] = json!(self.shape.version);
+        item
     }
 
     pub(super) fn present(&self, ctx: &Ctx<'_, Call>) -> Result<bool> {
