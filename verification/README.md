@@ -16,8 +16,15 @@
 ### 环境
 
 - 运行底座使用 64 位 GNU/Linux、Bash、Rustup、[Rust 1.98.1](../rust-toolchain.toml) 和系统链接器。加载动态库需要可用的 procfs 和支持可执行密封 memfd 的内核。构建原生插件不需要 Node.js 或 Python。
-- 测试驱动使用 Python 3.11+，各项检查还会用到 rustfmt、Clippy、GNU coreutils、tar、cmp 和 unzip。check 与 interop 使用 Node.js 24 和 npm。可用 `PLUGIN_SDK_NODE` 指定 Node 的绝对路径。开发目录已有的 node_modules 不会被清空。
+- 测试驱动使用 Python 3.11+，各项检查还会用到 rustfmt、Clippy、GNU coreutils、tar、cmp 和 unzip。check 和 interop 使用 Node.js 24 和 npm，Bridge 测试还需要 OpenSSL 命令行工具。可用 `PLUGIN_SDK_NODE` 指定 Node 的绝对路径。开发目录已有的 node_modules 不会被清空。
 - formal 使用 Linux x86_64 版 Verus `0.2026.10.04.426d8b0`（含配套 Z3）、Java 17 和 TLC 1.7.4。设置 `AIOS_VERUS` 指向 verus 可执行文件，`AIOS_TLA_JAR` 指向 tla2tools.jar。也可放在 `target/proof-verus/verus-x86-linux/verus` 和 `target/tla2tools.jar`。工具缺失会报错，单项通过不能替代完整验收。
+
+形式化工具需单独准备。以下是原始发行文件的 SHA-256，可在导入内网前核对。将 Verus 解压后保留同目录的 Z3 和配套文件。
+
+```text
+624018662868563a7bec0dd07be5e4dd0c3d61124b4b55105765884bf2d4d1a0  verus-0.2026.10.04.426d8b0-x86-linux.zip
+936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88  tla2tools.jar
+```
 
 ### 内网与离线使用
 
