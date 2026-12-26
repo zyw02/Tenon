@@ -34,7 +34,7 @@ export VERIFY_OFFLINE=1
 
 ### 同步完整源码
 
-在已提交的 Git 工作区执行 `./verify source`，从当前提交导出 `target/kernel-source.tar`，同时输出提交号和 SHA-256。请解压到空目录，进入 `kernel/` 后运行上面的命令。导出只包含项目目录中的已提交文件。临时构建在 Git 工作区使用已跟踪文件的当前内容，新增文件需先执行 `git add`。解压目录按源码路径检查，排除构建缓存及本机隐藏配置，保留动态库链接配置。源码文件和父目录不允许使用符号链接。插件开发者使用的精简 SDK 包另由 [package-sdk.py](package-sdk.py) 生成。
+在已提交的 Git 工作区用 Git 和 Python 3.11+ 执行 `./verify source`，从当前提交导出 `target/kernel-source.tar`，逐文件核对提交内容和可执行权限后替换旧包，并输出提交号和 SHA-256。请解压到空目录，进入 `kernel/` 后运行上面的命令。导出只包含项目目录中的已提交文件。临时构建在 Git 工作区使用已跟踪文件的当前内容，新增文件需先执行 `git add`。解压目录按源码路径检查，排除构建缓存及本机隐藏配置，保留动态库链接配置。源码文件和父目录不允许使用符号链接。插件开发者使用的精简 SDK 包另由 [package-sdk.py](package-sdk.py) 生成。
 
 下面列出单独定位失败项时可用的命令。
 
@@ -75,7 +75,12 @@ python3 -B sdk/interop/tests/delivery.py --author-root "$AUTHOR_ROOT" --author-s
 
 该测试只在临时目录中安装两个经审核的示例版本。安装端清空 `PATH`，验证没有 Rust 工具链时仍能核对标识和安装。检查项包括两文件交付、错误清单与错误制品拒绝、原服务可用性、热替换、回退和卸载。
 
-[跨包测试](native-composition/tests/product_profiles.rs)覆盖配置、服务切换与资源回收。对 Git 来源进行独立检查时，运行 `python3 verification/check_git_consumer.py "file://$PWD" "$(git rev-parse HEAD)"`，该命令读取已提交的源码。
+[跨包测试](native-composition/tests/product_profiles.rs)覆盖配置、服务切换与资源回收。对 Git 来源进行独立检查时，从当前仓库的已提交版本构建独立使用方。用文件 URI 表示目录，保留中文和空格。
+
+```sh
+uri=$(python3 -c 'from pathlib import Path; print(Path.cwd().as_uri())')
+python3 -B verification/check_git_consumer.py "$uri" "$(git rev-parse HEAD)"
+```
 
 ## 可组合性与可靠性
 

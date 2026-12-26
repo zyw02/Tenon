@@ -74,7 +74,35 @@ snapshot_check() (
         unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY
         export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
         git init -q --template=
-        git -c core.hooksPath=/dev/null add -- sdk/src/lib.rs
+        git config core.hooksPath /dev/null
+        git config user.name Verification
+        git config user.email verification@example.invalid
+        git add -- .
+        git commit -qm 'source archive fixture'
+        mkdir -p target
+        printf 'untouched' > "$scratch/sentinel"
+        ln -s "$scratch/sentinel" target/kernel-source.tar
+        ./verify source > "$scratch/receipt"
+        [[ $(head -1 "$scratch/receipt") == "$(git rev-parse HEAD)" &&
+           $(cat "$scratch/sentinel") == untouched && ! -L target/kernel-source.tar ]]
+        tail -1 "$scratch/receipt" | sha256sum -c -
+        tar -xOf target/kernel-source.tar kernel/sdk/src/lib.rs | cmp - sdk/src/lib.rs
+        mkdir -p .git/info
+        echo 'sdk/src/lib.rs export-ignore' > .git/info/attributes
+        if ./verify source >"$scratch/incomplete" 2>&1; then exit 1; fi
+        grep -q 'missing archive entry' "$scratch/incomplete"
+        rm -- .git/info/attributes
+        ln -s lib.rs sdk/src/symlink.rs
+        git add sdk/src/symlink.rs
+        git commit -qm 'symlink in the committed tree'
+        git config core.symlinks false
+        unlink sdk/src/symlink.rs
+        git checkout-index -- sdk/src/symlink.rs
+        [[ ! -L sdk/src/symlink.rs && -f sdk/src/symlink.rs ]]
+        if ./verify source >"$scratch/invalid-tree" 2>&1; then exit 1; fi
+        grep -q 'not a regular Git file' "$scratch/invalid-tree"
+        tail -1 "$scratch/receipt" | sha256sum -c -
+        git rm -q sdk/src/symlink.rs
         mv sdk/src "$scratch/external"
         ln -s "$scratch/external" sdk/src
         if copy_project "$scratch/stale-index" >"$scratch/index-check" 2>&1; then

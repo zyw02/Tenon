@@ -1,16 +1,20 @@
 """Keep a checkout or extracted source tree free of alternate host entries and application code."""
 from contextlib import ExitStack
+import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import secrets
 import shutil
 import stat
 import subprocess
 import sys
+import tarfile
 
 ROOT = Path(__file__).resolve().parents[1]
 ENTRY = "host/src/main.rs"
+HIDDEN_INPUTS = {".gitignore", "native/dylib/.gitignore", "native/dylib/.cargo/config.toml"}
 MEMBERS = {
     "kernel": "Cargo.toml",
     "plugin-host": "host/Cargo.toml",
@@ -38,12 +42,11 @@ def generated(parent, name):
     )
 
 
-def sources(*, tracked_only=False):
+def sources():
     """Check the working files, including new code before it has been committed."""
     if (ROOT / ".git").exists():
         paths = subprocess.check_output(
-            ["git", "ls-files", "--cached", "-z",
-             *([] if tracked_only else ["--others", "--exclude-standard"])], cwd=ROOT,
+            ["git", "ls-files", "--cached", "-z", "--others", "--exclude-standard"], cwd=ROOT,
         )
         yield from (os.fsdecode(name) for name in paths.split(b"\0") if name)
         return
@@ -61,24 +64,40 @@ def sources(*, tracked_only=False):
         yield from ((parent / name).as_posix() for name in files)
 
 
-def snapshot(roots, destination=None):
-    """Copy working files from the index or an unpacked tree, excluding private configuration."""
-    allowed = {".gitignore", "native/dylib/.gitignore", "native/dylib/.cargo/config.toml"}
-    if destination:
-        destination.mkdir(mode=0o700)
-    for name in sources(tracked_only=True):
-        path = Path(name)
-        if path.parts[0] not in roots:
-            continue
-        if path.is_absolute() or ".." in path.parts:
-            raise SystemExit(f"invalid project path: {name}")
-        hidden = any(part.startswith(".") for part in path.parts)
-        reserved = any(generated((ROOT / p).parent, p.name) for p in path.parents if p != Path("."))
-        if (hidden and name not in allowed) or reserved:
-            if not destination:
-                raise SystemExit(f"unexpected path in source export: {name}")
-            continue
+def project_path(name, mode):
+    path = Path(name)
+    if not path.parts or path.is_absolute() or ".." in path.parts:
+        raise SystemExit(f"invalid project path: {name}")
+    if mode not in (b"100644", b"100755"):
+        raise SystemExit(f"not a regular Git file: {name}")
+    hidden = any(part.startswith(".") for part in path.parts)
+    outputs = {"target", "node_modules", "dist", "__pycache__"}
+    if (hidden and name not in HIDDEN_INPUTS) or not outputs.isdisjoint(path.parts):
+        raise SystemExit(f"unexpected project path: {name}")
+    return path
 
+
+def snapshot(roots, destination):
+    """Read the current contents of tracked files, never copying local credentials."""
+    indexed = (ROOT / ".git").exists()
+    if indexed:
+        records = subprocess.check_output(
+            ["git", "ls-files", "--stage", "-z", "--", *roots], cwd=ROOT,
+        )
+        files = []
+        for row in records.split(b"\0")[:-1]:
+            meta, name = row.split(b"\t", 1)
+            mode, _, stage = meta.split()
+            if stage != b"0":
+                raise SystemExit("resolve conflicting files before verification")
+            files.append(project_path(os.fsdecode(name), mode))
+    else:
+        files = [Path(name) for name in sources() if Path(name).parts[0] in roots
+                 and (not any(part.startswith(".") for part in Path(name).parts)
+                      or name in HIDDEN_INPUTS)]
+
+    destination.mkdir(mode=0o700)
+    for path in files:
         # A tracked directory may have been replaced after the index was read.
         # Open every component relative to its parent, never following a link.
         with ExitStack() as stack:
@@ -91,13 +110,72 @@ def snapshot(roots, destination=None):
             source = stack.enter_context(os.fdopen(fd, "rb"))
             mode = os.fstat(fd).st_mode
             if not stat.S_ISREG(mode):
-                raise SystemExit(f"not a regular source file: {name}")
-            if destination:
-                output = destination / path
-                output.parent.mkdir(parents=True, exist_ok=True)
-                with output.open("xb") as stream:
-                    shutil.copyfileobj(source, stream)
-                output.chmod(0o755 if mode & 0o111 else 0o644)
+                raise SystemExit(f"not a regular source file: {path}")
+            output = destination / path
+            output.parent.mkdir(parents=True, exist_ok=True)
+            with output.open("xb") as stream:
+                shutil.copyfileobj(source, stream)
+            output.chmod(0o755 if mode & 0o111 else 0o644)
+
+
+def export_source(roots):
+    """Validate one immutable tree. Publish only after reading back the completed archive."""
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=ROOT)
+
+    if Path(os.fsdecode(git("rev-parse", "--show-toplevel").rstrip(b"\n"))).resolve() != ROOT:
+        raise SystemExit("run source in the project checkout")
+    revision = git("rev-parse", "--verify", "HEAD^{commit}").strip().decode("ascii")
+    if subprocess.call(["git", "diff", "--no-ext-diff", "--quiet", revision, "--"], cwd=ROOT):
+        raise SystemExit("commit tracked changes before exporting")
+    expected = {}
+    for row in git("ls-tree", "-rz", revision, "--", *roots).split(b"\0")[:-1]:
+        meta, name = row.split(b"\t", 1)
+        mode, _, oid = meta.split()
+        path = project_path(os.fsdecode(name), mode)
+        expected[f"kernel/{path}"] = (oid.decode("ascii"), mode == b"100755")
+    if "kernel/verify" not in expected:
+        raise SystemExit("missing verification entry point")
+
+    output = ROOT / "target"
+    output.mkdir(exist_ok=True)
+    dest = "kernel-source.tar"
+    temp = ".kernel-source-" + secrets.token_hex(12)
+    with ExitStack() as stack:
+        directory = os.open(output, os.O_DIRECTORY | os.O_NOFOLLOW)
+        stack.callback(os.close, directory)
+        fd = os.open(temp, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=directory)
+        try:
+            with os.fdopen(fd, "w+b") as stream:
+                subprocess.run(["git", "archive", "--format=tar", "--prefix=kernel/",
+                                revision, "--", *roots], cwd=ROOT, stdout=stream, check=True)
+                os.fsync(stream.fileno())
+                stream.seek(0)
+                with tarfile.open(fileobj=stream, mode="r:") as archive:
+                    for entry in archive:
+                        if entry.isdir():
+                            continue
+                        if not entry.isfile() or entry.name not in expected:
+                            raise SystemExit(f"invalid archive entry: {entry.name}")
+                        oid, executable = expected.pop(entry.name)
+                        blob = hashlib.new("sha1" if len(oid) == 40 else "sha256", usedforsecurity=False)
+                        blob.update(f"blob {entry.size}\0".encode("ascii"))
+                        with archive.extractfile(entry) as data:
+                            for chunk in iter(lambda: data.read(65536), b""):
+                                blob.update(chunk)
+                        if blob.hexdigest() != oid or bool(entry.mode & 0o111) != executable:
+                            raise SystemExit(f"archive differs from commit: {entry.name}")
+                if expected:
+                    raise SystemExit(f"missing archive entry: {min(expected)}")
+                stream.seek(0)
+                digest = hashlib.file_digest(stream, "sha256").hexdigest()
+            os.replace(temp, dest, src_dir_fd=directory, dst_dir_fd=directory)
+        finally:
+            try:
+                os.unlink(temp, dir_fd=directory)
+            except FileNotFoundError:
+                pass
+    print(f"{revision}\n{digest}  target/{dest}")
 
 
 def main() -> None:
@@ -166,9 +244,9 @@ def main() -> None:
 
 if __name__ == "__main__":
     if sys.argv[1:2] == ["--snapshot"] and len(sys.argv) >= 4:
-        snapshot(set(sys.argv[3:]), Path(sys.argv[2]))
-    elif sys.argv[1:2] == ["--check-export"]:
-        snapshot(set(sys.argv[2:]))
+        snapshot(sys.argv[3:], Path(sys.argv[2]))
+    elif sys.argv[1:2] == ["--export"] and len(sys.argv) >= 3:
+        export_source(sys.argv[2:])
     elif len(sys.argv) == 1:
         main()
     else:

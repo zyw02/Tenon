@@ -3,7 +3,7 @@
 set -euo pipefail
 cd -- "$(dirname -- "$0")"
 root=$(pwd -P)
-project=(Cargo.toml Cargo.lock rust-toolchain.toml README.md verify src host native sdk examples tests verification tools bridge docs)
+project=(Cargo.toml Cargo.lock rust-toolchain.toml README.md verify src host native sdk examples tests verification tools bridge docs AGENTS.md .gitignore)
 usage() {
     cat <<'HELP'
 Usage: ./verify COMMAND
@@ -35,14 +35,7 @@ unset PYTHONOPTIMIZE
 # Preserve the version pin when a check enters a temporary consumer workspace.
 export RUSTUP_TOOLCHAIN=1.98.1
 if [[ $1 == source ]]; then
-    [[ $(git rev-parse --show-toplevel) == "$root" ]] || { echo "Run source in the project Git checkout" >&2; exit 1; }
-    git diff --exit-code --quiet HEAD -- || { echo "Commit tracked changes before exporting HEAD" >&2; exit 1; }
-    python3 -B verification/check_layout.py --check-export "${project[@]}" AGENTS.md .gitignore
-    mkdir -p target
-    git archive --format=tar --prefix=kernel/ --output=target/kernel-source.tar HEAD -- "${project[@]}" AGENTS.md .gitignore
-    git rev-parse HEAD
-    sha256sum target/kernel-source.tar
-    exit 0
+    exec python3 -B verification/check_layout.py --export "${project[@]}"
 fi
 # Disposable builds run outside the checkout. Never copy local registry credentials.
 if [[ $1 == fetch ]]; then
