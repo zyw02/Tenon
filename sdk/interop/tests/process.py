@@ -46,7 +46,7 @@ with tempfile.TemporaryDirectory() as folder:
             check("error" not in row, row)
         state = row.get("state", row)
         if "pid" in state:
-            check(state["pid"] == pid and not state["children"], state)
+            check(state["pid"] == pid and state["children_complete"] and state["children"] == [], state)
     check([row["result"] for row in rows if "result" in row] == [
         "Report/item-42", "AIOS", "Report/asset-0042", "Report/asset-0042",
         "denied/v1", "v1/ready|blocked", "v1/ready|v1/Report/item-42",

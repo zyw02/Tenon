@@ -28,9 +28,22 @@ def resident(process, sig, loaded):
         try:
             first = read(proc)
             lab.require(first["pid"] == proc.pid and first["state"] == "started", first)
-            lab.require(Path("/proc", str(proc.pid), "exe").samefile(lab.PROGRAM), first)
+            status = Path("/proc/self/status").read_text().splitlines()
+            pids = next((row.split()[1:] for row in status if row.startswith("NSpid:")), [])
+            # Without CONFIG_PID_NS there is no NSpid field or translation.
+            parent = os.readlink("/proc/self")
+            pid = str(proc.pid)
+            if len(pids) > 1:
+                # A pidfd reports the child's PID as seen from this procfs mount.
+                fd = os.pidfd_open(proc.pid)
+                try:
+                    fields = Path(f"/proc/self/fdinfo/{fd}").read_text().splitlines()
+                    pid = next(row.split()[1] for row in fields if row.startswith("Pid:"))
+                finally:
+                    os.close(fd)
+            lab.require(Path("/proc", pid, "exe").samefile(lab.PROGRAM), first)
             lab.require(first["loaded"] == loaded and len(first["selected"]) == loaded, first)
-            tasks = Path("/proc", str(proc.pid), "task")
+            tasks = Path("/proc", pid, "task")
             has_children = Path("/proc/thread-self/children").exists()
             for t in tasks.iterdir():
                 lab.require((t/"comm").read_text().strip() != "plugin-stdin", t)
@@ -38,8 +51,15 @@ def resident(process, sig, loaded):
                     lab.require(not (t/"children").read_text().strip(), t)
             if not has_children:
                 # Keep the external check on Linux without CONFIG_PROC_CHILDREN.
-                parents = sp.check_output(["ps", "-e", "-o", "ppid="], text=True).split()
-                lab.require(str(proc.pid) not in parents, proc.pid)
+                mounts = (line.split() for line in Path("/proc/self/mounts").read_text().splitlines())
+                options = [m[3].split(",") for m in mounts if m[1:3] == ["/proc", "proc"]]
+                lab.require(len(options) == 1 and all(
+                    not opt.startswith("hidepid=") or opt in ("hidepid=off", "hidepid=0")
+                    for opt in options[0]), "cannot verify child processes with filtered procfs")
+                rows = sp.check_output(["ps", "-e", "-o", "pid=,ppid="], text=True)
+                parents = dict(row.split() for row in rows.splitlines())
+                lab.require(parents.get(pid) == parent, "host missing from process list")
+                lab.require(pid not in parents.values(), pid)
             lab.require(proc.poll() is None, "stdin EOF terminated a resident host")
             proc.send_signal(sig)
             out, err = proc.communicate(timeout=15)
