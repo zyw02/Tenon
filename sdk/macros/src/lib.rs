@@ -48,6 +48,21 @@ macro_rules! entries {
 entries!(plugin, service, event, false);
 entries!(image_plugin, image_service, image_event, true);
 
+// Only the Rust spelling changes. Keep all namespace components so that
+// "site.labels" and "user.labels" do not both introduce ctx.labels().
+fn accessor_name(key: &LitStr, explicit: Option<&LitStr>) -> syn::Result<Ident> {
+    if let Some(name) = explicit {
+        return name.parse();
+    }
+    let name = key.value().replace(['.', '/', '-'], "_");
+    LitStr::new(&name, key.span()).parse().map_err(|_| {
+        Error::new(
+            key.span(),
+            "set accessor to a valid Rust method name for this key",
+        )
+    })
+}
+
 fn parse_service(args: TokenStream, item: TokenStream, target: Backend) -> TokenStream {
     let mut key = None;
     let mut version = None;
@@ -127,22 +142,20 @@ fn expand(
     let vis = &input.vis;
     let key = key.ok_or_else(|| Error::new(name.span(), "missing service key"))?;
     let version = version.ok_or_else(|| Error::new(name.span(), "missing service version"))?;
-    let accessor = match accessor {
-        Some(id) => id.parse::<Ident>()?,
-        None => key.parse::<Ident>().map_err(|_| {
-            Error::new(
-                key.span(),
-                "set accessor to a valid Rust method name for this service key",
-            )
-        })?,
-    };
     let text = key.value();
+    if image && (text.contains('#') || text.contains('\0')) {
+        return Err(Error::new(
+            key.span(),
+            "service keys cannot contain '#' or NUL; use a named binding instead",
+        ));
+    }
     if text.is_empty() || text.chars().any(char::is_whitespace) {
         return Err(Error::new(
             key.span(),
             "service key must be nonempty and contain no spaces",
         ));
     }
+    let accessor = accessor_name(&key, accessor.as_ref())?;
     let (major, minor) = parse_version(&version)?;
     if !input.generics.params.is_empty()
         || input.generics.where_clause.is_some()
@@ -397,6 +410,10 @@ fn expand(
                 }
             });
             if image {
+                let count = arity.to_string();
+                image_methods.metadata.push(quote! {
+                    #external, "\0", #count, "\0", stringify!(#types -> #output), "\0",
+                });
                 // Crossing the image boundary is always awaitable, including
                 // admission and cancellation. A short synchronous provider
                 // method runs directly inside the existing dispatch future.
@@ -965,7 +982,13 @@ fn parse_accessor(args: TokenStream, item: TokenStream, backend: Backend) -> Tok
                 "property key must be nonempty and contain no spaces",
             ));
         }
-        let access = alias.as_ref().unwrap_or(&key).parse::<Ident>()?;
+        if image && key.value().contains(['#', '\0']) {
+            return Err(Error::new(
+                key.span(),
+                "property keys cannot contain '#' or NUL",
+            ));
+        }
+        let access = accessor_name(&key, alias.as_ref())?;
         let ext = format_ident!("{marker}Ext");
         let methods = if writable {
             quote! {&["get","set"]}
@@ -974,10 +997,18 @@ fn parse_accessor(args: TokenStream, item: TokenStream, backend: Backend) -> Tok
         };
         let write = writable.then(|| quote! {impl ::#sdk::Writable for #marker {}});
         if image {
+            let get_sig = quote!(stringify!(() -> Result<#value>));
+            let set_sig = quote!(stringify!(#value -> Result<()>));
+            let mut metadata = vec![quote!("get", "\0", "0", "\0", #get_sig, "\0",)];
+            if writable {
+                metadata.push(quote!("set", "\0", "1", "\0", #set_sig, "\0",));
+            }
+            let record = image::contract_record(&key, &version, &metadata);
             let set = writable.then(|| quote! {("set",1),});
-            let set_sig = writable.then(|| quote! {("set",stringify!(#value -> Result<()>)),});
+            let set_sig = writable.then(|| quote! {("set",#set_sig),});
             return Ok(quote! {
                 #input
+                #record
                 impl #marker {
                     pub const KEY:&'static str=#key;
                     pub const VERSION:&'static str=#version;
@@ -989,7 +1020,7 @@ fn parse_accessor(args: TokenStream, item: TokenStream, backend: Backend) -> Tok
                     const VERSION:&'static str=#version;
                     const METHODS:&'static [(&'static str,u8)]=&[("get",0),#set];
                     const SIGNATURES:&'static [(&'static str,&'static str)]=&[
-                        ("get",stringify!(() -> Result<#value>)),#set_sig
+                        ("get",#get_sig),#set_sig
                     ];
                     type Implementation=::#sdk::Accessor<#value>;
                     fn erase(value:Self::Implementation)->::std::boxed::Box<dyn ::#sdk::services::Dispatch>{

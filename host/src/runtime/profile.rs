@@ -2,7 +2,7 @@ use dylib_loader::{
     Artifact,
     services::{Deployment, Description},
 };
-use plugin_sdk::Result;
+use plugin_sdk::{Manifest, ManifestExt, Result};
 use serde::Deserialize;
 use serde_json::Value;
 use std::{
@@ -33,23 +33,30 @@ impl PluginSource {
         }
         let rows = Profile::read(directory, profile)?;
         for (id, row) in &rows.0 {
-            rows.slot(id)?;
-            if let Some(policy) = &row.scheduling {
-                plugin_sdk::policy::product(policy)?;
-            }
+            row.check_policy(rows.slot(id)?)?;
         }
         Ok(())
     }
     /// Check the operator's admission list without opening any plugin.
     pub fn check_slot(directory: &Path, profile: &str, id: &str) -> Result<()> {
+        Self::admission_profile(directory, profile, id).map(drop)
+    }
+
+    fn admission_profile(
+        directory: &Path,
+        profile: &str,
+        id: &str,
+    ) -> Result<(Profile, &'static str)> {
         if !safe_name(profile) {
             return Err("invalid profile name".into());
         }
         let rows = Profile::read(directory, profile)
             .map_err(|e| format!("cannot read profile {profile}: {e}"))?;
-        rows.slot(id)
+        let id = rows
+            .slot(id)
             .map_err(|_| format!("unknown slot {id} in profile {profile}"))?;
-        Ok(())
+        rows.0[id].check_policy(id)?;
+        Ok((rows, id))
     }
 
     /// Bind an existing application-controlled directory and a profile name.
@@ -122,6 +129,14 @@ pub(super) struct Row {
 }
 
 impl Row {
+    fn check_policy(&self, slot: &'static str) -> Result<()> {
+        Manifest::new(slot).allow_discovery(&self.discover)?;
+        if let Some(policy) = &self.scheduling {
+            plugin_sdk::policy::product(policy)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn apply_groups(&self, mut deployment: Deployment) -> Result<Deployment> {
         let mut seen = BTreeSet::new();
         for group in &self.groups {

@@ -30,6 +30,11 @@ pub(super) struct Image {
     pub inode: u64,
 }
 
+pub(super) enum Entry {
+    Service,
+    Tool { shared: bool },
+}
+
 impl Image {
     pub fn prepare(
         source: File,
@@ -37,6 +42,7 @@ impl Image {
         sha256: &[u8; 32],
         serial: u64,
         shared: bool,
+        service: bool,
     ) -> Result<Self> {
         let name = CString::new(format!("aios-rust-{serial}")).unwrap();
         // SAFETY: NUL-terminated name. Only a successful descriptor is adopted.
@@ -73,7 +79,12 @@ impl Image {
         }
         // Only construct an Image after checking the sealed copy's SDK.
         // Handle::open needs this Image, including on the reload path.
-        preflight(&file, shared)?;
+        let entry = if service {
+            Entry::Service
+        } else {
+            Entry::Tool { shared }
+        };
+        preflight(&file, entry)?;
         let stat = file.metadata().map_err(err)?;
         let image = Self {
             file,
@@ -84,6 +95,12 @@ impl Image {
             return Err("unexpected preexisting mapping".into());
         }
         Ok(image)
+    }
+
+    // Inspect the same sealed, digest-verified bytes that dlopen will receive.
+    #[cfg(feature = "services")]
+    pub(super) fn contracts(&self) -> Result<Vec<plugin_abi::services::Shape>> {
+        crate::services::read_contracts(&self.file).map_err(err)
     }
 
     fn path(&self) -> CString {
@@ -131,7 +148,10 @@ impl Image {
     }
 }
 
-fn preflight(file: &File, shared: bool) -> Result<()> {
+pub(super) fn preflight(file: &File, entry: Entry) -> Result<()> {
+    // Service callbacks can run on caller threads even with a dedicated owner.
+    let shared = !matches!(entry, Entry::Tool { shared: false });
+    let service = matches!(entry, Entry::Service);
     let data = ReadCache::new(file);
     let obj = ElfFile64::<object::LittleEndian, _>::parse(&data).map_err(err)?;
     let endian = obj.endian();
@@ -158,6 +178,7 @@ fn preflight(file: &File, shared: bool) -> Result<()> {
             .any(|p| p.p_type(endian) == elf::PT_TLS);
     let mut callbacks = false;
     let mut factory = false;
+    let mut describes_services = false;
     for symbol in table.iter() {
         if shared {
             tls |= symbol.st_type() == elf::STT_TLS;
@@ -176,18 +197,32 @@ fn preflight(file: &File, shared: bool) -> Result<()> {
         }
         if symbol.st_shndx(endian) != elf::SHN_UNDEF
             && symbol.st_type() == elf::STT_FUNC
-            && table
-                .symbol_name(endian, symbol)
-                .is_ok_and(|s| s == b"aios_rust_factory")
+            && matches!(symbol.st_bind(), elf::STB_GLOBAL | elf::STB_WEAK)
+            && matches!(
+                symbol.st_visibility(),
+                elf::STV_DEFAULT | elf::STV_PROTECTED
+            )
         {
-            factory = true;
+            let name = table.symbol_name(endian, symbol).map_err(err)?;
+            factory |= name == b"aios_rust_factory";
+            describes_services |= name == b"aios_describe_v1";
         }
     }
     if !crate::gate::owner_allowed(shared, tls, callbacks) {
-        return Err("shared owner forbids plugin TLS, private threads and exit callbacks".into());
+        return Err("service dispatch and shared owners forbid plugin TLS, private threads and exit callbacks".into());
     }
     if !factory {
         return Err("missing Rust factory".into());
+    }
+    // export_services! emits aios_describe_v1 even for an empty service
+    // list. Reject a mismatched entry path before dlopen or the factory.
+    if service != describes_services {
+        return Err(if service {
+            "expected a service image, got a text tool"
+        } else {
+            "cannot bind a service image as a text tool"
+        }
+        .into());
     }
     let mut sdk = false;
     let mut std_lib = false;
