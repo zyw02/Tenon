@@ -33,11 +33,7 @@ impl PluginSource {
         }
         let rows = Profile::read(directory, profile)?;
         for (id, row) in &rows.0 {
-            let slot = rows.slot(id)?;
-            Manifest::new(slot).allow_discovery(&row.discover)?;
-            if let Some(policy) = &row.scheduling {
-                plugin_sdk::policy::product(policy)?;
-            }
+            row.check_policy(rows.slot(id)?)?;
         }
         Ok(())
     }
@@ -59,6 +55,7 @@ impl PluginSource {
         let id = rows
             .slot(id)
             .map_err(|_| format!("unknown slot {id} in profile {profile}"))?;
+        rows.0[id].check_policy(id)?;
         Ok((rows, id))
     }
 
@@ -132,6 +129,14 @@ pub(super) struct Row {
 }
 
 impl Row {
+    fn check_policy(&self, slot: &'static str) -> Result<()> {
+        Manifest::new(slot).allow_discovery(&self.discover)?;
+        if let Some(policy) = &self.scheduling {
+            plugin_sdk::policy::product(policy)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn apply_groups(&self, mut deployment: Deployment) -> Result<Deployment> {
         let mut seen = BTreeSet::new();
         for group in &self.groups {

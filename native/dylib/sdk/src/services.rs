@@ -1039,6 +1039,12 @@ macro_rules! export_services {
         $crate::export_services!(@create $description, start, $apply);
     };
     (@create $description:path,$start:ident,$apply:expr) => {
+        // One exported record per service image, even with no service traits.
+        // An empty key is reserved for the contract format version.
+        #[used]
+        #[unsafe(link_section = ".aios.contracts")]
+        #[unsafe(no_mangle)]
+        pub static AIOS_SERVICE_CONTRACTS: [u8; 9] = *b"\0aios.v1\0";
         #[used]
         #[unsafe(link_section = ".aios.rustabi")]
         #[unsafe(no_mangle)]

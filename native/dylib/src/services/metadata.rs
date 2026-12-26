@@ -22,9 +22,9 @@ pub(crate) fn file_contracts(file: &File) -> Result<Vec<Shape>> {
     let mut sections = elf
         .sections()
         .filter(|s| s.name().ok() == Some(".aios.contracts"));
-    let Some(section) = sections.next() else {
-        return Ok(vec![]);
-    };
+    // The service SDK always emits a version record. A missing section
+    // cannot be interpreted as a plugin with no contracts.
+    let section = sections.next().ok_or("missing service contract section")?;
     if sections.next().is_some() || section.size() > 4 * 1024 * 1024 {
         return Err("invalid service contract section".into());
     }
@@ -37,18 +37,29 @@ fn parse(mut bytes: &str) -> Result<Vec<Shape>> {
         *bytes = tail;
         Ok(value)
     }
+    let mut versioned = false;
     let mut contracts = Vec::new();
     while !bytes.is_empty() {
+        // The linker may place the entry point before or after any trait.
+        let key = field(&mut bytes)?;
+        let version = field(&mut bytes)?;
+        if key.is_empty() {
+            if versioned || version != "aios.v1" {
+                return Err("invalid or duplicate service contract version".into());
+            }
+            versioned = true;
+            continue;
+        }
         let mut shape = Shape {
-            key: field(&mut bytes)?.into(),
-            version: field(&mut bytes)?.into(),
+            key: key.into(),
+            version: version.into(),
             methods: Default::default(),
             signatures: Default::default(),
         };
         if contracts.len() >= 1024 {
             return Err("image exceeds 1024 service contracts".into());
         }
-        if shape.key.is_empty() || shape.version.is_empty() {
+        if shape.version.is_empty() {
             return Err("invalid service contract record".into());
         }
         loop {
@@ -69,12 +80,28 @@ fn parse(mut bytes: &str) -> Result<Vec<Shape>> {
         }
         contracts.push(shape);
     }
+    if !versioned {
+        return Err("missing service contract version".into());
+    }
     Ok(contracts)
+}
+
+#[cfg(test)]
+const V1: &str = "\0aios.v1\0";
+
+#[test]
+fn require_one_supported_version_even_without_services() {
+    let record = "unused\0v1\0\0";
+    assert!(parse(V1).unwrap().is_empty());
+    assert_eq!(parse(&format!("{record}{V1}")).unwrap().len(), 1);
+    for bad in ["", record, "\0aios.v2\0", &V1.repeat(2)] {
+        assert!(parse(bad).is_err());
+    }
 }
 
 #[test]
 fn reject_truncated_duplicate_and_oversized_methods() {
-    let head = "example.echo\0v1\0";
+    let head = format!("{V1}example.echo\0v1\0");
     let method = "send\0\x31\0String -> Result<String>\0";
     assert!(parse(&format!("{head}{method}")).is_err());
     assert!(parse(&format!("{head}{method}{method}\0")).is_err());
@@ -83,7 +110,7 @@ fn reject_truncated_duplicate_and_oversized_methods() {
 
 #[test]
 fn count_all_retained_contracts() {
-    let record = "unused\0v1\0\0";
-    assert_eq!(parse(&record.repeat(1024)).unwrap().len(), 1024);
-    assert!(parse(&record.repeat(1025)).is_err());
+    let section = |n| format!("{V1}{}", "unused\0v1\0\0".repeat(n));
+    assert_eq!(parse(&section(1024)).unwrap().len(), 1024);
+    assert!(parse(&section(1025)).is_err());
 }

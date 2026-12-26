@@ -201,6 +201,54 @@ fn admission_checks_the_locked_profile_and_preserves_compiled_contracts() {
     assert_eq!(property("enabled").methods["set"], 1);
     assert_eq!(property("fixed").methods["get"], 0);
     assert!(!property("fixed").methods.contains_key("set"));
+
+    // A plugin with no service traits has a valid, versioned section too.
+    let empty = build(
+        r#"use plugin_sdk::prelude::*;
+        #[plugin(name = "reader")]
+        pub fn apply(_ctx: &mut Ctx<'_, Setup>) -> StartResult { Ok(()) }"#,
+    );
+    assert!(admit("check", &empty).status.success());
+    let unchanged = |sha: &str, expected: &str| {
+        for action in ["check", "install"] {
+            let output = admit(action, sha);
+            let error = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                !output.status.success() && error.contains(expected),
+                "{action}: {error}"
+            );
+            assert!(read() == original, "{action} changed the approved package");
+        }
+    };
+    // Directly deployed profiles bypass the CLI's import validation.
+    fs::write(
+        dir.join("profiles").join(PROFILE).join("profile.json"),
+        r#"[{"id":"reader","name":"reader","discover":["*"]}]"#,
+    )
+    .unwrap();
+    unchanged(&empty, "expected an exact service name");
+    profile(&["cache"]);
+
+    // Rename the original image's section and approve its new file digest.
+    // The manifest still matches, so only the missing metadata can reject it.
+    use object::{Object, ObjectSection, read::elf::ElfFile64};
+    use ring::digest::{SHA256, digest};
+    let [mut image, manifest] = good;
+    let elf = ElfFile64::<object::LittleEndian, _>::parse(&image[..]).unwrap();
+    let section = elf.section_by_name(".aios.contracts").unwrap();
+    let offset = section.name_bytes().unwrap().as_ptr() as usize - image.as_ptr() as usize;
+    image[offset] = b'_';
+    let sha = digest(&SHA256, &image)
+        .as_ref()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>();
+    let mut doc: Value = serde_json::from_slice(&manifest).unwrap();
+    doc["dylib"]["sha256"] = serde_json::json!(sha);
+    fs::write(dir.join("dist/reader/reader.so"), image).unwrap();
+    fs::write(dir.join("dist/reader/plugin.json"), doc.to_string()).unwrap();
+    unchanged(&sha, "missing service contract section");
+
     // A local grant authorizes a lookup, not a portable dependency.
     let public: Value = serde_json::from_slice(&original[1]).unwrap();
     let imports = public["contracts"]["inject"].as_array().unwrap();
@@ -299,11 +347,15 @@ fn legacy_discovery_stays_closed_until_an_explicit_grant_is_applied() {
             sha,
         ]);
     }
-    // Exercise the old approval format using a binary built with this SDK.
+    // Pin the approval to the three fields accepted by the original host.
     let path = dir.join("browser.approved.json");
-    let mut approval: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    approval.as_object_mut().unwrap().remove("contracts");
-    fs::write(&path, approval.to_string()).unwrap();
+    let approval: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let legacy = json!({
+        "description": approval["description"],
+        "digest": approval["digest"],
+        "shared": approval["shared"],
+    });
+    fs::write(&path, legacy.to_string()).unwrap();
     let mut host = start_with(Command::new(&kernel), dir, PROFILE);
     let request = |cmd: &[&str]| run(dir, &[cmd, &["--profile", PROFILE]].concat());
     let invoke = [
