@@ -13,8 +13,7 @@ verus! {
 pub open spec fn projected(compiled: Map<nat,nat>, grants: Set<nat>, reserved: Set<nat>)
     -> Map<nat,nat>
 {
-    Map::new(compiled.dom().intersect(grants).difference(reserved),
-             |k:nat| compiled[k])
+    compiled.restrict(grants.difference(reserved))
 }
 
 pub open spec fn accepted(shapes: Map<nat,nat>, catalog: Map<nat,nat>) -> bool {
