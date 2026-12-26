@@ -28,19 +28,24 @@ def read(proc):
 def procfs():
     fd = os.open("/proc", os.O_RDONLY | os.O_DIRECTORY)
     try:
-        yield Path(f"/proc/self/fd/{fd}")
+        yield Path(f"/proc/thread-self/fd/{fd}")
     finally:
         os.close(fd)
 
 
 def visibility(root):
-    mounts = (root / "self/mounts").read_bytes().splitlines()
-    options = [m[3].split(b",") for m in map(bytes.split, mounts) if m[1:3] == [b"/proc", b"proc"]]
-    lab.require(len(options) == 1 and all(
+    rows = (root / "thread-self/fdinfo" / root.name).read_bytes().splitlines()
+    mount = next(row.split()[1] for row in rows if row.startswith(b"mnt_id:"))
+    mounts = (root / "thread-self/mountinfo").read_bytes().splitlines()
+    line = next((m for m in mounts if m.startswith(mount + b" ")), b"")
+    entry, _, filesystem = line.partition(b" - ")
+    info = filesystem.split()
+    lab.require(entry.split()[3:5] == [b"/", b"/proc"] and len(info) >= 3
+                and info[0] == b"proc", "cannot identify procfs mount")
+    options = info[2].split(b",")
+    lab.require(all(
         not opt.startswith(b"hidepid=") or opt in (b"hidepid=off", b"hidepid=0")
-        for opt in options[0]), "cannot verify child processes with filtered procfs")
-    rows = (root / "self/fdinfo" / root.name).read_bytes().splitlines()
-    mount = next(int(row.split()[1]) for row in rows if row.startswith(b"mnt_id:"))
+        for opt in options), "cannot verify child processes with filtered procfs")
     return mount, root.stat().st_ino, options
 
 
@@ -78,13 +83,15 @@ def check_resident(root, proc, first):
     if len(pids) > 1:
         fd = os.pidfd_open(proc.pid)
         try:
-            fields = (root / "self/fdinfo" / str(fd)).read_bytes().splitlines()
+            fields = (root / "thread-self/fdinfo" / str(fd)).read_bytes().splitlines()
             pid = next(str(int(row.split()[1])) for row in fields if row.startswith(b"Pid:"))
         finally:
             os.close(fd)
     lab.require((root / pid / "exe").samefile(lab.PROGRAM), first)
     for t in (root / pid / "task").iterdir():
         lab.require((t/"comm").read_bytes().rstrip(b"\n") != b"plugin-stdin", t)
+    # This fixture stays idle and never starts or reaps children. The
+    # separate process.py trace covers transient forks during plugin calls.
     check_children(root, pid, parent)
     with procfs() as current:
         lab.require(visibility(root) == before == visibility(current), "procfs changed during sampling")

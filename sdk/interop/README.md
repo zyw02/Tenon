@@ -50,8 +50,10 @@ kernel console --profile lab
 | `remove directory` | 撤销 catalog，底座停用依赖它的 A。此时 render 42 返回 report unavailable |
 | `load unit-b` | 重新接入 B1，底座重新启动 A |
 | `remove reports` | 撤下 A。B 仍可工作，source 返回 standalone |
-| `status` | pid 是宿主进程号。children 应为空。workers 统计插件工作线程，shared_workers 和 dedicated_workers 分别统计共享与专用线程。mapped 中的 serial 和 inode 标识插件实例与动态库映射 |
+| `status` | pid 是宿主进程号。children 列出采样时看到的直接子进程。workers 统计插件工作线程，shared_workers 和 dedicated_workers 分别统计共享与专用线程。mapped 中的 serial 和 inode 标识插件实例与动态库映射 |
 | `stop` | 退役全部插件，输出最后的映射和回收状态后退出 |
+
+宿主逐个读取 Linux 的进程记录。`children_scan_ok` 表示这次扫描能否在未过滤的 `/proc` 上完成。扫描失败时 `children` 为 `null`，不影响线程计数。扫描成功时，空数组只表示没有观察到子进程。联调用例在进程可见性和子进程集合稳定时检查这个数组，宿主和测试插件都没有启动或回收子进程的任务。要排查短暂出现或在扫描期间被替换的子进程，使用 `tests/process.py` 通过 `strace` 跟踪整段运行。
 
 ### 联调事件和 Hook
 

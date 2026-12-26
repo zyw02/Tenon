@@ -23,7 +23,7 @@ def run(work):
                                       env=lab.ENV, text=True, timeout=15)
         start, *results, stop = map(json.loads, raw.splitlines())
         indices = {r["result"] for r in results}
-        lab.require(len(start["mapped"]) == n and start["children_complete"] and start["children"] == [], start)
+        lab.require(len(start["mapped"]) == n and start["children_scan_ok"] and start["children"] == [], start)
         lab.require(len(results) == 12 and indices == set(range(n)), results)
         lab.require(not stop["mapped"], stop)
         print("same artifact, profile replicas", n, "returned indices", sorted(indices))
