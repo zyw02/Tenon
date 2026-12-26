@@ -194,10 +194,11 @@ fn admission_rejects_mixed_image_before_replacing_an_approved_package() {
         Workspace(std::env::temp_dir().join(format!("kernel admission {}", std::process::id())));
     let dir = &work.0;
     fs::create_dir(dir).unwrap();
+    const PROFILE: &str = "admission";
     let profile = |grants: &[&str]| {
         let rows = serde_json::json!([{"id":"reader","name":"reader","discover":grants}]);
         fs::write(dir.join("profile.json"), rows.to_string()).unwrap();
-        run(dir, &["profile", "default", "--file", "profile.json"]);
+        run(dir, &["profile", PROFILE, "--file", "profile.json"]);
     };
     let execute = |args: &[&str]| {
         Command::new(&kernel)
@@ -218,8 +219,18 @@ fn admission_rejects_mixed_image_before_replacing_an_approved_package() {
         let doc: Value = serde_json::from_slice(&bytes).unwrap();
         doc["dylib"]["sha256"].as_str().unwrap().to_owned()
     };
-    let admit =
-        |action: &str, sha: &str| execute(&[action, "reader", "--plugins", ".", "--sha256", sha]);
+    let admit = |action: &str, sha: &str| {
+        execute(&[
+            action,
+            "reader",
+            "--profile",
+            PROFILE,
+            "--plugins",
+            ".",
+            "--sha256",
+            sha,
+        ])
+    };
     let source = r#"
         use plugin_sdk::prelude::*;
         #[service(key = "memory", version = "1.0", wire)]
@@ -623,9 +634,11 @@ fn dev_reloads_dependencies_and_recovers_without_losing_the_last_generation() {
     output.read_line(&mut line).unwrap();
     let header: Value = serde_json::from_str(&line).unwrap();
     let dir = Path::new(header["plugins"].as_str().unwrap());
+    let profile = header["profile"].as_str().unwrap();
     let command = |args: &[&str]| {
         Command::new(&kernel)
             .args(args)
+            .args(["--profile", profile])
             .arg("--plugins")
             .arg(dir)
             .output()
