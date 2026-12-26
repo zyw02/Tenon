@@ -1,0 +1,221 @@
+# Loaded by ./verify from the repository root. Each suite isolates its environment.
+workspace_tests() (
+    python3 -B verification/check_layout.py
+    cargo test --locked --workspace --all-targets
+    cargo run --locked --example assembly_order -- --check
+)
+
+formal_tools() {
+    export AIOS_VERUS="${AIOS_VERUS:-$root/target/proof-verus/verus-x86-linux/verus}"
+    export AIOS_TLA_JAR="${AIOS_TLA_JAR:-$root/target/tla2tools.jar}"
+    command -v java >/dev/null || { echo 'Java required for TLC. See verification/README.md' >&2; exit 1; }
+    [[ -x $AIOS_VERUS && -f $AIOS_TLA_JAR ]] || {
+        echo 'Set AIOS_VERUS and AIOS_TLA_JAR. See verification/README.md' >&2
+        exit 1
+    }
+    AIOS_VERUS=$(realpath "$AIOS_VERUS")
+    AIOS_TLA_JAR=$(realpath "$AIOS_TLA_JAR")
+}
+
+formal() (
+    echo '==> Verus, TLC and runtime counterexamples'
+    formal_tools
+    sh verification/prove.sh --mutations
+    sh verification/check.sh --mutations
+    python3 -B verification/runtime_mutations.py
+    cargo fetch --manifest-path native/dylib/Cargo.toml --locked
+    python3 -B native/dylib/verification/check.py --mutations
+    python3 -B native/dylib/verification/runtime_mutations.py
+)
+
+benchmark() (
+    echo '==> Two Rust plugins, 1,000 service calls'
+    export PLUGIN_SDK_HOME="$scratch/pressure"
+    cargo fetch --locked
+    cargo run --locked --bin kernel -- prepare
+    python3 -B sdk/interop/tests/backpressure.py --requests 1000
+)
+
+# Copy only project files. npm ci can replace node_modules, so it runs in a
+# disposable tree. Independent authors also build from a second source path.
+copy_project() {
+    mkdir -p "$1"
+    tar --exclude=target --exclude=node_modules --exclude=__pycache__ \
+        --exclude='.rust-negative-*' --exclude=.git -cf - \
+        "${project[@]}" |
+        tar -xf - -C "$1"
+}
+
+fetch_dependencies() (
+    for manifest in Cargo.toml sdk/consumer/Cargo.toml sdk/interop/*/Cargo.toml \
+            native/Cargo.toml native/dylib/Cargo.toml bridge/Cargo.toml bridge/compat5/Cargo.toml \
+            verification/{concurrency,native-composition}/Cargo.toml; do
+        cargo fetch --locked --manifest-path "$manifest"
+    done
+    copy_project "$scratch/deps"
+    cd "$scratch/deps"
+    node_dependencies
+    npm ci --prefix verification/concurrency/cordis-sdk --ignore-scripts --no-audit --no-fund
+)
+
+node_dependencies() {
+    export PLUGIN_SDK_NODE
+    PLUGIN_SDK_NODE=$(command -v "${PLUGIN_SDK_NODE:-node}")
+    "$PLUGIN_SDK_NODE" -e 'if (+process.versions.node.split(".")[0] !== 24) throw Error("Use Node 24")'
+    export PATH="$(dirname "$PLUGIN_SDK_NODE"):$PATH"
+    npm ci --prefix sdk/cordis --ignore-scripts --no-audit --no-fund
+}
+
+cordis() (
+    echo '==> Cordis reference, TypeScript and bridge'
+    export AIOS_DSH_ROOT="$PWD/verification/concurrency/cordis-sdk"
+    export NODE_PATH="$AIOS_DSH_ROOT/node_modules"
+    npm ci --prefix "$AIOS_DSH_ROOT" --ignore-scripts --no-audit --no-fund
+    "$PLUGIN_SDK_NODE" "$NODE_PATH/typescript/bin/tsc" \
+        --noEmit --target es2024 --lib es2024,dom --strict --module NodeNext \
+        --moduleResolution NodeNext --types node --typeRoots "$NODE_PATH/@types" sdk/cordis/tests/types.mts
+    cargo build --locked --manifest-path sdk/Cargo.toml --all-features --examples
+    "$PLUGIN_SDK_NODE" --test sdk/cordis/tests/*.test.mjs \
+        verification/concurrency/cordis-sdk/*.test.mjs verification/concurrency/*.test.mjs
+    "$PLUGIN_SDK_NODE" sdk/cordis/examples/roundtrip.mjs "$CARGO_TARGET_DIR/debug/examples/cordis_bridge"
+    "$PLUGIN_SDK_NODE" sdk/cordis/examples/burst.mjs "$CARGO_TARGET_DIR/debug/examples/cordis_load" "$AIOS_DSH_ROOT"
+    sh bridge/verification/check.sh --dsh
+)
+
+unpack() {
+    cd "$1"
+    sha256sum --check "$2"
+    unzip -q plugin-sdk-*.zip
+    cd plugin-sdk-*/
+    sha256sum --quiet --check SHA256SUMS
+}
+
+packages() (
+    echo '==> Source and offline SDK packages'
+    local fixtures="$PWD/verification/concurrency/cordis-sdk"
+    python3 -B verification/package-sdk.py "$scratch/rust-src" --source-only --with-dylib
+    python3 -B verification/package-sdk.py "$scratch/kernel-src" --source-only --with-compat5 --with-dylib > "$scratch/kernel.sha256"
+    (
+        unpack "$scratch/kernel-src" "$scratch/kernel.sha256"
+        cargo run --locked -- --help
+    )
+    cargo fetch --manifest-path sdk/Cargo.toml --locked
+    python3 -B verification/package-sdk.py "$scratch/offline" > "$scratch/sdk.sha256"
+    unpack "$scratch/offline" "$scratch/sdk.sha256"
+    CARGO_HOME="$scratch/consumer-home" cargo run --offline --locked --manifest-path sdk/consumer/Cargo.toml
+    CARGO_HOME="$scratch/peer-home" cargo test --offline --locked --manifest-path sdk/Cargo.toml --test peer_cycle
+    "$PLUGIN_SDK_NODE" --test sdk/cordis/tests/*.test.mjs
+    local bundle=$PWD
+    mkdir "$scratch/consumer"
+    cd "$scratch/consumer"
+    printf '%s\n' '{"name":"plugin-sdk-install-check","private":true,"type":"module"}' > package.json
+    npm install --offline --cache "$scratch/npm-cache" --install-links --ignore-scripts --no-fund --no-audit \
+        "$bundle/sdk/cordis/node_modules/@standard-schema/spec" \
+        "$bundle/sdk/cordis/node_modules/@deepseek-ai/cosmokit" \
+        "$bundle/sdk/cordis/node_modules/@deepseek-ai/cordis" \
+        "$bundle/sdk/cordis/node_modules/@deepseek-ai/cordis-plugin-timer" \
+        "$bundle"/plugin-sdk-cordis-*.tgz
+    "$PLUGIN_SDK_NODE" --input-type=module -e '
+        import assert from "node:assert/strict"
+        import {Context} from "@deepseek-ai/cordis"
+        import {Context as Native, createHost} from "@plugin-sdk/cordis"
+        assert.equal(Native, Context)
+        const host = createHost()
+        assert(Context.is(host.ctx))
+        await host.close()'
+    AIOS_CORDIS_CONSUMER="$PWD" AIOS_DSH_ROOT="$fixtures" \
+        "$PLUGIN_SDK_NODE" --test "$fixtures/exports.test.mjs"
+)
+
+native_checks() (
+    echo '==> Native loaders, scheduling and composition'
+    export CARGO_TARGET_DIR="$targets/native-test"
+    cargo fmt --all --manifest-path native/Cargo.toml --check
+    rustfmt --edition 2024 --check native/tests/fixtures/lifecycle.rs
+    cargo clippy --locked --manifest-path native/Cargo.toml --workspace --all-targets -- -D warnings
+    cargo test --locked --manifest-path native/Cargo.toml --workspace --all-targets
+    local manifest=verification/concurrency/Cargo.toml
+    cargo fmt --all --manifest-path "$manifest" --check
+    cargo clippy --locked --manifest-path "$manifest" --all-targets --all-features -- -D warnings
+    cargo test --locked --manifest-path "$manifest" --all-features --test sdk_manifest
+    cargo test --locked --manifest-path "$manifest" --all-features --test residency async_queue_recovers
+    (
+        cd native/dylib
+        export CARGO_TARGET_DIR="$targets/dylib-test"
+        cargo fmt --all --check
+        cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+        cargo test --locked --workspace --all-features -- --test-threads=1
+        AIOS_DYLIB_LANES=2 cargo test --locked --all-features --test scale -- --test-threads=1
+    )
+    manifest=verification/native-composition/Cargo.toml
+    cargo fmt --all --manifest-path "$manifest" --check
+    cargo clippy --locked --manifest-path "$manifest" --workspace --all-targets --all-features -- -D warnings
+    cargo test --locked --manifest-path "$manifest" --workspace --all-features
+)
+
+check() (
+    echo '==> Rust workspace and public SDK'
+    cargo fmt --all --check
+    cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+    cargo run --locked -- --help
+    cargo test --locked -p kernel --all-targets
+    workspace_tests
+    cargo test --locked --workspace --all-targets --all-features
+    cargo test --locked --workspace --all-features --doc
+    cargo fmt --manifest-path sdk/consumer/Cargo.toml --all --check
+    cargo test --locked -p plugin-sdk
+    cargo test --locked -p plugin-sdk --all-features
+    cargo run --locked --manifest-path sdk/consumer/Cargo.toml
+    cargo run --locked --manifest-path sdk/consumer/Cargo.toml -- --manifest
+    native_checks
+    copy_project "$scratch/check"
+    cd "$scratch/check"
+    export CARGO_TARGET_DIR="$targets/sdk-test"
+    node_dependencies
+    cordis
+    packages
+)
+
+delivery() (
+    echo '==> Independently built plugin delivery'
+    local author="$scratch/independent team"
+    copy_project "$author"
+    export PLUGIN_SDK_HOME="$scratch/integrator"
+    cargo run --locked --bin kernel -- prepare
+    (
+        cd "$author"
+        if command -v gcc-12 >/dev/null; then
+            mkdir "$scratch/author-bin"
+            ln -s "$(command -v gcc-12)" "$scratch/author-bin/cc"
+            export PATH="$scratch/author-bin:$PATH"
+        fi
+        PLUGIN_SDK_HOME="$author/runtime-team" PLUGIN_SDK_TARGET="$scratch/other-target" \
+            CARGO_TARGET_DIR="$scratch/author-build" cargo run --locked --bin kernel -- prepare
+    )
+    python3 -B sdk/interop/tests/delivery.py --author-root "$author" --author-sdk "$author/runtime-team"
+)
+
+interop() (
+    echo '==> Plugin hosts and dynamic replacement'
+    if [[ $# -gt 0 ]]; then
+        copy_project "$scratch/interop"
+        cd "$scratch/interop"
+        node_dependencies
+    fi
+    for manifest in host/Cargo.toml sdk/interop/*/Cargo.toml; do
+        cargo fmt --manifest-path "$manifest" --check
+    done
+    rustfmt --edition 2024 --check examples/dynamic-assembly/*.rs
+    cargo fetch --locked --manifest-path host/Cargo.toml
+    cargo run --locked --offline --manifest-path sdk/interop/basic/Cargo.toml --example builtin
+    python3 -B tools/check_dylib.py "$@"
+    CARGO_TARGET_DIR="$targets/resident-compat" python3 -B sdk/interop/tests/project_name.py --resident
+    cargo test --locked --offline --manifest-path sdk/interop/unit-guard/Cargo.toml --test portable
+    CARGO_TARGET_DIR="$targets/ctx-surface" python3 -B sdk/interop/tests/context_surface.py
+    for example in unit-a unit-b unit-b2 unit-flow unit-guard; do
+        cargo check --locked --offline --all-targets --manifest-path "sdk/interop/$example/Cargo.toml"
+    done
+    RUSTFLAGS="-Cprefer-dynamic" CARGO_TARGET_DIR="$targets/dylib-lint" \
+        cargo clippy --release --locked --manifest-path host/Cargo.toml --all-targets --all-features -- -D warnings
+    delivery
+)

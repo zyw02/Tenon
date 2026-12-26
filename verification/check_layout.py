@@ -1,5 +1,6 @@
-"""Keep the public checkout free of alternate host entries and application code."""
+"""Keep a checkout or extracted source tree free of alternate host entries and application code."""
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -22,10 +23,22 @@ def metadata(manifest):
     ], cwd=ROOT))
 
 
+def sources():
+    """Check the working files, including new code before it has been committed."""
+    def fail(error):
+        raise error
+
+    for base, dirs, files in os.walk(ROOT, onerror=fail):
+        dirs[:] = [d for d in dirs if d not in {".git", "node_modules", "target", "__pycache__"}
+                   and not d.startswith(".rust-negative-")]
+        parent = Path(base).relative_to(ROOT)
+        for file in files:
+            if file != ".git":
+                yield (parent / file).as_posix()
+
+
 def main() -> None:
-    files = subprocess.check_output(
-        ["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z"], cwd=ROOT,
-    ).decode().split("\0")
+    files = sorted(sources())
     entries = [f for f in files if Path(f).name == "main.rs" and (ROOT / f).is_file()]
     if any(path.startswith(("agent/", "research/", "sdk/agent-loop/")) for path in files):
         raise SystemExit("Keep application sources and experiments in the companion repositories")

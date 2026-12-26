@@ -1,6 +1,42 @@
-# 本地检查与回归验证
+# 构建与验证
 
-以下命令均在仓库根目录执行。Rust 版本见 [rust-toolchain.toml](../rust-toolchain.toml)。完整的持续集成步骤见 [CI 配置](../.github/workflows/ci.yml)。
+在源码根目录运行 `./verify`。构建、测试和联调都可以从解压后的源码执行，无需连接代码托管平台。构建产物默认写入 `target/`，测试使用临时插件目录。
+
+| 命令 | 检查范围 |
+| --- | --- |
+| `./verify build` | 从锁定依赖构建底座与 SDK，生成 `target/kernel/kernel` |
+| `./verify test` | 入口与依赖边界、工作区测试、装配顺序对照 |
+| `./verify check` | 包含 test，另查格式、Clippy、全功能构建、文档测试、独立 SDK 使用方、Cordis、Bridge、离线交付和原生加载器 |
+| `./verify dylib` | 用 Rust 插件验证热替换、卸载、回退、服务、事件、Hook 和独立交付 |
+| `./verify interop` | 在 dylib 基础上增加与原版 Cordis 的行为对照 |
+| `./verify benchmark` | 在同一进程内通过两个动态库插件发起 1,000 次服务调用 |
+| `./verify formal` | Verus 证明、Z3 检查、TLC 模型、内核和动态库的违规改动检出 |
+| `./verify all` | 顺序运行 check、interop、formal 和 benchmark，任一失败即退出 |
+
+### 环境
+
+- 运行底座使用 64 位 GNU/Linux、Bash、Rustup、[Rust 1.98.1](../rust-toolchain.toml) 和系统链接器。加载动态库需要可用的 procfs 和支持可执行密封 memfd 的内核。构建原生插件不需要 Node.js 或 Python。
+- 测试驱动使用 Python 3.11+，各项检查还会用到 rustfmt、Clippy、GNU tar、unzip 和 sha256sum。check 与 interop 使用 Node.js 24 和 npm。可用 `PLUGIN_SDK_NODE` 指定 Node 的绝对路径。开发目录已有的 node_modules 不会被清空。
+- formal 使用 Linux x86_64 版 Verus `0.2026.10.04.426d8b0`（含配套 Z3）、Java 17 和 TLC 1.7.4。设置 `AIOS_VERUS` 指向 verus 可执行文件，`AIOS_TLA_JAR` 指向 tla2tools.jar。也可放在 `target/proof-verus/verus-x86-linux/verus` 和 `target/tla2tools.jar`。工具缺失会报错，单项通过不能替代完整验收。
+
+### 内网与离线使用
+
+先安装所需工具链。在允许访问依赖源的环境中配置 Cargo 和 npm 镜像，运行 `./verify fetch` 预取锁定的依赖。该命令仅准备 Rust 和 JavaScript 依赖。离线机器还需要对应架构的编译工具、依赖缓存与所选验证项要求的本地工具。
+
+```sh
+export VERIFY_OFFLINE=1
+./verify build
+./verify test
+./verify dylib
+```
+
+`VERIFY_OFFLINE=1` 使 Cargo 和 npm 仅使用本地依赖，缓存不全时返回错误。跨进程测试仍会使用本机回环网络和 Unix 套接字。测量时单独运行 `./verify benchmark`，查看 `ok`、`p95_ms`、`batch_ms` 和 `hwm_kib`。该用例测量插件间调用，不包含模型推理。
+
+### 同步完整源码
+
+在已提交的 Git 工作区执行 `./verify source`，从当前提交导出 `target/kernel-source.tar`，同时输出提交号和 SHA-256。解压后进入 `kernel/`，即可运行上面的命令。未提交文件、构建缓存和本机凭据不随包交付。插件开发者使用的精简 SDK 包另由 [package-sdk.py](package-sdk.py) 生成。
+
+下面列出单独定位失败项时可用的命令。
 
 ## 工作区与公开接口
 
@@ -57,4 +93,4 @@ python3 -B native/dylib/verification/runtime_mutations.py
 
 - [Cordis SDK 与 TypeScript](../sdk/cordis/README.md)。装好锁定的 JS 依赖后，可为动态库检查添加 `--cordis`。
 - [跨进程与跨设备](../bridge/README.md)。运行 `sh bridge/verification/check.sh --dsh` 前按该文档准备参考环境。
-- [发布工具](package-sdk.py)。使用 `--source-only --with-compat5 --with-dylib` 导出含宿主、插件示例和 Bridge 的完整源码包。
+- [发布工具](package-sdk.py)。使用 `--source-only --with-compat5 --with-dylib` 导出含宿主、插件示例和 Bridge 的 SDK 源码包。

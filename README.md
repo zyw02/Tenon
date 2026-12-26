@@ -9,13 +9,16 @@
 在 64 位 GNU/Linux 上安装 Rustup 和系统链接器。仓库使用 [Rust 1.98.1](rust-toolchain.toml)。在源码根目录执行一次以下命令。
 
 ```sh
-cargo fetch --locked
-cargo run --locked --bin kernel -- prepare
+./verify build
 export PATH="$PWD/target/kernel:$PATH"
 kernel --help
 ```
 
 `kernel` 是底座的唯一可执行程序。直接运行 `kernel` 可启动空底座，按 Ctrl+C 停机。要在运行期间管理插件，先用 `kernel serve` 启动常驻进程，再在另一终端执行 `kernel status` 和 `kernel stop`。两个终端使用同一运行目录和 profile。
+
+## 本地验证与源码同步
+
+运行 `./verify test` 检查工作区和装配顺序，`./verify dylib` 验证插件热替换。运行 `./verify source` 可从当前提交导出含示例与验证用例的源码包。完整验收、所需工具和离线步骤见[验证指南](verification/README.md)。
 
 ## 编写插件与动态装配
 

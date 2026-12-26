@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+# Commands here are also the entry points for automated checks.
+set -euo pipefail
+cd -- "$(dirname -- "$0")"
+root=$(pwd -P)
+project=(Cargo.toml Cargo.lock rust-toolchain.toml README.md verify src host native sdk examples tests verification tools bridge docs)
+usage() {
+    cat <<'HELP'
+Usage: ./verify COMMAND
+  fetch       Cache locked Rust and JavaScript dependencies for offline runs
+  build       Build the runtime and SDK in target/kernel
+  test        Run workspace tests and check assembly order
+  check       Rust, SDK, Cordis, bridge, packaging and native checks
+  dylib       Rust plugin loading, replacement and independent delivery
+  interop     Run dylib with the Cordis reference checks
+  benchmark   Measure 1,000 requests between two dynamic plugins
+  formal      Verus, TLC and executable counterexamples
+  all         Run check, interop, formal and benchmark
+  source      Export the committed source tree to target/kernel-source.tar
+Set VERIFY_OFFLINE=1 to require local dependencies. See verification/README.md.
+HELP
+}
+case "$#:${1:-}" in
+    0:|1:-h|1:--help) usage; exit 0 ;;
+    1:fetch|1:build|1:test|1:check|1:dylib|1:interop|1:benchmark|1:formal|1:all|1:source) ;;
+    *) usage >&2; exit 2 ;;
+esac
+case "${VERIFY_OFFLINE:-0}" in
+    0) ;;
+    1) export CARGO_NET_OFFLINE=true npm_config_offline=true ;;
+    *) echo "VERIFY_OFFLINE must be 0 or 1" >&2; exit 2 ;;
+esac
+export PYTHONDONTWRITEBYTECODE=1
+unset PYTHONOPTIMIZE
+# Preserve the version pin when a check enters a temporary consumer workspace.
+export RUSTUP_TOOLCHAIN=1.98.1
+if [[ $1 == source ]]; then
+    [[ $(git rev-parse --show-toplevel) == "$root" ]] || { echo "Run source in the project Git checkout" >&2; exit 1; }
+    git diff --exit-code --quiet HEAD -- || { echo "Commit tracked changes before exporting HEAD" >&2; exit 1; }
+    mkdir -p target
+    git archive --format=tar --prefix=kernel/ --output=target/kernel-source.tar HEAD -- "${project[@]}" AGENTS.md .gitignore
+    git rev-parse HEAD
+    sha256sum target/kernel-source.tar
+    exit 0
+fi
+# Never replace a separately installed SDK or touch its live plugin directory.
+unset PLUGIN_SDK_HOME PLUGIN_SDK_TARGET
+if [[ $1 == build ]]; then
+    cargo fetch --locked
+    exec cargo run --locked --bin kernel -- prepare
+fi
+scratch=$(mktemp -d)
+trap 'rm -r -- "$scratch"' EXIT
+scratch=$(cd "$scratch" && pwd -P)
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$root/target}"
+mkdir -p "$CARGO_TARGET_DIR"
+CARGO_TARGET_DIR=$(cd "$CARGO_TARGET_DIR" && pwd -P)
+targets=$CARGO_TARGET_DIR
+source verification/suites.sh
+case "$1" in
+    fetch) fetch_dependencies ;;
+    test) workspace_tests ;;
+    check) check ;;
+    dylib) interop ;;
+    interop) interop --cordis ;;
+    benchmark) benchmark ;;
+    formal) formal ;;
+    all)
+        formal_tools
+        check
+        interop --cordis
+        formal
+        benchmark
+        ;;
+esac
