@@ -1,6 +1,6 @@
 use dylib_loader::{
     Artifact,
-    services::{Deployment, Description},
+    services::{Contracts, Deployment, Description, Plugin, Shape},
 };
 use plugin_sdk::{Manifest, ManifestExt, Result};
 use serde::Deserialize;
@@ -40,6 +40,25 @@ impl PluginSource {
     /// Check the operator's admission list without opening any plugin.
     pub fn check_slot(directory: &Path, profile: &str, id: &str) -> Result<()> {
         Self::admission_profile(directory, profile, id).map(drop)
+    }
+
+    /// Validate an image's contracts against the selected profile without
+    /// loading it or publishing anything into a running host's catalog.
+    pub fn check_contracts(
+        directory: &Path,
+        profile: &str,
+        declaration: &Value,
+        compiled: &[Shape],
+    ) -> Result<()> {
+        let spec = Description::deserialize(declaration)?;
+        let (rows, id) = Self::admission_profile(directory, profile, &spec.name)?;
+        super::Host::initial_contracts()?.resolve_with_discovery(
+            id,
+            spec,
+            compiled,
+            Some(&rows.0[id].discover),
+        )?;
+        Ok(())
     }
 
     fn admission_profile(
@@ -87,6 +106,8 @@ impl PluginSource {
 pub(super) struct Approved {
     digest: String,
     pub(super) description: Description,
+    #[serde(default, deserialize_with = "present")]
+    pub(super) contracts: Option<Vec<Shape>>,
     shared: bool,
     #[serde(default)]
     config: String,
@@ -135,6 +156,22 @@ impl Row {
             plugin_sdk::policy::product(policy)?;
         }
         Ok(())
+    }
+
+    pub(super) fn resolve(
+        &self,
+        catalog: &Contracts,
+        id: &'static str,
+        approval: &Approved,
+    ) -> Result<Plugin> {
+        let spec = approval.description.clone();
+        let grants = &self.discover;
+        match &approval.contracts {
+            Some(compiled) => catalog.resolve_with_discovery(id, spec, compiled, Some(grants)),
+            // Legacy grants authorize name lookup only. Unused client types in
+            // the image must not acquire bindings or invalidate a named grant.
+            None => catalog.resolve(id, spec)?.allow_discovery(grants),
+        }
     }
 
     pub(super) fn apply_groups(&self, mut deployment: Deployment) -> Result<Deployment> {

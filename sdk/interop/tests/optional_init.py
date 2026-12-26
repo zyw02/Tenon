@@ -18,7 +18,7 @@ def run(work, shared):
             lab.write_profile(app.images, list(app.rows.values()), app.profile)
             app.send("load preview", error=error)
 
-        app.install("preview", HERE / "optional_init.rs", shared=shared)
+        app.install("preview", HERE / "optional_init.rs", shared=shared, discover=["memory"])
         app.send("load preview")
         original = app.identity("preview")
         read("absent")

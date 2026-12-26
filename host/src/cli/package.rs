@@ -253,7 +253,7 @@ impl Admission<'_> {
             return Err("unapproved artifact digest".into());
         }
         manifest::verify(&image, &manifest::binding(&doc)?)?;
-        dylib_loader::services::check_image(&image)?;
+        let contracts = dylib_loader::services::check_image(&image)?;
         doc.as_object_mut().unwrap().remove("dylib");
         // The portable manifest lists explicit declarations only. Discovery
         // grants belong to the local profile and cannot change this document.
@@ -267,7 +267,7 @@ impl Admission<'_> {
             write_json(&stage.0.join(&catalog), &public)?;
             write_json(
                 &stage.0.join(&record),
-                &json!({"description":description,"digest":self.sha,"shared":self.shared}),
+                &json!({"description":description,"digest":self.sha,"shared":self.shared,"contracts":contracts}),
             )?;
             Some([filename, catalog, record])
         } else {
@@ -280,7 +280,7 @@ impl Admission<'_> {
         } else {
             files::lock_shared(self.dest)?
         };
-        PluginSource::check_slot(self.dest, self.profile, id)?;
+        PluginSource::check_contracts(self.dest, self.profile, &description, &contracts)?;
         if let Some(staged) = staged {
             publish(&stage.0, self.dest, &staged)?;
         }

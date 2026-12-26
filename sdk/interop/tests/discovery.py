@@ -139,6 +139,7 @@ def exercise(folder, direct):
                 # contract or plugin id. The legitimate first load still works.
                 bad = lab.read(directory / "provider.approved.json")
                 bad["description"]["provide"][0]["version"] = "9.0"
+                bad["contracts"] = bad["description"]["provide"]
                 bad["digest"] = "00" * 32
                 lab.write_json(directory / "bad.approved.json", bad)
                 (directory / "bad.so").write_bytes((directory / "provider.so").read_bytes())
