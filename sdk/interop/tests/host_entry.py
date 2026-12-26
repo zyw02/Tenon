@@ -23,6 +23,33 @@ def read(proc):
     return json.loads(line)
 
 
+def check_children(pid, parent):
+    # Check PPid independently through status. Per-thread lists can miss
+    # children when a worker exits while the test walks the host's tasks.
+    mounts = Path("/proc/self/mounts").read_bytes().splitlines()
+    options = [m[3].split(b",") for m in map(bytes.split, mounts) if m[1:3] == [b"/proc", b"proc"]]
+    lab.require(len(options) == 1 and all(
+        not opt.startswith(b"hidepid=") or opt in (b"hidepid=off", b"hidepid=0")
+        for opt in options[0]), "cannot verify child processes with filtered procfs")
+    parents = {}
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdecimal():
+            continue
+        try:
+            rows = (entry / "status").read_bytes().splitlines()
+        except (FileNotFoundError, ProcessLookupError):
+            try:
+                entry.stat()
+            except (FileNotFoundError, ProcessLookupError):
+                continue
+            raise
+        fields = dict(row.split(b":", 1) for row in rows if b":" in row)
+        lab.require(fields[b"Pid"].strip() == entry.name.encode(), entry)
+        parents[entry.name] = str(int(fields[b"PPid"]))
+    lab.require(parents.get(pid) == parent, "host missing from process list")
+    lab.require(pid not in parents.values(), pid)
+
+
 def resident(process, sig, loaded):
     with process as proc:
         try:
@@ -44,22 +71,9 @@ def resident(process, sig, loaded):
             lab.require(Path("/proc", pid, "exe").samefile(lab.PROGRAM), first)
             lab.require(first["loaded"] == loaded and len(first["selected"]) == loaded, first)
             tasks = Path("/proc", pid, "task")
-            has_children = Path("/proc/thread-self/children").exists()
             for t in tasks.iterdir():
-                lab.require((t/"comm").read_text().strip() != "plugin-stdin", t)
-                if has_children:
-                    lab.require(not (t/"children").read_text().strip(), t)
-            if not has_children:
-                # Keep the external check on Linux without CONFIG_PROC_CHILDREN.
-                mounts = (line.split() for line in Path("/proc/self/mounts").read_text().splitlines())
-                options = [m[3].split(",") for m in mounts if m[1:3] == ["/proc", "proc"]]
-                lab.require(len(options) == 1 and all(
-                    not opt.startswith("hidepid=") or opt in ("hidepid=off", "hidepid=0")
-                    for opt in options[0]), "cannot verify child processes with filtered procfs")
-                rows = sp.check_output(["ps", "-e", "-o", "pid=,ppid="], text=True)
-                parents = dict(row.split() for row in rows.splitlines())
-                lab.require(parents.get(pid) == parent, "host missing from process list")
-                lab.require(pid not in parents.values(), pid)
+                lab.require((t/"comm").read_bytes().rstrip(b"\n") != b"plugin-stdin", t)
+            check_children(pid, parent)
             lab.require(proc.poll() is None, "stdin EOF terminated a resident host")
             proc.send_signal(sig)
             out, err = proc.communicate(timeout=15)
