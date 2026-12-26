@@ -114,6 +114,7 @@ snapshot_check() (
     grep -Fq 'unclassified project input: build.rs' "$scratch/unknown-input"
     [[ ! -e $scratch/unknown-tree ]]
     rm -- build.rs
+    local fixture
     # A partial optional workspace must never produce a successful source snapshot.
     if [[ ! -e adapter ]]; then
         mkdir adapter
@@ -123,7 +124,6 @@ snapshot_check() (
         rm -- adapter/Cargo.lock
         rmdir adapter
     else
-        local fixture
         for fixture in adapter/ecosystems/claude-code/tests/fixtures/*/.claude-plugin/plugin.json; do
             cmp "$fixture" "$root/$fixture"
         done
@@ -293,6 +293,27 @@ snapshot_check() (
            $(git get-tar-commit-id < target/kernel-source.tar) == "$alternate" ]]
         tar -xOf target/kernel-source.tar kernel/README.md | cmp - README.md
         git replace -d "$alternate" >/dev/null
+        # Exercise source export with and without the optional workspace. Only
+        # build a manifest fixture in this disposable Git repo, never compile it.
+        if [[ ! -d adapter ]]; then
+            python3 -IB - <<'PY'
+from pathlib import Path
+from runpy import run_path
+for name in run_path("verification/check_layout.py")["ADAPTER_INPUTS"]:
+    path = Path(name)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(name + "\n")
+PY
+            # Files present only on disk must not affect the archive of HEAD.
+            ./verify source >"$scratch/untracked-adapter"
+            cmp "$scratch/receipt" "$scratch/untracked-adapter"
+            git add -f -- adapter
+            git commit -qm 'include optional adapter inputs'
+        fi
+        ./verify source >"$scratch/receipt"
+        for fixture in adapter/Cargo.lock adapter/ecosystems/claude-code/tests/fixtures/*/.claude-plugin/plugin.json; do
+            tar -xOf target/kernel-source.tar "kernel/$fixture" | cmp - "$fixture"
+        done
         mkdir -p examples/extra
         touch examples/extra/main.rs
         git add examples/extra/main.rs

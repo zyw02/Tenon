@@ -4,7 +4,7 @@ set -euo pipefail
 unset CDPATH
 cd -P -- "$(dirname -- "$0")"
 root=$(pwd -P)
-project=(Cargo.toml Cargo.lock rust-toolchain.toml README.md verify src host native sdk examples tests verification tools bridge docs AGENTS.md .gitignore)
+project=(Cargo.toml Cargo.lock rust-toolchain.toml README.md verify src host native sdk examples tests verification tools bridge adapter docs AGENTS.md .gitignore)
 usage() {
     cat <<'HELP'
 Usage: ./verify COMMAND

@@ -168,7 +168,7 @@ def project_path(name, mode, roots):
         raise SystemExit(f"invalid project path: {name}")
     if mode not in (b"100644", b"100755"):
         raise SystemExit(f"not a regular Git file: {name}")
-    if path.parts[0] not in roots and path.parts[0] != "adapter":
+    if path.parts[0] not in roots:
         raise SystemExit(f"unclassified project input: {name} (update project roots in verify)")
     hidden = any(part.startswith(".") for part in path.parts)
     outputs = {"target", "node_modules", "dist", "__pycache__"}
@@ -184,7 +184,8 @@ def check_inputs(names, roots, read_manifest):
         raise SystemExit(f"missing project input: {INPUTS}")
     manifest = tomllib.loads(read_manifest().decode("utf-8"))
     required = BOOTSTRAP | set(MEMBERS.values())
-    if any(name.startswith("adapter/") for name in paths):
+    present = {name.split("/", 1)[0] for name in paths}
+    if "adapter" in present:
         required.update(ADAPTER_INPUTS)
     if not manifest:
         raise SystemExit("empty verification inputs")
@@ -192,7 +193,8 @@ def check_inputs(names, roots, read_manifest):
         if not isinstance(names, list) or not names or not all(isinstance(n, str) and n for n in names):
             raise SystemExit(f"invalid verification inputs for {directory}")
         required.update((Path(directory) / name).as_posix() for name in names)
-    missing = required.difference(paths) | set(roots).difference(p.split("/", 1)[0] for p in paths)
+    # The adapter workspace is optional as a whole, never file by file.
+    missing = required.difference(paths) | (set(roots) - {"adapter"} - present)
     if missing:
         raise SystemExit("missing project input: " + ", ".join(sorted(missing)))
 
@@ -261,6 +263,8 @@ def export_source(roots):
     files = sorted(name.removeprefix("kernel/") for name in expected)
     check_inputs(files, roots, lambda: git("cat-file", "blob", f"{revision}:{INPUTS}"))
     check_names(files)
+    # Use exactly the permitted roots found in this commit, independent of the working tree.
+    archive_roots = sorted({name.split("/", 1)[0] for name in files})
     if not expected["kernel/verify"][1]:
         raise SystemExit("expected executable verify in the commit")
 
@@ -276,7 +280,7 @@ def export_source(roots):
             with os.fdopen(fd, "w+b") as stream:
                 subprocess.run([*command, "-c", "tar.umask=0022", "archive",
                                 "--format=tar", "--prefix=kernel/",
-                                revision, "--", *roots], cwd=ROOT, stdout=stream, check=True)
+                                revision, "--", *archive_roots], cwd=ROOT, stdout=stream, check=True)
                 os.fsync(stream.fileno())
                 stream.seek(0)
                 with tarfile.open(fileobj=stream, mode="r:") as archive:
