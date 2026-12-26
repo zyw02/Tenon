@@ -468,8 +468,8 @@ impl Plugin {
         Ok(doc)
     }
     // Both entry points pass the complete manifest from resolve_description
-    // to plugin_sdk::host::register_with[_async]. Its prepare() reserves names
-    // before enrollment. Execution mode is chosen later, when opening an image.
+    // to plugin_sdk::host::register_with[_async]. Catalog::register reserves
+    // names before the loader opens an image and chooses its callback mode.
     pub fn register(self, target: &mut impl PluginRegistry, host: &Host) -> Result<Registered> {
         let (manifest, factory) = self.factory(host);
         let f = factory.clone();

@@ -842,19 +842,6 @@ impl<'view> CallContext<'view> {
         &self.owner.imports
     }
 
-    /// Only this caller's declarations and local overrides. Adapters use
-    /// these keys to avoid falling back to a different service family.
-    #[doc(hidden)]
-    #[cfg(all(feature = "contract-metadata", feature = "ctx"))]
-    pub fn local_service_keys(&self) -> impl Iterator<Item = ServiceKey> + '_ {
-        self.owner
-            .imports
-            .iter()
-            .map(|i| i.key())
-            .chain(self.owner.exports.iter().map(|e| e.key()))
-            .chain(self.local.labels.isolated_keys())
-    }
-
     /// Revision of the assembly that admitted this call.
     pub fn revision(&self) -> Option<u64> {
         match self.access {
@@ -1019,11 +1006,7 @@ impl<'view> CallContext<'view> {
         }
         // A public binding's readiness says nothing about a local override.
         // Exact private addresses stay available through explicit get_named.
-        if self
-            .local
-            .labels
-            .shadows_discovery(key, self.owner.reserves_service_names::<S>())
-        {
+        if self.local.labels.shadows_discovery::<S>(key) {
             return false;
         }
         // Explicit imports, including aliases and group targets, keep their

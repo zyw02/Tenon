@@ -32,49 +32,12 @@ enum Binding<'a> {
     Incremental(IncrementalServiceClient<'a>),
 }
 
-#[cfg(not(plugin_image))]
-fn family(route: kernel::ServiceKey) -> Option<&'static str> {
-    use kernel::Service;
-    let name = route.name?;
-    (route.service == IncrementalServiceService::ID)
-        .then(|| name.split_once('#').map_or(name, |(key, _)| key))
-}
-
-#[cfg(not(plugin_image))]
-pub(crate) fn restrict(manifest: crate::Manifest) -> crate::Manifest {
-    if !manifest.has_discovery::<IncrementalServiceService>() {
-        return manifest;
-    }
-    // Every declaration reserves its service type, just as resolve() does.
-    // Incremental addresses additionally reserve the public part of "key#name".
-    let reserved: Vec<_> = manifest
-        .imports
-        .iter()
-        .map(|i| i.key())
-        .chain(manifest.exports.iter().map(|e| e.key()))
-        .filter_map(family)
-        .collect();
-    manifest
-        .reserve_declared_service_names::<IncrementalServiceService>()
-        .restrict_service_discovery::<IncrementalServiceService>(reserved, &['#'])
-}
-
-// A native caller can enter the SDK without going through restrict().
-#[cfg(not(plugin_image))]
-fn reserved(ctx: &Ctx<'_, Call>, name: &str) -> bool {
-    ctx.0
-        .local_service_keys()
-        .any(|k| k.service.name == name || family(k) == Some(name))
-}
-
 /// The kernel returns sorted, host-owned names in the invocation snapshot.
 /// Only used by the resident image loader. No reference points into a plugin.
 #[cfg(not(plugin_image))]
 #[doc(hidden)]
 pub fn visible_service_keys(ctx: &Ctx<'_, Call>) -> Result<Vec<&'static str>> {
-    let mut names = ctx.0.discovered_names::<IncrementalServiceService>()?;
-    names.retain(|name| !name.contains('#') && !reserved(ctx, name));
-    Ok(names)
+    Ok(ctx.0.discovered_names::<IncrementalServiceService>()?)
 }
 
 impl DynamicService<'_> {
@@ -222,9 +185,6 @@ pub(crate) fn resolve<'a>(ctx: &'a Ctx<'_, Call>, key: &str) -> Result<Option<Dy
             inner: Binding::Declared(Ctx(ctx.0.with_payload_floor(0)), codec),
         }));
     }
-    if reserved(ctx, key) {
-        return Ok(None);
-    }
     Ok(ctx
         .0
         .get_discovered::<IncrementalServiceService>(key)?
@@ -242,6 +202,7 @@ pub(crate) fn resolve<'a>(ctx: &'a Ctx<'_, Call>, key: &str) -> Result<Option<Dy
     version = "1.0",
     accessor = "incremental_service"
 )]
+#[__slot_separator('#')]
 pub trait IncrementalService {
     async fn request(&self, ctx: &Ctx<'_, Call>, method: String, payload: Value) -> Result<Value>;
     async fn describe(&self) -> Result<Value>;

@@ -385,7 +385,7 @@ GitHub Actions 使用 `sh verification/check.sh --mutations` 执行[模型清单
 
 [宿主发现授权](../src/interception.rs)允许宿主为一种服务显式选择作用域内发现。没有授权时仍关闭发现。作用域授权和显式允许列表可以按任意顺序配置，最终只允许发现当前作用域内命中列表的服务。多次传入非空列表会累加允许项，空列表清空允许项并关闭发现。授权判断后还要经过[当前调用的可见性检查](../src/service/client.rs)。
 
-[SDK 在登记入口](../sdk/src/resident.rs)把完整声明交给[增量服务适配器](../sdk/src/discovery.rs)。适配器将显式依赖、具名绑定、服务组和自身导出映射为保留的服务键。例如，`text#blue` 保留 `text`，不影响 `text2`。具名增量声明还保留适配器的类型名。宿主和 SDK 的保留名称与私有分隔符在装配时合并。单独配置限制不会授予发现权限。规则只包含不可变数据，查询期间不会执行宿主回调。修改原始列表或草稿不影响已登记的权限快照，枚举、单键发现和未声明的具名查询共享这项限制。显式默认绑定仍沿原依赖调用。普通服务名中的 `#` 保持字面含义。
+[增量服务适配器](../sdk/src/discovery.rs)用 `#` 区分同一服务的多个实现。[内核](../src/assembly.rs)在 `Catalog::register` 收到完整清单时，按这个约定保留显式依赖、具名绑定、服务组和自身导出的类型名与服务名。比如，`text#blue` 占用 `text`，不影响 `text2`。普通服务名中的 `#` 保持字面含义。直接使用内核注册的组件和通过 SDK 安装的组件遵守同一套规则。
 
 [装配模型](../verification/extensions.rs)把契约抽象成标识，证明可见集合与允许列表取交集不会扩大范围，导入和导出映射所得的键和类型名不会出现在发现结果中，叠加过滤条件不会扩大可见范围，同一目录接受的两份契约在共同键上一致。模型假设输入已正确编码和筛选。实际授权、作用域和绑定行为分别由[内核测试](../tests/ctx.rs)及[SDK 查询测试](../sdk/tests/lookup.rs)验证。
 
@@ -393,11 +393,11 @@ GitHub Actions 使用 `sh verification/check.sh --mutations` 执行[模型清单
 
 回归 `injected_and_mounted_listeners_respect_a_late_typed_grant` 在 SDK 登记后追加强类型 `memory`，并提供同名增量服务。启动时注入和运行时挂载的监听都能使用强类型绑定，枚举只返回另一个获准名称。撤回和恢复提供方后，两处监听仍然遵循原来的限制。
 
-私有标签遮蔽对应的完整地址，即使公开绑定已经就绪也不参与发现。显式具名查询仍可访问私有绑定。同一回归组用 `demo.named2` 同时提供公开和私有实现，核对局部枚举与按名查询不暴露该地址，显式具名调用得到私有值，外层调用得到公开值。
+[局部隔离](../src/service/scoped.rs)也按 `ServiceKey::reserved_names` 解释地址。组件隔离 `other#local` 后，当前作用域的目录、`get_discovered` 和没有显式声明的 `get_named` 都不会返回公开的 `other`。外层仍可访问它。隔离完整地址时，显式具名查询可以取得私有实现。Rust 测试用 `demo.named2` 核对局部与外层各自返回的值。
 
 **动态库登记和换版**
 
-[宿主](../host/src/runtime.rs)在启动和首次执行 `load` 时都调用 `Plugin::register_async`。[加载器](../native/dylib/src/services.rs)的 `resolve_description` 先把服务、组和导出写入实际清单，再由 `Plugin::factory` 将这份清单交给 SDK 的 `host::register_with_async`。同步入口 `Plugin::register` 走 `host::register_with`。两者都在 [`prepare`](../sdk/src/resident.rs) 中固定限制。此时尚未打开动态库，也没有选择内联或所有者线程回调。
+[宿主](../host/src/runtime.rs)在启动和首次执行 `load` 时都调用 `Plugin::register_async`。[加载器](../native/dylib/src/services.rs)的 `resolve_description` 先把服务、组和导出写入实际清单，再由 `Plugin::factory` 将这份清单交给 SDK 的 `host::register_with_async`。同步入口 `Plugin::register` 走 `host::register_with`。两者最终都通过 [`Catalog::register`](../src/assembly.rs) 安装组件。宿主和适配器的限制取交集，限制本身不能授予访问权。查询时只读已保存的规则，不会执行宿主回调。此时尚未打开动态库，也没有选择内联或所有者线程回调。
 
 换版时，宿主先比对登记的接口和授权。授权变更必须先移除再登记。`Deployment::replace_or_select` 只替换原服务的实现，或使用原工厂生成新的选择，两条路径都沿用已登记清单。[跨库回归](../sdk/interop/tests/discovery.py)在允许列表中显式加入调用者导出的 `demo.browser`，用同一份源文件和新配置替换调用者，分别验证两种回调的枚举、按名调用、自身排除和其他服务的正常访问。测试还验证修改授权不会改变当前实例，移除后重新装载才采用新授权。
 

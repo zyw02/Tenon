@@ -85,14 +85,6 @@ pub mod host {
         KernelBuilder::with_service_channels()
     }
 
-    // Apply adapter restrictions after the caller has finished declaring
-    // imports, groups and exports, regardless of the order of builder calls.
-    fn prepare(manifest: Manifest) -> Manifest {
-        #[cfg(feature = "wire")]
-        let manifest = crate::discovery::restrict(manifest);
-        manifest.with_dynamic_lookups()
-    }
-
     /// Configure a fresh plugin for each activation using the host's executor.
     pub fn register_plugin<P: Plugin>(
         builder: &mut impl PluginRegistry,
@@ -103,7 +95,7 @@ pub mod host {
         let config = std::sync::Arc::new(config);
         builder
             .plugin_batch()
-            .register_async(prepare(manifest), move |raw| {
+            .register_async(manifest.with_dynamic_lookups(), move |raw| {
                 let plugin = std::sync::Arc::new(factory());
                 let owner = plugin.clone();
                 // Register this first so all effects unwind before the owner drops.
@@ -131,7 +123,7 @@ pub mod host {
         builder
             .plugin_batch()
             .register_configured_async::<P::Config>(
-                prepare(manifest),
+                manifest.with_dynamic_lookups(),
                 move |raw, config| {
                     let plugin = std::sync::Arc::new(factory());
                     let owner = plugin.clone();
@@ -155,7 +147,7 @@ pub mod host {
     ) -> Result<(), AssemblyError> {
         builder
             .plugin_batch()
-            .register(prepare(manifest), move |raw| {
+            .register(manifest.with_dynamic_lookups(), move |raw| {
                 apply(&mut Ctx(raw.reborrow()))
             })
     }
@@ -170,7 +162,7 @@ pub mod host {
     ) -> Result<(), AssemblyError> {
         builder
             .plugin_batch()
-            .register_async(prepare(manifest), move |raw| {
+            .register_async(manifest.with_dynamic_lookups(), move |raw| {
                 apply(Ctx(raw.reborrow()))
             })
     }
@@ -182,7 +174,7 @@ pub mod host {
     ) -> std::result::Result<(), AssemblyError> {
         builder
             .plugin_batch()
-            .register_configured(prepare(manifest), move |raw, config| {
+            .register_configured(manifest.with_dynamic_lookups(), move |raw, config| {
                 apply(&mut Ctx(raw.reborrow()), config)
             })
     }
@@ -198,7 +190,7 @@ pub mod host {
     ) -> Result<(), AssemblyError> {
         builder
             .plugin_batch()
-            .register_configured_async(prepare(manifest), move |raw, config| {
+            .register_configured_async(manifest.with_dynamic_lookups(), move |raw, config| {
                 apply(Ctx(raw.reborrow()), config)
             })
     }

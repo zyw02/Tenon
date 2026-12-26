@@ -165,15 +165,18 @@ impl Labels {
         }
         into[start..].reverse();
     }
-    pub(super) fn isolated_keys(&self) -> impl Iterator<Item = ServiceKey> + '_ {
-        self.iter().filter_map(|entry| match entry {
-            Attribute::Isolation(key, _) => Some(*key),
-            _ => None,
+    pub(super) fn shadows_discovery<S: Service>(&self, key: ServiceKey) -> bool {
+        self.iter().any(|entry| match entry {
+            Attribute::Isolation(local, _) => {
+                *local == key
+                    || S::SLOT_SEPARATOR.is_some_and(|sep| {
+                        local
+                            .reserved_names(S::ID, sep)
+                            .any(|name| key.name == Some(name))
+                    })
+            }
+            _ => false,
         })
-    }
-    pub(super) fn shadows_discovery(&self, key: ServiceKey, reserve_types: bool) -> bool {
-        self.isolated_keys()
-            .any(|local| local == key || (reserve_types && key.name == Some(local.service.name)))
     }
     pub(super) fn lookup(&self, key: ServiceKey) -> Option<ScopeLabel> {
         self.iter().find_map(|entry| match entry {
