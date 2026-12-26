@@ -1,10 +1,9 @@
 import { existsSync, unlinkSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { readFile } from 'node:fs/promises';
+import { dirname, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { connectEndpoint } from '../../../interop/node/endpoint.mjs';
 import { createValueCodec } from '../../../interop/node/proxy.mjs';
-
-const EXPECTED_TOOL = 'mcp__dice-tool__roll';
 
 function invalidRequest(message) {
   return Object.assign(new Error(message), {
@@ -35,99 +34,189 @@ function connectionOptions() {
   };
 }
 
+async function pluginIdentity(source) {
+  const manifest = resolve(dirname(source), '../.claude-plugin/plugin.json');
+  const value = JSON.parse(await readFile(manifest, 'utf8'));
+  if (typeof value.name !== 'string' || !/^[a-z0-9][a-z0-9-]*$/.test(value.name)) {
+    throw invalidRequest('the Claude Mod manifest has no valid plugin name');
+  }
+  return value.name;
+}
+
 export async function startWorker(options = {}) {
   let endpoint;
   let codec;
   let cleanup = 'inactive';
-  let specification;
-  let toolHook;
-  let execute;
-  let callSequence = 0;
+  let plugin = 'dice-tool';
+  let acceptingHooks = false;
+  let hookSequence = 0;
+  const hooks = [];
+  const tools = new Map();
   const source = options.plugin ?? process.env.AIOS_CLAUDE_PLUGIN;
 
   function describe() {
     return codec.encode({
       pid: process.pid,
-      plugin: 'dice-tool',
+      plugin,
       module: source,
       transport: 'claude-code-mod',
       cleanup,
       nativeDependencies: [],
       references: codec.referenceStats(),
-      tools: specification && execute ? [{
-        name: EXPECTED_TOOL,
-        description: specification.description,
-        parameters: specification.inputSchema,
-        execute,
-      }] : [],
+      tools: [...tools.values()].map(entry => ({
+        name: entry.name,
+        description: entry.spec.description,
+        parameters: entry.spec.inputSchema,
+      })),
+      hooks: hooks.map(hook => ({
+        id: hook.id,
+        event: hook.event,
+        matcher: hook.matcher ?? null,
+        handler: hook.handler,
+        catchHandler: hook.catchHandler ?? null,
+      })),
     });
+  }
+
+  async function registerTool(spec) {
+    if (cleanup !== 'active' && cleanup !== 'inactive') {
+      throw invalidRequest('the Claude Mod is not accepting tool registrations');
+    }
+    if (!spec || typeof spec.name !== 'string' || !/^[a-zA-Z0-9_-]+$/.test(spec.name)
+      || typeof spec.description !== 'string' || !spec.inputSchema
+      || typeof spec.inputSchema !== 'object' || Array.isArray(spec.inputSchema)) {
+      throw invalidRequest('Claude tool.register requires name, description, and inputSchema');
+    }
+    if (Object.keys(spec).some(key => !['name', 'description', 'inputSchema'].includes(key))) {
+      throw invalidRequest('Claude tool traits are outside the direct Mod tool subset');
+    }
+    const name = `mcp__${plugin}__${spec.name}`;
+    const description = codec.encode({
+      transport: 'claude-code-mod',
+      sessionScoped: true,
+      tools: [{ name, description: spec.description, parameters: spec.inputSchema }],
+    });
+    await endpoint.request('claudeCode.mod.directTool', 'register', { description }, {
+      timeoutMs: 30_000,
+      parentRequestId: null,
+    }, '1');
+    const entry = { name, spec: { ...spec }, active: true };
+    const previous = tools.get(name);
+    if (previous) previous.active = false;
+    tools.set(name, entry);
+    return {
+      tool: name,
+      dispose: async () => {
+        if (!entry.active) return;
+        entry.active = false;
+        if (tools.get(name) !== entry) return;
+        await endpoint.request('claudeCode.mod.directTool', 'unregister', { name }, {
+          timeoutMs: 10_000,
+          parentRequestId: null,
+        }, '1');
+        tools.delete(name);
+      },
+    };
+  }
+
+  function unsupportedHost(label) {
+    return new Proxy(Object.create(null), {
+      get(_target, property) {
+        throw invalidRequest(`unsupported Claude Mod API ${label}.${String(property)}`);
+      },
+    });
+  }
+
+  function hostFor(event) {
+    if (event === 'session.start') return { tool: { register: registerTool } };
+    return unsupportedHost(event);
+  }
+
+  function continuation(callback, signal, event, state, failure) {
+    let called = state?.called ?? false;
+    let result;
+    const fallbackSignal = signal ?? new AbortController().signal;
+    const next = async updated => {
+      if (called && !failure) {
+        throw invalidRequest('repeated Claude next calls are outside the supported subset');
+      }
+      called = true;
+      if (!callback) {
+        if (event === 'session.start') return { cwd: event.cwd };
+        throw invalidRequest('a direct Claude tool.call invocation has no downstream continuation');
+      }
+      if (typeof callback === 'string') {
+        result = await endpoint.request('claudeCode.mod.directTool', 'continue', {
+          token: callback,
+          event: updated ?? event,
+        }, { timeoutMs: 30_000 }, '1');
+        return result;
+      }
+      result = await callback(updated ?? event);
+      return result;
+    };
+    next.signal = fallbackSignal;
+    next.event = event;
+    next.error = state?.error;
+    Object.defineProperty(next, 'called', { get: () => called });
+    return { next, delegated: () => result };
+  }
+
+  function hookWrapper(hook, failure = false) {
+    return async (event, nextCallback, signal, state) => {
+      const { next, delegated } = continuation(nextCallback, signal, event, state, failure);
+      const original = failure ? hook.failure : hook.original;
+      const outcome = await original(hostFor(hook.event), event, next);
+      if (outcome === delegated() && delegated() !== undefined) {
+        return { __claudeCodeModDelegated: true, result: outcome };
+      }
+      return outcome;
+    };
+  }
+
+  function on(event, ...args) {
+    if (!acceptingHooks) throw invalidRequest('late Claude Mod hook registration is not supported');
+    let hook;
+    if (event === 'session.start' && args.length === 1 && typeof args[0] === 'function') {
+      hook = { event, original: args[0], matcher: null };
+    } else if (event === 'tool.call' && args.length === 2 && typeof args[1] === 'function') {
+      const matcher = args[0];
+      if (!matcher || typeof matcher.tool !== 'string' || matcher.tool.length === 0
+        || Object.keys(matcher).some(key => key !== 'tool')) {
+        throw invalidRequest('only an exact Claude tool.call tool matcher is supported');
+      }
+      hook = { event, original: args[1], matcher: { tool: matcher.tool } };
+    } else {
+      throw invalidRequest(`unsupported Claude Mod hook: ${event}`);
+    }
+    hook.id = `hook-${++hookSequence}`;
+    hook.handler = hookWrapper(hook);
+    const registration = {
+      catch(handler) {
+        if (hook.failure || !acceptingHooks) {
+          throw invalidRequest('a Claude hook catch handler must be installed once during register');
+        }
+        if (typeof handler !== 'function') throw invalidRequest('hook catch requires a function');
+        hook.failure = handler;
+        hook.catchHandler = hookWrapper(hook, true);
+      },
+    };
+    hooks.push(hook);
+    return registration;
   }
 
   async function mount() {
     if (cleanup === 'active') throw invalidRequest('the Claude Mod is already mounted');
     if (typeof source !== 'string') throw invalidRequest('AIOS_CLAUDE_PLUGIN is required');
+    plugin = await pluginIdentity(source);
     const module = await import(pathToFileURL(source).href);
     if (typeof module.register !== 'function') throw invalidRequest('the Mod has no register function');
-    const sessionHooks = [];
-    const toolHooks = [];
-    const on = (event, ...args) => {
-      if (event === 'session.start' && args.length === 1 && typeof args[0] === 'function') {
-        sessionHooks.push(args[0]);
-        return;
-      }
-      if (event === 'tool.call' && args.length === 2 && typeof args[1] === 'function') {
-        toolHooks.push({ matcher: args[0], handler: args[1] });
-        return;
-      }
-      throw invalidRequest(`unsupported Claude Mod hook: ${event}`);
-    };
-    module.register(on);
-    if (sessionHooks.length !== 1 || toolHooks.length !== 1
-      || toolHooks[0].matcher?.tool !== EXPECTED_TOOL) {
-      throw invalidRequest('the selected Mod must contain exactly its session.start and roll tool.call hooks');
+    acceptingHooks = true;
+    try {
+      await module.register(on, {});
+    } finally {
+      acceptingHooks = false;
     }
-    toolHook = toolHooks[0].handler;
-
-    const host = new Proxy(Object.create(null), {
-      get(_target, property) {
-        if (property === 'tool') {
-          return {
-            register: async spec => {
-              if (specification) throw invalidRequest('only one Mod tool may be registered');
-              if (spec?.name !== 'roll') throw invalidRequest(`unexpected Mod tool: ${spec?.name}`);
-              specification = { ...spec };
-              const fullName = EXPECTED_TOOL;
-              return {
-                tool: fullName,
-                dispose: async () => { specification = undefined; },
-              };
-            },
-          };
-        }
-        throw invalidRequest(`unsupported Claude Mod API used by dice-tool: ${String(property)}`);
-      },
-    });
-    const next = event => event;
-    await sessionHooks[0](host, { surface: 'terminal', isInteractive: true, cwd: process.cwd() }, next);
-    if (!specification) throw invalidRequest('session.start did not register roll');
-
-    execute = async (args, signal) => {
-      const event = {
-        ...args,
-        tool: EXPECTED_TOOL,
-        tool_use_id: `direct-mod-${++callSequence}`,
-      };
-      const callHost = new Proxy(Object.create(null), {
-        get(_target, property) {
-          throw invalidRequest(`dice-tool used an out-of-scope API during execution: ${String(property)}`);
-        },
-      });
-      const continuation = () => {
-        throw invalidRequest('dice-tool unexpectedly delegated its direct tool.call');
-      };
-      continuation.signal = signal;
-      return toolHook(callHost, event, continuation);
-    };
     cleanup = 'active';
     return describe();
   }
@@ -135,16 +224,18 @@ export async function startWorker(options = {}) {
   async function unmount() {
     if (cleanup === 'inactive' || cleanup === 'disposed') return describe();
     try {
-      const references = execute ? [codec.encode(execute).$aiosRef] : [];
+      const references = hooks.flatMap(hook => [hook.handler, hook.catchHandler])
+        .filter(Boolean)
+        .map(handler => codec.encode(handler).$aiosRef);
       if (references.length > 0) {
         failReleaseOnce();
         await endpoint.request('interop.reference', 'release', { references }, {
           timeoutMs: 10_000,
+          parentRequestId: null,
         }, '1.0');
       }
-      execute = undefined;
-      toolHook = undefined;
-      specification = undefined;
+      hooks.length = 0;
+      tools.clear();
       cleanup = 'disposed';
       return describe();
     } catch (error) {
@@ -172,9 +263,8 @@ export async function startWorker(options = {}) {
     onClose(error) {
       options.onClose?.(error);
       if (cleanup === 'active') {
-        execute = undefined;
-        toolHook = undefined;
-        specification = undefined;
+        hooks.length = 0;
+        tools.clear();
         cleanup = 'disposed';
       }
     },

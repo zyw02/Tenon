@@ -17,11 +17,19 @@ pub const DICE_TOOL: &str = "mcp__dice-tool__roll";
 
 pub const CLAUDE_REGISTRATION_METHODS: &[MethodDescriptor] = &[
     MethodDescriptor {
+        name: "configure",
+        sync: false,
+    },
+    MethodDescriptor {
         name: "register",
         sync: false,
     },
     MethodDescriptor {
         name: "unregister",
+        sync: false,
+    },
+    MethodDescriptor {
+        name: "continue",
         sync: false,
     },
 ];
@@ -88,7 +96,7 @@ mod tests {
     #[test]
     fn registration_is_not_an_mcp_or_generic_call_contract() {
         assert_eq!(CLAUDE_REGISTRATION.service, "claudeCode.mod.directTool");
-        assert_eq!(CLAUDE_REGISTRATION.methods.len(), 2);
+        assert_eq!(CLAUDE_REGISTRATION.methods.len(), 4);
         assert!(
             CLAUDE_REGISTRATION.methods.iter().all(|method| {
                 method.name != "call" && method.name != "execute" && !method.sync

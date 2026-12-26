@@ -70,6 +70,23 @@ fn generate_real_overlay(directory: &Path) -> TestResult<PathBuf> {
     Ok(overlay)
 }
 
+fn generate_middleware_overlay(directory: &Path) -> TestResult<PathBuf> {
+    let standin = manifest_path("node/standin-plugin.mjs");
+    let policy = manifest_path("tests/fixtures/middleware-probe/native-policy.mjs");
+    let model = manifest_path("../dsh/tests/fixtures/mock-llm.mjs");
+    let overlay = directory.join("sdk-minimal.claude-middleware.patch.yml");
+    std::fs::write(
+        &overlay,
+        format!(
+            "- id: tool-registry-native\n  config:\n    allow: [mcp__middleware-probe__probe]\n- insert:\n    - id: claude-code-direct-tool\n      name: '{}'\n      config:\n        worker: !!js process.env.AIOS_INTEROP_WORKER\n        socketPath: !!js process.env.AIOS_INTEROP_CONTROL\n        syncSocketPath: !!js process.env.AIOS_INTEROP_SYNC\n        token: !!js process.env.AIOS_INTEROP_TOKEN\n    - id: claude-native-policy-fixture\n      name: '{}'\n      config:\n        countFile: !!js process.env.AIOS_CLAUDE_TEST_NATIVE_POLICY_COUNT\n    - id: mock-llm\n      name: '{}'\n      config:\n        dshRoot: !!js process.env.AIOS_DSH_ROOT\n        requestsFile: !!js process.env.AIOS_DSH_MOCK_REQUESTS_FILE\n        script:\n          calls: !!js JSON.parse(process.env.AIOS_DIRECT_TOOL_CALLS)\n          finalText: !!js process.env.AIOS_DSH_MOCK_FINAL_TEXT\n",
+            standin.display(),
+            policy.display(),
+            model.display(),
+        ),
+    )?;
+    Ok(overlay)
+}
+
 fn assert_roll_turn(notifications: &[Value]) {
     let calls = tool_events(notifications, "tool/call");
     assert_eq!(
@@ -195,21 +212,20 @@ async fn sdk_minimal_calls_original_claude_mod_and_recovers() -> TestResult<()> 
     assert_eq!(description["plugin"], "dice-tool");
     assert_eq!(description["transport"], "claude-code-mod");
     assert_eq!(description["nativeDependencies"], json!([]));
-    assert_eq!(description["tools"].as_array().unwrap().len(), 1);
-    assert_eq!(description["tools"][0]["name"], DICE_TOOL);
-    assert_eq!(
-        description["tools"][0]["parameters"]["properties"]["sides"]["minimum"],
-        2
-    );
+    assert_eq!(description["tools"].as_array().unwrap().len(), 0);
+    assert_eq!(description["hooks"].as_array().unwrap().len(), 2);
+    assert_eq!(description["hooks"][0]["event"], "session.start");
+    assert_eq!(description["hooks"][1]["event"], "tool.call");
+    assert_eq!(description["hooks"][1]["matcher"]["tool"], DICE_TOOL);
 
-    let reference = description["tools"][0]["execute"]["$aiosRef"].clone();
+    let reference = description["hooks"][1]["handler"]["$aiosRef"].clone();
     let native = host
         .plugin_handle()
         .call(
             "interop.reference",
             "1",
             "invoke",
-            json!({"reference": reference, "method": null, "args": [{"sides": 6}, null]}),
+            json!({"reference": reference, "method": null, "args": [{"tool": DICE_TOOL, "tool_use_id": "native-d6", "sides": 6}, null, null]}),
             CallOptions::default(),
         )
         .await?;
@@ -220,7 +236,7 @@ async fn sdk_minimal_calls_original_claude_mod_and_recovers() -> TestResult<()> 
             "interop.reference",
             "1",
             "invoke",
-            json!({"reference": reference, "method": null, "args": [{"sides": 1}, null]}),
+            json!({"reference": reference, "method": null, "args": [{"tool": DICE_TOOL, "tool_use_id": "native-d1", "sides": 1}, null, null]}),
             CallOptions::default(),
         )
         .await?;
@@ -244,13 +260,27 @@ async fn sdk_minimal_calls_original_claude_mod_and_recovers() -> TestResult<()> 
     assert_eq!(provider_description["transport"], "claude-code-mod");
     assert_eq!(provider_description["nativeDependencies"], json!(["tools"]));
     assert_eq!(provider_description["tools"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        provider_description["tools"][0]["registrationOrigin"],
+        "sdk"
+    );
+    assert_eq!(provider_description["sessionStarts"], 1);
+    assert_eq!(provider_description["toolCallDispatches"], 2);
+    assert_eq!(provider_description["fallbackExecutions"], 0);
+    assert_eq!(provider_description["continuations"], 0);
     assert_eq!(provider_description["calls"][DICE_TOOL], 2);
     assert_eq!(provider_description["references"]["localSignals"], 0);
     let latest_description = host.describe_plugin().await?;
+    assert_eq!(latest_description["tools"].as_array().unwrap().len(), 1);
+    assert_eq!(latest_description["tools"][0]["name"], DICE_TOOL);
+    assert_eq!(
+        latest_description["tools"][0]["parameters"]["properties"]["sides"]["minimum"],
+        2
+    );
     assert_eq!(latest_description["references"]["remoteSignals"], 0);
     assert_eq!(latest_description["references"]["remoteReferences"], 0);
     let references = host.reference_stats();
-    assert_eq!(references.grants, 1);
+    assert_eq!(references.grants, 2);
     assert_eq!(references.retired, 0);
     assert_eq!(references.retired_ranges, 1);
 
@@ -270,6 +300,15 @@ async fn sdk_minimal_calls_original_claude_mod_and_recovers() -> TestResult<()> 
         .await?;
     assert_roll_turn(&notifications);
     assert!(assistant_text(&notifications).contains(FINAL_TEXT));
+    let restarted_description = host.describe_provider().await?;
+    assert_eq!(restarted_description["sessionStarts"], 1);
+    assert_eq!(restarted_description["toolCallDispatches"], 2);
+    assert_eq!(restarted_description["fallbackExecutions"], 0);
+    assert_eq!(restarted_description["continuations"], 0);
+    assert_eq!(
+        restarted_description["tools"][0]["registrationOrigin"],
+        "sdk"
+    );
     assert_eq!(
         host.describe_provider().await?["references"]["localSignals"],
         0
@@ -283,7 +322,7 @@ async fn sdk_minimal_calls_original_claude_mod_and_recovers() -> TestResult<()> 
         0
     );
     let references = host.reference_stats();
-    assert_eq!(references.grants, 1);
+    assert_eq!(references.grants, 2);
     assert_eq!(references.retired, 0);
     assert_eq!(references.retired_ranges, 1);
 
@@ -316,7 +355,7 @@ async fn sdk_minimal_calls_original_claude_mod_and_recovers() -> TestResult<()> 
             "interop.reference",
             "1",
             "invoke",
-            json!({"reference": reference, "method": null, "args": [{"sides": 6}, null]}),
+            json!({"reference": reference, "method": null, "args": [{"tool": DICE_TOOL, "tool_use_id": "stale-d6", "sides": 6}, null, null]}),
             CallOptions::default(),
         )
         .await
@@ -337,6 +376,114 @@ async fn sdk_minimal_calls_original_claude_mod_and_recovers() -> TestResult<()> 
     assert!(!process_alive(restarted.pid));
     assert!(!interop_root.join(&plugin_snapshot.id).exists());
     assert!(!interop_root.join(&restarted.id).exists());
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn catch_replays_next_once_and_preserves_native_results() -> TestResult<()> {
+    let node = node_24();
+    let dsh_root = default_dsh_root();
+    let temp = tempfile::tempdir()?;
+    let work = temp.path().join("work");
+    let home = temp.path().join("home");
+    let interop_root = temp.path().join("interop");
+    std::fs::create_dir(&work)?;
+    std::fs::create_dir(&home)?;
+    let requests = temp.path().join("requests.jsonl");
+    let native_count = temp.path().join("native-policy-count.txt");
+    let overlay = generate_middleware_overlay(temp.path())?;
+    let plugin = manifest_path("tests/fixtures/middleware-probe/hooks/register.ts");
+    let mut provider = provider_worker_spec(ProviderWorkerOptions {
+        node: &node,
+        dsh_root: &dsh_root,
+        overlay: &overlay,
+        dsh_home: &home,
+        cwd: &work,
+        read_path: &work,
+        requests_file: &requests,
+        final_text: FINAL_TEXT,
+    });
+    provider.env.insert(
+        "AIOS_DIRECT_TOOL_CALLS".into(),
+        serde_json::to_string(&[json!({
+            "name": "mcp__middleware-probe__probe",
+            "arguments": {},
+        })])?,
+    );
+    provider.env.insert(
+        "AIOS_CLAUDE_TEST_NATIVE_POLICY_COUNT".into(),
+        native_count.display().to_string(),
+    );
+    let mut host = start(
+        &interop_root,
+        plugin_worker_spec(&node, &worker_script(), &work, &plugin),
+        provider,
+        mount_payload(),
+    )
+    .await?;
+    let plugin_snapshot = host.plugin_worker();
+    let provider_snapshot = host.provider_worker().await;
+    let (stdin, stdout) = host.take_provider_stdio().await?;
+    let mut sdk = SdkClient::new(stdin, stdout);
+    sdk.initialize(&work).await?;
+    let notifications = sdk
+        .run_turn("claude-middleware-probe", "Exercise the middleware probe.")
+        .await?;
+    assert!(assistant_text(&notifications).contains(FINAL_TEXT));
+    let results = tool_events(&notifications, "tool/result");
+    assert_eq!(
+        results.len(),
+        1,
+        "unexpected middleware results: {results:?}"
+    );
+    assert_eq!(results[0]["data"]["error"], Value::Null);
+    assert_eq!(results[0]["data"]["message"]["isError"], false);
+    assert_eq!(
+        results[0]["data"]["meta"]["nativePolicy"]["calls"], 1,
+        "the native result and metadata must survive delegation"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&native_count)?,
+        "1",
+        "catch replay must not execute the downstream listener twice"
+    );
+    let model_requests = std::fs::read_to_string(&requests)?;
+    assert!(
+        model_requests.contains("NATIVE_ADDITIONAL_CONTEXT_MARKER"),
+        "native additionalContexts must reach the next model request"
+    );
+    let provider_description = host.describe_provider().await?;
+    assert_eq!(provider_description["sessionStarts"], 1);
+    assert_eq!(provider_description["toolCallDispatches"], 1);
+    assert_eq!(provider_description["fallbackExecutions"], 0);
+    assert_eq!(provider_description["continuations"], 0);
+    assert_eq!(
+        host.describe_plugin().await?["references"]["remoteReferences"],
+        0
+    );
+
+    host.unmount_plugin().await?;
+    assert!(
+        host.describe_provider().await?["tools"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    sdk.request("shutdown", json!({})).await?;
+    drop(sdk);
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while process_alive(provider_snapshot.pid) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .map_err(|_| "middleware provider did not exit after SDK shutdown")?;
+    host.stop_provider().await?;
+    host.shutdown().await?;
+    assert!(!process_alive(plugin_snapshot.pid));
+    assert!(!process_alive(provider_snapshot.pid));
+    assert!(!interop_root.join(&plugin_snapshot.id).exists());
+    assert!(!interop_root.join(&provider_snapshot.id).exists());
     Ok(())
 }
 

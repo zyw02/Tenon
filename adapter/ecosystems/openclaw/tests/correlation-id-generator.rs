@@ -157,10 +157,7 @@ async fn sdk_minimal_calls_original_openclaw_tool_and_recovers() -> TestResult<(
     assert_eq!(description["cleanup"], "active");
     assert_eq!(description["tools"].as_array().unwrap().len(), 1);
     assert_eq!(description["tools"][0]["name"], CORRELATION_TOOL);
-    assert_eq!(
-        description["tools"][0]["options"]["workspaceAccess"],
-        "execute"
-    );
+    assert_eq!(description["tools"][0]["options"], Value::Null);
     assert!(description["tools"][0]["execute"]["$aiosRef"].is_object());
 
     // Directly exercise the original OpenClaw execute callback with its native
@@ -202,6 +199,10 @@ async fn sdk_minimal_calls_original_openclaw_tool_and_recovers() -> TestResult<(
     let provider_description = host.describe_provider().await?;
     assert_eq!(provider_description["nativeDependencies"], json!(["tools"]));
     assert_eq!(provider_description["tools"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        provider_description["tools"][0]["registrationOrigin"],
+        "sdk"
+    );
     assert_eq!(provider_description["calls"][CORRELATION_TOOL], 2);
     assert_eq!(provider_description["references"]["localSignals"], 0);
     let latest_description = host.describe_plugin().await?;
@@ -263,6 +264,12 @@ async fn sdk_minimal_calls_original_openclaw_tool_and_recovers() -> TestResult<(
         .await?;
     let _ = correlation_ids(&notifications)?;
     assert!(assistant_text(&notifications).contains(FINAL_TEXT));
+    let restored_description = host.describe_provider().await?;
+    assert_eq!(
+        restored_description["tools"][0]["registrationOrigin"],
+        "restore"
+    );
+    assert_eq!(restored_description["calls"][CORRELATION_TOOL], 2);
     assert_eq!(
         host.describe_provider().await?["references"]["localSignals"],
         0
@@ -334,6 +341,89 @@ async fn sdk_minimal_calls_original_openclaw_tool_and_recovers() -> TestResult<(
     assert!(!process_alive(restarted.pid));
     assert!(!interop_root.join(&plugin_snapshot.id).exists());
     assert!(!interop_root.join(&restarted.id).exists());
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn unknown_outcome_registration_is_still_withdrawn() -> TestResult<()> {
+    let node = node_24();
+    let dsh_root = default_dsh_root();
+    let openclaw_root = default_openclaw_root();
+    let temp = tempfile::tempdir()?;
+    let work = temp.path().join("work");
+    let home = temp.path().join("home");
+    let interop_root = temp.path().join("interop");
+    std::fs::create_dir(&work)?;
+    std::fs::create_dir(&home)?;
+    let requests = temp.path().join("requests.jsonl");
+    let overlay = generate_overlay(temp.path())?;
+    let plugin = manifest_path("tests/fixtures/correlation-id-generator/index.ts");
+    let unknown_after_register = temp.path().join("unknown-after-register.flag");
+    let mut provider = provider_worker_spec(ProviderWorkerOptions {
+        node: &node,
+        dsh_root: &dsh_root,
+        overlay: &overlay,
+        dsh_home: &home,
+        cwd: &work,
+        read_path: &work,
+        requests_file: &requests,
+        final_text: FINAL_TEXT,
+    });
+    provider.env.insert(
+        "AIOS_DIRECT_TOOL_CALLS".into(),
+        serde_json::to_string(&[json!({ "name": CORRELATION_TOOL, "arguments": {} })])?,
+    );
+    provider.env.insert(
+        "AIOS_DIRECT_TOOL_TEST_UNKNOWN_AFTER_REGISTER".into(),
+        unknown_after_register.display().to_string(),
+    );
+    let mut host = start(
+        &interop_root,
+        plugin_worker_spec(&node, &worker_script(), &work, &openclaw_root, &plugin),
+        provider,
+        mount_payload(),
+    )
+    .await?;
+    let plugin_snapshot = host.plugin_worker();
+    let provider_snapshot = host.provider_worker().await;
+    let mut description = host.describe_plugin().await?;
+    description["tools"][0]["name"] = json!("unknown_outcome_tool");
+    std::fs::write(&unknown_after_register, "fail after native registration")?;
+    let error = host
+        .plugin_handle()
+        .call(
+            "openclaw.directTool",
+            "1",
+            "register",
+            json!({ "description": description }),
+            CallOptions::default(),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.code(), "outcome_unknown");
+    let registered = host.describe_provider().await?;
+    assert_eq!(registered["tools"].as_array().unwrap().len(), 2);
+    assert!(
+        registered["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|tool| tool["name"] == "unknown_outcome_tool")
+    );
+
+    host.unmount_plugin().await?;
+    assert!(
+        host.describe_provider().await?["tools"]
+            .as_array()
+            .unwrap()
+            .is_empty(),
+        "an unknown-outcome native registration must not escape withdrawal"
+    );
+    host.shutdown().await?;
+    assert!(!process_alive(plugin_snapshot.pid));
+    assert!(!process_alive(provider_snapshot.pid));
+    assert!(!interop_root.join(&plugin_snapshot.id).exists());
+    assert!(!interop_root.join(&provider_snapshot.id).exists());
     Ok(())
 }
 

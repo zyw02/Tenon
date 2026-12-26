@@ -9,21 +9,51 @@ This crate adapts only `dice-tool`'s `roll` tool from
 Mod's own direct `tool.call` hook.
 
 ```text
-A: original register.ts
-   on(session.start) + on(tool.call) + $.tool.register capture
-       │ async { result, isError? }
+A: original register.ts + on/register/next SDK surface
+   on(session.start) + on(tool.call) + $.tool.register
+       │ native hook dispatch / async { result, isError? }
        ▼
 Rust DirectToolHost + Kernel + interop
-       │ claudeCode.mod.directTool register/unregister
+       │ claudeCode.mod.directTool configure/register/unregister/continue
        ▼
-B: full dsh --profile sdk-minimal + native tools registry + standin
+B: full dsh --profile sdk-minimal + native tools registry/events + standin
+   agent/created → session.start
+   tools/execute → tool.call
 ```
 
-A supports only the two hooks used by this Mod and rejects unexpected APIs or
-additional behavior. B preserves the original input schema and maps a
-successful string `result` to DSH text and `meta.claudeCodeMod.result`. A Mod
-`isError` becomes a failed DSH tool result with the original error text.
-B unregisters first; A then retires the execute reference.
+A supports the two hooks used by this Mod and rejects unexpected APIs or
+additional behavior. Hook registration returns a Registration with `.catch`.
+The plugin name comes from its unchanged manifest, so the full
+`mcp__<plugin>__<tool>` name is not hardcoded and implies no MCP transport.
+
+B waits for native DSH `agent/created` listeners before the Agent is published
+or its first prompt runs, and translates that point into `session.start`.
+`$.tool.register` then registers the real DSH schema through Rust. Native
+`tools/execute` drives the original `tool.call` middleware; a direct Hook answer
+short-circuits the placeholder body, while an unchanged single `next(e)` uses a
+random continuation token and the dedicated `continue` method. B caches the
+first continuation outcome, so `.catch` receives `next.called/error` and replay
+does not execute downstream twice. Delegated native results carry their
+source value and presentation through DSH's canonical output projection,
+preserving structured content/meta and `additionalContexts`. `next.signal` is
+the current DSH execution signal. No temporary remote continuation callback is
+retained.
+
+B preserves the original input schema and maps a successful string `result` to
+DSH's required canonical `{ text }` value, text content, and
+`meta.claudeCodeMod.result`. A Mod `isError` becomes a failed DSH tool result
+with the original error text. Dynamic registrations are withdrawn before A
+retires its Hook references. Session-scoped tools are registered again by the
+new B epoch's actual `agent/created`, not replayed as process-scoped tools.
+
+The supported subset deliberately rejects event rewrites, ordinary repeated
+`next`, late Hook registration, tool traits, non-string direct results, and
+other `$` APIs. Catch replay uses the cached outcome rather than executing
+`next` again. It does not reproduce Claude's complete permission ordering,
+Hook budgets, per-session isolation, or reload semantics. The fixture exercises
+one unchanged `session.start` delegation and one direct-answering `tool.call`.
+An additional adapter-owned middleware fixture proves replay-safe catch and
+native result/context preservation without modifying the upstream fixture.
 
 The fixture, upstream license, commit, and hashes are under
 `tests/fixtures/dice-tool/`. Native and split evidence:

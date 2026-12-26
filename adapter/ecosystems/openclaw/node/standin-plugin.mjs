@@ -5,8 +5,6 @@ import { createValueCodec } from '../../../interop/node/proxy.mjs';
 export const name = 'aios-openclaw-direct-tool';
 export const inject = ['tools'];
 
-const EXPECTED_TOOL = 'generate_correlation_id';
-
 function invalidRequest(message) {
   return Object.assign(new Error(message), {
     code: 'invalid_request',
@@ -29,7 +27,7 @@ function connectionConfig(config) {
   };
 }
 
-/** Register exactly one native DSH ToolDefinition whose body calls A. */
+/** Translate one concrete OpenClaw SDK registration into a native DSH tool. */
 export async function apply(ctx, config = {}) {
   const connection = connectionConfig(config);
   let endpoint;
@@ -38,51 +36,22 @@ export async function apply(ctx, config = {}) {
   const registered = new Map();
   const calls = new Map();
 
+  function valueCodec() {
+    return codec ??= createValueCodec(endpoint, { cleanupSignals: true });
+  }
+
   async function disposeAll() {
     closed = true;
     let failure;
     for (const [name, entry] of [...registered].reverse()) {
       try {
-        await entry.disposer();
+        entry.disposer();
+        registered.delete(name);
       } catch (error) {
         failure ??= error;
       }
-      registered.delete(name);
     }
     if (failure) throw failure;
-  }
-
-  async function withSignalCleanup(signal, operation) {
-    if (!signal) return operation();
-    const reference = codec.encode(signal).$aiosRef;
-    let outcome;
-    let failure;
-    try {
-      outcome = await operation();
-    } catch (error) {
-      failure = error;
-    }
-    let cleanupFailure;
-    try {
-      await endpoint.request('interop.reference', 'signalAbort', { reference }, {
-        timeoutMs: 10_000,
-      }, '1.0');
-    } catch (error) {
-      cleanupFailure = error;
-    }
-    try {
-      await endpoint.request('interop.reference', 'release', { references: [reference] }, {
-        timeoutMs: 10_000,
-      }, '1.0');
-    } catch (error) {
-      cleanupFailure ??= error;
-    }
-    if (failure && cleanupFailure) {
-      throw new AggregateError([failure, cleanupFailure], 'tool execution and signal cleanup failed');
-    }
-    if (failure) throw failure;
-    if (cleanupFailure) throw cleanupFailure;
-    return outcome;
   }
 
   ctx.effect(() => () => disposeAll(), 'aios-openclaw-direct-tool.cleanup');
@@ -96,20 +65,22 @@ export async function apply(ctx, config = {}) {
         name: entry.definition.name,
         description: entry.definition.description,
         parameters: entry.definition.parameters,
+        registrationOrigin: entry.registrationOrigin,
       })),
       calls: Object.fromEntries(calls),
     }),
-    'openclaw.directTool.register': async payload => {
+    'openclaw.directTool.register': payload => {
       if (closed) throw invalidRequest('standin is shutting down');
-      if (registered.size > 0) throw invalidRequest('a direct tool is already registered');
-      const description = (codec ??= createValueCodec(endpoint)).decode(payload?.description);
+      const description = valueCodec().decode(payload?.description);
       if (!description || !Array.isArray(description.tools) || description.tools.length !== 1) {
-        throw invalidRequest('register requires exactly one OpenClaw tool description');
+        throw invalidRequest('register requires exactly one OpenClaw SDK tool description');
       }
       const tool = description.tools[0];
-      if (tool.name !== EXPECTED_TOOL || typeof tool.execute !== 'function') {
-        throw invalidRequest(`unexpected OpenClaw tool registration: ${tool.name}`);
+      if (typeof tool.name !== 'string' || tool.name.length === 0
+        || typeof tool.execute !== 'function') {
+        throw invalidRequest('OpenClaw registration requires a named execute callback');
       }
+      if (registered.has(tool.name)) throw invalidRequest(`duplicate OpenClaw tool: ${tool.name}`);
       const definition = {
         name: tool.name,
         description: tool.description,
@@ -129,8 +100,7 @@ export async function apply(ctx, config = {}) {
         },
         execute: async (args, exec) => {
           calls.set(tool.name, (calls.get(tool.name) ?? 0) + 1);
-          const result = await withSignalCleanup(exec.signal,
-            () => tool.execute(exec.callId, args, exec.signal, undefined));
+          const result = await tool.execute(exec.callId, args, exec.signal, undefined);
           const text = result?.content
             ?.filter(block => block?.type === 'text')
             .map(block => block.text)
@@ -143,12 +113,27 @@ export async function apply(ctx, config = {}) {
         },
       };
       const disposer = ctx.tools.register(definition);
-      registered.set(tool.name, { definition, disposer });
+      registered.set(tool.name, {
+        definition,
+        disposer,
+        registrationOrigin: payload?.restore === true ? 'restore' : 'sdk',
+      });
+      const unknownFile = process.env.AIOS_DIRECT_TOOL_TEST_UNKNOWN_AFTER_REGISTER;
+      if (unknownFile && existsSync(unknownFile)) {
+        unlinkSync(unknownFile);
+        throw Object.assign(new Error('injected unknown outcome after native registration'), {
+          code: 'outcome_unknown',
+          stage: 'transport',
+          started: true,
+        });
+      }
       return { name: tool.name };
     },
     'openclaw.directTool.unregister': async payload => {
       const name = payload?.name;
-      if (name !== EXPECTED_TOOL) throw invalidRequest(`unknown OpenClaw registration: ${name}`);
+      if (typeof name !== 'string' || name.length === 0) {
+        throw invalidRequest('OpenClaw unregister requires a tool name');
+      }
       const entry = registered.get(name);
       if (!entry) return { name, registered: false };
       const dropFile = process.env.AIOS_DIRECT_TOOL_TEST_DROP_BEFORE_UNREGISTER;
@@ -157,7 +142,7 @@ export async function apply(ctx, config = {}) {
         await endpoint.close();
         return { name, registered: true };
       }
-      await entry.disposer();
+      entry.disposer();
       registered.delete(name);
       return { name, registered: false };
     },
@@ -168,5 +153,5 @@ export async function apply(ctx, config = {}) {
     handlers,
     onClose: config.onClose,
   });
-  codec = createValueCodec(endpoint);
+  codec = createValueCodec(endpoint, { cleanupSignals: true });
 }

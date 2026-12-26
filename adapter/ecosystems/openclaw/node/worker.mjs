@@ -5,8 +5,6 @@ import { pathToFileURL } from 'node:url';
 import { connectEndpoint } from '../../../interop/node/endpoint.mjs';
 import { createValueCodec } from '../../../interop/node/proxy.mjs';
 
-const EXPECTED_TOOL = 'generate_correlation_id';
-
 function invalidRequest(message) {
   return Object.assign(new Error(message), {
     code: 'invalid_request',
@@ -79,7 +77,7 @@ export async function startWorker(options = {}) {
         name: tool.name,
         description: tool.description,
         parameters: tool.parameters,
-        options: options ?? { workspaceAccess: 'execute' },
+        options: options ?? null,
         execute: tool.execute,
       })),
     });
@@ -96,20 +94,32 @@ export async function startWorker(options = {}) {
       get(_target, property) {
         if (property === 'registerTool') {
           return (tool, options) => {
-            if (!tool || tool.name !== EXPECTED_TOOL) {
-              throw invalidRequest(`unexpected OpenClaw tool: ${tool?.name ?? '<missing>'}`);
+            if (!tool || typeof tool.name !== 'string' || tool.name.length === 0
+              || typeof tool.execute !== 'function') {
+              throw invalidRequest('OpenClaw registerTool requires one concrete executable tool');
             }
-            if (registered.length > 0) throw invalidRequest('only one OpenClaw tool may be registered');
-            registered.push({ tool: { ...tool, execute: tool.execute.bind(tool) }, options });
+            if (options !== undefined) {
+              throw invalidRequest('OpenClaw registerTool options are outside the concrete-tool subset');
+            }
+            if (registered.some(entry => entry.tool.name === tool.name)) {
+              throw invalidRequest(`duplicate OpenClaw tool: ${tool.name}`);
+            }
+            const entry = {
+              tool: { ...tool, execute: tool.execute.bind(tool) },
+              options: null,
+            };
+            const description = codec.encode({ tools: [entry.tool] });
+            endpoint.requestSync('openclaw.directTool', 'register', { description }, {
+              timeoutMs: 30_000,
+              parentRequestId: null,
+            }, '1');
+            registered.push(entry);
           };
         }
         throw invalidRequest(`unsupported OpenClaw API used by the selected plugin: ${String(property)}`);
       },
     });
     await definition.register(api);
-    if (registered.length !== 1) {
-      throw invalidRequest(`expected exactly one ${EXPECTED_TOOL} registration`);
-    }
     tools = registered;
     cleanup = 'active';
     return describe();

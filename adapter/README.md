@@ -161,17 +161,20 @@ compatible.
 ## Direct external tool pilots
 
 Two independent pilots reuse `DirectToolHost` without changing the original
-plugin sources. A contains one directly registered plugin and its async
-callback codec; B runs the complete native sdk-minimal application with no
-component disabled. The Kernel registers one translated tool in B's native
-registry, with idempotent rollback armed before registration. B withdrawal
-removes its native registration; final unmount retires A's execute tag.
+plugin sources. Core registration services are mounted before A loads its
+plugin; B runs the complete native sdk-minimal application with no component
+disabled. Successful SDK registrations form a catalog used for process-scoped
+restoration and complete withdrawal, not a second plugin lifecycle manager.
 
-- `ecosystems/openclaw`: original `correlation-id-generator`, including native
-  four-argument execute and `content/details` projection.
-- `ecosystems/claude-code`: original `dice-tool` Mod, including `session.start`,
-  direct `tool.call`, and `{ result, isError }` projection. The `mcp__` prefix is
-  only Claude Code's tool naming rule; there is no MCP server or transport.
+- `ecosystems/openclaw`: original `correlation-id-generator`; synchronous
+  `api.registerTool` reaches B's native `ctx.tools.register`, retaining the
+  native four-argument execute and `content/details` projection.
+- `ecosystems/claude-code`: original `dice-tool` Mod; awaited native DSH
+  `agent/created` drives `session.start`, native `tools/execute` drives direct
+  `tool.call`, and a dedicated continuation-token method implements the
+  supported unchanged `next(e)` path. `{ result, isError }` is projected into
+  DSH's canonical result. The `mcp__` prefix is only Claude Code's tool naming
+  rule; there is no MCP server or transport.
 
 See their local READMEs for contracts and fixture provenance. Run:
 

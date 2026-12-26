@@ -61,12 +61,25 @@ operation. Host lifecycle contracts are similarly explicit. A request that is
 not present in the consumer's binding is rejected before execution.
 
 Direct external-tool pilots use separate `openclaw.directTool` and
-`claudeCode.mod.directTool` contracts, each with only `register` and
-`unregister`. A owns the original execute callback and is the registration
-consumer, so only its current-epoch tag can be granted to B. B translates the
-native result into its own DSH `ToolDefinition`; Rust never invokes the plugin
-callback directly or forwards an arbitrary service/method pair. Claude Mod
-execution is a direct `tool.call` hook, not an MCP transport.
+`claudeCode.mod.directTool` contracts. OpenClaw exposes synchronous `register`
+plus asynchronous internal `unregister`; Claude exposes asynchronous
+`configure`, `register`, `unregister`, and `continue`. A owns the original
+execute/Hook callbacks and is the registration consumer, so only its
+current-epoch tags can be granted to B. B translates registrations into its own
+DSH `ToolDefinition` and native event listeners; Rust never invokes the plugin
+callback directly or forwards an arbitrary service/method pair.
+
+For Claude, native DSH `agent/created` drives `session.start` before the first
+prompt, and `tools/execute` drives `tool.call`. An unchanged single `next(e)`
+does not export a short-lived remote callback: B issues a random continuation
+token, A calls the dedicated `continue` method with that token, and B retires
+the token when the Hook settles. The first outcome is cached, so catch receives
+`next.called/error` and replay cannot execute downstream twice. Delegated
+native success values carry source/presentation data through DSH's canonical
+output projection instead of discarding structured results. Unknown tokens are
+rejected. Event rewrites, ordinary repeated `next`, and unsupported result
+forms fail explicitly. Claude Mod execution is a direct `tool.call` Hook, not
+an MCP transport.
 
 Registration cleanup suppresses a revoked/unknown unregister result only when
 the provider's actual child process has exited (`try_wait`). A closed interop

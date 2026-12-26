@@ -5,7 +5,7 @@ This crate adapts only the original `correlation-id-generator` plugin's
 agent loop, hook, or background task.
 
 ```text
-A: original index.ts + registerTool capture + async callback codec
+A: original index.ts + synchronous registerTool SDK translation
        │ execute(toolCallId, params, signal?, onUpdate?)
        ▼
 Rust DirectToolHost + Kernel + interop
@@ -17,15 +17,23 @@ B: full dsh --profile sdk-minimal + native tools registry + standin
 A narrowly scoped Node `module.registerHooks` resolver maps only the original
 entry's public `openclaw/plugin-sdk/plugin-entry` import to the pinned release.
 It is deregistered immediately after import; the TypeScript source is unchanged.
-The plugin registers no other capability. An unexpected API or tool fails mount
-instead of being silently ignored.
+The plugin registers no other capability. Core registration services are
+mounted before `register(api)` starts, so its concrete `api.registerTool` call
+synchronously reaches B's real `ctx.tools.register`; it is not collected for a
+later host-side batch. Unsupported APIs, factories, options, and duplicate
+names fail instead of being silently ignored. No fake default tool option is
+added to the plugin's description.
 
 B constructs a real DSH `ToolDefinition`. OpenClaw's `{ content, details }`
 becomes a canonical `{ text, details }` value, text content, and
 `meta.openclaw.details`. `parameters` remains the original JSON Schema. B calls
 A with the native four-argument execute signature, including the actual call id
-and `exec.signal`. B's registry disposer is withdrawn before A retires its
-execute reference with owner-wide `interop.reference.release`.
+and `exec.signal`. The callback codec derives and cleans a child signal rather
+than aborting the completed parent execution. B's registry disposer is
+withdrawn before A retires its execute reference with owner-wide
+`interop.reference.release`. A stop/restart restores process-scoped tools from
+the successful SDK registration catalog and marks their diagnostic origin as
+`restore`, distinguishing it from an original `sdk` call.
 
 The byte-identical fixture and hashes are in
 `tests/fixtures/correlation-id-generator/SOURCE.txt`. Random IDs have only 16
@@ -61,6 +69,9 @@ prove that a fail-once release can be retried, live-B transport loss is not
 reported as native withdrawal, and local/remote signal and reference counts
 return to their baselines after every call. Sequential host tombstones coalesce
 into bounded ranges without reopening old tags.
-`AIOS_DIRECT_TOOL_TEST_RELEASE_FAIL_ONCE` and
+`AIOS_DIRECT_TOOL_TEST_RELEASE_FAIL_ONCE`,
+`AIOS_DIRECT_TOOL_TEST_UNKNOWN_AFTER_REGISTER`, and
 `AIOS_DIRECT_TOOL_TEST_DROP_BEFORE_UNREGISTER` are inert test-only file hooks
-when their exact files are absent.
+when their exact files are absent. The unknown-after-register case proves that
+a native registration whose response outcome is unknown remains in the
+withdrawal catalog until B's real registration list reaches zero.

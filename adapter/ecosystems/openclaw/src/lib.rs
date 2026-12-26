@@ -18,7 +18,7 @@ pub const CORRELATION_TOOL: &str = "generate_correlation_id";
 pub const OPENCLAW_REGISTRATION_METHODS: &[MethodDescriptor] = &[
     MethodDescriptor {
         name: "register",
-        sync: false,
+        sync: true,
     },
     MethodDescriptor {
         name: "unregister",
@@ -107,10 +107,13 @@ mod tests {
     fn registration_is_a_dedicated_two_method_contract() {
         assert_eq!(OPENCLAW_REGISTRATION.service, "openclaw.directTool");
         assert_eq!(OPENCLAW_REGISTRATION.methods.len(), 2);
+        assert!(OPENCLAW_REGISTRATION.methods[0].sync);
+        assert!(!OPENCLAW_REGISTRATION.methods[1].sync);
         assert!(
-            OPENCLAW_REGISTRATION.methods.iter().all(|method| {
-                method.name != "call" && method.name != "execute" && !method.sync
-            })
+            OPENCLAW_REGISTRATION
+                .methods
+                .iter()
+                .all(|method| { method.name != "call" && method.name != "execute" })
         );
     }
 }

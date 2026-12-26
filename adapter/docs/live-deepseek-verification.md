@@ -43,7 +43,7 @@ from dependency loss.
 
 ## Regression evidence after the live cases
 
-- Adapter default Rust tests: **58 passed**; live/slow opt-in cases excluded.
+- Adapter default Rust tests: **60 passed**; live/slow opt-in cases excluded.
 - Node tests: **27 passed**, including root sync rules, non-duplicated
   endpoint reference accounting.
 - Original Claude Code plugin test: **1 passed**.
@@ -55,6 +55,18 @@ from dependency loss.
 - Independent focused reviews of the direct tools and new DSH splits found no
   remaining P0/P1 issue. Their credential, call-ID pairing, reference-count,
   and image-assertion notes were fixed and retested.
+
+## SDK-translation follow-up
+
+The subsequent SDK/event-translation refactor passed the 60 default Rust
+tests, 27 Node tests, native Claude `plugin test`, kernel contract/layout
+checks, and the 31-second callback case. New counterexamples verify withdrawal
+of an unknown-outcome registration, replay-safe `.catch` with no duplicate
+downstream execution, and preservation of native metadata plus
+`additionalContexts` through delegation. All seven live cases above were then
+rerun against the refactored implementation with `deepseek-flash` and passed,
+including both external plugins and all five DSH cases. No live overlay used a
+mock model.
 
 ## Boundary
 

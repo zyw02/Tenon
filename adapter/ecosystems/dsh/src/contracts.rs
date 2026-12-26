@@ -271,8 +271,10 @@ pub trait DshWorkingDirectory {
     rename_all = "camelCase"
 )]
 pub trait DirectToolRegistration {
+    async fn configure(&self, description: Value) -> Result<Value>;
     async fn register(&self, description: Value) -> Result<Value>;
     async fn unregister(&self, name: String) -> Result<Value>;
+    async fn continue_hook(&self, token: String, event: Value) -> Result<Value>;
 }
 
 #[cfg(test)]
