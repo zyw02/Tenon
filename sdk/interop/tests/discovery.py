@@ -91,7 +91,7 @@ def exercise(folder, direct):
                 check((error in row.get("error", "")) if error else ("error" not in row), (line, row))
                 state = row.get("state", row)
                 if "pid" in state:
-                    check(state["pid"] == host.pid and not state["children"], state)
+                    check(state["pid"] == host.pid and state["children_scan_ok"] and state["children"] == [], state)
                 return row
 
             def call(method, data=None, error=None):

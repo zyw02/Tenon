@@ -21,6 +21,15 @@ def check(ok, why):
         raise RuntimeError(why)
 
 
+def check_sample(state, pid):
+    # The syscall trace establishes absence even on a filtered procfs.
+    # Independently check the diagnostics contract for each sample.
+    check(state["pid"] == pid, state)
+    scanned = state["children_scan_ok"]
+    check((scanned is True and state["children"] == []) or
+          (scanned is False and state["children"] is None), state)
+
+
 with tempfile.TemporaryDirectory() as folder:
     trace = Path(folder) / "process.trace"
     out = subprocess.run(
@@ -39,6 +48,7 @@ with tempfile.TemporaryDirectory() as folder:
     check(len(rows) == len(COMMANDS) + 1, rows)
     pid = rows[0]["pid"]
     check(int(calls[0].split()[0]) == pid, "wrong trace target")
+    check_sample(rows[0], pid)
     for command, row in zip(COMMANDS, rows[1:]):
         if command == "load rejected":
             check("self-check failed" in row.get("error", ""), row)
@@ -46,7 +56,7 @@ with tempfile.TemporaryDirectory() as folder:
             check("error" not in row, row)
         state = row.get("state", row)
         if "pid" in state:
-            check(state["pid"] == pid and not state["children"], state)
+            check_sample(state, pid)
     check([row["result"] for row in rows if "result" in row] == [
         "Report/item-42", "AIOS", "Report/asset-0042", "Report/asset-0042",
         "denied/v1", "v1/ready|blocked", "v1/ready|v1/Report/item-42",
