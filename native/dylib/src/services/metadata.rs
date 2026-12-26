@@ -59,15 +59,16 @@ fn parse(mut bytes: &str) -> Result<Vec<Shape>> {
         if contracts.len() >= 1024 {
             return Err("image exceeds 1024 service contracts".into());
         }
-        if shape.version.is_empty() {
-            return Err("invalid service contract record".into());
-        }
         loop {
             let method = field(&mut bytes)?;
             if method.is_empty() {
                 break;
             }
-            let arity = field(&mut bytes)?.parse()?;
+            let count = field(&mut bytes)?;
+            let arity: u8 = count.parse()?;
+            if arity.to_string() != count {
+                return Err("invalid service method arity".into());
+            }
             if shape.methods.len() >= 128 {
                 return Err(format!("service {} exceeds 128 methods", shape.key).into());
             }
@@ -77,6 +78,12 @@ fn parse(mut bytes: &str) -> Result<Vec<Shape>> {
             shape
                 .signatures
                 .insert(method.into(), field(&mut bytes)?.into());
+        }
+        if key.contains('#')
+            || key.chars().any(char::is_whitespace)
+            || !super::incremental::valid_interface(&shape)
+        {
+            return Err(format!("invalid compiled service contract {key}").into());
         }
         contracts.push(shape);
     }
@@ -88,21 +95,26 @@ fn parse(mut bytes: &str) -> Result<Vec<Shape>> {
 
 #[cfg(test)]
 const V1: &str = "\0aios.v1\0";
+#[cfg(test)]
+const ECHO: &str = "example.echo\0\x31.0\0send\0\x31\0String -> Result<String>\0\0";
 
 #[test]
 fn require_one_supported_version_even_without_services() {
-    let record = "unused\0v1\0\0";
     assert!(parse(V1).unwrap().is_empty());
-    assert_eq!(parse(&format!("{record}{V1}")).unwrap().len(), 1);
-    for bad in ["", record, "\0aios.v2\0", &V1.repeat(2)] {
+    assert_eq!(parse(&format!("{ECHO}{V1}")).unwrap().len(), 1);
+    for bad in ["", ECHO, "\0aios.v2\0", &V1.repeat(2)] {
         assert!(parse(bad).is_err());
     }
 }
 
 #[test]
-fn reject_truncated_duplicate_and_oversized_methods() {
-    let head = format!("{V1}example.echo\0v1\0");
+fn reject_incomplete_or_invalid_service_records() {
+    let head = format!("{V1}example.echo\0\x31.0\0");
     let method = "send\0\x31\0String -> Result<String>\0";
+    assert!(parse(&format!("{head}\0")).is_err());
+    assert!(parse(&format!("{head}send\0\x31\0 \0\0")).is_err());
+    assert!(parse(&format!("{head}send\0+1\0sig\0\0")).is_err());
+    assert!(parse(&format!("{V1}{}", ECHO.replace("1.0", "v1"))).is_err());
     assert!(parse(&format!("{head}{method}")).is_err());
     assert!(parse(&format!("{head}{method}{method}\0")).is_err());
     assert!(parse(&format!("{head}send\0{}\0sig\0\0", 256)).is_err());
@@ -110,7 +122,7 @@ fn reject_truncated_duplicate_and_oversized_methods() {
 
 #[test]
 fn count_all_retained_contracts() {
-    let section = |n| format!("{V1}{}", "unused\0v1\0\0".repeat(n));
+    let section = |n| format!("{V1}{}", ECHO.repeat(n));
     assert_eq!(parse(&section(1024)).unwrap().len(), 1024);
     assert!(parse(&section(1025)).is_err());
 }
