@@ -502,6 +502,117 @@ fn commands_target_a_specific_running_profile() {
     assert!(second.0.wait().unwrap().success());
 }
 
+fn install_source(dir: &Path, profile: &str, name: &str, source: &Path) {
+    let package = |args: &[&str]| {
+        let output = prepared_kernel()
+            .current_dir(dir)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    package(&["build", name, "--src", source.to_str().unwrap()]);
+    let file = dir.join("dist").join(name).join("plugin.json");
+    let doc: Value = serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
+    let sha = doc["dylib"]["sha256"].as_str().unwrap();
+    package(&[
+        "install",
+        name,
+        "--profile",
+        profile,
+        "--plugins",
+        ".",
+        "--sha256",
+        sha,
+    ]);
+}
+
+fn denied_request(dir: &Path, profile: &str, cmd: &[&str], reason: &str) {
+    let out = cli(dir)
+        .args(cmd)
+        .args(["--profile", profile, "--plugins", "."])
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !out.status.success() && err.contains(reason),
+        "{cmd:?}: {err}"
+    );
+}
+
+#[test]
+#[ignore = "requires PLUGIN_SDK_HOME from kernel prepare and rustc on PATH"]
+fn startup_uses_approved_clients_and_rejects_an_incompatible_replacement() {
+    use serde_json::json;
+
+    const PROFILE: &str = "startup";
+    let work =
+        Workspace(std::env::temp_dir().join(format!("kernel startup {}", std::process::id())));
+    let dir = &work.0;
+    fs::create_dir(dir).unwrap();
+    let profile = |grants: &[&str]| {
+        let rows = json!([
+            {"id":"memory","name":"memory"},
+            {"id":"preview","name":"preview","disabled":true,"discover":grants}
+        ]);
+        fs::write(dir.join("rows.json"), rows.to_string()).unwrap();
+        run(dir, &["profile", PROFILE, "--file", "rows.json"]);
+    };
+    profile(&[]);
+    let sources = Path::new(env!("CARGO_MANIFEST_DIR")).join("../sdk/interop");
+    install_source(dir, PROFILE, "memory", &sources.join("basic/memory.rs"));
+    let caller = sources.join("tests/optional_init.rs");
+    install_source(dir, PROFILE, "preview", &caller);
+    let record: Value =
+        serde_json::from_slice(&fs::read(dir.join("preview.approved.json")).unwrap()).unwrap();
+    assert_eq!(record["description"]["optional"], json!([]));
+    assert_eq!(record["description"]["inject"], json!([]));
+
+    // The provider is already ready. The caller reads it once in async
+    // apply using both the typed marker and the name, then caches the reply.
+    let mut host = start_with(prepared_kernel(), dir, PROFILE);
+    let request = |cmd: &[&str]| run(dir, &[cmd, &["--profile", PROFILE]].concat());
+    let read = || request(&["call", "preview", "read", "null"])["result"].clone();
+    request(&["load", "preview"]);
+    assert_eq!(read(), "absent");
+    request(&["remove", "preview"]);
+    profile(&["memory"]);
+    request(&["manifest", "preview"]);
+    request(&["load", "preview"]);
+    assert_eq!(read(), "AIOS");
+
+    // The exported service is unchanged. Only the client's version changed.
+    let changed = dir.join("changed.rs");
+    let source = fs::read_to_string(caller).unwrap();
+    let v2 = source.replacen(
+        r#"key = "memory", version = "1.0""#,
+        r#"key = "memory", version = "2.0""#,
+        1,
+    );
+    assert_ne!(v2, source);
+    fs::write(&changed, v2).unwrap();
+    install_source(dir, PROFILE, "preview", &changed);
+    denied_request(
+        dir,
+        PROFILE,
+        &["manifest", "preview"],
+        "incompatible incremental service contract",
+    );
+    denied_request(
+        dir,
+        PROFILE,
+        &["load", "preview"],
+        "compiled service bindings changed",
+    );
+    assert_eq!(read(), "AIOS");
+    request(&["stop"]);
+    assert!(host.0.wait().unwrap().success());
+}
+
 #[test]
 #[ignore = "requires PLUGIN_SDK_HOME from kernel prepare and rustc on PATH"]
 fn legacy_discovery_stays_closed_until_an_explicit_grant_is_applied() {
@@ -519,18 +630,6 @@ fn legacy_discovery_stays_closed_until_an_explicit_grant_is_applied() {
         }
         fs::write(dir.join("rows.json"), rows.to_string()).unwrap();
         run(dir, &["profile", PROFILE, "--file", "rows.json"]);
-    };
-    let package = |args: &[&str]| {
-        let output = prepared_kernel()
-            .current_dir(dir)
-            .args(args)
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{args:?}: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
     };
     profile(None);
     let basic = Path::new(env!("CARGO_MANIFEST_DIR")).join("../sdk/interop/basic");
@@ -568,20 +667,7 @@ fn legacy_discovery_stays_closed_until_an_explicit_grant_is_applied() {
         ("echo", basic.join("echo.rs")),
         ("browser", dir.join("browser.rs")),
     ] {
-        package(&["build", name, "--src", source.to_str().unwrap()]);
-        let file = dir.join("dist").join(name).join("plugin.json");
-        let doc: Value = serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
-        let sha = doc["dylib"]["sha256"].as_str().unwrap();
-        package(&[
-            "install",
-            name,
-            "--profile",
-            PROFILE,
-            "--plugins",
-            ".",
-            "--sha256",
-            sha,
-        ]);
+        install_source(dir, PROFILE, name, &source);
     }
     let path = dir.join("browser.approved.json");
     let approval: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
@@ -595,18 +681,7 @@ fn legacy_discovery_stays_closed_until_an_explicit_grant_is_applied() {
     let request = |cmd: &[&str]| run(dir, &[cmd, &["--profile", PROFILE]].concat());
     let invoke = ["call", "demo.browser", "probe", "false"];
     let typed = ["call", "demo.browser", "probe", "true"];
-    let denied = |cmd: &[&str], reason: &str| {
-        let out = cli(dir)
-            .args(cmd)
-            .args(["--profile", PROFILE, "--plugins", "."])
-            .output()
-            .unwrap();
-        let err = String::from_utf8_lossy(&out.stderr);
-        assert!(
-            !out.status.success() && err.contains(reason),
-            "{cmd:?}: {err}"
-        );
-    };
+    let denied = |cmd: &[&str], reason: &str| denied_request(dir, PROFILE, cmd, reason);
     denied(&invoke, "service unavailable");
     denied(&typed, "service unavailable");
     for grants in [Some(json!([])), None] {
