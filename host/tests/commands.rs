@@ -133,6 +133,25 @@ fn invalid_profile_cannot_overwrite_the_active_config() {
     assert_eq!(run(dir, &["profile", "app"]), before);
 }
 
+#[test]
+fn missing_plugin_sources_report_the_path_and_option() {
+    let work =
+        Workspace(std::env::temp_dir().join(format!("kernel missing {}", std::process::id())));
+    fs::create_dir(&work.0).unwrap();
+    for command in ["build", "dev"] {
+        let result = cli(&work.0)
+            .args([command, "greeter", "--src", "missing.rs"])
+            .output()
+            .unwrap();
+        let error = String::from_utf8_lossy(&result.stderr);
+        assert!(!result.status.success());
+        assert!(
+            error.contains("missing.rs") && error.contains("--src FILE"),
+            "{error}"
+        );
+    }
+}
+
 /// Run against the actual prepared kernel, including the compiler and loader.
 #[test]
 #[ignore = "requires PLUGIN_SDK_HOME from kernel prepare and rustc on PATH"]
@@ -143,12 +162,16 @@ fn dev_reloads_dependencies_and_recovers_without_losing_the_last_generation() {
     let work = Workspace(std::env::temp_dir().join(format!("kernel dev {}", std::process::id())));
     fs::create_dir(&work.0).unwrap();
     let source = work.0.join("main.rs");
-    let body = work.0.join("body.rs");
+    let parts = work.0.join("parts");
+    fs::create_dir(&parts).unwrap();
+    let body = parts.join("body.rs");
     let errors = work.0.join("errors.log");
     let example = include_str!("../../sdk/interop/basic/dev.rs");
-    fs::write(&source, "include!(\"body.rs\");").unwrap();
+    fs::write(&source, "mod parts;").unwrap();
+    fs::write(parts.join("mod.rs"), "include!(\"body.rs\");").unwrap();
     let example = example.lines().skip(1).collect::<Vec<_>>().join("\n");
-    fs::write(&body, "compile_error!(\"first edit\");").unwrap();
+    // A parse error can prevent rustc from writing dep-info on the first build.
+    fs::write(&body, "pub fn unfinished(").unwrap();
     let mut server = Resident(
         Command::new(&kernel)
             .args(["dev", "greeter", "--config", r#"{"prefix":"Hi"}"#, "--src"])
@@ -199,7 +222,7 @@ fn dev_reloads_dependencies_and_recovers_without_losing_the_last_generation() {
         std::thread::sleep(Duration::from_millis(100));
     }
     fs::write(&body, &example).unwrap();
-    wait("Hi, Ada!", "first edit");
+    wait("Hi, Ada!", "unclosed delimiter");
     fs::write(&body, "compile_error!(\"broken edit\");").unwrap();
     wait("Hi, Ada!", "broken edit");
     fs::write(

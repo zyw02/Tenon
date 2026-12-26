@@ -53,15 +53,37 @@ fn local_sources(source: &Path) -> BTreeMap<PathBuf, std::time::SystemTime> {
     let Some(parent) = source.parent() else {
         return files;
     };
-    let Ok(entries) = fs::read_dir(parent) else {
-        return files;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.extension().is_some_and(|ext| ext == "rs")
-            && let Ok(modified) = entry.metadata().and_then(|m| m.modified())
-        {
-            files.insert(path, modified);
+    // rustc can reject a nested module before emitting any dep-info. Bound
+    // the fallback even if the entry file is at the root of a monorepo.
+    let mut budget = 4096;
+    let mut pending = vec![parent.to_owned()];
+    while let Some(dir) = pending.pop() {
+        let Ok(entries) = fs::read_dir(dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            if budget == 0 {
+                return files;
+            }
+            budget -= 1;
+            // DirEntry::file_type does not follow directory symlinks.
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            if kind.is_dir() {
+                let name = entry.file_name();
+                if !name.as_encoded_bytes().starts_with(b".")
+                    && name != "target"
+                    && name != "node_modules"
+                {
+                    pending.push(entry.path());
+                }
+            } else if kind.is_file()
+                && entry.path().extension().is_some_and(|ext| ext == "rs")
+                && let Ok(modified) = entry.metadata().and_then(|m| m.modified())
+            {
+                files.insert(entry.path(), modified);
+            }
         }
     }
     files
@@ -121,16 +143,14 @@ impl Session<'_> {
     fn watch(&self, stop: mpsc::Receiver<()>) {
         let mut inputs = snapshot([self.source.clone()]);
         loop {
-            let failed = if let Err(e) = self.rebuild(&mut inputs) {
-                eprintln!("dev: {e}; waiting for changes");
-                true
-            } else {
-                false
-            };
-            let mut dirty = false;
             // Syntax errors can prevent rustc from listing a new module.
             // Track local source edits until it can provide a complete list.
-            let mut local = failed.then(|| local_sources(&self.source));
+            let mut local = self.rebuild(&mut inputs).err().map(|e| {
+                let files = local_sources(&self.source);
+                eprintln!("dev: {e}; waiting for changes");
+                files
+            });
+            let mut dirty = false;
             loop {
                 if !matches!(
                     stop.recv_timeout(POLL),
@@ -160,7 +180,7 @@ impl Session<'_> {
 }
 
 pub(super) fn run(home: &Path, name: &str, source: &Path, config: Option<Value>) -> Result<()> {
-    let source = source.canonicalize()?;
+    let source = package::source_path(source)?;
     let kit = fs::File::open(home)?;
     kit.try_lock_shared()
         .map_err(|e| format!("runtime is being prepared: {e}"))?;
@@ -193,6 +213,19 @@ pub(super) fn run(home: &Path, name: &str, source: &Path, config: Option<Value>)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn syntax_error_fallback_finds_nested_sources_without_following_links() {
+        let temp = Stage::new(&std::env::temp_dir()).unwrap();
+        let module = temp.0.join("parts/mod.rs");
+        fs::create_dir(temp.0.join("parts")).unwrap();
+        fs::write(&module, "fn unfinished(").unwrap();
+        fs::create_dir(temp.0.join("target")).unwrap();
+        fs::write(temp.0.join("target/generated.rs"), "").unwrap();
+        std::os::unix::fs::symlink(&temp.0, temp.0.join("parts/cycle")).unwrap();
+        let files = local_sources(&temp.0.join("lib.rs"));
+        assert_eq!(files.into_keys().collect::<Vec<_>>(), [module]);
+    }
 
     #[test]
     fn tracks_source_inputs_only() {

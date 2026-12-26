@@ -70,6 +70,19 @@ pub(super) fn build(home: &Path, name: &str, source: &Path, dist: &Path) -> Resu
     compile(home, name, source, dist, None)
 }
 
+pub(super) fn source_path(source: &Path) -> Result<std::path::PathBuf> {
+    let path = source.canonicalize().map_err(|e| {
+        format!(
+            "{}: {e}, specify the plugin source with --src FILE",
+            source.display()
+        )
+    })?;
+    if !path.is_file() {
+        return Err(format!("expected a plugin source file: {}", source.display()).into());
+    }
+    Ok(path)
+}
+
 pub(super) fn compile(
     home: &Path,
     name: &str,
@@ -78,12 +91,7 @@ pub(super) fn compile(
     dependencies: Option<&Path>,
 ) -> Result<()> {
     artifact(name)?;
-    let source = source.canonicalize().map_err(|e| {
-        format!(
-            "{}: {e}, specify the plugin source with --src FILE",
-            source.display()
-        )
-    })?;
+    let source = source_path(source)?;
     let spec = compiler::check(home, true)?;
     fs::create_dir_all(dist)?;
     let dist = dist.canonicalize()?;
