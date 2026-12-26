@@ -91,6 +91,7 @@
 | [`ctx.config_snapshot`](#ctx.config_snapshot) | Setup · Call · Cleanup | 读取指定类型的配置快照 |
 | [`ctx.config`](#ctx.config) | Setup · Call · Cleanup | 读取当前配置。动态库启动时返回文本 |
 | [`ctx.config_text`](#ctx.config_text) | Setup | 获取文本配置 |
+| [`ctx.config_as`](#ctx.config_as) | Setup | 将 JSON 配置读成指定类型 |
 | [`ctx.extend`](#ctx.extend) | Setup · Call | 附加类型化元数据 |
 | [`ctx.meta`](#ctx.meta) | Setup · Call · Cleanup | 读取类型化元数据 |
 | [`ctx.isolate`](#ctx.isolate) | Setup · Call | 隔离单项服务 |
@@ -239,6 +240,14 @@ let local = ctx.fiber();
 
 `ctx.config_text() -> String` 在 `Setup` 中返回文本配置。动态库构建读取 profile 的 `config`，内置构建读取宿主传入的 `String`。未提供文本配置时返回空字符串。
 
+<a id="ctx.config_as"></a>
+
+### ctx.config_as
+
+`let config = ctx.config_as::<Config>()?;` 将 JSON 配置读成实现了 `DeserializeOwned` 的类型。类型不匹配时返回错误。动态库的根插件读取 profile 配置，子插件读取本次挂载时解析出的配置。
+
+内置 SDK 需要启用 `wire`。两种模式都能读取 `plugin_sdk::Value` 和 `String`。字符串 `"123"` 保持为字符串，数字 `123` 仍是数字，空字符串和 `null` 也能区分。没有 JSON 或文本配置时，默认读取空对象 `{}`。直接传入 Rust 结构体时，用 `ctx.config_snapshot::<C>()` 取得对应类型的值。
+
 <a id="ctx.config_snapshot"></a>
 
 ### ctx.config_snapshot
@@ -249,7 +258,7 @@ let local = ctx.fiber();
 
 ### ctx.config
 
-下列签名适用于内置插件的三个阶段和动态库的调用、清理阶段。动态库在启动阶段使用 `ctx.config() -> &str` 读取原始配置。两种构建模式共用的插件源码应使用 `config_text` 或 `config_snapshot`。
+下列签名适用于内置插件的三个阶段和动态库的调用、清理阶段。动态库在启动阶段使用 `ctx.config() -> &str` 读取原始配置。两种构建模式共用的插件源码可按配置来源选择 `config_as`、`config_text` 或 `config_snapshot`。
 
 ~~~rust
 // Setup · Call · Cleanup

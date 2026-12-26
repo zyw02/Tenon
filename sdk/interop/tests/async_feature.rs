@@ -1,5 +1,5 @@
 //! This file is built both as an independent plugin and by the resident SDK.
-use plugin_sdk::prelude::*;
+use plugin_sdk::{Value, prelude::*};
 use std::{
     sync::{
         Arc,
@@ -105,6 +105,22 @@ impl Startup for State {
 #[plugin(name = "startup", provide(StartupService), optional(MemoryService))]
 pub async fn apply(ctx: &mut Ctx<'_, Setup>) -> StartResult {
     suspend().await;
+    let text = PluginConfig::new("raw".to_owned()).resolve(|_| Ok("123".to_owned()));
+    ctx.plugin_configured(text, |child, resolved| {
+        assert_eq!(resolved, "123");
+        assert_eq!(child.config_as::<String>()?, *resolved);
+        assert!(child.config_as::<u32>().is_err());
+        Ok(())
+    })?;
+    for value in [Value::Null, Value::from(""), Value::from(123)] {
+        ctx.plugin_configured_async(PluginConfig::new(value), |child, resolved| {
+            Box::pin(async move {
+                suspend().await;
+                assert_eq!(child.config_as::<Value>()?, *resolved);
+                Ok(())
+            })
+        })?;
+    }
     let commits = Arc::new(AtomicUsize::new(0));
     let count = commits.clone();
     let config = PluginConfig::new(1_u32)
@@ -136,6 +152,10 @@ pub async fn apply(ctx: &mut Ctx<'_, Setup>) -> StartResult {
             assert_eq!(*n % 10, 0);
             assert_eq!(child.config_snapshot::<u32>().as_deref(), Some(n.as_ref()));
             assert!(child.config_snapshot::<String>().is_none());
+            assert_eq!(
+                child.config_as::<Value>()?,
+                Value::Object(Default::default())
+            );
             child.defer(move |cleanup| {
                 assert!(cleanup.fiber().is_some());
                 assert_eq!(

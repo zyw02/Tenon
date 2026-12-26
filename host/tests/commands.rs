@@ -1,5 +1,5 @@
-//! Exercise the shipped program from ordinary Cargo tests, without a shell,
-//! external scripts, a compiler on PATH or any installed business plugins.
+//! Ordinary tests only need the CLI. The dynamic library suite also runs
+//! the ignored tests with a prepared SDK and a compiler on PATH.
 use serde_json::Value;
 use std::{
     fs,
@@ -52,8 +52,15 @@ fn run(dir: &Path, args: &[&str]) -> Value {
 }
 
 fn start(dir: &Path, profile: &str) -> Resident {
+    start_with(cli(dir), dir, profile)
+}
+
+fn start_with(mut command: Command, dir: &Path, profile: &str) -> Resident {
     let mut server = Resident(
-        cli(dir)
+        command
+            .current_dir(dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
             .args(["serve", "--profile", profile, "--plugins"])
             .arg(dir)
             .spawn()
@@ -108,6 +115,141 @@ fn commands_target_a_specific_running_profile() {
     );
     assert_eq!(run(dir, &["stop", "--profile", "second"])["loaded"], 0);
     assert!(second.0.wait().unwrap().success());
+}
+
+#[test]
+#[ignore = "requires PLUGIN_SDK_HOME from kernel prepare and rustc on PATH"]
+fn root_config_reload_distinguishes_types_with_identical_legacy_text() {
+    use serde_json::json;
+    const PROFILE: &str = "typed";
+    let home = PathBuf::from(std::env::var_os("PLUGIN_SDK_HOME").unwrap());
+    let kernel = home.canonicalize().unwrap().join("kernel");
+    let work =
+        Workspace(std::env::temp_dir().join(format!("kernel reload {}", std::process::id())));
+    let dir = &work.0;
+    fs::create_dir(dir).unwrap();
+    fs::write(
+        dir.join("settings.rs"),
+        r#"
+        use plugin_sdk::{Value, prelude::*};
+        #[service(key = "settings", version = "1.0", wire)]
+        pub trait Settings { async fn read(&self) -> Result<Value>; }
+        struct Snapshot(Value);
+        impl Settings for Snapshot {
+            async fn read(&self) -> Result<Value> { Ok(self.0.clone()) }
+        }
+        #[plugin(name = "settings", provide(SettingsService))]
+        pub fn apply(ctx: &mut Ctx<'_, Setup>) -> StartResult {
+            let value = ctx.config_as::<Value>()?;
+            if value.is_array() {
+                return Err("settings reject arrays".into());
+            }
+            let text = Value::String(ctx.config_text());
+            ctx.provide::<SettingsService>(Snapshot(Value::Array(vec![value, text])))
+        }
+    "#,
+    )
+    .unwrap();
+    let package = |args: &[&str]| {
+        let output = Command::new(&kernel)
+            .current_dir(dir)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    let read = |path: &str| -> Value {
+        serde_json::from_slice(&fs::read(dir.join(path)).unwrap()).unwrap()
+    };
+    let profile = |value: Option<Value>| {
+        let mut row = json!({"name": "settings", "id": "settings"});
+        if let Some(config) = value {
+            row["config"] = config;
+        }
+        fs::write(dir.join("input.json"), json!([row]).to_string()).unwrap();
+        run(dir, &["profile", PROFILE, "--file", "input.json"]);
+    };
+    // Build and approve exactly once. Only the profile changes after startup.
+    profile(Some(json!("123")));
+    package(&["build", "settings", "--src", "settings.rs"]);
+    let manifest = read("dist/settings/plugin.json");
+    let digest = manifest["dylib"]["sha256"].as_str().unwrap();
+    package(&[
+        "install",
+        "settings",
+        "--sha256",
+        digest,
+        "--plugins",
+        ".",
+        "--profile",
+        PROFILE,
+    ]);
+    let record = "settings.approved.json";
+    let mut approval = read(record);
+    let fallback = r#"{"fallback":true}"#;
+    approval["config"] = json!(fallback);
+    fs::write(dir.join(record), approval.to_string()).unwrap();
+    let mut host = start_with(Command::new(kernel), dir, PROFILE);
+    let snapshot = |typed: Value, text: &str| {
+        let status = run(dir, &["status", "--profile", PROFILE]);
+        assert_eq!(status["pid"], host.0.id());
+        assert_eq!(status["selected"], json!({"settings":"settings"}));
+        // This singleton has no in-flight calls. After load returns, verify
+        // retirement before treating a mapping's serial as the current one.
+        let [current] = status["mapped"].as_array().unwrap().as_slice() else {
+            panic!("expected exactly one live settings image: {status}");
+        };
+        assert_eq!(current["id"], "settings");
+        assert_eq!(current.get("quarantine"), Some(&Value::Null));
+        assert_eq!(
+            run(
+                dir,
+                &["call", "settings", "read", "null", "--profile", PROFILE]
+            )["result"],
+            json!([typed, text])
+        );
+        current["serial"].as_u64().unwrap()
+    };
+    let mut serial = snapshot(json!("123"), "123");
+    for (input, typed, text) in [
+        (Some(json!(123)), json!(123), "123"),
+        (Some(json!("")), json!(""), ""),
+        (Some(Value::Null), Value::Null, fallback),
+        (None, json!({"fallback": true}), fallback),
+    ] {
+        profile(input);
+        assert_eq!(
+            run(dir, &["load", "settings", "--profile", PROFILE])["replaced"],
+            true
+        );
+        let next = snapshot(typed, text);
+        assert_ne!(serial, next);
+        serial = next;
+    }
+    // A candidate that fails during apply must leave the previous image
+    // callable. Restoring its configuration must then be a no-op.
+    profile(Some(json!([])));
+    let rejected = cli(dir)
+        .args(["load", "settings", "--profile", PROFILE, "--plugins"])
+        .arg(dir)
+        .output()
+        .unwrap();
+    assert!(!rejected.status.success());
+    let error = String::from_utf8_lossy(&rejected.stderr);
+    assert!(error.contains("settings reject arrays"), "{error}");
+    assert_eq!(serial, snapshot(json!({"fallback": true}), fallback));
+    profile(None);
+    assert_eq!(
+        run(dir, &["load", "settings", "--profile", PROFILE])["replaced"],
+        false
+    );
+    assert_eq!(serial, snapshot(json!({"fallback": true}), fallback));
+    run(dir, &["stop", "--profile", PROFILE]);
+    assert!(host.0.wait().unwrap().success());
 }
 
 #[test]

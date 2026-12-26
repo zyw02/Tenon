@@ -56,11 +56,11 @@ article{margin:1rem 0;padding:clamp(1rem,3vw,2.1rem)}[id]{scroll-margin-top:1rem
 <body id="top">
 <header><div class="bar"><span class="brand">Kernel</span></div></header>
 <div class="frame">
-<details class="rail" open><summary>文档目录</summary><nav aria-label="文档目录"><a class="ctx-shortcut" href="#ctx--ctx-methods">ctx 方法总表（80）</a><div class="nav-group"><p>开发手册</p><details open><summary><a href="#handbook-plugins">使用 plugin-sdk 开发 Rust 插件</a></summary><ul><li><a href="#handbook-plugins--运行随附示例">运行随附示例</a></li><li><a href="#handbook-plugins--1-选择或定义服务接口">1. 选择或定义服务接口</a></li><li><a href="#handbook-plugins--2-实现并注册服务">2. 实现并注册服务</a></li><li><a href="#handbook-plugins--3-从另一个插件调用服务">3. 从另一个插件调用服务</a></li><li><a href="#handbook-plugins--4-发布事件与调用-hook">4. 发布事件与调用 Hook</a></li></ul></details><details open><summary><a href="#handbook-runtime">构建、加载与更新插件</a></summary><ul><li><a href="#handbook-runtime--5-构建插件">5. 构建插件</a></li><li><a href="#handbook-runtime--6-配置并安装插件">6. 配置并安装插件</a></li><li><a href="#handbook-runtime--7-启动宿主并验证调用">7. 启动宿主并验证调用</a></li><li><a href="#handbook-runtime--8-在运行期间新增服务或替换实现">8. 在运行期间新增服务或替换实现</a></li></ul></details><details open><summary><a href="#handbook-host">宿主与跨进程接入</a></summary><ul><li><a href="#handbook-host--源码与构建范围">源码与构建范围</a></li><li><a href="#handbook-host--底座进程入口">底座进程入口</a></li><li><a href="#handbook-host--在应用中嵌入宿主">在应用中嵌入宿主</a></li><li><a href="#handbook-host--内置-rust-插件">内置 Rust 插件</a></li><li><a href="#handbook-host--动态库加载器与契约登记">动态库加载器与契约登记</a></li><li><a href="#handbook-host--跨进程装配">跨进程装配</a></li><li><a href="#handbook-host--跨进程-hook">跨进程 Hook</a></li><li><a href="#handbook-host--cordis-插件">Cordis 插件</a></li></ul></details></div><div class="nav-group"><p>SDK 接口</p><details open><summary><a href="#sdk">SDK 接口参考</a></summary><ul><li><a href="#sdk--01　接口索引">01　接口索引</a></li><li><a href="#sdk--02　基础类型与返回值">02　基础类型与返回值</a></li><li><a href="#sdk--03　服务与事件契约">03　服务与事件契约</a></li><li><a href="#sdk--04　插件入口与声明">04　插件入口与声明</a></li><li><a href="#sdk--05　宿主装配">05　宿主装配</a></li><li><a href="#sdk--06　实例生命周期与资源">06　实例生命周期与资源</a></li><li><a href="#sdk--07　并发与资源">07　并发与资源</a></li><li><a href="#sdk--08　服务调用与通信">08　服务调用与通信</a></li><li><a href="#sdk--09　错误处理">09　错误处理</a></li><li><a href="#sdk--10　js--ts-接口">10　JS / TS 接口</a></li><li><a href="#sdk--11　节点连接与远程装配">11　节点连接与远程装配</a></li><li><a href="#sdk--12　节点间事件与-hook">12　节点间事件与 Hook</a></li></ul></details><details open><summary><a href="#ctx">ctx 运行时上下文</a></summary><ul><li><a href="#ctx--ctx-方法总表">ctx 方法总表</a></li><li><a href="#ctx--01　接口索引">01　接口索引</a></li><li><a href="#ctx--02　实例配置与作用域">02　实例、配置与作用域</a></li><li><a href="#ctx--03　服务与属性">03　服务与属性</a></li><li><a href="#ctx--04　局部挂载与依赖注入">04　局部挂载与依赖注入</a></li><li><a href="#ctx--05　事件与-hook">05　事件与 Hook</a></li><li><a href="#ctx--06　任务与定时器">06　任务与定时器</a></li><li><a href="#ctx--07　清理与日志">07　清理与日志</a></li><li><a href="#ctx--08　上下文错误类型">08　上下文错误类型</a></li><li><a href="#ctx--09　js--ts-上下文">09　JS / TS 上下文</a></li></ul></details><details open><summary><a href="#release-api">内置构建与接口范围</a></summary><ul><li><a href="#release-api--1-从契约到一次调用">1. 从契约到一次调用</a></li><li><a href="#release-api--2-插件入口与声明">2. 插件入口与声明</a></li><li><a href="#release-api--3-ctx-的阶段与权限">3. ctx 的阶段与权限</a></li><li><a href="#release-api--4-事件与-hook">4. 事件与 Hook</a></li><li><a href="#release-api--5-构建与互操作">5. 构建与互操作</a></li><li><a href="#release-api--6-支持边界">6. 支持边界</a></li></ul></details><details open><summary><a href="#dylib-api">动态库构建与接口边界</a></summary><ul><li><a href="#dylib-api--1-插件入口与声明">1. 插件入口与声明</a></li><li><a href="#dylib-api--2-服务契约与调用">2. 服务契约与调用</a></li><li><a href="#dylib-api--3-事件与-hook">3. 事件与 Hook</a></li><li><a href="#dylib-api--4-宿主装载与生命周期">4. 宿主装载与生命周期</a></li><li><a href="#dylib-api--5-能力边界与完整签名">5. 能力边界与完整签名</a></li></ul></details></div><div class="nav-group"><p>专题参考</p><details open><summary><a href="#protocol">跨进程服务调用与错误处理</a></summary><ul><li><a href="#protocol--1-调用方式">1. 调用方式</a></li><li><a href="#protocol--2-超时与取消">2. 超时与取消</a></li><li><a href="#protocol--3-错误处理">3. 错误处理</a></li><li><a href="#protocol--4-消息信封">4. 消息信封</a></li><li><a href="#protocol--5-校验规则">5. 校验规则</a></li></ul></details><details open><summary><a href="#channels">插件并发控制</a></summary><ul><li><a href="#channels--1-声明-provider-能力">1. 声明 provider 能力</a></li><li><a href="#channels--2-配置产品额度">2. 配置产品额度</a></li><li><a href="#channels--3-调用如何取得执行名额">3. 调用如何取得执行名额</a></li><li><a href="#channels--4-排队取消与重试">4. 排队、取消与重试</a></li><li><a href="#channels--5-查看运行状态">5. 查看运行状态</a></li><li><a href="#channels--6-js-与-rust-混合运行">6. JS 与 Rust 混合运行</a></li></ul></details><details open><summary><a href="#compatibility">Cordis 兼容范围</a></summary><ul><li><a href="#compatibility--1-接口对应关系">1. 接口对应关系</a></li><li><a href="#compatibility--2-可以保持的语义">2. 可以保持的语义</a></li><li><a href="#compatibility--3-跨语言调用的限制">3. 跨语言调用的限制</a></li><li><a href="#compatibility--4-跨语言部署">4. 跨语言部署</a></li></ul></details><details open><summary><a href="#quickstart">Rust 插件快速入门</a></summary><ul><li><a href="#quickstart--1-定义契约并实现服务">1. 定义契约并实现服务</a></li><li><a href="#quickstart--2-选择依赖的生效范围">2. 选择依赖的生效范围</a></li><li><a href="#quickstart--3-隔离同名服务">3. 隔离同名服务</a></li><li><a href="#quickstart--4-控制服务并发">4. 控制服务并发</a></li><li><a href="#quickstart--5-与-cordis-插件协作">5. 与 Cordis 插件协作</a></li></ul></details><details open><summary><a href="#manifest">插件清单与运行配置</a></summary><ul><li><a href="#manifest--1-插件声明与清单字段">1. 插件声明与清单字段</a></li><li><a href="#manifest--2-从-rust-声明生成清单">2. 从 Rust 声明生成清单</a></li><li><a href="#manifest--3-插件并发声明">3. 插件并发声明</a></li><li><a href="#manifest--4-产品运行配置">4. 产品运行配置</a></li><li><a href="#manifest--5-格式与组合校验">5. 格式与组合校验</a></li></ul></details></div></nav></details>
+<details class="rail" open><summary>文档目录</summary><nav aria-label="文档目录"><a class="ctx-shortcut" href="#ctx--ctx-methods">ctx 方法总表（81）</a><div class="nav-group"><p>开发手册</p><details open><summary><a href="#handbook-plugins">使用 plugin-sdk 开发 Rust 插件</a></summary><ul><li><a href="#handbook-plugins--运行随附示例">运行随附示例</a></li><li><a href="#handbook-plugins--1-选择或定义服务接口">1. 选择或定义服务接口</a></li><li><a href="#handbook-plugins--2-实现并注册服务">2. 实现并注册服务</a></li><li><a href="#handbook-plugins--3-从另一个插件调用服务">3. 从另一个插件调用服务</a></li><li><a href="#handbook-plugins--4-发布事件与调用-hook">4. 发布事件与调用 Hook</a></li></ul></details><details open><summary><a href="#handbook-runtime">构建、加载与更新插件</a></summary><ul><li><a href="#handbook-runtime--5-构建插件">5. 构建插件</a></li><li><a href="#handbook-runtime--6-配置并安装插件">6. 配置并安装插件</a></li><li><a href="#handbook-runtime--7-启动宿主并验证调用">7. 启动宿主并验证调用</a></li><li><a href="#handbook-runtime--8-在运行期间新增服务或替换实现">8. 在运行期间新增服务或替换实现</a></li></ul></details><details open><summary><a href="#handbook-host">宿主与跨进程接入</a></summary><ul><li><a href="#handbook-host--源码与构建范围">源码与构建范围</a></li><li><a href="#handbook-host--底座进程入口">底座进程入口</a></li><li><a href="#handbook-host--在应用中嵌入宿主">在应用中嵌入宿主</a></li><li><a href="#handbook-host--内置-rust-插件">内置 Rust 插件</a></li><li><a href="#handbook-host--动态库加载器与契约登记">动态库加载器与契约登记</a></li><li><a href="#handbook-host--跨进程装配">跨进程装配</a></li><li><a href="#handbook-host--跨进程-hook">跨进程 Hook</a></li><li><a href="#handbook-host--cordis-插件">Cordis 插件</a></li></ul></details></div><div class="nav-group"><p>SDK 接口</p><details open><summary><a href="#sdk">SDK 接口参考</a></summary><ul><li><a href="#sdk--01　接口索引">01　接口索引</a></li><li><a href="#sdk--02　基础类型与返回值">02　基础类型与返回值</a></li><li><a href="#sdk--03　服务与事件契约">03　服务与事件契约</a></li><li><a href="#sdk--04　插件入口与声明">04　插件入口与声明</a></li><li><a href="#sdk--05　宿主装配">05　宿主装配</a></li><li><a href="#sdk--06　实例生命周期与资源">06　实例生命周期与资源</a></li><li><a href="#sdk--07　并发与资源">07　并发与资源</a></li><li><a href="#sdk--08　服务调用与通信">08　服务调用与通信</a></li><li><a href="#sdk--09　错误处理">09　错误处理</a></li><li><a href="#sdk--10　js--ts-接口">10　JS / TS 接口</a></li><li><a href="#sdk--11　节点连接与远程装配">11　节点连接与远程装配</a></li><li><a href="#sdk--12　节点间事件与-hook">12　节点间事件与 Hook</a></li></ul></details><details open><summary><a href="#ctx">ctx 运行时上下文</a></summary><ul><li><a href="#ctx--ctx-方法总表">ctx 方法总表</a></li><li><a href="#ctx--01　接口索引">01　接口索引</a></li><li><a href="#ctx--02　实例配置与作用域">02　实例、配置与作用域</a></li><li><a href="#ctx--03　服务与属性">03　服务与属性</a></li><li><a href="#ctx--04　局部挂载与依赖注入">04　局部挂载与依赖注入</a></li><li><a href="#ctx--05　事件与-hook">05　事件与 Hook</a></li><li><a href="#ctx--06　任务与定时器">06　任务与定时器</a></li><li><a href="#ctx--07　清理与日志">07　清理与日志</a></li><li><a href="#ctx--08　上下文错误类型">08　上下文错误类型</a></li><li><a href="#ctx--09　js--ts-上下文">09　JS / TS 上下文</a></li></ul></details><details open><summary><a href="#release-api">内置构建与接口范围</a></summary><ul><li><a href="#release-api--1-从契约到一次调用">1. 从契约到一次调用</a></li><li><a href="#release-api--2-插件入口与声明">2. 插件入口与声明</a></li><li><a href="#release-api--3-ctx-的阶段与权限">3. ctx 的阶段与权限</a></li><li><a href="#release-api--4-事件与-hook">4. 事件与 Hook</a></li><li><a href="#release-api--5-构建与互操作">5. 构建与互操作</a></li><li><a href="#release-api--6-支持边界">6. 支持边界</a></li></ul></details><details open><summary><a href="#dylib-api">动态库构建与接口边界</a></summary><ul><li><a href="#dylib-api--1-插件入口与声明">1. 插件入口与声明</a></li><li><a href="#dylib-api--2-服务契约与调用">2. 服务契约与调用</a></li><li><a href="#dylib-api--3-事件与-hook">3. 事件与 Hook</a></li><li><a href="#dylib-api--4-宿主装载与生命周期">4. 宿主装载与生命周期</a></li><li><a href="#dylib-api--5-能力边界与完整签名">5. 能力边界与完整签名</a></li></ul></details></div><div class="nav-group"><p>专题参考</p><details open><summary><a href="#protocol">跨进程服务调用与错误处理</a></summary><ul><li><a href="#protocol--1-调用方式">1. 调用方式</a></li><li><a href="#protocol--2-超时与取消">2. 超时与取消</a></li><li><a href="#protocol--3-错误处理">3. 错误处理</a></li><li><a href="#protocol--4-消息信封">4. 消息信封</a></li><li><a href="#protocol--5-校验规则">5. 校验规则</a></li></ul></details><details open><summary><a href="#channels">插件并发控制</a></summary><ul><li><a href="#channels--1-声明-provider-能力">1. 声明 provider 能力</a></li><li><a href="#channels--2-配置产品额度">2. 配置产品额度</a></li><li><a href="#channels--3-调用如何取得执行名额">3. 调用如何取得执行名额</a></li><li><a href="#channels--4-排队取消与重试">4. 排队、取消与重试</a></li><li><a href="#channels--5-查看运行状态">5. 查看运行状态</a></li><li><a href="#channels--6-js-与-rust-混合运行">6. JS 与 Rust 混合运行</a></li></ul></details><details open><summary><a href="#compatibility">Cordis 兼容范围</a></summary><ul><li><a href="#compatibility--1-接口对应关系">1. 接口对应关系</a></li><li><a href="#compatibility--2-可以保持的语义">2. 可以保持的语义</a></li><li><a href="#compatibility--3-跨语言调用的限制">3. 跨语言调用的限制</a></li><li><a href="#compatibility--4-跨语言部署">4. 跨语言部署</a></li></ul></details><details open><summary><a href="#quickstart">Rust 插件快速入门</a></summary><ul><li><a href="#quickstart--1-定义契约并实现服务">1. 定义契约并实现服务</a></li><li><a href="#quickstart--2-选择依赖的生效范围">2. 选择依赖的生效范围</a></li><li><a href="#quickstart--3-隔离同名服务">3. 隔离同名服务</a></li><li><a href="#quickstart--4-控制服务并发">4. 控制服务并发</a></li><li><a href="#quickstart--5-与-cordis-插件协作">5. 与 Cordis 插件协作</a></li></ul></details><details open><summary><a href="#manifest">插件清单与运行配置</a></summary><ul><li><a href="#manifest--1-插件声明与清单字段">1. 插件声明与清单字段</a></li><li><a href="#manifest--2-从-rust-声明生成清单">2. 从 Rust 声明生成清单</a></li><li><a href="#manifest--3-插件并发声明">3. 插件并发声明</a></li><li><a href="#manifest--4-产品运行配置">4. 产品运行配置</a></li><li><a href="#manifest--5-格式与组合校验">5. 格式与组合校验</a></li></ul></details></div></nav></details>
 <main>
 <div class="hero"><h1>插件开发手册</h1>
 <p>使用 plugin-sdk 声明服务、事件和 Hook。插件可随宿主编译，也可独立构建为动态库，运行期间按需装入。</p>
-<div class="quicklinks"><a href="#handbook-plugins">插件开发</a><a href="#handbook-plugins--运行随附示例">运行示例</a><a href="#handbook-runtime">构建、加载与更新</a><a href="#handbook-runtime--已运行的插件如何调用新服务">运行时发现新服务</a><a href="#handbook-host--底座进程入口">启动底座</a><a href="#handbook-host--在应用中嵌入宿主">嵌入宿主</a><a href="#handbook-host--跨进程装配">跨进程接入</a><a href="#sdk">SDK 接口</a><a href="#ctx--ctx-methods">ctx 方法总表（80）</a></div></div>
+<div class="quicklinks"><a href="#handbook-plugins">插件开发</a><a href="#handbook-plugins--运行随附示例">运行示例</a><a href="#handbook-runtime">构建、加载与更新</a><a href="#handbook-runtime--已运行的插件如何调用新服务">运行时发现新服务</a><a href="#handbook-host--底座进程入口">启动底座</a><a href="#handbook-host--在应用中嵌入宿主">嵌入宿主</a><a href="#handbook-host--跨进程装配">跨进程接入</a><a href="#sdk">SDK 接口</a><a href="#ctx--ctx-methods">ctx 方法总表（81）</a></div></div>
 <div class="search" hidden><label for="search">全文搜索</label><input id="search" type="search" placeholder="例如：ctx.provide、scheduling、waterfall" aria-controls="results"><p id="search-status" role="status"></p><ol class="results" id="results" hidden></ol></div>
 <article id="handbook-plugins" aria-labelledby="handbook-plugins-title"><p class="eyebrow">开发手册</p><h2 id="handbook-plugins-title">使用 plugin-sdk 开发 Rust 插件</h2>
 <p>内置插件与独立交付的 Rust 动态库插件都从 <strong><code>plugin-sdk</code></strong> 开始。入口文件写 <code>use plugin_sdk::prelude::*;</code>。编写插件时只需要定义契约、声明依赖并实现 <code>apply</code>。交付时再选择构建模式，插件代码无需导入装载器或手写 ABI 导出函数。</p>
@@ -3903,10 +3903,10 @@ if status.rejected || pending {
 <p>两种构建模式下，<code>ctx.plugin</code> 挂载子插件，<code>ctx.inject</code> 按依赖启停局部功能，<code>ctx.isolate</code> 隔离服务，<code>ctx.set</code> 更新实现，<code>ctx.effect</code> 登记清理。独立交付时请查阅<a href="#dylib-api--局部挂载与清理">阶段和返回值</a>。</p>
 <p>跨节点调用沿用本地接口，宿主负责<a href="#sdk--sdk-11">节点装配</a>与<a href="#sdk--sdk-12">事件转发</a>。</p>
 <a id="ctx--ctx-methods"></a><h3 id="ctx--ctx-方法总表">ctx 方法总表</h3>
-<p>内置插件和动态库插件共用 <strong>80 个方法</strong>。点击方法名查看签名、调用条件和示例。</p>
+<p>内置插件和动态库插件共用 <strong>81 个方法</strong>。点击方法名查看签名、调用条件和示例。</p>
 <div aria-label="筛选 ctx 方法" hidden="" id="ctx-filters" role="search">
 <input aria-controls="ctx-method-table" aria-label="查找方法名或用途" placeholder="查找方法名或用途" type="search"/>
-<select aria-controls="ctx-method-table" aria-label="方法分类"><option value="">全部分类</option><option value="实例与作用域">实例与作用域（15）</option><option value="服务与属性">服务与属性（15）</option><option value="插件与依赖">插件与依赖（10）</option><option value="事件与 Hook">事件与 Hook（20）</option><option value="任务与定时器">任务与定时器（12）</option><option value="清理与日志">清理与日志（8）</option></select>
+<select aria-controls="ctx-method-table" aria-label="方法分类"><option value="">全部分类</option><option value="实例与作用域">实例与作用域（16）</option><option value="服务与属性">服务与属性（15）</option><option value="插件与依赖">插件与依赖（10）</option><option value="事件与 Hook">事件与 Hook（20）</option><option value="任务与定时器">任务与定时器（12）</option><option value="清理与日志">清理与日志（8）</option></select>
 <select aria-controls="ctx-method-table" aria-label="可用阶段"><option value="">全部阶段</option><option value="Setup">启动 Setup</option><option value="Call">调用 Call</option><option value="Cleanup">清理 Cleanup</option></select>
 <button type="button">重置</button><span aria-live="polite" role="status"></span>
 </div><div class="table-wrap ctx-overview" tabindex="0"><table aria-label="ctx 方法总表" id="ctx-method-table">
@@ -3990,491 +3990,498 @@ if status.rejected || pending {
 <td>实例与作用域</td>
 <td>启动</td>
 </tr>
-<tr data-phases="Setup Call">
+<tr data-phases="Setup">
 <td>11</td>
+<td><a href="#ctx--ctx.config_as"><code>ctx.config_as</code></a></td>
+<td>将 JSON 配置读成指定类型</td>
+<td>实例与作用域</td>
+<td>启动</td>
+</tr>
+<tr data-phases="Setup Call">
+<td>12</td>
 <td><a href="#ctx--ctx.extend"><code>ctx.extend</code></a></td>
 <td>附加类型化元数据</td>
 <td>实例与作用域</td>
 <td>启动 · 调用</td>
 </tr>
 <tr data-phases="Setup Call Cleanup">
-<td>12</td>
+<td>13</td>
 <td><a href="#ctx--ctx.meta"><code>ctx.meta</code></a></td>
 <td>读取类型化元数据</td>
 <td>实例与作用域</td>
 <td>启动 · 调用 · 清理</td>
 </tr>
 <tr data-phases="Setup Call">
-<td>13</td>
+<td>14</td>
 <td><a href="#ctx--ctx.isolate"><code>ctx.isolate</code></a></td>
 <td>隔离单项服务</td>
 <td>实例与作用域</td>
 <td>启动 · 调用</td>
 </tr>
 <tr data-phases="Setup Call">
-<td>14</td>
+<td>15</td>
 <td><a href="#ctx--ctx.intercept"><code>ctx.intercept</code></a></td>
 <td>附加服务策略</td>
 <td>实例与作用域</td>
 <td>启动 · 调用</td>
 </tr>
 <tr data-phases="Call">
-<td>15</td>
+<td>16</td>
 <td><a href="#ctx--ctx.resolve_intercept"><code>ctx.resolve_intercept</code></a></td>
 <td>解析本次调用的策略</td>
 <td>实例与作用域</td>
 <td>调用</td>
 </tr>
 <tr data-phases="Setup Call Cleanup">
-<td>16</td>
+<td>17</td>
 <td><a href="#ctx--ctx.get"><code>ctx.get</code></a></td>
 <td>按名称或契约标记查询服务。清理时仅可凭契约标记查询已绑定服务</td>
 <td>服务与属性</td>
 <td>启动 · 调用 · 清理</td>
 </tr>
 <tr data-phases="Setup Call Cleanup">
-<td>17</td>
+<td>18</td>
 <td><a href="#ctx--ctx.get_named"><code>ctx.get_named</code></a></td>
 <td>按指定名称获取服务客户端</td>
 <td>服务与属性</td>
 <td>启动 · 调用 · 清理</td>
 </tr>
 <tr data-phases="Setup Call Cleanup">
-<td>18</td>
+<td>19</td>
 <td><a href="#ctx--ctx.get_group"><code>ctx.get_group</code></a></td>
 <td>按顺序获取同一服务的多个客户端</td>
 <td>服务与属性</td>
 <td>启动 · 调用 · 清理</td>
 </tr>
 <tr data-phases="Setup">
-<td>19</td>
+<td>20</td>
 <td><a href="#ctx--ctx.provide"><code>ctx.provide</code></a></td>
 <td>登记默认实现</td>
 <td>服务与属性</td>
 <td>启动</td>
 </tr>
 <tr data-phases="Setup">
-<td>20</td>
+<td>21</td>
 <td><a href="#ctx--ctx.provide_named"><code>ctx.provide_named</code></a></td>
 <td>登记具名实现</td>
 <td>服务与属性</td>
 <td>启动</td>
 </tr>
 <tr data-phases="Setup">
-<td>21</td>
+<td>22</td>
 <td><a href="#ctx--ctx.provide_factory"><code>ctx.provide_factory</code></a></td>
 <td>按副本构造服务</td>
 <td>服务与属性</td>
 <td>启动</td>
 </tr>
 <tr data-phases="Setup">
-<td>22</td>
+<td>23</td>
 <td><a href="#ctx--ctx.mixin"><code>ctx.mixin</code></a></td>
 <td>为服务登记可撤销的方法别名</td>
 <td>服务与属性</td>
 <td>启动</td>
 </tr>
 <tr data-phases="Setup">
-<td>23</td>
+<td>24</td>
 <td><a href="#ctx--ctx.reserve_service"><code>ctx.reserve_service</code></a></td>
 <td>为后续注册服务预留位置</td>
 <td>服务与属性</td>
 <td>启动</td>
 </tr>
 <tr data-phases="Setup">
-<td>24</td>
+<td>25</td>
 <td><a href="#ctx--ctx.provide_with_handle"><code>ctx.provide_with_handle</code></a></td>
 <td>注册默认服务并获取控制句柄</td>
 <td>服务与属性</td>
 <td>启动</td>
 </tr>
 <tr data-phases="Setup">
-<td>25</td>
+<td>26</td>
 <td><a href="#ctx--ctx.provide_named_with_handle"><code>ctx.provide_named_with_handle</code></a></td>
 <td>注册具名服务并获取控制句柄</td>
 <td>服务与属性</td>
 <td>启动</td>
 </tr>
 <tr data-phases="Setup">
-<td>26</td>
+<td>27</td>
 <td><a href="#ctx--ctx.provide_checked"><code>ctx.provide_checked</code></a></td>
 <td>注册服务并单独控制其就绪状态</td>
 <td>服务与属性</td>
 <td>启动</td>
 </tr>
 <tr data-phases="Setup Call">
-<td>27</td>
+<td>28</td>
 <td><a href="#ctx--ctx.set"><code>ctx.set</code></a></td>
 <td>替换默认实现</td>
 <td>服务与属性</td>
 <td>启动 · 调用</td>
 </tr>
 <tr data-phases="Setup Call">
-<td>28</td>
+<td>29</td>
 <td><a href="#ctx--ctx.set_named"><code>ctx.set_named</code></a></td>
 <td>替换指定名称的实现</td>
 <td>服务与属性</td>
 <td>启动 · 调用</td>
 </tr>
 <tr data-phases="Setup">
-<td>29</td>
+<td>30</td>
 <td><a href="#ctx--ctx.accessor"><code>ctx.accessor</code></a></td>
 <td>登记计算属性</td>
 <td>服务与属性</td>
 <td>启动</td>
 </tr>
 <tr data-phases="Setup">
-<td>30</td>
+<td>31</td>
 <td><a href="#ctx--ctx.accessor_with_handle"><code>ctx.accessor_with_handle</code></a></td>
 <td>登记可单独撤回的属性</td>
 <td>服务与属性</td>
 <td>启动</td>
 </tr>
 <tr data-phases="Setup Call">
-<td>31</td>
+<td>32</td>
 <td><a href="#ctx--ctx.registry"><code>ctx.registry</code></a></td>
 <td>查看已登记的直属子插件</td>
 <td>插件与依赖</td>
 <td>启动 · 调用</td>
 </tr>
 <tr data-phases="Setup">
-<td>32</td>
+<td>33</td>
 <td><a href="#ctx--ctx.child"><code>ctx.child</code></a></td>
 <td>获取子插件的独立挂载位置</td>
 <td>插件与依赖</td>
 <td>启动</td>
 </tr>
 <tr data-phases="Setup Call">
-<td>33</td>
+<td>34</td>
 <td><a href="#ctx--ctx.plugin"><code>ctx.plugin</code></a></td>
 <td>挂载同步局部插件</td>
 <td>插件与依赖</td>
 <td>启动 · 调用</td>
 </tr>
 <tr data-phases="Setup Call">
-<td>34</td>
+<td>35</td>
 <td><a href="#ctx--ctx.plugin_configured"><code>ctx.plugin_configured</code></a></td>
 <td>挂载带配置的同步局部插件</td>
 <td>插件与依赖</td>
 <td>启动 · 调用</td>
 </tr>
 <tr data-phases="Setup Call">
-<td>35</td>
+<td>36</td>
 <td><a href="#ctx--ctx.plugin_async"><code>ctx.plugin_async</code></a></td>
 <td>挂载异步局部插件</td>
 <td>插件与依赖</td>
 <td>启动 · 调用</td>
 </tr>
 <tr data-phases="Setup Call">
-<td>36</td>
+<td>37</td>
 <td><a href="#ctx--ctx.plugin_configured_async"><code>ctx.plugin_configured_async</code></a></td>
 <td>挂载带配置的异步局部插件</td>
 <td>插件与依赖</td>
 <td>启动 · 调用</td>
 </tr>
 <tr data-phases="Setup Call">
-<td>37</td>
+<td>38</td>
 <td><a href="#ctx--ctx.inject"><code>ctx.inject</code></a></td>
 <td>按依赖启停同步局部插件</td>
 <td>插件与依赖</td>
 <td>启动 · 调用</td>
 </tr>
 <tr data-phases="Setup Call">
-<td>38</td>
+<td>39</td>
 <td><a href="#ctx--ctx.inject_configured"><code>ctx.inject_configured</code></a></td>
 <td>按依赖启停带配置的同步局部插件</td>
 <td>插件与依赖</td>
 <td>启动 · 调用</td>
 </tr>
 <tr data-phases="Setup Call">
-<td>39</td>
+<td>40</td>
 <td><a href="#ctx--ctx.inject_async"><code>ctx.inject_async</code></a></td>
 <td>按依赖启停异步局部插件</td>
 <td>插件与依赖</td>
 <td>启动 · 调用</td>
 </tr>
 <tr data-phases="Setup Call">
-<td>40</td>
+<td>41</td>
 <td><a href="#ctx--ctx.inject_configured_async"><code>ctx.inject_configured_async</code></a></td>
 <td>按依赖启停带配置的异步局部插件</td>
 <td>插件与依赖</td>
 <td>启动 · 调用</td>
 </tr>
 <tr data-phases="Setup Call">
-<td>41</td>
+<td>42</td>
 <td><a href="#ctx--ctx.on"><code>ctx.on</code></a></td>
 <td>登记持续监听器</td>
 <td>事件与 Hook</td>
 <td>启动 · 调用</td>
 </tr>
 <tr data-phases="Setup Call">
-<td>42</td>
+<td>43</td>
 <td><a href="#ctx--ctx.once"><code>ctx.once</code></a></td>
 <td>登记单次监听器</td>
 <td>事件与 Hook</td>
 <td>启动 · 调用</td>
 </tr>
 <tr data-phases="Setup Call">
-<td>43</td>
+<td>44</td>
 <td><a href="#ctx--ctx.on_with_options"><code>ctx.on_with_options</code></a></td>
 <td>指定监听顺序与次数</td>
 <td>事件与 Hook</td>
 <td>启动 · 调用</td>
 </tr>
 <tr data-phases="Setup Call">
-<td>44</td>
+<td>45</td>
 <td><a href="#ctx--ctx.on_with_ctx"><code>ctx.on_with_ctx</code></a></td>
 <td>向回调传入监听方上下文</td>
 <td>事件与 Hook</td>
 <td>启动 · 调用</td>
 </tr>
 <tr data-phases="Setup Call">
-<td>45</td>
+<td>46</td>
 <td><a href="#ctx--ctx.once_with_ctx"><code>ctx.once_with_ctx</code></a></td>
 <td>在单次回调中使用上下文</td>
 <td>事件与 Hook</td>
 <td>启动 · 调用</td>
 </tr>
 <tr data-phases="Setup Call">
-<td>46</td>
+<td>47</td>
 <td><a href="#ctx--ctx.on_with_ctx_options"><code>ctx.on_with_ctx_options</code></a></td>
 <td>指定带上下文的监听选项</td>
 <td>事件与 Hook</td>
 <td>启动 · 调用</td>
 </tr>
 <tr data-phases="Setup Call">
-<td>47</td>
+<td>48</td>
 <td><a href="#ctx--ctx.on_global"><code>ctx.on_global</code></a></td>
 <td>登记全局监听器</td>
 <td>事件与 Hook</td>
 <td>启动 · 调用</td>
 </tr>
 <tr data-phases="Call">
-<td>48</td>
+<td>49</td>
 <td><a href="#ctx--ctx.emit"><code>ctx.emit</code></a></td>
 <td>同步派发通知</td>
 <td>事件与 Hook</td>
 <td>调用</td>
 </tr>
 <tr data-phases="Call">
-<td>49</td>
+<td>50</td>
 <td><a href="#ctx--ctx.bail"><code>ctx.bail</code></a></td>
 <td>依次调用监听器，遇到首个有效决定即返回</td>
 <td>事件与 Hook</td>
 <td>调用</td>
 </tr>
 <tr data-phases="Call">
-<td>50</td>
+<td>51</td>
 <td><a href="#ctx--ctx.serial"><code>ctx.serial</code></a></td>
 <td>依次等待异步监听器，遇到首个有效决定即返回</td>
 <td>事件与 Hook</td>
 <td>调用</td>
 </tr>
 <tr data-phases="Call">
-<td>51</td>
+<td>52</td>
 <td><a href="#ctx--ctx.parallel"><code>ctx.parallel</code></a></td>
 <td>并发执行并等待所有监听器完成</td>
 <td>事件与 Hook</td>
 <td>调用</td>
 </tr>
 <tr data-phases="Call">
-<td>52</td>
+<td>53</td>
 <td><a href="#ctx--ctx.waterfall"><code>ctx.waterfall</code></a></td>
 <td>按顺序执行同步 Hook，支持调用下一步</td>
 <td>事件与 Hook</td>
 <td>调用</td>
 </tr>
 <tr data-phases="Call">
-<td>53</td>
+<td>54</td>
 <td><a href="#ctx--ctx.waterfall_async"><code>ctx.waterfall_async</code></a></td>
 <td>按顺序执行异步 Hook，支持调用下一步</td>
 <td>事件与 Hook</td>
 <td>调用</td>
 </tr>
 <tr data-phases="Call">
-<td>54</td>
+<td>55</td>
 <td><a href="#ctx--ctx.publish"><code>ctx.publish</code></a></td>
 <td>发布通知并返回消息序号</td>
 <td>事件与 Hook</td>
 <td>调用</td>
 </tr>
 <tr data-phases="Call">
-<td>55</td>
+<td>56</td>
 <td><a href="#ctx--ctx.subscribe"><code>ctx.subscribe</code></a></td>
 <td>订阅指定主题的消息</td>
 <td>事件与 Hook</td>
 <td>调用</td>
 </tr>
 <tr data-phases="Call">
-<td>56</td>
+<td>57</td>
 <td><a href="#ctx--ctx.with_receiver"><code>ctx.with_receiver</code></a></td>
 <td>携带接收对象</td>
 <td>事件与 Hook</td>
 <td>调用</td>
 </tr>
 <tr data-phases="Call">
-<td>57</td>
+<td>58</td>
 <td><a href="#ctx--ctx.receiver"><code>ctx.receiver</code></a></td>
 <td>读取接收对象</td>
 <td>事件与 Hook</td>
 <td>调用</td>
 </tr>
 <tr data-phases="Call">
-<td>58</td>
+<td>59</td>
 <td><a href="#ctx--ctx.receiver_ref"><code>ctx.receiver_ref</code></a></td>
 <td>借用尚未确定类型的接收对象</td>
 <td>事件与 Hook</td>
 <td>调用</td>
 </tr>
 <tr data-phases="Call">
-<td>59</td>
+<td>60</td>
 <td><a href="#ctx--ctx.filter"><code>ctx.filter</code></a></td>
 <td>筛选事件监听方</td>
 <td>事件与 Hook</td>
 <td>调用</td>
 </tr>
 <tr data-phases="Call">
-<td>60</td>
+<td>61</td>
 <td><a href="#ctx--ctx.events"><code>ctx.events</code></a></td>
 <td>查看可接收事件的监听器</td>
 <td>事件与 Hook</td>
 <td>调用</td>
 </tr>
 <tr data-phases="Setup Call">
-<td>61</td>
+<td>62</td>
 <td><a href="#ctx--ctx.task_scope"><code>ctx.task_scope</code></a></td>
 <td>取得受管任务作用域</td>
 <td>任务与定时器</td>
 <td>启动 · 调用</td>
 </tr>
 <tr data-phases="Call">
-<td>62</td>
+<td>63</td>
 <td><a href="#ctx--ctx.with_timeout"><code>ctx.with_timeout</code></a></td>
 <td>缩短后续调用的超时时间</td>
 <td>任务与定时器</td>
 <td>调用</td>
 </tr>
 <tr data-phases="Call">
-<td>63</td>
+<td>64</td>
 <td><a href="#ctx--ctx.with_payload_bytes"><code>ctx.with_payload_bytes</code></a></td>
 <td>指定本地载荷字节数</td>
 <td>任务与定时器</td>
 <td>调用</td>
 </tr>
 <tr data-phases="Call">
-<td>64</td>
+<td>65</td>
 <td><a href="#ctx--ctx.replica"><code>ctx.replica</code></a></td>
 <td>读取处理副本编号</td>
 <td>任务与定时器</td>
 <td>调用</td>
 </tr>
 <tr data-phases="Call">
-<td>65</td>
+<td>66</td>
 <td><a href="#ctx--ctx.deadline"><code>ctx.deadline</code></a></td>
 <td>读取本地截止时间</td>
 <td>任务与定时器</td>
 <td>调用</td>
 </tr>
 <tr data-phases="Call">
-<td>66</td>
+<td>67</td>
 <td><a href="#ctx--ctx.cancelled"><code>ctx.cancelled</code></a></td>
 <td>读取取消状态</td>
 <td>任务与定时器</td>
 <td>调用</td>
 </tr>
 <tr data-phases="Call">
-<td>67</td>
+<td>68</td>
 <td><a href="#ctx--ctx.request_id"><code>ctx.request_id</code></a></td>
 <td>从信封读取请求标识。内置构建需启用 <code>wire</code></td>
 <td>任务与定时器</td>
 <td>调用</td>
 </tr>
 <tr data-phases="Setup Call">
-<td>68</td>
+<td>69</td>
 <td><a href="#ctx--ctx.timeout"><code>ctx.timeout</code></a></td>
 <td>安排一次回调或等待一段时间</td>
 <td>任务与定时器</td>
 <td>启动 · 调用</td>
 </tr>
 <tr data-phases="Call">
-<td>69</td>
+<td>70</td>
 <td><a href="#ctx--ctx.sleep"><code>ctx.sleep</code></a></td>
 <td>在调用内等待</td>
 <td>任务与定时器</td>
 <td>调用</td>
 </tr>
 <tr data-phases="Setup Call">
-<td>70</td>
+<td>71</td>
 <td><a href="#ctx--ctx.interval"><code>ctx.interval</code></a></td>
 <td>安排周期回调或创建节拍器</td>
 <td>任务与定时器</td>
 <td>启动 · 调用</td>
 </tr>
 <tr data-phases="Setup">
-<td>71</td>
+<td>72</td>
 <td><a href="#ctx--ctx.debounce"><code>ctx.debounce</code></a></td>
 <td>延后执行最后一次输入</td>
 <td>任务与定时器</td>
 <td>启动</td>
 </tr>
 <tr data-phases="Setup">
-<td>72</td>
+<td>73</td>
 <td><a href="#ctx--ctx.throttle"><code>ctx.throttle</code></a></td>
 <td>限制回调触发频率</td>
 <td>任务与定时器</td>
 <td>启动</td>
 </tr>
 <tr data-phases="Setup">
-<td>73</td>
+<td>74</td>
 <td><a href="#ctx--ctx.defer"><code>ctx.defer</code></a></td>
 <td>登记同步清理</td>
 <td>清理与日志</td>
 <td>启动</td>
 </tr>
 <tr data-phases="Setup">
-<td>74</td>
+<td>75</td>
 <td><a href="#ctx--ctx.defer_async"><code>ctx.defer_async</code></a></td>
 <td>登记异步清理</td>
 <td>清理与日志</td>
 <td>启动</td>
 </tr>
 <tr data-phases="Setup Call">
-<td>75</td>
+<td>76</td>
 <td><a href="#ctx--ctx.effect"><code>ctx.effect</code></a></td>
 <td>创建资源并登记清理动作</td>
 <td>清理与日志</td>
 <td>启动 · 调用</td>
 </tr>
 <tr data-phases="Setup Call">
-<td>76</td>
+<td>77</td>
 <td><a href="#ctx--ctx.effect_group"><code>ctx.effect_group</code></a></td>
 <td>建立清理组</td>
 <td>清理与日志</td>
 <td>启动 · 调用</td>
 </tr>
 <tr data-phases="Setup Call">
-<td>77</td>
+<td>78</td>
 <td><a href="#ctx--ctx.effect_async"><code>ctx.effect_async</code></a></td>
 <td>异步创建资源并登记清理动作</td>
 <td>清理与日志</td>
 <td>启动 · 调用</td>
 </tr>
 <tr data-phases="Setup Call">
-<td>78</td>
+<td>79</td>
 <td><a href="#ctx--ctx.get_effects"><code>ctx.get_effects</code></a></td>
 <td>读取资源登记信息</td>
 <td>清理与日志</td>
 <td>启动 · 调用</td>
 </tr>
 <tr data-phases="Setup Call Cleanup">
-<td>79</td>
+<td>80</td>
 <td><a href="#ctx--ctx.logger"><code>ctx.logger</code></a></td>
 <td>取得作用域日志对象</td>
 <td>清理与日志</td>
 <td>启动 · 调用 · 清理</td>
 </tr>
 <tr data-phases="Setup">
-<td>80</td>
+<td>81</td>
 <td><a href="#ctx--ctx.log_exporter"><code>ctx.log_exporter</code></a></td>
 <td>登记额外日志输出</td>
 <td>清理与日志</td>
@@ -4766,6 +4773,11 @@ if status.rejected || pending {
 <td>获取文本配置</td>
 </tr>
 <tr>
+<td><a href="#ctx--ctx.config_as"><code>ctx.config_as</code></a></td>
+<td>Setup</td>
+<td>将 JSON 配置读成指定类型</td>
+</tr>
+<tr>
 <td><a href="#ctx--ctx.extend"><code>ctx.extend</code></a></td>
 <td>Setup · Call</td>
 <td>附加类型化元数据</td>
@@ -4860,10 +4872,13 @@ pub fn fiber(&amp;self) -&gt; Option&lt;&amp;Fiber&gt;
 </code></pre></div>
 <a id="ctx--ctx.config_text"></a><a class="ctx-back" href="#ctx--ctx-methods">返回方法总表</a><h4 id="ctx--ctxconfig_text">ctx.config_text</h4>
 <p><code>ctx.config_text() -&gt; String</code> 在 <code>Setup</code> 中返回文本配置。动态库构建读取 profile 的 <code>config</code>，内置构建读取宿主传入的 <code>String</code>。未提供文本配置时返回空字符串。</p>
+<a id="ctx--ctx.config_as"></a><a class="ctx-back" href="#ctx--ctx-methods">返回方法总表</a><h4 id="ctx--ctxconfig_as">ctx.config_as</h4>
+<p><code>let config = ctx.config_as::&lt;Config&gt;()?;</code> 将 JSON 配置读成实现了 <code>DeserializeOwned</code> 的类型。类型不匹配时返回错误。动态库的根插件读取 profile 配置，子插件读取本次挂载时解析出的配置。</p>
+<p>内置 SDK 需要启用 <code>wire</code>。两种模式都能读取 <code>plugin_sdk::Value</code> 和 <code>String</code>。字符串 <code>"123"</code> 保持为字符串，数字 <code>123</code> 仍是数字，空字符串和 <code>null</code> 也能区分。没有 JSON 或文本配置时，默认读取空对象 <code>{}</code>。直接传入 Rust 结构体时，用 <code>ctx.config_snapshot::&lt;C&gt;()</code> 取得对应类型的值。</p>
 <a id="ctx--ctx.config_snapshot"></a><a class="ctx-back" href="#ctx--ctx-methods">返回方法总表</a><h4 id="ctx--ctxconfig_snapshot">ctx.config_snapshot</h4>
 <p>两种构建模式均可调用 <code>ctx.config_snapshot::&lt;C&gt;()</code>。<code>Setup</code> 读取本次启动生效的配置，<code>Call</code> 在配置生效后读取相应值，<code>Cleanup</code> 按原挂载记录完成清理。配置不存在或类型不匹配时返回 <code>None</code>。动态库顶层 profile 使用文本，带类型的局部插件配置由 <code>PluginConfig&lt;C&gt;</code> 提供。</p>
 <a id="ctx--ctx.config"></a><a class="ctx-back" href="#ctx--ctx-methods">返回方法总表</a><h4 id="ctx--ctxconfig">ctx.config</h4>
-<p>下列签名适用于内置插件的三个阶段和动态库的调用、清理阶段。动态库在启动阶段使用 <code>ctx.config() -&gt; &amp;str</code> 读取原始配置。两种构建模式共用的插件源码应使用 <code>config_text</code> 或 <code>config_snapshot</code>。</p>
+<p>下列签名适用于内置插件的三个阶段和动态库的调用、清理阶段。动态库在启动阶段使用 <code>ctx.config() -&gt; &amp;str</code> 读取原始配置。两种构建模式共用的插件源码可按配置来源选择 <code>config_as</code>、<code>config_text</code> 或 <code>config_snapshot</code>。</p>
 <div class="snippet"><div class="code-head">RUST<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-rust">// Setup · Call · Cleanup
 pub fn config&lt;C: Send + Sync + 'static&gt;(&amp;self) -&gt; Option&lt;std::sync::Arc&lt;C&gt;&gt;
 </code></pre></div>

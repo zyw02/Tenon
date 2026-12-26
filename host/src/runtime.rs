@@ -354,18 +354,20 @@ impl Host {
         let deployment = if let Some(first) = first {
             first
         } else if let Some(selected) = self.active.get_mut(id) {
-            // A repeated desired state is a no-op even while its required
-            // dependency is missing. There is no active service to edit yet.
+            // Compare the full artifact, including the configuration format.
+            // The legacy text alone cannot distinguish e.g. 123 from "123".
+            // Identical intent is a no-op even with a missing dependency.
+            let same_image = selected.image == image;
             let replacement = if selected.groups != row.groups
                 || selected.owner != owner
-                || (owner.is_some() && selected.image != image)
+                || (owner.is_some() && !same_image)
             {
                 Replacement::Target(
                     self.registered[id]
                         .registration
                         .select(scope, image.clone()),
                 )
-            } else if selected.image == image {
+            } else if same_image {
                 Replacement::Applied(false)
             } else {
                 selected.deployment.replace_or_select(image.clone()).await?

@@ -215,6 +215,8 @@ pub(super) struct Declared {
 pub(super) struct Status {
     pub(super) output: Signal,
     #[cfg(feature = "services")]
+    pub(super) config_format: plugin_abi::services::ConfigFormat,
+    #[cfg(feature = "services")]
     pub(super) replica: usize,
     #[cfg(feature = "services")]
     pub(super) identity: plugin_abi::InstanceId,
@@ -361,6 +363,7 @@ async fn run(
             crate::services::prepare_group,
             ready.identity.clone(),
             ready.replica,
+            ready.config_format,
             match &mut ready.output {
                 Signal::Async(_, startup) => startup.take(),
                 Signal::Sync(_) => None,

@@ -354,6 +354,29 @@ pub(crate) fn named(key: &str, name: &str) -> Result<String> {
     }
     Ok(format!("{key}#{name}"))
 }
+/// The legacy text field cannot distinguish a JSON string such as "123"
+/// from a number, or a null from an omitted value. Keep the tag at startup.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConfigFormat {
+    Text,
+    JsonString,
+    JsonNull,
+}
+impl ConfigFormat {
+    fn decode<T: DeserializeOwned>(self, text: &str) -> Result<T> {
+        match self {
+            Self::Text => {
+                let text = text.trim();
+                serde_json::from_str(if text.is_empty() { "{}" } else { text })
+            }
+            Self::JsonString => serde_json::from_value(Value::String(text.to_owned())),
+            Self::JsonNull => serde_json::from_value(Value::Null),
+        }
+        .map_err(|e| format!("invalid plugin configuration: {e}"))
+    }
+}
+
 pub struct Setup {
     pub(crate) slots: Mutex<Vec<Weak<crate::child::Binding>>>,
     pub(crate) tasks: Mutex<Vec<Weak<crate::task::Binding>>>,
@@ -710,6 +733,27 @@ impl Ctx<'_, Setup> {
         self.config().to_owned()
     }
 
+    /// Decode the root profile or this child's resolved JSON value or String.
+    /// An activation without JSON or text defaults to {}.
+    pub fn config_as<T: DeserializeOwned>(&self) -> Result<T> {
+        let View::Setup(setup, _) = &self.0 else {
+            unreachable!()
+        };
+        if !setup.child {
+            return setup.status.config_format.decode(&setup.config);
+        }
+        // The legacy text on a child still belongs to the root profile.
+        let value = if let Some(json) = self.config_snapshot::<Value>() {
+            Arc::unwrap_or_clone(json)
+        } else if let Some(text) = self.config_snapshot::<String>() {
+            Value::String(Arc::unwrap_or_clone(text))
+        } else {
+            Value::Object(Default::default())
+        };
+        serde_json::from_value(value)
+            .map_err(|error| format!("invalid plugin configuration: {error}"))
+    }
+
     pub fn config(&self) -> &str {
         let View::Setup(setup, _) = &self.0 else {
             unreachable!()
@@ -1012,4 +1056,31 @@ macro_rules! export_services {
         }
         const _: $crate::bridge::Factory = aios_rust_factory;
     };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ConfigFormat, Value};
+
+    #[test]
+    fn typed_configuration_keeps_strings_null_and_legacy_text_distinct() {
+        for text in ["123", "true", "null", "", "  hello  ", "{}", "[]"] {
+            let format = ConfigFormat::JsonString;
+            assert_eq!(format.decode::<String>(text).unwrap(), text);
+            assert_eq!(format.decode::<Value>(text).unwrap(), text);
+        }
+        assert!(ConfigFormat::JsonString.decode::<usize>("123").is_err());
+        assert_eq!(
+            ConfigFormat::JsonNull
+                .decode::<Option<String>>("legacy")
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            ConfigFormat::Text.decode::<Value>("").unwrap(),
+            serde_json::json!({})
+        );
+        assert_eq!(ConfigFormat::Text.decode::<usize>("123").unwrap(), 123);
+        assert!(ConfigFormat::Text.decode::<Value>("broken").is_err());
+    }
 }

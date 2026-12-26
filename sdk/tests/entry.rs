@@ -37,6 +37,62 @@ mod defaults {
     export_plugin!(manifest, || MyPlugin);
 }
 
+#[cfg(feature = "wire")]
+#[test]
+fn setup_decodes_json_without_reinterpreting_strings_or_null() {
+    use plugin_sdk::{
+        Value,
+        host::{self, ComponentSelection},
+    };
+    use serde_json::json;
+
+    let mut builder = host::builder();
+    host::register(&mut builder, Manifest::new("empty"), |ctx| {
+        assert_eq!(ctx.config_as::<Value>()?, json!({}));
+        Ok(())
+    })
+    .unwrap();
+    host::register_with::<String>(&mut builder, Manifest::new("text"), |ctx, text| {
+        assert_eq!(ctx.config_as::<String>()?, *text);
+        assert!(ctx.config_as::<u32>().is_err());
+        assert_eq!(ctx.config_text(), *text);
+        Ok(())
+    })
+    .unwrap();
+    host::register_with::<Value>(&mut builder, Manifest::new("json"), |ctx, value| {
+        assert_eq!(ctx.config_as::<Value>()?, *value);
+        if value.is_object() {
+            #[derive(serde::Deserialize)]
+            struct Config {
+                limit: u32,
+            }
+            assert_eq!(ctx.config_as::<Config>()?.limit, 3);
+        }
+        Ok(())
+    })
+    .unwrap();
+    let kernel = builder.build();
+    for value in [
+        json!({"limit": 3}),
+        json!(null),
+        json!("true"),
+        json!(123),
+        json!(true),
+        json!(""),
+    ] {
+        kernel
+            .set_target(
+                "lab",
+                Target::new(&[
+                    ComponentSelection::new("empty"),
+                    ComponentSelection::configured_value("text", "123".to_owned()),
+                    ComponentSelection::configured_value("json", value),
+                ]),
+            )
+            .unwrap();
+    }
+}
+
 #[tokio::test]
 async fn exported_entry_accepts_configuration_and_a_typed_host_can_call_the_plugin() {
     for (custom, expected) in [(true, "custom:msg"), (false, ":msg")] {

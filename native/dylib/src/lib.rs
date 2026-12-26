@@ -45,6 +45,8 @@ pub struct Artifact {
     path: PathBuf,
     sha256: [u8; 32],
     config: String,
+    #[cfg(feature = "services")]
+    config_format: plugin_abi::services::ConfigFormat,
     #[cfg(feature = "shared-runtime")]
     shared: bool,
 }
@@ -62,9 +64,38 @@ impl Artifact {
             path,
             sha256,
             config,
+            #[cfg(feature = "services")]
+            config_format: plugin_abi::services::ConfigFormat::Text,
             #[cfg(feature = "shared-runtime")]
             shared: false,
         }
+    }
+
+    /// Select a profile against the original approved default. Legacy readers
+    /// see unquoted strings and retain the default for explicit JSON null.
+    /// Typed readers can distinguish null from an omitted override.
+    ///
+    /// # Safety
+    /// The caller must satisfy the same image requirements as [Self::approved].
+    #[cfg(feature = "services")]
+    pub unsafe fn approved_with_profile(
+        path: PathBuf,
+        sha256: [u8; 32],
+        default: &str,
+        profile: Option<&serde_json::Value>,
+    ) -> Self {
+        use plugin_abi::services::ConfigFormat;
+        use serde_json::Value;
+        let (text, format) = match profile {
+            Some(Value::String(text)) => (text.clone(), ConfigFormat::JsonString),
+            Some(Value::Null) => (default.to_owned(), ConfigFormat::JsonNull),
+            Some(value) => (value.to_string(), ConfigFormat::Text),
+            None => (default.to_owned(), ConfigFormat::Text),
+        };
+        // SAFETY: the caller supplies the approval for this exact image.
+        let mut image = unsafe { Self::approved(path, sha256, text) };
+        image.config_format = format;
+        image
     }
 
     /// Opt this exact digest in to a shared owner thread. An ordinary
