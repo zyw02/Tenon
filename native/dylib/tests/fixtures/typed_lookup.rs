@@ -1,6 +1,14 @@
 extern crate plugin_abi as plugin_sdk;
 
+#[cfg(not(text_v2))]
 include!("text_service.rs");
+#[cfg(text_v2)]
+use plugin_sdk::prelude::*;
+#[cfg(text_v2)]
+#[service(key = "text", version = "2.0", wire, rename_all = "camelCase")]
+pub trait Text {
+    async fn read_value(&self, n: u64) -> Result<String>;
+}
 
 include!("typed_reader_contract.rs");
 
@@ -42,10 +50,18 @@ impl Reader for ReaderImpl {
 
 #[plugin(name = "typed-reader")]
 pub async fn apply(ctx: _) {
+    if let Some(path) = ctx.config().strip_prefix("mark:") {
+        std::fs::write(path, b"called").map_err(|e| e.to_string())?;
+    }
     let initial = match ctx.get::<TextService>()? {
         Some(text) => Some(text.read_value(7).await?),
         None => None,
     };
+    if ctx.config() == "get-only" || ctx.config().starts_with("mark:") {
+        // No children or effects. The host may replace just this service.
+        let flag = Arc::new(AtomicBool::new(initial.is_some()));
+        return ctx.provide::<ReaderService>(ReaderImpl(initial, flag, ScopeLabel::new()));
+    }
     let active = Arc::new(AtomicBool::new(false));
     if ctx.config() == "deny" {
         if ctx.inject::<TextService>(|_| Ok(())).is_ok()

@@ -13,7 +13,11 @@ pub const CONTRACT_LINKER_SCRIPT: &str =
 
 /// Read the private, digest-checked image before publishing an approval.
 pub fn image_contracts(path: &Path) -> Result<Vec<Shape>> {
-    let data = ReadCache::new(File::open(path)?);
+    file_contracts(&File::open(path)?)
+}
+
+pub(crate) fn file_contracts(file: &File) -> Result<Vec<Shape>> {
+    let data = ReadCache::new(file);
     let elf = ElfFile64::<object::LittleEndian, _>::parse(&data)?;
     let mut sections = elf
         .sections()

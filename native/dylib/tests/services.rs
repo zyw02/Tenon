@@ -334,6 +334,101 @@ async fn property_setter_mismatch_cannot_replace_a_live_property() {
 }
 
 #[tokio::test]
+async fn replacing_a_reader_checks_the_actual_compiled_client_before_apply() {
+    use serde_json::{Value, json};
+    let lab = Lab::new();
+    let h = Host::new(BUDGET, 4, WAIT).unwrap();
+    let k = host::builder().build();
+    let catalog = Contracts::new().with_incremental_services();
+    let (v1, compiled) = compile_with_contracts(&lab, "typed_lookup.rs", "reader", &[]);
+    let (v2, changed) = compile_with_contracts(&lab, "typed_lookup.rs", "reader-2", &["text_v2"]);
+    assert!(
+        changed
+            .iter()
+            .any(|s| s.key == "text" && s.version == "2.0")
+    );
+    let mut spec_reader = Description::new("typed-reader");
+    spec_reader.provide.push(
+        compiled
+            .iter()
+            .find(|s| s.key == "typed.reader")
+            .unwrap()
+            .clone(),
+    );
+    let mut batch = host::PluginBatch::new();
+    let binding = catalog
+        .resolve_with_discovery("typed-reader", spec_reader, &compiled, None)
+        .unwrap()
+        .register_async(&mut batch, &h)
+        .unwrap();
+    let provider = catalog
+        .resolve("text-provider", spec())
+        .unwrap()
+        .register_async(&mut batch, &h)
+        .unwrap()
+        .select(SCOPE, artifact(&lab.build("typed.rs", "v1"), ""));
+    batch.install_async(&k).await.unwrap();
+    let reader = binding.select(SCOPE, artifact(&v1, "get-only"));
+    k.set_target_async(SCOPE, Target::new(&[provider.selection()]))
+        .await
+        .unwrap();
+    k.set_target_async(
+        SCOPE,
+        Target::new(&[provider.selection(), reader.selection()]),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        catalog
+            .call(&k, SCOPE, "typed.reader", "at_start", Value::Null)
+            .await
+            .unwrap(),
+        json!("v1-7")
+    );
+
+    let marker = lab.0.join("applied");
+    let candidate = || artifact(&v2, &format!("mark:{}", marker.display()));
+    let failure = reader
+        .replace_or_select(candidate())
+        .await
+        .err()
+        .expect("replaced a text@1 client with text@2");
+    assert!(
+        failure
+            .to_string()
+            .contains("compiled service bindings changed"),
+        "{failure}"
+    );
+    assert!(!marker.exists());
+    let next = binding.select(SCOPE, candidate());
+    assert!(
+        k.set_target_async(
+            SCOPE,
+            Target::new(&[provider.selection(), next.selection()])
+        )
+        .await
+        .is_err()
+    );
+    assert!(!marker.exists());
+    assert_eq!(
+        catalog
+            .call(&k, SCOPE, "typed.reader", "read", json!(3))
+            .await
+            .unwrap(),
+        json!("v1-3")
+    );
+    // The same registration still accepts a compatible update after rollback.
+    assert!(
+        reader
+            .replace(artifact(&v1, &format!("mark:{}", marker.display())))
+            .await
+            .unwrap()
+    );
+    assert!(marker.exists());
+    unload(&k, &h);
+}
+
+#[tokio::test]
 async fn typed_get_uses_the_compiled_contract_without_an_image_import() {
     use serde_json::{Value, json};
 

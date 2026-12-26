@@ -17,7 +17,7 @@ use std::{
 pub(super) struct Origin<'a> {
     pub ctx: &'a kernel::Context,
     pub index: usize,
-    pub discovered: Arc<[plugin_abi::services::Shape]>,
+    pub factory: &'a crate::services::Factory,
 }
 #[cfg(not(feature = "services"))]
 type Origin<'a> = &'a kernel::Context;
@@ -214,27 +214,6 @@ impl Host {
         }
         let root = Root::default();
         let serial = self.reserve(name, meta.len(), &root)?;
-        let ready = owner::Status {
-            output,
-            #[cfg(feature = "services")]
-            config_format: binary.config_format,
-            #[cfg(feature = "services")]
-            replica: _origin.as_ref().map_or(0, |o| o.index),
-            #[cfg(feature = "services")]
-            discovered: _origin
-                .as_ref()
-                .map(|o| o.discovered.clone())
-                .unwrap_or_default(),
-            #[cfg(feature = "services")]
-            identity: _origin
-                .map(|o| crate::services::request::identity(o.ctx))
-                .unwrap_or_else(|| plugin_abi::InstanceId {
-                    owner: name,
-                    scope: Arc::from(""),
-                    revision: serial,
-                    token: Arc::new(()),
-                }),
-        };
         let start = || -> Result<Lane> {
             let image = Arc::new(Image::prepare(
                 file,
@@ -243,6 +222,28 @@ impl Host {
                 serial,
                 binary.shared() || direct_dispatch,
             )?);
+            let ready = owner::Status {
+                output,
+                #[cfg(feature = "services")]
+                config_format: binary.config_format,
+                #[cfg(feature = "services")]
+                replica: _origin.as_ref().map_or(0, |o| o.index),
+                #[cfg(feature = "services")]
+                discovered: _origin
+                    .as_ref()
+                    .map(|o| o.factory.checked_clients(&image))
+                    .transpose()?
+                    .unwrap_or_default(),
+                #[cfg(feature = "services")]
+                identity: _origin
+                    .map(|o| crate::services::request::identity(o.ctx))
+                    .unwrap_or_else(|| plugin_abi::InstanceId {
+                        owner: name,
+                        scope: Arc::from(""),
+                        revision: serial,
+                        token: Arc::new(()),
+                    }),
+            };
             self.registry
                 .lock()
                 .unwrap()
