@@ -164,6 +164,12 @@ enum Kind {
     Optional,
     Group,
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Resolution {
+    Register,
+    Replacement,
+    Preview,
+}
 
 /// Product service and event catalog. Native bindings may be compiled into
 /// the host or discovered from approved plugin declarations.
@@ -273,29 +279,44 @@ impl Contracts {
         compiled: &[Shape],
         grants: Option<&[String]>,
     ) -> Result<Plugin> {
-        let manifest = Manifest::new(id);
-        let manifest = match grants {
-            Some(patterns) => manifest.allow_discovery(patterns)?,
-            None => manifest.allow_scoped_service_discovery::<IncrementalServiceService>(),
-        };
-        self.resolve_description(manifest, spec, compiled, true)
+        self.resolve_description(id, spec, compiled, grants, Resolution::Register)
+    }
+
+    /// Check a candidate against the current catalog and render its portable
+    /// declarations without reserving process-wide service names.
+    pub fn preview(
+        &self,
+        id: &'static str,
+        spec: Description,
+        compiled: &[Shape],
+        grants: Option<&[String]>,
+        package: &str,
+        version: &str,
+    ) -> Result<Value> {
+        self.staged()
+            .resolve_description(id, spec, compiled, grants, Resolution::Preview)?
+            .plugin_json(package, version)
     }
 
     /// Check a candidate for an existing slot without introducing contracts
     /// for a replacement which may change the slot's approved interface.
     pub fn validate_replacement(&self, id: &'static str, spec: Description) -> Result<()> {
-        self.resolve_description(Manifest::new(id), spec, &[], false)
+        self.resolve_description(id, spec, &[], Some(&[]), Resolution::Replacement)
             .map(|_| ())
     }
 
     fn resolve_description(
         &self,
-        mut manifest: Manifest,
+        id: &'static str,
         spec: Description,
         compiled: &[Shape],
-        allow_new: bool,
+        grants: Option<&[String]>,
+        mode: Resolution,
     ) -> Result<Plugin> {
-        let id = manifest.id;
+        let mut manifest = match grants {
+            Some(patterns) => Manifest::new(id).allow_discovery(patterns)?,
+            None => Manifest::new(id).allow_scoped_service_discovery::<IncrementalServiceService>(),
+        };
         if id.is_empty() || id != spec.name {
             return Err(format!("expected service or event declarations for {id}").into());
         }
@@ -390,22 +411,34 @@ impl Contracts {
             manifest = (b.declare)(manifest, kind);
         }
         let (mut manifest, events, resolved) =
-            self.1.resolve(manifest, &spec, allow_new, || {
-                if additions.is_empty() {
-                    return Ok(Vec::new());
-                }
-                let shapes = additions
-                    .iter()
-                    .map(|(shape, _)| *shape)
-                    .collect::<Vec<_>>();
-                self.2
-                    .as_ref()
-                    .expect("incremental services enabled")
-                    .resolve(&shapes, allow_new)
-            })?;
+            self.1
+                .resolve(manifest, &spec, mode != Resolution::Replacement, || {
+                    if additions.is_empty() {
+                        return Ok(Vec::new());
+                    }
+                    let shapes = additions
+                        .iter()
+                        .map(|(shape, _)| *shape)
+                        .collect::<Vec<_>>();
+                    self.2
+                        .as_ref()
+                        .expect("incremental services enabled")
+                        .resolve(&shapes, mode)
+                })?;
         let mut portable = manifest.clone();
-        for (contract, (_, kind)) in resolved.into_iter().zip(additions) {
-            manifest = contract.declare(manifest, kind, &mut imports, &mut exports);
+        if mode == Resolution::Preview {
+            // All incremental exports use the same async adapter. Include it
+            // only for scheduling inference, never in the portable document.
+            if additions
+                .iter()
+                .any(|(_, kind)| matches!(kind, Kind::Provide))
+            {
+                manifest = manifest.provide::<IncrementalServiceService>(0);
+            }
+        } else {
+            for (contract, (_, kind)) in resolved.into_iter().zip(additions) {
+                manifest = contract.declare(manifest, kind, &mut imports, &mut exports);
+            }
         }
         // Late-bound exports are rendered separately in plugin.json. Infer
         // the policy only after they have joined the real host manifest.
@@ -525,12 +558,13 @@ impl Plugin {
     }
     pub fn plugin_json(&self, package: &str, version: &str) -> Result<Value> {
         let mut doc = plugin_sdk::plugin_json(&self.portable, package, version)?;
-        let mut providers = Vec::new();
-        for export in &self.exports {
-            if let Export::Incremental(contract) = export {
-                providers.push(contract.portable("version"));
-            }
-        }
+        let providers: Vec<_> = self
+            .spec
+            .provide
+            .iter()
+            .filter(|s| self.policy.incremental(&s.key))
+            .map(|s| incremental::portable(s, "version"))
+            .collect();
         if !providers.is_empty() {
             let mut keys = match doc["provide"].take() {
                 Value::String(key) => vec![Value::String(key)],
@@ -559,10 +593,8 @@ impl Plugin {
             .map(|s| (s, true))
             .chain(self.spec.optional.iter().map(|s| (s, false)))
         {
-            if let Some(binding @ (Import::Incremental(contract) | Import::Group(contract))) =
-                self.imports.get(shape.key.as_str())
-            {
-                let mut entry = contract.portable("minVersion");
+            if self.policy.incremental(&shape.key) {
+                let mut entry = incremental::portable(shape, "minVersion");
                 if required
                     && !required_keys.contains(&entry["key"])
                     && !doc["inject"]
@@ -571,7 +603,7 @@ impl Plugin {
                 {
                     required_keys.push(entry["key"].clone());
                 }
-                entry["multiple"] = Value::Bool(matches!(binding, Import::Group(_)));
+                entry["multiple"] = Value::Bool(self.spec.groups.contains(&shape.key));
                 dependencies.push(entry);
             }
         }
@@ -904,6 +936,19 @@ pub struct Deployment {
     selection: ComponentSelection<'static>,
 }
 impl Registered {
+    /// A legacy name grant can survive an approval upgrade if the same
+    /// filters still select exactly the clients bound by this factory.
+    pub fn matches_clients(&self, compiled: &[Shape], grants: &[String]) -> Result<bool> {
+        let policy = ClientPolicy {
+            grants: Manifest::new(self.0.id).allow_discovery(grants)?,
+            resident: self.0.policy.resident.clone(),
+        };
+        Ok(policy
+            .select(&self.0.spec, compiled)?
+            .into_iter()
+            .eq(self.0.discovered.iter()))
+    }
+
     /// Verify a replacement under the original grants and declaration without
     /// reserving permanent names for clients that cannot join the live slot.
     pub fn validate_clients(&self, compiled: &[Shape]) -> Result<()> {

@@ -17,6 +17,8 @@
 | 动态库局部功能 | 对已批准的增量服务无需声明 | `ctx.inject::<EchoService>(...)` 随服务启停，`ctx.get(EchoService)?` 返回当前可用的客户端。 |
 | 显式可选依赖的调用方 | `optional(EchoService)` | 服务缺失时仍可启动。处理请求时通过 `ctx.get(EchoService)?` 检查服务是否可用。 |
 
+提供方用 `ctx.provide_checked` 登记服务后，`ctx.get` 可以读到已绑定的实例。即使就绪检查还没通过，强类型查询和对同一绑定的按名查询也能取得客户端。`ctx.inject` 等检查通过才挂载子插件，检查再次失败时会撤下它。若调用方没有绑定该契约，只通过字符串发现服务，宿主只返回已就绪的实例。
+
 ### 1.2 插件清单字段
 
 下表说明 `plugin_json` 导出的可移植清单。独立动态库的构建与加载见[动态库构建与接口边界](developer.html#dylib-api)。

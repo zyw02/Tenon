@@ -614,6 +614,15 @@ fn legacy_discovery_stays_closed_until_an_explicit_grant_is_applied() {
         assert_eq!(request(&["load", "browser"])["replaced"], false);
         denied(&invoke, "service unavailable");
     }
+    // Recording metadata for the same image changes no import when the
+    // only grant matches an export, even with an unrelated client type.
+    profile(Some(json!(["demo.browser"])));
+    request(&["remove", "browser"]);
+    request(&["load", "browser"]);
+    fs::write(&path, approval.to_string()).unwrap();
+    assert_eq!(request(&["load", "browser"])["replaced"], false);
+    denied(&typed, "service unavailable");
+    fs::write(&path, legacy.to_string()).unwrap();
     profile(Some(json!(["example.echo"])));
     request(&["remove", "browser"]);
     request(&["load", "browser"]);
@@ -793,6 +802,82 @@ fn root_config_reload_distinguishes_types_with_identical_legacy_text() {
     assert_eq!(serial, snapshot(json!({"fallback": true}), fallback));
     run(dir, &["stop", "--profile", PROFILE]);
     assert!(host.0.wait().unwrap().success());
+}
+
+#[tokio::test]
+async fn preview_does_not_reserve_service_names() -> plugin_host::Result<()> {
+    use plugin_host::{Host, PluginSource, ServiceDescription};
+    use serde_json::json;
+    let work = Workspace(std::env::temp_dir().join(format!("preview {}", std::process::id())));
+    let profile = work.0.join("profiles/lab");
+    fs::create_dir_all(&profile)?;
+    fs::write(
+        profile.join("profile.json"),
+        r#"[{"id":"parent","name":"parent","disabled":true},{"id":"reader","name":"reader","discover":["demo.*"],"owner":"parent","disabled":true}]"#,
+    )?;
+    // SAFETY: only this test writes the directory. The disabled parent
+    // lets the final load register a contract without executing any image.
+    let source = unsafe { PluginSource::trusted(&work.0, "lab")? };
+    let mut host = Host::start(Some(source)).await?;
+    let spec = json!({"name":"reader","inject":[],"optional":[],"provide":[]});
+    let record = work.0.join("reader.approved.json");
+    let shape = |n| ServiceDescription {
+        key: format!("demo.item{n}"),
+        version: "1.0".into(),
+        methods: [("read".into(), 0)].into(),
+        signatures: [("read".into(), "read()".into())].into(),
+    };
+    let write = |spec: &Value, compiled: &[ServiceDescription]| {
+        fs::write(
+            &record,
+            json!({"description":spec,"contracts":compiled,
+            "digest":"00".repeat(32),"shared":false})
+            .to_string(),
+        )
+    };
+    let mut other = shape(0);
+    other.version = "2.0".into();
+    write(&spec, &[shape(0), other])?;
+    assert!(
+        host.command("manifest reader")
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("ambiguous service contract")
+    );
+    let expected = Host::package_manifest("reader", spec.clone())?;
+    for start in [0, 512] {
+        let compiled: Vec<_> = (start..start + 512).map(shape).collect();
+        write(&spec, &compiled)?;
+        assert_eq!(host.command("manifest reader").await?, expected);
+        PluginSource::check_contracts(&work.0, "lab", &spec, &compiled)?;
+        let mut declared = spec.clone();
+        declared["optional"] = json!(compiled);
+        write(&declared, &compiled)?;
+        let manifest = host.command("manifest reader").await?;
+        assert_eq!(
+            manifest["contracts"]["inject"].as_array().unwrap().len(),
+            compiled.len()
+        );
+    }
+    let mut provider = spec;
+    provider["provide"] = json!([shape(1024)]);
+    write(&provider, &[shape(1024)])?;
+    let public = host.command("manifest reader").await?;
+    assert_eq!(public["provide"], "demo.item1024");
+    assert!(!host.load("reader").await?.replaced);
+    let mut incompatible = shape(1024);
+    incompatible.version = "2.0".into();
+    provider["provide"] = json!([incompatible]);
+    write(&provider, &[incompatible])?;
+    assert!(
+        host.command("manifest reader")
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("incompatible incremental service contract")
+    );
+    host.shutdown().await
 }
 
 #[test]

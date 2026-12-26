@@ -109,9 +109,7 @@ impl Host {
     pub fn package_manifest(package: &str, declaration: Value) -> Result<Value> {
         let description: Description = serde_json::from_value(declaration)?;
         let id = profile::slot(&description.name)?;
-        Self::initial_contracts()?
-            .resolve(id, description)?
-            .plugin_json(package, "0.1.0")
+        Self::initial_contracts()?.preview(id, description, &[], Some(&[]), package, "0.1.0")
     }
 
     async fn initialize(source: Option<PluginSource>) -> Result<Self> {
@@ -318,13 +316,16 @@ impl Host {
         let mut staged = None;
         let mut first = None;
         if let Some(existing) = self.registered.get(id) {
-            // Under a nonempty allowlist a legacy factory grants names only.
-            // An identical contract-free selection is still a no-op. Never
-            // reuse that factory to activate a new typed client or vice versa.
+            // Reinstalling an identical image may add metadata for explicit
+            // contracts without changing a single effective client binding.
             let compiled = approval.contracts.as_deref().unwrap_or_default();
             let mode_changed = legacy != existing.legacy
                 && discover.is_some_and(|names| !names.is_empty())
-                && (!compiled.is_empty() || self.active.get(id).is_none_or(|s| s.image != image));
+                && (self.active.get(id).is_none_or(|s| {
+                    s.image != image || s.groups != row.groups || s.owner != owner
+                }) || !existing
+                    .registration
+                    .matches_clients(compiled, discover.unwrap_or_default())?);
             if existing.discover.as_deref() != discover || mode_changed {
                 return Err(
                     "discovery grants changed; remove the plugin before reloading it".into(),

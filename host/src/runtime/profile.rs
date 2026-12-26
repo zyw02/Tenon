@@ -52,11 +52,13 @@ impl PluginSource {
     ) -> Result<()> {
         let spec = Description::deserialize(declaration)?;
         let (rows, id) = Self::admission_profile(directory, profile, &spec.name)?;
-        super::Host::initial_contracts()?.resolve_with_discovery(
+        super::Host::initial_contracts()?.preview(
             id,
             spec,
             compiled,
             rows.0[id].discover.as_deref(),
+            id,
+            "0.1.0",
         )?;
         Ok(())
     }

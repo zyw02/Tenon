@@ -69,7 +69,11 @@ impl Catalog {
             .any(|name| base(name) == key)
     }
 
-    pub(super) fn resolve(&self, shapes: &[&Shape], allow_new: bool) -> Result<Vec<Arc<Contract>>> {
+    pub(super) fn resolve(
+        &self,
+        shapes: &[&Shape],
+        mode: super::Resolution,
+    ) -> Result<Vec<Arc<Contract>>> {
         let mut known = self.0.lock().expect("incremental contracts");
         let mut seen = BTreeMap::new();
         for shape in shapes {
@@ -92,13 +96,19 @@ impl Catalog {
                         format!("incompatible incremental service contract {}", shape.key).into(),
                     );
                 }
-                None if !allow_new => {
+                None if mode == super::Resolution::Replacement => {
                     return Err(
                         format!("unapproved incremental service contract {}", shape.key).into(),
                     );
                 }
                 _ => {}
             }
+        }
+        if mode == super::Resolution::Preview {
+            if shapes.len() > MAX_CONTRACTS {
+                return Err("incremental service contract capacity exhausted".into());
+            }
+            return Ok(Vec::new());
         }
         let names = intern(&shapes.iter().map(|s| s.key.as_str()).collect::<Vec<_>>())?;
         Ok(shapes
@@ -266,6 +276,16 @@ impl super::Deployment {
     }
 }
 
+pub(super) fn portable(shape: &Shape, version_field: &str) -> Value {
+    let mut item =
+        json!({"key":base(&shape.key),"methods":shape.methods.keys().collect::<Vec<_>>()});
+    if let Some((_, alias)) = shape.key.split_once('#') {
+        item["name"] = json!(alias);
+    }
+    item[version_field] = json!(shape.version);
+    item
+}
+
 impl Contract {
     pub(super) fn declare(
         self: &Arc<Self>,
@@ -297,16 +317,6 @@ impl Contract {
 
     pub(super) fn name(&self) -> &'static str {
         self.name
-    }
-
-    pub(super) fn portable(&self, version_field: &str) -> Value {
-        let mut item =
-            json!({"key":base(self.name),"methods":self.shape.methods.keys().collect::<Vec<_>>()});
-        if let Some((_, alias)) = self.name.split_once('#') {
-            item["name"] = json!(alias);
-        }
-        item[version_field] = json!(self.shape.version);
-        item
     }
 
     pub(super) fn present(&self, ctx: &Ctx<'_, Call>) -> Result<bool> {

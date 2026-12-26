@@ -17,7 +17,9 @@ mod compact {
     use super::*;
     #[cfg(business_ctx)]
     use crate::business::Ctx;
-    use plugin_sdk::prelude::{Ctx as CallCtx, *};
+    #[cfg(not(business_ctx))]
+    use plugin_sdk::prelude::Ctx;
+    use plugin_sdk::prelude::Ctx as CallCtx;
     use std::sync::{
         Arc,
         atomic::{AtomicUsize, Ordering::SeqCst},
