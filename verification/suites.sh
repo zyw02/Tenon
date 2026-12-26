@@ -155,16 +155,16 @@ snapshot_check() (
     if command -v git >/dev/null; then
         unlink sdk/src
         mv "$scratch/external" sdk/src
-        unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY
-        unset GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS GIT_NO_REPLACE_OBJECTS GIT_REPLACE_REF_BASE
+        local git_var
+        for git_var in "${!GIT_@}"; do unset "$git_var"; done
         export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
         git init -q --template=
-        git config core.hooksPath /dev/null
-        git config tar.umask 0100
-        git config core.filemode true
-        git config core.excludesFile /dev/null
-        git config user.name Verification
-        git config user.email verification@example.invalid
+        git config --local core.hooksPath /dev/null
+        git config --local tar.umask 0100
+        git config --local core.filemode true
+        git config --local core.excludesFile /dev/null
+        git config --local user.name Verification
+        git config --local user.email verification@example.invalid
         local optional_doc
         optional_doc=$(mktemp docs/optional.XXXXXXXX.md)
         git add -- .
@@ -257,7 +257,7 @@ snapshot_check() (
         ln -s lib.rs sdk/src/symlink.rs
         git add sdk/src/symlink.rs
         git commit -qm 'symlink in the committed tree'
-        git config core.symlinks false
+        git config --local core.symlinks false
         unlink sdk/src/symlink.rs
         git checkout-index -- sdk/src/symlink.rs
         [[ ! -L sdk/src/symlink.rs && -f sdk/src/symlink.rs ]]
@@ -276,6 +276,12 @@ snapshot_check() (
     fi
 )
 
+npm_ci() {
+    local flags=()
+    if [[ ${VERIFY_OFFLINE:-0} == 1 ]]; then flags+=(--offline); fi
+    npm ci "${flags[@]}" --include=dev --ignore-scripts --no-audit --no-fund --no-update-notifier "$@"
+}
+
 fetch_dependencies() (
     for manifest in Cargo.toml sdk/consumer/Cargo.toml sdk/interop/*/Cargo.toml \
             native/Cargo.toml native/dylib/Cargo.toml bridge/Cargo.toml bridge/compat5/Cargo.toml \
@@ -285,7 +291,7 @@ fetch_dependencies() (
     copy_project "$scratch/deps"
     cd "$scratch/deps"
     node_dependencies
-    npm ci --prefix verification/concurrency/cordis-sdk --ignore-scripts --no-audit --no-fund
+    npm_ci --prefix verification/concurrency/cordis-sdk
 )
 
 node_dependencies() {
@@ -293,14 +299,14 @@ node_dependencies() {
     PLUGIN_SDK_NODE=$(command -v "${PLUGIN_SDK_NODE:-node}")
     "$PLUGIN_SDK_NODE" -e 'if (+process.versions.node.split(".")[0] !== 24) throw Error("Use Node 24")'
     export PATH="$(dirname "$PLUGIN_SDK_NODE"):$PATH"
-    npm ci --prefix sdk/cordis --ignore-scripts --no-audit --no-fund
+    npm_ci --prefix sdk/cordis
 }
 
 cordis() (
     echo '==> Cordis reference, TypeScript and bridge'
     export AIOS_DSH_ROOT="$PWD/verification/concurrency/cordis-sdk"
     export NODE_PATH="$AIOS_DSH_ROOT/node_modules"
-    npm ci --prefix "$AIOS_DSH_ROOT" --ignore-scripts --no-audit --no-fund
+    npm_ci --prefix "$AIOS_DSH_ROOT"
     "$PLUGIN_SDK_NODE" "$NODE_PATH/typescript/bin/tsc" \
         --noEmit --target es2024 --lib es2024,dom --strict --module NodeNext \
         --moduleResolution NodeNext --types node --typeRoots "$NODE_PATH/@types" sdk/cordis/tests/types.mts
@@ -400,9 +406,17 @@ check() (
     native_checks
     copy_project "$scratch/check"
     cd "$scratch/check"
-    snapshot_check
+    printf '[user]\n  name = External\n' > "$scratch/config-before"
+    cp "$scratch/config-before" "$scratch/user-config"
+    GIT_CONFIG="$scratch/user-config" snapshot_check
+    cmp "$scratch/config-before" "$scratch/user-config"
     export CARGO_TARGET_DIR="$targets/sdk-test"
     node_dependencies
+    if VERIFY_OFFLINE=1 NPM_CONFIG_OFFLINE=false npm_ci --prefix "$scratch/snapshot-probe/sdk/cordis" \
+            --cache "$scratch/empty-cache" --registry=http://127.0.0.1:1 --fetch-retries=0 >"$scratch/offline-check" 2>&1; then
+        exit 1
+    fi
+    grep -Eq 'ENOTCACHED|only-if-cached' "$scratch/offline-check"
     cordis
     packages
 )
