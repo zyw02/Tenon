@@ -251,7 +251,8 @@ pub(crate) fn run() -> Result<()> {
             let shared = command == "install" && args.take("--shared");
             let name = args.name()?;
             require_ready(&home)?;
-            package::Admission {
+            let install = command == "install";
+            let id = package::Admission {
                 home: &home,
                 dest: &directory,
                 profile: &selected,
@@ -259,7 +260,10 @@ pub(crate) fn run() -> Result<()> {
                 sha: &sha,
                 shared,
             }
-            .verify(name, command == "install")
+            .verify(name, install)?;
+            let action = if install { "installed" } else { "verified" };
+            println!("{action} {name} (id: {id}, profile: {selected})");
+            Ok(())
         }
         "serve" | "console" => {
             args.count(0)?;

@@ -152,11 +152,15 @@ pub(super) fn compile(
     } else {
         fs::rename(&stage.0, &output)?;
     }
-    println!(
-        "{}  SHA-256 {sha}\n{}",
-        output.join(filename).display(),
-        output.join("plugin.json").display()
-    );
+    // A watch build lives only until the reload. Do not advertise temporary
+    // artifacts as a package or interleave them with the dev JSON stream.
+    if dependencies.is_none() {
+        println!(
+            "{}  SHA-256 {sha}\n{}",
+            output.join(filename).display(),
+            output.join("plugin.json").display()
+        );
+    }
     Ok(())
 }
 
@@ -218,7 +222,7 @@ pub(super) struct Admission<'a> {
 }
 
 impl Admission<'_> {
-    pub fn verify(&self, name: &str, install: bool) -> Result<()> {
+    pub fn verify(&self, name: &str, install: bool) -> Result<String> {
         artifact(name)?;
         let package = self.dist.join(name);
         check_dir(&package)?;
@@ -295,9 +299,7 @@ impl Admission<'_> {
             PluginSource::check_slot(self.dest, self.profile, id)?;
             publish(&stage.0, self.dest, &[filename, catalog, record])?;
         }
-        let action = if install { "installed" } else { "verified" };
-        println!("{action} {name} (id: {id}, profile: {})", self.profile);
-        Ok(())
+        Ok(id.to_owned())
     }
 }
 

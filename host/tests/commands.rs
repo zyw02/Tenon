@@ -242,7 +242,23 @@ fn dev_reloads_dependencies_and_recovers_without_losing_the_last_generation() {
         assert!(start.elapsed() < Duration::from_secs(45));
         std::thread::sleep(Duration::from_millis(100));
     }
-    fs::write(&body, &example).unwrap();
+    let resource = parts.join("greeting.txt");
+    fs::write(
+        &body,
+        format!("const _: &str = include_str!(\"greeting.txt\");\n{example}"),
+    )
+    .unwrap();
+    let start = Instant::now();
+    loop {
+        let log = fs::read_to_string(&errors).unwrap();
+        if log.contains("greeting.txt") && log.matches("waiting for changes").count() >= 2 {
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(45), "{log}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    // Creating only a missing resource must also recover the first build.
+    fs::write(resource, "hello").unwrap();
     wait("Hi, Ada!", "unclosed delimiter");
     fs::write(&body, "compile_error!(\"broken edit\");").unwrap();
     wait("Hi, Ada!", "broken edit");
@@ -259,5 +275,9 @@ fn dev_reloads_dependencies_and_recovers_without_losing_the_last_generation() {
     wait("Hi, Ada!!", "");
     assert!(command(&["stop"]).status.success());
     assert!(server.0.wait().unwrap().success());
+    for line in output.lines() {
+        let line = line.unwrap();
+        assert!(serde_json::from_str::<Value>(&line).is_ok(), "{line}");
+    }
     assert!(!dir.exists());
 }

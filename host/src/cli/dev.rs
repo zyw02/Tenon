@@ -58,6 +58,12 @@ fn local_sources(source: &Path) -> BTreeMap<PathBuf, std::time::SystemTime> {
     let mut budget = 4096;
     let mut pending = vec![parent.to_owned()];
     while let Some(dir) = pending.pop() {
+        // A missing include_str! or include_bytes! input may not have an
+        // entry in dep-info yet. Watch directory membership for creations
+        // without reacting to writes to unrelated files such as build logs.
+        if let Ok(modified) = dir.metadata().and_then(|m| m.modified()) {
+            files.insert(dir.clone(), modified);
+        }
         let Ok(entries) = fs::read_dir(dir) else {
             continue;
         };
@@ -181,6 +187,7 @@ impl Session<'_> {
 }
 
 pub(super) fn run(home: &Path, name: &str, source: &Path, config: Option<Value>) -> Result<()> {
+    package::artifact(name)?;
     let source = package::source_path(source)?;
     let kit = fs::File::open(home)?;
     kit.try_lock_shared()
@@ -225,7 +232,10 @@ mod tests {
         fs::write(temp.0.join("target/generated.rs"), "").unwrap();
         std::os::unix::fs::symlink(&temp.0, temp.0.join("parts/cycle")).unwrap();
         let files = local_sources(&temp.0.join("lib.rs"));
-        assert_eq!(files.into_keys().collect::<Vec<_>>(), [module]);
+        assert_eq!(
+            files.into_keys().collect::<Vec<_>>(),
+            [temp.0.clone(), temp.0.join("parts"), module]
+        );
     }
 
     #[test]
