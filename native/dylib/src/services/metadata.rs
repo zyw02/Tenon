@@ -45,7 +45,10 @@ fn parse(mut bytes: &str) -> Result<Vec<Shape>> {
             methods: Default::default(),
             signatures: Default::default(),
         };
-        if contracts.len() >= 1024 || shape.key.is_empty() || shape.version.is_empty() {
+        if contracts.len() >= 1024 {
+            return Err("image exceeds 1024 service contracts".into());
+        }
+        if shape.key.is_empty() || shape.version.is_empty() {
             return Err("invalid service contract record".into());
         }
         loop {
@@ -54,8 +57,11 @@ fn parse(mut bytes: &str) -> Result<Vec<Shape>> {
                 break;
             }
             let arity = field(&mut bytes)?.parse()?;
-            if shape.methods.len() >= 128 || shape.methods.insert(method.into(), arity).is_some() {
-                return Err("invalid or duplicate service method".into());
+            if shape.methods.len() >= 128 {
+                return Err(format!("service {} exceeds 128 methods", shape.key).into());
+            }
+            if shape.methods.insert(method.into(), arity).is_some() {
+                return Err("duplicate service method".into());
             }
             shape
                 .signatures
@@ -73,4 +79,11 @@ fn reject_truncated_duplicate_and_oversized_methods() {
     assert!(parse(&format!("{head}{method}")).is_err());
     assert!(parse(&format!("{head}{method}{method}\0")).is_err());
     assert!(parse(&format!("{head}send\0{}\0sig\0\0", 256)).is_err());
+}
+
+#[test]
+fn count_all_retained_contracts() {
+    let record = "unused\0v1\0\0";
+    assert_eq!(parse(&record.repeat(1024)).unwrap().len(), 1024);
+    assert!(parse(&record.repeat(1025)).is_err());
 }

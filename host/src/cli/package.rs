@@ -133,6 +133,9 @@ pub(super) fn compile(
     doc["dylib"] =
         json!({"description":declaration,"compatibility":compiler::compatibility(&spec)?});
     let sha = manifest::bind(&image, &doc)?;
+    // Validate the final file after binding the manifest. A compiler can
+    // retain extra contracts even if they are absent from the declaration.
+    dylib_loader::services::image_contracts(&image)?;
     doc["dylib"]["sha256"] = json!(sha);
     write_json(&stage.0.join("plugin.json"), &doc)?;
     let _guard = files::lock(&dist)?;
