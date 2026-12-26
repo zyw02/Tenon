@@ -746,11 +746,20 @@ fn legacy_discovery_stays_closed_until_an_explicit_grant_is_applied() {
     request(&["load", "browser"]);
     denied(&invoke, "service unavailable");
     denied(&typed, "service unavailable");
-    profile(Some(json!(["example.echo"])));
+    profile(Some(json!(["example.echo", "other.*"])));
     denied(&["load", "browser"], "discovery grants changed");
     denied(&invoke, "service unavailable");
     request(&["remove", "browser"]);
     request(&["load", "browser"]);
+    for grants in [
+        json!(["other.*", "example.echo"]),
+        json!(["example.echo", "other.*", "example.echo"]),
+    ] {
+        profile(Some(grants));
+        assert_eq!(request(&["load", "browser"])["replaced"], false);
+    }
+    profile(Some(json!(["other.*"])));
+    denied(&["load", "browser"], "discovery grants changed");
     assert_eq!(request(&invoke)["result"], "seen");
     assert_eq!(request(&typed)["result"], "seen");
     request(&["stop"]);

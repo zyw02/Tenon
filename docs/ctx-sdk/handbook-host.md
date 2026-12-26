@@ -186,7 +186,7 @@ let contracts = Contracts::new()
 
 对没有 `contracts` 字段的旧记录，显式的 `discover` 列表只允许按名查询。比如，允许访问 `example.echo` 后，可以调用 `ctx.get("example.echo")?`。仅仅把 `EchoService` 编译进动态库并不会给旧插件新增强类型绑定。要用 `ctx.get(EchoService)?` 按需获取服务，请用匹配的 SDK 重编并安装，再撤下旧实例并加载新版。
 
-若要在重新安装后保持关闭，请先设置 `"discover": []`。如需启用新默认，使用 `profile.json` 并通过新版 `kernel install` 重新安装。已加载的插件若授权范围改变，须先撤下再加载。
+若要在重新安装后保持关闭，请先设置 `"discover": []`。如需启用新默认，使用 `profile.json` 并通过新版 `kernel install` 重新安装。已加载的插件若授权范围改变，须先撤下再加载。只调整 `discover` 列表的顺序或重复填写同一项，原实例会继续运行。
 
 `kernel check` 与 `kernel install` 按所选 profile 检查镜像中的契约。一个镜像为同一服务编入冲突契约时，安装会在替换旧制品前失败。宿主在装配和热加载时还会校验当前目录中的其他插件，单个包通过校验后仍可能与运行中的服务冲突。
 

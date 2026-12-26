@@ -215,6 +215,12 @@ impl Profile {
                     if legacy && row.discover.is_none() {
                         row.discover = Some(Vec::new());
                     }
+                    // Discovery grants form a set. Reordering a profile must
+                    // not force a live caller to drop its existing bindings.
+                    if let Some(grants) = &mut row.discover {
+                        grants.sort_unstable();
+                        grants.dedup();
+                    }
                     let id = row.id.clone();
                     if !safe_name(&row.name) || rows.insert(id, row).is_some() {
                         return Err("invalid profile entry or duplicate plugin id".into());

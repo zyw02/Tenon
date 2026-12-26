@@ -1524,7 +1524,7 @@ kernel.commit(candidate)?;
 <p><strong>插件如何获得发现权限。</strong> 动态库默认可发现当前作用域内可见的增量服务，profile 的 <code>discover</code> 可进一步限制范围。<code>kernel</code> 将授权和安装时读取的契约传给 <code>Contracts::resolve_with_discovery</code>，同时支持 <code>ctx.get("example.echo")?</code> 和 <code>ctx.get(EchoService)?</code>。内置模式下，宿主可以在登记入口前对调用方的声明设置相同授权。下面的 <code>browser</code> 使用<a href="#handbook-runtime--通用调用方源码">通用调用方源码</a>。</p>
 <p>新版 <code>kernel install</code> 会保存动态库的契约。在 <code>profile.json</code> 中省略 <code>discover</code>，新安装的插件可以发现当前作用域内可见的增量服务。旧批准记录没有 <code>contracts</code> 字段时，省略 <code>discover</code> 仍关闭发现。旧版 <code>cordis.json</code> 省略该项以及仅有 <code>allowed-plugins.json</code> 时也保持关闭。</p>
 <p>对没有 <code>contracts</code> 字段的旧记录，显式的 <code>discover</code> 列表只允许按名查询。比如，允许访问 <code>example.echo</code> 后，可以调用 <code>ctx.get("example.echo")?</code>。仅仅把 <code>EchoService</code> 编译进动态库并不会给旧插件新增强类型绑定。要用 <code>ctx.get(EchoService)?</code> 按需获取服务，请用匹配的 SDK 重编并安装，再撤下旧实例并加载新版。</p>
-<p>若要在重新安装后保持关闭，请先设置 <code>"discover": []</code>。如需启用新默认，使用 <code>profile.json</code> 并通过新版 <code>kernel install</code> 重新安装。已加载的插件若授权范围改变，须先撤下再加载。</p>
+<p>若要在重新安装后保持关闭，请先设置 <code>"discover": []</code>。如需启用新默认，使用 <code>profile.json</code> 并通过新版 <code>kernel install</code> 重新安装。已加载的插件若授权范围改变，须先撤下再加载。只调整 <code>discover</code> 列表的顺序或重复填写同一项，原实例会继续运行。</p>
 <p><code>kernel check</code> 与 <code>kernel install</code> 按所选 profile 检查镜像中的契约。一个镜像为同一服务编入冲突契约时，安装会在替换旧制品前失败。宿主在装配和热加载时还会校验当前目录中的其他插件，单个包通过校验后仍可能与运行中的服务冲突。</p>
 <div class="snippet"><div class="code-head">RUST<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-rust">use plugin_sdk::{ManifestExt, host};
 
