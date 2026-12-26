@@ -438,6 +438,8 @@ let limits = ctx.resolve_intercept::<SearchPolicy>()?;
 
 **已知接口**　动态库通过 `ctx.get(MemoryService)?` 查询当前可用的服务。对[当前作用域内可见的增量服务](handbook-runtime.md#按需查询服务)，无需另写 `optional(MemoryService)`。缺失或不可见时返回 `None`。若整个插件都依赖此服务，声明 `inject(MemoryService)` 后直接调用 `ctx.memory().search(query)`。
 
+**隔离后挂载**　启动时新登记的私有实现要等当前装配提交后才可见。在同一隔离视图上通过 `inject` 挂载的子插件启动时，`child.get(MemoryService)?` 和 `child.get("memory")?` 都能读取该私有绑定。若在子插件内再次隔离到一个新标签，查询返回 `None`，不会回退到上层服务。
+
 **按名称查询**　先查调用方声明的默认依赖。可选依赖缺失或被隔离时返回 `None`，不会回退到其他实现。若同一个键对应多个主版本，需传入契约标记。具名实现和组分别使用 `ctx.get_named` 和 `ctx.get_group`。动态库默认可查询作用域内可见的增量服务。宿主可用 `discover` 限定范围，空数组关闭发现。
 
 ~~~rust

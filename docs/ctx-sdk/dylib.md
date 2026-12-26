@@ -39,7 +39,7 @@ pub trait Report {
 
 - `#[service]` 生成类型化的服务标识与调用代理。通过 `CatalogService` 声明依赖，导入 `CatalogExt` 后可用 `ctx.catalog()` 调用。
 - 动态库服务使用可序列化的异步接口，构建时自动生成编解码代码。此处显式标注 `wire`，同一份声明也可用于内置构建。需要调用其他服务时，可在方法签名中接收本次调用的 `&Ctx<'_, Call>`。自定义数据通过 `plugin_sdk::serde` 派生序列化接口，参照同文件的 `ReviewRequest`。
-- 新服务和已有服务都使用 `provide`、`inject`、`optional` 和 SDK 生成的类型化访问器。调用方在必需服务就绪后激活，服务撤回后进入等待，恢复时重新激活。
+- 本例使用宿主预先登记的共享契约。新插件只需按需查询作用域内的增量服务时，直接使用 `ctx.get(Service)?` 或 `ctx.inject::<Service>(…)`，无需额外声明 `optional`。参见[动态库常用写法](dylib-api.md#常用写法)。
 - 动态库与宿主使用[兼容标识一致的 SDK](handbook-runtime.md#不同单位独立构建)，双方可以分别构建。已登记的服务键继续按精确契约匹配。若要并行试用不兼容的接口，为新接口分配新的服务键。仅替换同一契约的实现时，调用方可以沿用。
 
 <a id="sdk-13-entry"></a>

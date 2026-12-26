@@ -38,10 +38,38 @@ fn apply(ctx: _, config: plugin_sdk::Value) {
 ```
 
 - `kernel build NAME` 和 `kernel dev NAME` 使用 NAME 作为默认插件 ID。若同一插件有多个构建名，请显式指定稳定的 `name`。
-- `ctx: _` 由宏补全为启动上下文。可省略第二个参数。声明配置类型时宏调用 `ctx.config_as::<T>()?`，按 JSON 反序列化，空配置按 `{}` 处理。反序列化失败会终止本次启动。原始文本仍用 `ctx.config()`。省略返回类型时，末尾带分号的语句之后自动补 `Ok(())`，有尾表达式时它须返回 `StartResult`。
+- `ctx: _` 由宏补全为启动上下文。配置参数可省略。省略返回类型时，末尾带分号的语句、`for`、`while` 或没有 `else` 的 `if` 之后自动补 `Ok(())`。其他尾表达式须返回 `StartResult`。
 - 宏从入口上下文直接调用的 `provide::<S>` 推导公开服务，从 `on`、`once` 等推导监听。根据事件的分发模式区分通知和 Hook。显式阶段保留，重复使用同一契约只生成一条对应方向的声明。隔离视图或子插件中的私有提供不会变成公开导出。
-- 若服务方法中还会 `emit`、`serial`、`bail` 或 `waterfall`，把 `#[plugin]` 放在包含 `apply` 和实现的内联模块上，例如 `#[plugin] mod greeter { … }`。这样宏也能读取该模块里非泛型函数和方法对 `&Ctx` 参数的直接调用。契约名要在模块中可见。其他文件、动态别名、条件编译或另一个宏生成的调用请显式声明。
+- 若服务方法中还会 `emit`、`serial`、`bail` 或 `waterfall`，把 `#[plugin]` 放在包含 `apply` 和实现的内联模块上，例如 `#[plugin] mod greeter { … }`。宏可以读取该模块里非泛型函数和方法对 `&Ctx` 参数的直接调用，保留局部 `use`、类型别名和 `#[cfg]` 条件。辅助函数中的公开服务、其他文件、动态别名、`cfg_attr` 或另一个宏生成的调用请显式声明。
 - 上述范围内的监听、异步 Hook 续体、局部挂载和清理回调可以直接返回 `async move { … }`。宏为它们补齐装箱，对 `inject`、`plugin` 和 `defer` 选择对应的异步接口。原有显式声明和 `Box::pin` 写法仍可使用。推导在编译期完成，宿主在启动前检查产物中的声明。
+
+### 读取配置
+
+`apply` 的第二个参数使用 `ctx.config_as::<T>()?` 读取。传入 JSON 对象时可以直接写成结构体。独立编译的插件从 SDK 导入 Serde，派生宏也要指向同一份依赖。
+
+```rust
+use plugin_sdk::prelude::*;
+
+#[derive(plugin_sdk::serde::Deserialize)]
+#[serde(crate = "plugin_sdk::serde")]
+struct Config {
+    #[serde(default)]
+    enabled: bool,
+}
+
+#[plugin]
+fn apply(ctx: _, config: Config) {
+    if config.enabled {
+        eprintln!("plugin enabled");
+        ctx.defer(|| {
+            eprintln!("plugin stopped");
+            Ok(())
+        });
+    }
+}
+```
+
+没有配置且没有旧版默认文本时，入口按 `{}` 反序列化。显式传入的 `null`、空字符串、`"123"` 和数字 `123` 各自保留原类型。配置与类型不匹配时，本次启动失败。结构体配置直接传 JSON 对象，不要再把对象编码成字符串。已有文本插件可继续用 `ctx.config()` 或 `ctx.config_text()` 读取去掉引号的字符串。
 
 ### 常用写法
 
@@ -56,6 +84,18 @@ fn apply(ctx: _, config: plugin_sdk::Value) {
 | 服务登记 | `ctx.provide::<S>(value)?` 直接提供，`ctx.provide::<S>()?` 预留，`ctx.provide::<S>(value, check)?` 设置就绪检查。后两种返回 `Provision<S>`。 |
 | 注册异步资源与清理 | `ctx.effect(\|\| async { Ok(\|\| async { Ok(()) }) }).await?`，可在回调后传标签。仅登记退出动作可写 `ctx.defer(\|\| async { Ok(()) })`。 |
 | 等待异步 Hook | `ctx.waterfall::<Wrap>(&id, \|\| async { … }).await?`，契约仍需 `asynchronous = true`。 |
+
+可重复触发的异步监听器需要为每次调用保留独立的捕获值。若编译器提示不能移出闭包持有的 `String` 或 `Arc`，可以在进入异步块之前复制这一份值。
+
+```rust
+ctx.on::<Request>(move |name| {
+    let prefix = prefix.clone();
+    async move {
+        eprintln!("{prefix}, {name}");
+        Ok(())
+    }
+})?;
+```
 
 | `#[plugin(...)]` 参数 | 约束与作用 |
 |---|---|

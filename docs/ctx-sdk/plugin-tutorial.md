@@ -36,7 +36,9 @@ kernel sdk-id
                     reports 消费 catalog         directory 提供 catalog
 ```
 
-[provider 实现](../../sdk/interop/tutorial/directory.rs)通过 `#[plugin]` 生成入口和声明。`apply` 读取产品配置并登记实现，业务调用由 `impl Catalog` 处理：
+本例演示宿主预先登记的共享契约，因此显式保留 `optional(ReportService)`。独立动态库按需调用增量服务时直接写 `ctx.get(ReportService)?`。首次编写插件可先运行[本地开发与热加载](handbook-runtime.md#本地开发与热加载)示例。
+
+[provider 实现](../../sdk/interop/tutorial/directory.rs)通过 `#[plugin]` 生成入口和声明。`apply` 读取产品配置并登记实现，业务调用由 `impl Catalog` 处理。
 
 ```rust
 #[plugin(name = "directory", provide(CatalogService), optional(ReportService))]

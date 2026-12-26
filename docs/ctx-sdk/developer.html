@@ -639,10 +639,12 @@ kernel sdk-id
 <p>准备 SDK 后，在仓库根目录运行以下命令。示例源码位于 <code>sdk/interop/basic/dev.rs</code>，使用<a href="#dylib-api--动态库简写">动态库简写</a>。</p>
 <div class="snippet"><div class="code-head">SH<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-sh">kernel dev greeter --src sdk/interop/basic/dev.rs --config '{"prefix":"Hello"}'
 </code></pre></div>
-<p>进程启动后，首行 JSON 的 <code>plugins</code> 字段给出本次专用目录。在另一个终端把该路径赋给 <code>DIR</code>，等首次装入成功后调用服务。</p>
+<p>进程启动后，首行 JSON 的 <code>plugins</code> 字段给出本次专用目录。在另一个终端把该路径赋给 <code>DIR</code>，等首次装入成功后调用服务。构建错误从标准错误输出，宿主在标准输出上逐行报告 JSON 状态。</p>
 <div class="snippet"><div class="code-head">SH<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-sh">kernel call greeter greet '" Ada "' --plugins "$DIR"
 </code></pre></div>
 <p>首次返回 <code>Hello, Ada!</code>。修改问候语并保存，再调用一次即可看到新版。开发进程监听入口和 rustc 记录的本地输入，合并连续保存。编译失败、接口不兼容或新实例启动被拒时，旧实例继续服务。修改插件 ID 或契约集合时需要重新启动开发会话。</p>
+<p>首次编译失败时，rustc 可能尚未列出所需的文件。此时 <code>dev</code> 也会检查入口目录下的嵌套 Rust 文件和目录变化。每轮最多检查 4096 个目录项，跳过隐藏目录、<code>target</code>、<code>node_modules</code> 和符号链接。如果修复的是扫描范围外的文件，保存一次入口文件即可重试。</p>
+<p><code>--config</code> 接受一个 JSON 值。对象中的重复字段会被拒绝。可以传 <code>--config '"123"'</code> 得到字符串，或传 <code>--config '123'</code> 得到数字。结构体用法见<a href="#dylib-api--读取配置">读取配置</a>。</p>
 <p><code>dev</code> 自动批准自己编译的本地代码，只适用于可信源码。默认会话仅含目标插件，使用临时 profile 和独立的批准目录，退出时自动清理。用 Ctrl+C 或 <code>kernel stop --plugins "$DIR"</code> 退出。正式交付继续使用 <code>build</code>、<code>check</code> 和 <code>install</code>。</p>
 <h4 id="handbook-runtime--编译插件">编译插件</h4>
 <p><code>build</code> 只编译目标插件。按 <code>plugins/NAME/src/lib.rs</code> 或 <code>NAME/src/lib.rs</code> 组织源码时可直接执行 <code>kernel build NAME</code>。第一个参数指定构建名称，<code>--src</code> 指定包含 <code>apply</code> 的入口文件，<code>--dist</code> 指定输出根目录。工具在独立进程中加载本次构建的动态库并读取声明，不调用 <code>apply</code>。只构建可信源码。</p>
@@ -747,7 +749,7 @@ done
 </code></pre></div>
 <p>需要限制调用方时再加 <code>discover</code>。例如，<code>"discover": ["example.echo"]</code> 只允许发现 <code>example.echo</code>。<code>"discover": []</code> 关闭对未声明服务的发现。限制同时适用于按名和强类型查询，已声明的依赖仍沿用原绑定。</p>
 <p><strong>升级提示</strong>　此前省略 <code>discover</code> 会关闭发现。升级后，原有 profile 省略该字段的调用方也会获得作用域内的发现权限。需要保留原限制时，在升级前显式设置空数组，尤其要检查可以转发外部请求的插件。旧版仅有 <code>allowed-plugins.json</code> 的运行目录仍默认关闭发现。</p>
-<p><code>kernel build</code> 将编入动态库的服务契约随镜像打包。<code>kernel install</code> 校验镜像摘要后读取契约。宿主装配时只为授权范围内的增量服务建立默认绑定，并检查版本、方法名、参数个数和签名。宿主会检查发现范围内编入库中的全部契约，即使当前分支没有调用它们。同键的契约存在冲突时，装配失败。已有的显式依赖、具名路由、组和自身导出优先，宿主内置服务仍沿用原声明。</p>
+<p><code>kernel build</code> 将编入动态库的服务契约随镜像打包。<code>kernel install</code> 校验镜像摘要后读取契约。宿主装配时只为授权范围内的增量服务建立默认绑定，并检查版本、方法名、参数个数和签名。宿主会检查发现范围内编入库中的全部契约，即使当前分支没有调用它们。显式声明的同键契约在首次装载和热替换时都要一致，关闭发现也不能跳过校验。已有的显式依赖、具名路由、组和自身导出优先。只声明具名实现时，<code>ctx.get("memory")</code> 和 <code>ctx.get(MemoryService)</code> 都不会从其他提供方补上默认实现。宿主内置服务仍沿用原声明。</p>
 <p>更改授权或已绑定的契约集合时，先撤回调用方，再重新加载。更换动态库 SDK 时，用 <code>kernel sdk-id</code> 核对兼容性并按目标 SDK 重编插件。</p>
 <h4 id="handbook-runtime--校验并安装插件">校验并安装插件</h4>
 <p>在目标机上，<code>--dist</code> 指向接收目录。例如接收 <code>inbox/echo-v1/</code> 后，先将插件 ID 登记到 <code>basic</code> profile。<code>--sha256</code> 使用独立审核记录中的动态库摘要。若只需安装，可省略单独的 <code>check</code>。</p>
@@ -5105,6 +5107,7 @@ pub fn resolve_intercept&lt;P: ServicePolicy&gt;(&amp;self) -&gt; Result&lt;P::V
 </table></div>
 <p><strong>清理时访问依赖。</strong> <code>defer_async</code> 可以使用 <code>ctx.get(MemoryService)?</code> 查询已绑定的服务并等待其异步方法。<code>get_named</code> 和 <code>get_group</code> 分别沿用原来的名称和成员顺序。清理时不能通过字符串发现新服务。动态库在初始化完成前回滚时尚未移交依赖，此时应允许服务不可用，并完成本地清理。</p>
 <p><strong>已知接口</strong>　动态库通过 <code>ctx.get(MemoryService)?</code> 查询当前可用的服务。对<a href="#handbook-runtime--按需查询服务">当前作用域内可见的增量服务</a>，无需另写 <code>optional(MemoryService)</code>。缺失或不可见时返回 <code>None</code>。若整个插件都依赖此服务，声明 <code>inject(MemoryService)</code> 后直接调用 <code>ctx.memory().search(query)</code>。</p>
+<p><strong>隔离后挂载</strong>　启动时新登记的私有实现要等当前装配提交后才可见。在同一隔离视图上通过 <code>inject</code> 挂载的子插件启动时，<code>child.get(MemoryService)?</code> 和 <code>child.get("memory")?</code> 都能读取该私有绑定。若在子插件内再次隔离到一个新标签，查询返回 <code>None</code>，不会回退到上层服务。</p>
 <p><strong>按名称查询</strong>　先查调用方声明的默认依赖。可选依赖缺失或被隔离时返回 <code>None</code>，不会回退到其他实现。若同一个键对应多个主版本，需传入契约标记。具名实现和组分别使用 <code>ctx.get_named</code> 和 <code>ctx.get_group</code>。动态库默认可查询作用域内可见的增量服务。宿主可用 <code>discover</code> 限定范围，空数组关闭发现。</p>
 <div class="snippet"><div class="code-head">RUST<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-rust">let Some(memory) = ctx.get("memory")? else {
     return Ok(None);
@@ -7525,11 +7528,34 @@ fn apply(ctx: _, config: plugin_sdk::Value) {
 </code></pre></div>
 <ul>
 <li><code>kernel build NAME</code> 和 <code>kernel dev NAME</code> 使用 NAME 作为默认插件 ID。若同一插件有多个构建名，请显式指定稳定的 <code>name</code>。</li>
-<li><code>ctx: _</code> 由宏补全为启动上下文。可省略第二个参数。声明配置类型时宏调用 <code>ctx.config_as::&lt;T&gt;()?</code>，按 JSON 反序列化，空配置按 <code>{}</code> 处理。反序列化失败会终止本次启动。原始文本仍用 <code>ctx.config()</code>。省略返回类型时，末尾带分号的语句之后自动补 <code>Ok(())</code>，有尾表达式时它须返回 <code>StartResult</code>。</li>
+<li><code>ctx: _</code> 由宏补全为启动上下文。配置参数可省略。省略返回类型时，末尾带分号的语句、<code>for</code>、<code>while</code> 或没有 <code>else</code> 的 <code>if</code> 之后自动补 <code>Ok(())</code>。其他尾表达式须返回 <code>StartResult</code>。</li>
 <li>宏从入口上下文直接调用的 <code>provide::&lt;S&gt;</code> 推导公开服务，从 <code>on</code>、<code>once</code> 等推导监听。根据事件的分发模式区分通知和 Hook。显式阶段保留，重复使用同一契约只生成一条对应方向的声明。隔离视图或子插件中的私有提供不会变成公开导出。</li>
-<li>若服务方法中还会 <code>emit</code>、<code>serial</code>、<code>bail</code> 或 <code>waterfall</code>，把 <code>#[plugin]</code> 放在包含 <code>apply</code> 和实现的内联模块上，例如 <code>#[plugin] mod greeter { … }</code>。这样宏也能读取该模块里非泛型函数和方法对 <code>&amp;Ctx</code> 参数的直接调用。契约名要在模块中可见。其他文件、动态别名、条件编译或另一个宏生成的调用请显式声明。</li>
+<li>若服务方法中还会 <code>emit</code>、<code>serial</code>、<code>bail</code> 或 <code>waterfall</code>，把 <code>#[plugin]</code> 放在包含 <code>apply</code> 和实现的内联模块上，例如 <code>#[plugin] mod greeter { … }</code>。宏可以读取该模块里非泛型函数和方法对 <code>&amp;Ctx</code> 参数的直接调用，保留局部 <code>use</code>、类型别名和 <code>#[cfg]</code> 条件。辅助函数中的公开服务、其他文件、动态别名、<code>cfg_attr</code> 或另一个宏生成的调用请显式声明。</li>
 <li>上述范围内的监听、异步 Hook 续体、局部挂载和清理回调可以直接返回 <code>async move { … }</code>。宏为它们补齐装箱，对 <code>inject</code>、<code>plugin</code> 和 <code>defer</code> 选择对应的异步接口。原有显式声明和 <code>Box::pin</code> 写法仍可使用。推导在编译期完成，宿主在启动前检查产物中的声明。</li>
 </ul>
+<h4 id="dylib-api--读取配置">读取配置</h4>
+<p><code>apply</code> 的第二个参数使用 <code>ctx.config_as::&lt;T&gt;()?</code> 读取。传入 JSON 对象时可以直接写成结构体。独立编译的插件从 SDK 导入 Serde，派生宏也要指向同一份依赖。</p>
+<div class="snippet"><div class="code-head">RUST<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-rust">use plugin_sdk::prelude::*;
+
+#[derive(plugin_sdk::serde::Deserialize)]
+#[serde(crate = "plugin_sdk::serde")]
+struct Config {
+    #[serde(default)]
+    enabled: bool,
+}
+
+#[plugin]
+fn apply(ctx: _, config: Config) {
+    if config.enabled {
+        eprintln!("plugin enabled");
+        ctx.defer(|| {
+            eprintln!("plugin stopped");
+            Ok(())
+        });
+    }
+}
+</code></pre></div>
+<p>没有配置且没有旧版默认文本时，入口按 <code>{}</code> 反序列化。显式传入的 <code>null</code>、空字符串、<code>"123"</code> 和数字 <code>123</code> 各自保留原类型。配置与类型不匹配时，本次启动失败。结构体配置直接传 JSON 对象，不要再把对象编码成字符串。已有文本插件可继续用 <code>ctx.config()</code> 或 <code>ctx.config_text()</code> 读取去掉引号的字符串。</p>
 <h4 id="dylib-api--常用写法">常用写法</h4>
 <p>以下写法用于动态库 <code>#[plugin]</code> 标注的入口或内联模块。宏根据直接传入的闭包选择接口，也能识别子插件的上下文和 <code>isolate</code>、<code>extend</code>、<code>filter</code>、<code>intercept</code> 返回的视图。挂载子插件时可以省略闭包末尾不用的参数。函数指针、宏外代码和内置构建仍可使用后文列出的完整接口。</p>
 <div class="table-wrap" tabindex="0"><table>
@@ -7570,6 +7596,15 @@ fn apply(ctx: _, config: plugin_sdk::Value) {
 </tr>
 </tbody>
 </table></div>
+<p>可重复触发的异步监听器需要为每次调用保留独立的捕获值。若编译器提示不能移出闭包持有的 <code>String</code> 或 <code>Arc</code>，可以在进入异步块之前复制这一份值。</p>
+<div class="snippet"><div class="code-head">RUST<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-rust">ctx.on::&lt;Request&gt;(move |name| {
+    let prefix = prefix.clone();
+    async move {
+        eprintln!("{prefix}, {name}");
+        Ok(())
+    }
+})?;
+</code></pre></div>
 <div class="table-wrap" tabindex="0"><table>
 <thead>
 <tr>
