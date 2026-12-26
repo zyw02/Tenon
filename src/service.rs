@@ -842,14 +842,6 @@ impl<'view> CallContext<'view> {
         &self.owner.imports
     }
 
-    /// SDK discovery must not offer a second route to an exported service
-    /// family. Expose only this component's declarations, never providers.
-    #[doc(hidden)]
-    #[cfg(feature = "contract-metadata")]
-    pub fn declared_exports(&self) -> &[crate::Export] {
-        &self.owner.exports
-    }
-
     /// Revision of the assembly that admitted this call.
     pub fn revision(&self) -> Option<u64> {
         match self.access {

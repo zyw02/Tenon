@@ -167,7 +167,14 @@ async fn an_undeclared_name_cannot_recover_a_private_or_missing_route() {
 
 #[cfg(feature = "wire")]
 #[tokio::test]
-async fn incremental_aliases_and_groups_reserve_exact_families_under_a_wildcard() {
+async fn incremental_aliases_and_groups_reserve_exact_families() {
+    for scoped in [false, true] {
+        check_incremental_families(scoped).await;
+    }
+}
+
+#[cfg(feature = "wire")]
+async fn check_incremental_families(scoped: bool) {
     use plugin_sdk::discovery::{IncrementalService, IncrementalServiceService, keys};
     use serde_json::Value;
 
@@ -202,6 +209,7 @@ async fn incremental_aliases_and_groups_reserve_exact_families_under_a_wildcard(
         "demo.exported",
         "demo.group",
         "demo.both",
+        "demo.internal#hidden",
         "demo.named.extra",
         "demo.named2",
     ];
@@ -215,17 +223,23 @@ async fn incremental_aliases_and_groups_reserve_exact_families_under_a_wildcard(
         Ok(())
     })
     .unwrap();
+    // Discovery can be authorized before any of the declarations are added.
+    let consumer = if scoped {
+        Manifest::new("consumer").allow_scoped_service_discovery::<IncrementalServiceService>()
+    } else {
+        Manifest::new("consumer")
+            .allow_discovery(&["demo.*".into()])
+            .unwrap()
+    };
     host::register(
         &mut builder,
-        Manifest::new("consumer")
+        consumer
             .provide::<ProbeService>(0)
             .provide_named::<IncrementalServiceService>("demo.exported#alternate", 0)
             .uses_optional_named::<IncrementalServiceService>("demo.named#private", 0)
             .uses_group::<IncrementalServiceService>("demo.group#steps", 0)
             .uses_optional_named::<IncrementalServiceService>("demo.both#private", 0)
-            .uses_optional_named::<IncrementalServiceService>("demo.both", 0)
-            .allow_discovery(&["demo.*".into()])
-            .unwrap(),
+            .uses_optional_named::<IncrementalServiceService>("demo.both", 0),
         |ctx| {
             ctx.provide_named::<IncrementalServiceService>(
                 "demo.exported#alternate",
@@ -241,6 +255,46 @@ async fn incremental_aliases_and_groups_reserve_exact_families_under_a_wildcard(
         .unwrap();
     let handle = kernel.service::<ProbeService>("main").unwrap();
     assert_eq!(ProbeService::bind(&handle).inspect().await.unwrap(), "ok");
+    handle
+        .call(|_, raw| {
+            for key in [
+                "demo.named",
+                "demo.exported",
+                "demo.group",
+                "demo.internal#hidden",
+            ] {
+                assert!(
+                    raw.get_discovered::<IncrementalServiceService>(key)
+                        .unwrap()
+                        .is_none(),
+                    "{key}"
+                );
+                assert!(
+                    raw.get_named::<IncrementalServiceService>(key).is_err(),
+                    "{key}"
+                );
+            }
+            assert_eq!(
+                raw.discovered_names::<IncrementalServiceService>().unwrap(),
+                ["demo.named.extra", "demo.named2"]
+            );
+            assert!(
+                raw.get_discovered::<IncrementalServiceService>("demo.both")
+                    .unwrap()
+                    .is_none()
+            );
+            assert!(
+                raw.get_named::<IncrementalServiceService>("demo.both")
+                    .unwrap()
+                    .is_some()
+            );
+            assert!(
+                raw.get_discovered::<IncrementalServiceService>("demo.named.extra")
+                    .unwrap()
+                    .is_some()
+            );
+        })
+        .unwrap();
 }
 
 #[cfg(feature = "wire")]
@@ -280,6 +334,24 @@ async fn catalog_does_not_advertise_a_key_reserved_by_an_absent_import() {
         .set_target("main", host::Target::from_ids(&["reader", "other"]))
         .unwrap();
     let handle = kernel.service::<ProbeService>("main").unwrap();
+    handle
+        .call(|_, ctx| {
+            assert!(
+                ctx.discovered_names::<IncrementalServiceService>()
+                    .unwrap()
+                    .is_empty()
+            );
+            assert!(
+                ctx.get_discovered::<IncrementalServiceService>("memory")
+                    .unwrap()
+                    .is_none()
+            );
+            assert!(
+                ctx.get_named::<IncrementalServiceService>("memory")
+                    .is_err()
+            );
+        })
+        .unwrap();
     assert_eq!(
         ProbeService::bind(&handle).inspect().await.unwrap(),
         "absent"

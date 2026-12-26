@@ -62,6 +62,34 @@ pub proof fn scoped_discovery(visible: Set<nat>, allow: Option<Set<nat>>, key: n
             <==> visible.contains(key) && allow.unwrap().contains(key)),
 {}
 
+/// The adapter projects complete import and export addresses onto public
+/// families before registration. Distinct addresses can reserve the same key.
+/// Rust tests cover the actual name encoding and the adapter entry points.
+pub open spec fn fallback_names(visible: Set<nat>, allow: Option<Set<nat>>,
+                               imports: Map<nat,nat>, exports: Map<nat,nat>) -> Set<nat> {
+    discovery_view(visible,allow).difference(imports.values().union(exports.values()))
+}
+
+pub proof fn reserved_families(visible: Set<nat>, allow: Option<Set<nat>>,
+                               imports: Map<nat,nat>, exports: Map<nat,nat>,
+                               slot: nat, key: nat)
+    ensures
+        imports.dom().contains(slot) ==>
+            !fallback_names(visible,allow,imports,exports).contains(imports[slot]),
+        exports.dom().contains(slot) ==>
+            !fallback_names(visible,allow,imports,exports).contains(exports[slot]),
+        fallback_names(visible,allow,imports,exports).contains(key) <==>
+            discovery_view(visible,allow).contains(key)
+            && !imports.values().contains(key) && !exports.values().contains(key),
+{
+    if imports.dom().contains(slot) {
+        assert(imports.values().contains(imports[slot]));
+    }
+    if exports.dom().contains(slot) {
+        assert(exports.values().contains(exports[slot]));
+    }
+}
+
 /// A path starts at a child and follows direct ownership (or required
 /// service) edges towards its ancestors. The path may have any finite depth.
 pub open spec fn follows(edges: Seq<Vec<usize>>, path: Seq<int>) -> bool {
