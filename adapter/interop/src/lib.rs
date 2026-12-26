@@ -12,6 +12,7 @@ mod runtime;
 mod types;
 
 pub use error::{InteropError, Result};
+pub use reference::ReferenceStats;
 pub use runtime::{Interop, WorkerHandle, current_request_id};
 pub use types::{
     BoxFuture, CallOptions, Contract, ContractInvoker, Method, RoutedCall, WorkerSpec,

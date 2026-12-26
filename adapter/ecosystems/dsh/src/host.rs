@@ -406,7 +406,7 @@ impl DshHost {
     }
 }
 
-fn startup_failure(report: &TargetReport) -> Option<String> {
+pub(crate) fn startup_failure(report: &TargetReport) -> Option<String> {
     let mut failures = Vec::new();
     for (component, error) in &report.startup_failures {
         failures.push(format!("{component}: {error}"));
@@ -432,7 +432,7 @@ fn startup_failure(report: &TargetReport) -> Option<String> {
     (!failures.is_empty()).then(|| failures.join("; "))
 }
 
-fn ensure_mounted(report: &TargetReport) -> DshResult<()> {
+pub(crate) fn ensure_mounted(report: &TargetReport) -> DshResult<()> {
     if let Some(failures) = startup_failure(report) {
         return Err(failures.into());
     }

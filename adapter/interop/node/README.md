@@ -91,8 +91,14 @@ codec destroys its local object after the last grantee is gone, or when the
 owner revokes the whole reference. New exports are rejected while that last
 release is in flight and after the tag is destroyed. An owner-side signal
 abort is attempted to every current grantee before errors are returned;
-ignored responses do not overwrite a successful abort. Business handlers
-remain responsible for decoding arguments and encoding results:
+ignored responses do not overwrite a successful abort. `referenceStats()`
+reports local/remote reference and signal counts; abort cleanup also removes
+the corresponding remote-map entry. Adapters forwarding a fresh request-scoped
+AbortSignal must notify `signalAbort` after settlement to clear grantee caches
+and then release the owner tag; this prevents per-call leaks. The host compacts
+sequential retired tokens into ranges rather than dropping their anti-replay
+tombstones.
+Business handlers remain responsible for decoding arguments and encoding results:
 
 ```js
 handlers.set("callbacks.run", payload => {

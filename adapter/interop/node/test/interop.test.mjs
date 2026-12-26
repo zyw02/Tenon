@@ -298,6 +298,10 @@ test("AbortSignal references propagate abort and ignore duplicate notification",
   controller.abort();
   await aborted;
   assert.equal(remoteSignal.aborted, true);
+  assert.equal(aCodec.referenceStats().remoteSignals, 0);
+  assert.equal(aCodec.referenceStats().remoteReferences, 0);
+  assert.equal(bCodec.referenceStats().remoteSignals, 0);
+  assert.equal(bCodec.referenceStats().remoteReferences, 0);
   assert.deepEqual(bCodec.invokeLocal({
     reference: aCodec.encode(controller.signal).$aiosRef,
   }, { method: "signalAbort" }), { handled: "ignored" });

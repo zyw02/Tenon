@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["interop", "ecosystems/dsh"]
+members = ["interop", "ecosystems/dsh", "ecosystems/openclaw", "ecosystems/claude-code"]
 
 [workspace.package]
 version = "0.1.0"

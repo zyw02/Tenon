@@ -103,6 +103,37 @@ cargo test --manifest-path adapter/ecosystems/dsh/Cargo.toml \
   --test sdk-minimal-tool-bash scripted_bash_callback_exceeds_thirty_seconds -- --ignored
 ```
 
+## Direct external tool pilots
+
+Two independent pilots reuse `DirectToolHost` without changing the original
+plugin sources. A contains one directly registered plugin and its async
+callback codec; B runs the complete native sdk-minimal application with no
+component disabled. The Kernel registers one translated tool in B's native
+registry, with idempotent rollback armed before registration. B withdrawal
+removes its native registration; final unmount retires A's execute tag.
+
+- `ecosystems/openclaw`: original `correlation-id-generator`, including native
+  four-argument execute and `content/details` projection.
+- `ecosystems/claude-code`: original `dice-tool` Mod, including `session.start`,
+  direct `tool.call`, and `{ result, isError }` projection. The `mcp__` prefix is
+  only Claude Code's tool naming rule; there is no MCP server or transport.
+
+See their local READMEs for contracts and fixture provenance. Run:
+
+```sh
+cargo test --manifest-path adapter/ecosystems/openclaw/Cargo.toml --all-targets
+cargo test --manifest-path adapter/ecosystems/claude-code/Cargo.toml --all-targets
+
+/home/10361094/Desktop/hxli/code/aios/unified-plugin-layer/claude-code-release/node_modules/@anthropic-ai/claude-code-linux-x64/claude \
+  plugin test adapter/ecosystems/claude-code/tests/fixtures/dice-tool
+```
+
+The integration includes native callback checks, model tool/result events,
+invalid arguments, forged-callback rejection, B stop/restart, stale-reference
+rejection, fail-once disposal retry, live-B transport-loss rejection, per-call
+signal accounting, and cleanup. These are two direct-tool proofs, not general
+OpenClaw or Claude Code plugin-system compatibility.
+
 ## M0 scope limit
 
 The M0 baseline supports the **sdk-minimal read-only tool-fs path and the
@@ -113,7 +144,9 @@ not claim:
 
 - every DSH service, large streaming reads, images, mutation tools, general
   events, or all hook modes;
-- OpenClaw or Claude Code compatibility;
+- general OpenClaw or Claude Code compatibility beyond the two documented
+  direct-tool pilots, including gateways, channels, skills, agents, general
+  hooks, UI, or MCP support;
 - replacement of the native B Agent Loop with a completed Rust core loop;
 - arbitrary JavaScript Futures, generators, async iterables, or transparent
   behavior for every class instance;

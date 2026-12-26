@@ -201,6 +201,18 @@ pub trait DshWorkingDirectory {
     async fn ensure(&self, agent: Value, signal: Option<Value>) -> Result<String>;
 }
 
+/// Kernel-internal registration of one external direct tool in B's native registry.
+#[service(
+    key = "adapter.dsh.directTool",
+    version = "1.0",
+    accessor = "direct_tool_registration",
+    rename_all = "camelCase"
+)]
+pub trait DirectToolRegistration {
+    async fn register(&self, description: Value) -> Result<Value>;
+    async fn unregister(&self, name: String) -> Result<Value>;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -60,6 +60,21 @@ and `dsh.workingDirectory`. There is no public `remote.call(service, method, arg
 operation. Host lifecycle contracts are similarly explicit. A request that is
 not present in the consumer's binding is rejected before execution.
 
+Direct external-tool pilots use separate `openclaw.directTool` and
+`claudeCode.mod.directTool` contracts, each with only `register` and
+`unregister`. A owns the original execute callback and is the registration
+consumer, so only its current-epoch tag can be granted to B. B translates the
+native result into its own DSH `ToolDefinition`; Rust never invokes the plugin
+callback directly or forwards an arbitrary service/method pair. Claude Mod
+execution is a direct `tool.call` hook, not an MCP transport.
+
+Registration cleanup suppresses a revoked/unknown unregister result only when
+the provider's actual child process has exited (`try_wait`). A closed interop
+channel with a live SDK process is an error, not proof of native withdrawal.
+Request-scoped AbortSignals are notified with `signalAbort` after callback
+settlement to clear grantee caches, then released by their owner. Codec
+`referenceStats()` exposes local and remote signal counts for leak assertions.
+
 An async contract method is rejected on the sync channel and a synchronous
 method is rejected on the control channel. The synchronous channel uses an I/O
 worker plus `Atomics.wait`; the Cordis event loop never attempts to wait for its
@@ -100,7 +115,10 @@ For every routed payload the host walks tags:
   destroy its local object only when no other grantee remains (or when the
   owner explicitly revokes the whole reference). A release in flight rejects
   new exports, and a destroyed or outcome-unknown release retires the tag; only
-  a failure known not to have dispatched may reopen it;
+  a failure known not to have dispatched may reopen it. Ordinary tokens use
+  exact tombstones; `prefix:<canonical-positive-sequence>` tokens (no leading
+  zeroes) use coalesced retired ranges, so short-lived sequential references
+  stay bounded without reopening old tags or aliasing other spellings;
 - an owner-side signal abort is attempted to every current grantee before any
   error is returned; a grantee-side abort returns to the owner. A disconnected
   recipient does not block the others, and an ignored response cannot hide a

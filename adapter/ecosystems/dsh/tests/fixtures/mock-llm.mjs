@@ -15,7 +15,16 @@ function resolveScript(script) {
     || script.commands.some(command => typeof command !== 'string' || command.length === 0))) {
     throw new Error('mock-llm: config.script.commands must be a non-empty string array');
   }
-  if (script.commands === undefined
+  if (script.calls !== undefined && (!Array.isArray(script.calls)
+    || script.calls.length === 0
+    || script.calls.some(call => !call || typeof call.name !== 'string' || call.name.length === 0
+      || !call.arguments || typeof call.arguments !== 'object' || Array.isArray(call.arguments)))) {
+    throw new Error('mock-llm: config.script.calls must contain named tool calls with object arguments');
+  }
+  if (script.calls !== undefined && script.commands !== undefined) {
+    throw new Error('mock-llm: calls and commands are mutually exclusive');
+  }
+  if (script.calls === undefined && script.commands === undefined
     && (typeof script.filePath !== 'string' || script.filePath.length === 0)) {
     throw new Error('mock-llm: config.script.filePath must be a non-empty string');
   }
@@ -30,6 +39,9 @@ function resolveScript(script) {
   return {
     ...script.filePath === undefined ? {} : { filePath: script.filePath },
     ...script.commands === undefined ? {} : { commands: script.commands.slice() },
+    ...script.calls === undefined ? {} : {
+      calls: script.calls.map(call => ({ name: call.name, arguments: structuredClone(call.arguments) })),
+    },
     ...script.offset === undefined ? {} : { offset: script.offset },
     ...script.limit === undefined ? {} : { limit: script.limit },
     finalText: script.finalText ?? 'Read tool completed.',
@@ -50,16 +62,19 @@ function recordRequest(path, options) {
 }
 
 function toolCallChunks(script, callIndex = 0) {
-  const bash = script.commands !== undefined;
-  const name = bash ? 'bash' : 'read';
-  const id = bash ? `aios-dsh-bash-call-${callIndex}` : 'aios-dsh-read-call';
-  const args = JSON.stringify(bash ? {
-    command: script.commands[callIndex],
-  } : {
-    file_path: script.filePath,
-    ...script.offset === undefined ? {} : { offset: script.offset },
-    ...script.limit === undefined ? {} : { limit: script.limit },
-  });
+  const custom = script.calls !== undefined;
+  const bash = !custom && script.commands !== undefined;
+  const name = custom ? script.calls[callIndex].name : bash ? 'bash' : 'read';
+  const id = custom
+    ? `aios-dsh-direct-call-${callIndex}`
+    : bash ? `aios-dsh-bash-call-${callIndex}` : 'aios-dsh-read-call';
+  const args = JSON.stringify(custom
+    ? script.calls[callIndex].arguments
+    : bash ? { command: script.commands[callIndex] } : {
+      file_path: script.filePath,
+      ...script.offset === undefined ? {} : { offset: script.offset },
+      ...script.limit === undefined ? {} : { limit: script.limit },
+    });
   return [
     { type: 'block-start', index: 0, blockType: 'tool-call' },
     {
@@ -116,9 +131,10 @@ export async function apply(ctx, config = {}) {
       recordRequest(config.requestsFile, options);
       options.signal?.throwIfAborted();
       const toolResults = options.messages.filter(message => message.role === 'tool').length;
-      const needsTool = script.commands === undefined
+      const callCount = script.calls?.length ?? script.commands?.length;
+      const needsTool = callCount === undefined
         ? toolResults === 0
-        : toolResults < script.commands.length;
+        : toolResults < callCount;
       yield* needsTool
         ? toolCallChunks(script, toolResults)
         : finalTextChunks(script.finalText);

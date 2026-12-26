@@ -1,0 +1,10 @@
+{
+  "name": "correlation-id-generator",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "为每次排障请求生成唯一的 correlation_id",
+  "openclaw": {
+    "extensions": ["./index.ts"]
+  }
+}

@@ -1,0 +1,285 @@
+//! sdk-minimal calling one original Claude Code Mod tool without MCP.
+
+#[allow(dead_code)]
+#[path = "../../dsh/tests/common/mod.rs"]
+mod common;
+
+use std::{
+    path::{Path, PathBuf},
+    process::Command,
+    time::Duration,
+};
+
+use aios_adapter_claude_code::{
+    DICE_TOOL, mount_payload, plugin_worker_spec, start, worker_script,
+};
+use aios_adapter_dsh::{ProviderWorkerOptions, default_dsh_root, provider_worker_spec};
+use aios_adapter_interop::CallOptions;
+use common::{SdkClient, TestResult, assistant_text, tool_events};
+use regex::Regex;
+use serde_json::{Value, json};
+
+const FINAL_TEXT: &str = "AIOS_CLAUDE_MOD_DIRECT_TOOL_FINAL";
+
+fn manifest_path(relative: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join(relative)
+}
+
+fn node_24() -> PathBuf {
+    std::env::var_os("AIOS_NODE").map_or_else(
+        || PathBuf::from("/home/10361094/.config/nvm/versions/node/v24.22.3/bin/node"),
+        Into::into,
+    )
+}
+
+fn process_alive(pid: u32) -> bool {
+    Command::new("kill")
+        .arg("-0")
+        .arg(pid.to_string())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+fn generate_overlay(directory: &Path) -> TestResult<PathBuf> {
+    let standin = manifest_path("node/standin-plugin.mjs");
+    let model = manifest_path("../dsh/tests/fixtures/mock-llm.mjs");
+    let overlay = directory.join("sdk-minimal.claude-mod.patch.yml");
+    std::fs::write(
+        &overlay,
+        format!(
+            "- id: tool-registry-native\n  config:\n    allow: [mcp__dice-tool__roll]\n- insert:\n    - id: claude-code-direct-tool\n      name: '{}'\n      config:\n        worker: !!js process.env.AIOS_INTEROP_WORKER\n        socketPath: !!js process.env.AIOS_INTEROP_CONTROL\n        syncSocketPath: !!js process.env.AIOS_INTEROP_SYNC\n        token: !!js process.env.AIOS_INTEROP_TOKEN\n    - id: mock-llm\n      name: '{}'\n      config:\n        dshRoot: !!js process.env.AIOS_DSH_ROOT\n        requestsFile: !!js process.env.AIOS_DSH_MOCK_REQUESTS_FILE\n        script:\n          calls: !!js JSON.parse(process.env.AIOS_DIRECT_TOOL_CALLS)\n          finalText: !!js process.env.AIOS_DSH_MOCK_FINAL_TEXT\n",
+            standin.display(),
+            model.display(),
+        ),
+    )?;
+    Ok(overlay)
+}
+
+fn assert_roll_turn(notifications: &[Value]) {
+    let calls = tool_events(notifications, "tool/call");
+    assert_eq!(
+        calls.len(),
+        2,
+        "expected valid and invalid roll calls: {calls:?}"
+    );
+    assert!(calls.iter().all(|call| call["data"]["name"] == DICE_TOOL));
+    assert_eq!(
+        serde_json::from_str::<Value>(calls[0]["data"]["arguments"].as_str().unwrap()).unwrap(),
+        json!({"sides": 6})
+    );
+    assert_eq!(
+        serde_json::from_str::<Value>(calls[1]["data"]["arguments"].as_str().unwrap()).unwrap(),
+        json!({"sides": 1})
+    );
+    let results = tool_events(notifications, "tool/result");
+    assert_eq!(results.len(), 2);
+    assert_eq!(results[0]["data"]["error"], Value::Null);
+    assert_eq!(results[0]["data"]["message"]["isError"], false);
+    let valid = results[0]["data"]["message"].to_string();
+    assert!(
+        Regex::new(r"Rolled [1-6] on a d6\.")
+            .unwrap()
+            .is_match(&valid),
+        "unexpected valid roll result: {valid}"
+    );
+    assert!(results[0]["data"]["meta"]["claudeCodeMod"]["result"].is_string());
+    assert_eq!(results[1]["data"]["message"]["isError"], true);
+    assert!(
+        results[1]["data"]["message"]
+            .to_string()
+            .contains("sides must be an integer of 2 or more")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn sdk_minimal_calls_original_claude_mod_and_recovers() -> TestResult<()> {
+    let node = node_24();
+    let dsh_root = default_dsh_root();
+    assert!(node.exists());
+    let temp = tempfile::tempdir()?;
+    let work = temp.path().join("work");
+    let home = temp.path().join("home");
+    let interop_root = temp.path().join("interop");
+    std::fs::create_dir(&work)?;
+    std::fs::create_dir(&home)?;
+    let requests = temp.path().join("requests.jsonl");
+    let overlay = generate_overlay(temp.path())?;
+    let plugin = manifest_path("tests/fixtures/dice-tool/hooks/register.ts");
+    let mut provider = provider_worker_spec(ProviderWorkerOptions {
+        node: &node,
+        dsh_root: &dsh_root,
+        overlay: &overlay,
+        dsh_home: &home,
+        cwd: &work,
+        read_path: &work,
+        requests_file: &requests,
+        final_text: FINAL_TEXT,
+    });
+    provider.env.insert(
+        "AIOS_DIRECT_TOOL_CALLS".into(),
+        serde_json::to_string(&[
+            json!({ "name": DICE_TOOL, "arguments": {"sides": 6} }),
+            json!({ "name": DICE_TOOL, "arguments": {"sides": 1} }),
+        ])?,
+    );
+    let release_failure = temp.path().join("release-failure.flag");
+    let mut plugin_spec = plugin_worker_spec(&node, &worker_script(), &work, &plugin);
+    plugin_spec.env.insert(
+        "AIOS_DIRECT_TOOL_TEST_RELEASE_FAIL_ONCE".into(),
+        release_failure.display().to_string(),
+    );
+    let mut host = start(&interop_root, plugin_spec, provider, mount_payload()).await?;
+    let plugin_snapshot = host.plugin_worker();
+    let first_provider = host.provider_worker().await;
+    assert_ne!(plugin_snapshot.pid, first_provider.pid);
+
+    let description = host.describe_plugin().await?;
+    assert_eq!(description["plugin"], "dice-tool");
+    assert_eq!(description["transport"], "claude-code-mod");
+    assert_eq!(description["nativeDependencies"], json!([]));
+    assert_eq!(description["tools"].as_array().unwrap().len(), 1);
+    assert_eq!(description["tools"][0]["name"], DICE_TOOL);
+    assert_eq!(
+        description["tools"][0]["parameters"]["properties"]["sides"]["minimum"],
+        2
+    );
+
+    let reference = description["tools"][0]["execute"]["$aiosRef"].clone();
+    let native = host
+        .plugin_handle()
+        .call(
+            "interop.reference",
+            "1",
+            "invoke",
+            json!({"reference": reference, "method": null, "args": [{"sides": 6}, null]}),
+            CallOptions::default(),
+        )
+        .await?;
+    assert!(Regex::new(r"^Rolled [1-6] on a d6\.$")?.is_match(native["result"].as_str().unwrap()));
+    let invalid = host
+        .plugin_handle()
+        .call(
+            "interop.reference",
+            "1",
+            "invoke",
+            json!({"reference": reference, "method": null, "args": [{"sides": 1}, null]}),
+            CallOptions::default(),
+        )
+        .await?;
+    assert_eq!(invalid["isError"], true);
+    assert!(
+        invalid["result"]
+            .as_str()
+            .unwrap()
+            .contains("integer of 2 or more")
+    );
+
+    let (stdin, stdout) = host.take_provider_stdio().await?;
+    let mut sdk = SdkClient::new(stdin, stdout);
+    sdk.initialize(&work).await?;
+    let notifications = sdk
+        .run_turn("claude-mod-initial", "Roll d6 and then reject d1.")
+        .await?;
+    assert_roll_turn(&notifications);
+    assert!(assistant_text(&notifications).contains(FINAL_TEXT));
+    let provider_description = host.describe_provider().await?;
+    assert_eq!(provider_description["transport"], "claude-code-mod");
+    assert_eq!(provider_description["nativeDependencies"], json!(["tools"]));
+    assert_eq!(provider_description["tools"].as_array().unwrap().len(), 1);
+    assert_eq!(provider_description["calls"][DICE_TOOL], 2);
+    assert_eq!(provider_description["references"]["localSignals"], 0);
+    let latest_description = host.describe_plugin().await?;
+    assert_eq!(latest_description["references"]["remoteSignals"], 0);
+    assert_eq!(latest_description["references"]["remoteReferences"], 0);
+    let references = host.reference_stats();
+    assert_eq!(references.grants, 1);
+    assert_eq!(references.retired, 0);
+    assert_eq!(references.retired_ranges, 1);
+
+    host.stop_provider().await?;
+    assert!(host.plugin_worker().healthy);
+    assert_eq!(host.plugin_worker().pid, plugin_snapshot.pid);
+    assert!(!process_alive(first_provider.pid));
+    let restarted = host.restart_provider().await?;
+    assert_eq!(restarted.id, first_provider.id);
+    assert_eq!(restarted.epoch, first_provider.epoch + 1);
+    assert_ne!(restarted.pid, first_provider.pid);
+    let (stdin, stdout) = host.take_provider_stdio().await?;
+    let mut sdk = SdkClient::new(stdin, stdout);
+    sdk.initialize(&work).await?;
+    let notifications = sdk
+        .run_turn("claude-mod-restarted", "Roll again after B restarts.")
+        .await?;
+    assert_roll_turn(&notifications);
+    assert!(assistant_text(&notifications).contains(FINAL_TEXT));
+    assert_eq!(
+        host.describe_provider().await?["references"]["localSignals"],
+        0
+    );
+    assert_eq!(
+        host.describe_plugin().await?["references"]["remoteSignals"],
+        0
+    );
+    assert_eq!(
+        host.describe_plugin().await?["references"]["remoteReferences"],
+        0
+    );
+    let references = host.reference_stats();
+    assert_eq!(references.grants, 1);
+    assert_eq!(references.retired, 0);
+    assert_eq!(references.retired_ranges, 1);
+
+    std::fs::write(&release_failure, "fail once")?;
+    assert!(host.unmount_plugin().await.is_err());
+    assert_eq!(host.describe_plugin().await?["cleanup"], "failed");
+    assert_eq!(
+        host.describe_plugin().await?["tools"]
+            .as_array()
+            .map_or(0, Vec::len),
+        1
+    );
+    host.unmount_plugin().await?;
+    assert!(
+        host.describe_provider().await?["tools"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(host.describe_plugin().await?["cleanup"], "disposed");
+    assert!(
+        host.describe_plugin().await?["tools"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    let stale = host
+        .plugin_handle()
+        .call(
+            "interop.reference",
+            "1",
+            "invoke",
+            json!({"reference": reference, "method": null, "args": [{"sides": 6}, null]}),
+            CallOptions::default(),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(stale.code(), "binding_retired");
+    sdk.request("shutdown", json!({})).await?;
+    drop(sdk);
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while process_alive(restarted.pid) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .map_err(|_| "Claude Mod provider did not exit after SDK shutdown")?;
+    host.stop_provider().await?;
+    host.shutdown().await?;
+    assert!(!process_alive(plugin_snapshot.pid));
+    assert!(!process_alive(restarted.pid));
+    assert!(!interop_root.join(&plugin_snapshot.id).exists());
+    assert!(!interop_root.join(&restarted.id).exists());
+    Ok(())
+}

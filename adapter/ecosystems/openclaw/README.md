@@ -1,0 +1,50 @@
+# OpenClaw direct-tool pilot
+
+This crate adapts only the original `correlation-id-generator` plugin's
+`generate_correlation_id` tool. It does not start an OpenClaw gateway, channel,
+agent loop, hook, or background task.
+
+```text
+A: original index.ts + registerTool capture + async callback codec
+       │ execute(toolCallId, params, signal?, onUpdate?)
+       ▼
+Rust DirectToolHost + Kernel + interop
+       │ openclaw.directTool register/unregister
+       ▼
+B: full dsh --profile sdk-minimal + native tools registry + standin
+```
+
+A narrowly scoped Node `module.registerHooks` resolver maps only the original
+entry's public `openclaw/plugin-sdk/plugin-entry` import to the pinned release.
+It is deregistered immediately after import; the TypeScript source is unchanged.
+The plugin registers no other capability. An unexpected API or tool fails mount
+instead of being silently ignored.
+
+B constructs a real DSH `ToolDefinition`. OpenClaw's `{ content, details }`
+becomes a canonical `{ text, details }` value, text content, and
+`meta.openclaw.details`. `parameters` remains the original JSON Schema. B calls
+A with the native four-argument execute signature, including the actual call id
+and `exec.signal`. B's registry disposer is withdrawn before A retires its
+execute reference with owner-wide `interop.reference.release`.
+
+The byte-identical fixture and hashes are in
+`tests/fixtures/correlation-id-generator/SOURCE.txt`. Random IDs have only 16
+random bits; tests assert their format and text/details consistency, not a
+false guarantee that every pair must differ.
+
+Run:
+
+```sh
+cargo test --manifest-path adapter/ecosystems/openclaw/Cargo.toml --all-targets
+```
+
+The integration covers direct native callback results, two SDK model calls,
+metadata, forged-callback and undeclared-method rejection, B stop/restart,
+stale-reference rejection, and process/socket cleanup. Additional counterexamples
+prove that a fail-once release can be retried, live-B transport loss is not
+reported as native withdrawal, and local/remote signal and reference counts
+return to their baselines after every call. Sequential host tombstones coalesce
+into bounded ranges without reopening old tags.
+`AIOS_DIRECT_TOOL_TEST_RELEASE_FAIL_ONCE` and
+`AIOS_DIRECT_TOOL_TEST_DROP_BEFORE_UNREGISTER` are inert test-only file hooks
+when their exact files are absent.

@@ -67,10 +67,80 @@ impl GrantRecord {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct RetiredRangeKey {
+    owner: String,
+    owner_epoch: u64,
+    prefix: String,
+}
+
 #[derive(Default)]
 struct ReferenceState {
     grants: HashMap<ReferenceKey, GrantRecord>,
     retired: HashSet<ReferenceKey>,
+    retired_ranges: HashMap<RetiredRangeKey, Vec<(u64, u64)>>,
+}
+
+impl ReferenceState {
+    fn is_retired(&self, key: &ReferenceKey) -> bool {
+        self.retired.contains(key)
+            || sequential_token(key).is_some_and(|(prefix, sequence)| {
+                self.retired_ranges
+                    .get(&RetiredRangeKey {
+                        owner: key.owner.clone(),
+                        owner_epoch: key.owner_epoch,
+                        prefix,
+                    })
+                    .is_some_and(|ranges| {
+                        ranges
+                            .iter()
+                            .any(|(start, end)| (*start..=*end).contains(&sequence))
+                    })
+            })
+    }
+
+    fn retire(&mut self, key: &ReferenceKey) {
+        if let Some((prefix, sequence)) = sequential_token(key) {
+            let ranges = self
+                .retired_ranges
+                .entry(RetiredRangeKey {
+                    owner: key.owner.clone(),
+                    owner_epoch: key.owner_epoch,
+                    prefix,
+                })
+                .or_default();
+            let mut start = sequence;
+            let mut end = sequence;
+            ranges.retain(|(other_start, other_end)| {
+                if other_end.saturating_add(1) < start || end.saturating_add(1) < *other_start {
+                    return true;
+                }
+                start = start.min(*other_start);
+                end = end.max(*other_end);
+                false
+            });
+            ranges.push((start, end));
+            ranges.sort_unstable();
+        } else {
+            self.retired.insert(key.clone());
+        }
+    }
+}
+
+fn sequential_token(key: &ReferenceKey) -> Option<(String, u64)> {
+    let (prefix, sequence) = key.token.rsplit_once(':')?;
+    if prefix.is_empty() {
+        return None;
+    }
+    let numeric = sequence.parse::<u64>().ok()?;
+    (numeric > 0 && sequence == numeric.to_string()).then(|| (prefix.to_owned(), numeric))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReferenceStats {
+    pub grants: usize,
+    pub retired: usize,
+    pub retired_ranges: usize,
 }
 
 #[derive(Default)]
@@ -79,10 +149,19 @@ pub struct ReferenceGrants {
 }
 
 impl ReferenceGrants {
+    pub fn stats(&self) -> ReferenceStats {
+        let state = self.state.lock().expect("reference grants poisoned");
+        ReferenceStats {
+            grants: state.grants.len(),
+            retired: state.retired.len(),
+            retired_ranges: state.retired_ranges.values().map(Vec::len).sum(),
+        }
+    }
+
     fn grant(&self, reference: &Reference, grantee: &str) -> Result<()> {
         let mut state = self.state.lock().expect("reference grants poisoned");
         let key = reference.key();
-        if state.retired.contains(&key) {
+        if state.is_retired(&key) {
             return Err(InteropError::permission("reference was destroyed"));
         }
         if state
@@ -114,7 +193,7 @@ impl ReferenceGrants {
 
     pub fn contains(&self, reference: &Reference, grantee: &str) -> bool {
         let state = self.state.lock().expect("reference grants poisoned");
-        !state.retired.contains(&reference.key())
+        !state.is_retired(&reference.key())
             && state.grants.get(&reference.key()).is_some_and(|record| {
                 record.matches(reference) && record.grantees.contains(grantee)
             })
@@ -241,7 +320,7 @@ impl ReferenceGrants {
     /// lock, so a concurrent grant cannot pass between them.
     pub fn complete_release(&self, reference: &Reference) {
         let mut state = self.state.lock().expect("reference grants poisoned");
-        state.retired.insert(reference.key());
+        state.retire(&reference.key());
         state.grants.remove(&reference.key());
     }
 
@@ -265,6 +344,7 @@ impl ReferenceGrants {
             key.owner != worker && !record.grantees.is_empty()
         });
         state.retired.retain(|key| key.owner != worker);
+        state.retired_ranges.retain(|key, _| key.owner != worker);
     }
 }
 
@@ -313,5 +393,65 @@ mod tests {
         grants.complete_release(&reference);
         assert!(grants.grant(&reference, "c").is_err());
         assert!(!grants.contains(&reference, "b"));
+    }
+
+    #[test]
+    fn noncanonical_sequence_spellings_keep_exact_identity() {
+        let grants = ReferenceGrants::default();
+        let reference = |token: &str| Reference {
+            kind: ReferenceKind::Signal,
+            owner: "a".into(),
+            owner_epoch: 1,
+            token: token.into(),
+            sync: false,
+        };
+        let canonical = reference("codec:1");
+        let leading_zero = reference("codec:01");
+        grants.grant(&canonical, "b").unwrap();
+        grants.grant(&leading_zero, "b").unwrap();
+        assert!(!grants.release(&canonical, "b"));
+        grants.complete_release(&canonical);
+        assert!(grants.contains(&leading_zero, "b"));
+        grants.grant(&leading_zero, "c").unwrap();
+        assert!(grants.release(&leading_zero, "b"));
+        assert!(!grants.release(&leading_zero, "c"));
+        grants.complete_release(&leading_zero);
+        assert!(!grants.contains(&leading_zero, "b"));
+        assert_eq!(grants.stats().retired, 1);
+        assert_eq!(grants.stats().retired_ranges, 1);
+    }
+
+    #[test]
+    fn sequential_tombstones_coalesce_without_reopening_old_tags() {
+        let grants = ReferenceGrants::default();
+        let reference = |token: &str| Reference {
+            kind: ReferenceKind::Signal,
+            owner: "a".into(),
+            owner_epoch: 1,
+            token: token.into(),
+            sync: false,
+        };
+        for token in ["codec:1", "codec:2", "codec:4"] {
+            let tag = reference(token);
+            grants.grant(&tag, "b").unwrap();
+            assert!(!grants.release(&tag, "b"));
+            grants.complete_release(&tag);
+        }
+        assert_eq!(grants.stats().retired_ranges, 2);
+        assert_eq!(grants.stats().retired, 0);
+        for token in ["codec:1", "codec:2", "codec:4"] {
+            assert!(grants.grant(&reference(token), "c").is_err());
+        }
+        let third = reference("codec:3");
+        grants.grant(&third, "b").unwrap();
+        assert!(!grants.release(&third, "b"));
+        grants.complete_release(&third);
+        assert_eq!(grants.stats().retired_ranges, 1);
+        assert!(grants.grant(&third, "c").is_err());
+        let fifth = reference("codec:5");
+        grants.grant(&fifth, "c").unwrap();
+        grants.revoke_worker("a");
+        assert_eq!(grants.stats().grants, 0);
+        assert_eq!(grants.stats().retired_ranges, 0);
     }
 }

@@ -371,6 +371,7 @@ export function createValueCodec(endpoint, { isSync = false, requestTimeoutMs = 
     const controller = remoteSignals.get(key);
     if (!controller) return { handled: "ignored" };
     remoteSignals.delete(key);
+    remotes.delete(key);
     controller.abort();
     return { handled: "aborted" };
   }
@@ -476,12 +477,26 @@ export function createValueCodec(endpoint, { isSync = false, requestTimeoutMs = 
     localTags = new WeakMap();
   }
 
+  function referenceStats() {
+    let localSignals = 0;
+    for (const entry of locals.values()) {
+      if (entry.tag.kind === "signal") localSignals += 1;
+    }
+    return {
+      localSignals,
+      remoteSignals: remoteSignals.size,
+      localReferences: locals.size,
+      remoteReferences: remotes.size,
+    };
+  }
+
   const codec = {
     encode,
     decode,
     invokeLocal,
     invokeLocalSync,
     ownsReference,
+    referenceStats,
     decodeLocalReference: tag => localReference(tag).value,
     dispose,
   };

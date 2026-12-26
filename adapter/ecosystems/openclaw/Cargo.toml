@@ -1,0 +1,16 @@
+[package]
+name = "aios-adapter-openclaw"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+aios-adapter-dsh = { path = "../dsh" }
+aios-adapter-interop = { path = "../../interop" }
+serde_json.workspace = true
+
+[dev-dependencies]
+regex = "1"
+tempfile = "3"
+tokio.workspace = true

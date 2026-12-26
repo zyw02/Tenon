@@ -230,6 +230,10 @@ impl Interop {
             })
     }
 
+    pub fn reference_stats(&self) -> crate::reference::ReferenceStats {
+        self.inner.references.stats()
+    }
+
     pub fn workers(&self) -> Vec<WorkerHandle> {
         let workers = self.inner.workers.read().expect("workers poisoned");
         let mut ids: Vec<_> = workers.keys().cloned().collect();
@@ -334,6 +338,13 @@ impl WorkerHandle {
 
     pub fn healthy(&self) -> bool {
         self.worker.healthy.load(Ordering::Acquire)
+    }
+
+    /// Check the actual child process, not merely the interop channel state.
+    /// A revoked transport can coexist with a live native SDK process.
+    pub async fn process_exited(&self) -> Result<bool> {
+        let mut child = self.worker.child.lock().await;
+        Ok(child.try_wait().map_err(InteropError::from)?.is_some())
     }
 
     /// Take the process stdin when `pipe_stdio` was enabled. This stream is not
