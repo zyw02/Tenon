@@ -332,7 +332,7 @@ pub fn isolate<S: Service>(&mut self, label: Option<ScopeLabel>) -> Ctx<'_, Setu
 pub fn isolate<S: Service>(&self, label: Option<ScopeLabel>) -> Ctx<'_, Call>
 ~~~
 
-隔离单项服务。隔离视图不向父级回退查找该服务。内置 Rust 插件通过原有导入键选择隔离实现时，仍保留该导入的注入值和拦截配置。只有局部 `ctx.inject` 重新声明该服务时，才会遮蔽父级注入值。
+隔离单项服务。动态库在当前作用域使用宿主已批准的增量服务契约时，无需另写 `optional`。隔离视图不向父级回退查找该服务。内置 Rust 插件通过原有导入键选择隔离实现时，仍保留该导入的注入值和拦截配置。只有局部 `ctx.inject` 重新声明该服务时，才会遮蔽父级注入值。
 
 **参数**
 
@@ -431,14 +431,14 @@ let limits = ctx.resolve_intercept::<SearchPolicy>()?;
 
 | 写法 | 返回值 | 使用条件 |
 |---|---|---|
-| `ctx.get("memory")?` | `Option<DynamicService<'_>>` | 启动阶段仅查声明依赖。调用阶段可按授权发现新服务。动态库自动生成编解码器，内置模式需启用 `wire` 并为已声明的服务生成 `wire` 契约。 |
+| `ctx.get("memory")?` | `Option<DynamicService<'_>>` | 启动阶段仅查已装配的绑定。调用阶段可按授权发现新服务。动态库自动生成编解码器，内置模式需启用 `wire` 并为已声明的服务生成 `wire` 契约。 |
 | `ctx.get(MemoryService)?` | `Option<MemoryClient<'_>>` | 传入服务宏生成的契约标记。两种模式均支持启动、调用和清理。清理时只访问原实例已经绑定的依赖。 |
 
 **清理时访问依赖。** `defer_async` 可以使用 `ctx.get(MemoryService)?` 查询已绑定的服务并等待其异步方法。`get_named` 和 `get_group` 分别沿用原来的名称和成员顺序。清理时不能通过字符串发现新服务。动态库在初始化完成前回滚时尚未移交依赖，此时应允许服务不可用，并完成本地清理。
 
-**已知接口**　声明 `inject(MemoryService)` 后可以直接调用 `ctx.memory().search(query)`。声明 `optional(MemoryService)` 时用 `ctx.get(MemoryService)?` 检查服务是否存在。未声明且无访问权限的强类型查询会返回错误。
+**已知接口**　动态库通过 `ctx.get(MemoryService)?` 查询当前可用的服务。对[当前作用域内可见的增量服务](handbook-runtime.md#按需查询服务)，无需另写 `optional(MemoryService)`。缺失或不可见时返回 `None`。若整个插件都依赖此服务，声明 `inject(MemoryService)` 后直接调用 `ctx.memory().search(query)`。
 
-**按名称查询**　先查调用方声明的默认依赖。可选依赖缺失或被隔离时返回 `None`，不会回退到其他实现。若同一个键对应多个主版本，需传入契约标记。具名实现和组分别使用 `ctx.get_named` 和 `ctx.get_group`。未声明的增量服务只在产品通过 `discover` 授权且服务可用时返回代理，其余情况返回 `None`。
+**按名称查询**　先查调用方声明的默认依赖。可选依赖缺失或被隔离时返回 `None`，不会回退到其他实现。若同一个键对应多个主版本，需传入契约标记。具名实现和组分别使用 `ctx.get_named` 和 `ctx.get_group`。动态库默认可查询作用域内可见的增量服务。宿主可用 `discover` 限定范围，空数组关闭发现。
 
 ~~~rust
 let Some(memory) = ctx.get("memory")? else {
@@ -1096,7 +1096,7 @@ pub async fn inject<S: Dependencies>(
 ) -> Result<Fiber>
 ~~~
 
-按依赖启停同步局部插件。`ctx.inject::<()>(apply)` 对应 Cordis 的 `ctx.inject([], apply)`，无需等待服务。单个服务可以写成 `MemoryService` 或 `(MemoryService,)`。
+按依赖启停同步局部插件。动态库使用与 `ctx.get` 相同的已批准增量契约，直接挂载即可。提供方撤下时撤销局部功能，恢复后重新挂载。`ctx.inject::<()>(apply)` 对应 Cordis 的 `ctx.inject([], apply)`，无需等待服务。单个服务可以写成 `MemoryService` 或 `(MemoryService,)`。
 
 **参数**
 
@@ -1308,7 +1308,7 @@ pub async fn on<E: Event>(
 ) -> Result<Fiber>
 ~~~
 
-登记持续监听器。回调只收输入，需要读取监听方身份时改用 `on_with_ctx`。
+登记持续监听器。动态库 `#[plugin]` 中可直接写 `ctx.on::<E>(|ctx, input| …)?` 读取监听方身份，详见[动态库常用写法](developer.html#dylib-api--常用写法)。内置构建或宏外代码需要同时接收上下文和输入时使用 `on_with_ctx`。
 
 **参数**
 

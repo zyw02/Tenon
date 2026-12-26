@@ -154,7 +154,8 @@ cargo +1.98.1 run --locked --manifest-path sdk/Cargo.toml --example memory
 |---|---|
 | `Contracts::add` / `add_event` / `add_hook_phase` | 预先登记服务、事件和 Hook 阶段。 |
 | `with_incremental_services()` / `with_incremental_events()` | 分别允许已批准的插件声明新服务和新事件。 |
-| `Contracts::resolve` / `Plugin::register_async` | 校验插件声明并登记工厂。异步登记允许入口在初始化时调用已声明的依赖。 |
+| `Contracts::resolve` / `Plugin::register_async` | 校验插件声明并登记工厂。异步登记允许入口在初始化时调用已装配的服务。 |
+| `Contracts::resolve_with_discovery` | 结合镜像契约与调用方的发现策略校验绑定。`None` 沿用作用域可见性，`Some(&[])` 关闭发现。 |
 | `Registered::select` / `Deployment::selection` | 为指定作用域选择插件版本，并生成对应的配置项。 |
 | `Deployment::replace_or_select` | 替换单项服务，或返回需要随完整装配目标提交的新版本。 |
 | `Kernel::set_target_async` | 提交装配目标。初始化成功后发布候选版本，失败则放弃本次变更。 |
@@ -175,7 +176,7 @@ let contracts = Contracts::new()
 
 **宿主如何调用新服务。** 使用强类型客户端调用 `ctx.echo().send(...)` 时，需要在编译时引用 `Echo`。通用管理入口可以使用 `contracts.services(&kernel, scope)` 查看已就绪的增量服务，再通过 `contracts.call(&kernel, scope, key, method, payload).await` 调用，无需引入业务契约。
 
-**插件如何获得发现权限。** 动态库模式由宿主读取调用方 profile 的 `discover`，将授权传给 `resolve` 返回的插件。内置模式下，宿主可以在登记入口前对调用方的声明设置相同授权。下面的 `browser` 使用[通用调用方源码](handbook-runtime.md#通用调用方源码)。
+**插件如何获得发现权限。** 动态库默认可发现当前作用域内可见的增量服务，profile 的 `discover` 可进一步限制范围。`kernel` 将授权和安装时读取的契约传给 `Contracts::resolve_with_discovery`，同时支持 `ctx.get("example.echo")?` 和 `ctx.get(EchoService)?`。内置模式下，宿主可以在登记入口前对调用方的声明设置相同授权。下面的 `browser` 使用[通用调用方源码](handbook-runtime.md#通用调用方源码)。
 
 ```rust
 use plugin_sdk::{ManifestExt, host};
@@ -185,7 +186,7 @@ let manifest = browser::plugin_manifest().allow_discovery(&["example.*".into()])
 host::register(&mut builder, manifest, browser::apply)?;
 ```
 
-两种模式下插件都可直接调用 `ctx.get(key)`。已声明的依赖沿用原绑定。`discover` 仅扩展可访问的增量服务范围，由产品装配授权，插件不能自行扩大权限。
+两种模式下插件都可直接调用 `ctx.get(key)`。已声明的依赖沿用原绑定。动态库的 `discover` 限制未声明服务的发现范围。直接使用 `Contracts::resolve` 或内置 SDK 时，仍需显式授予发现权限。
 
 ## 跨进程装配
 

@@ -18,22 +18,59 @@ Rust 插件统一使用 `plugin-sdk`。`kernel build` 生成一个交付目录�
 
 | 阶段 | 插件可以执行的操作 |
 |---|---|
-| `Setup` 启动 | 读取配置、调用已声明依赖、提供服务、登记监听和清理操作。异步装配完成前，新实例不接收外部请求。 |
+| `Setup` 启动 | 读取配置、调用已装配的服务、提供服务、登记监听和清理操作。异步装配完成前，新实例不接收外部请求。 |
 | `Call` 运行 | 调用服务、发布事件、触发 Hook、挂载子插件、调整局部配置、查询请求状态和管理子任务。 |
 | `Cleanup` 清理 | 在 `defer` 和 `defer_async` 中释放资源。可查询原实例绑定的依赖，需等待服务返回时用 `defer_async`。 |
 
+### 动态库简写
+
+```rust
+#[plugin]
+fn apply(ctx: _, config: plugin_sdk::Value) {
+    let prefix = config["prefix"].as_str().unwrap_or("Hello");
+    ctx.provide::<GreeterService>(Greeting(prefix.to_owned()))?;
+    ctx.once::<Request>(|ctx, name| {
+        eprintln!("{} received its first request from {name}", ctx.component());
+        Ok(())
+    })?;
+    ctx.on::<Format>(|name| async move { Ok(Some(name.trim().to_owned())) })?;
+}
+```
+
+- `kernel build NAME` 和 `kernel dev NAME` 使用 NAME 作为默认插件 ID。若同一插件有多个构建名，请显式指定稳定的 `name`。
+- `ctx: _` 由宏补全为启动上下文。可省略第二个参数。声明配置类型时宏调用 `ctx.config_as::<T>()?`，按 JSON 反序列化，空配置按 `{}` 处理。反序列化失败会终止本次启动。原始文本仍用 `ctx.config()`。省略返回类型时，末尾带分号的语句之后自动补 `Ok(())`，有尾表达式时它须返回 `StartResult`。
+- 宏从入口上下文直接调用的 `provide::<S>` 推导公开服务，从 `on`、`once` 等推导监听。根据事件的分发模式区分通知和 Hook。显式阶段保留，重复使用同一契约只生成一条对应方向的声明。隔离视图或子插件中的私有提供不会变成公开导出。
+- 若服务方法中还会 `emit`、`serial`、`bail` 或 `waterfall`，把 `#[plugin]` 放在包含 `apply` 和实现的内联模块上，例如 `#[plugin] mod greeter { … }`。这样宏也能读取该模块里非泛型函数和方法对 `&Ctx` 参数的直接调用。契约名要在模块中可见。其他文件、动态别名、条件编译或另一个宏生成的调用请显式声明。
+- 上述范围内的监听、异步 Hook 续体、局部挂载和清理回调可以直接返回 `async move { … }`。宏为它们补齐装箱，对 `inject`、`plugin` 和 `defer` 选择对应的异步接口。原有显式声明和 `Box::pin` 写法仍可使用。推导在编译期完成，宿主在启动前检查产物中的声明。
+
+### 常用写法
+
+以下写法用于动态库 `#[plugin]` 标注的入口或内联模块。宏根据直接传入的闭包选择接口，也能识别子插件的上下文和 `isolate`、`extend`、`filter`、`intercept` 返回的视图。挂载子插件时可以省略闭包末尾不用的参数。函数指针、宏外代码和内置构建仍可使用后文列出的完整接口。
+
+| 需要做的事 | 写法 |
+|---|---|
+| 忽略数据、接收数据、同时接收上下文 | `ctx.on::<Ping>(\|\| Ok(()))?`、`ctx.on::<Ping>(\|id\| …)?`、`ctx.on::<Ping>(\|ctx, id\| …)?` |
+| 只监听一次并排到前面 | `ctx.once::<Ping>(handler, true)?`。也可传 `EventOptions`，其中 `once: false` 不会取消单次限制。 |
+| 挂载带配置的子插件 | `ctx.plugin(\|child, cfg\| …, value)?`，同步闭包接收 `&C`，异步闭包接收 `Arc<C>`。 |
+| 随依赖启停并传配置 | `ctx.inject::<S>(\|mut child, cfg\| async move { … }, value)?` |
+| 服务登记 | `ctx.provide::<S>(value)?` 直接提供，`ctx.provide::<S>()?` 预留，`ctx.provide::<S>(value, check)?` 设置就绪检查。后两种返回 `Provision<S>`。 |
+| 注册异步资源与清理 | `ctx.effect(\|\| async { Ok(\|\| async { Ok(()) }) }).await?`，可在回调后传标签。仅登记退出动作可写 `ctx.defer(\|\| async { Ok(()) })`。 |
+| 等待异步 Hook | `ctx.waterfall::<Wrap>(&id, \|\| async { … }).await?`，契约仍需 `asynchronous = true`。 |
+
 | `#[plugin(...)]` 参数 | 约束与作用 |
 |---|---|
-| `name = "id"` | 必填，插件 ID。须与 profile 的 `id` 一致。 |
-| `provide(S1, S2)` | 声明导出服务，分别在 `apply` 中调用 `ctx.provide::<S>()`。同一服务键不能重复登记。 |
+| `name = "id"` | 覆盖默认插件 ID，须与 profile 的 `id` 一致。 |
+| `provide(S1, S2)` | 声明导出服务，分别在 `apply` 中提供实现或预留服务。同一服务键不能重复登记。 |
 | `inject(S1, S2)` | 声明必需依赖。没有可用实现时插件等待，不调用入口；撤回依赖后重新装配受影响分支。 |
-| `optional(S1, S2)` | 声明可选依赖。调用时用 `ctx.get` 查询，或用 `ctx.inject` 让局部功能随依赖启停。 |
+| `optional(S1, S2)` | 显式保留可选绑定。默认可发现的增量服务可省略。 |
 | `provide_named(S, "a")`、`inject_named(S, "a")`、`optional_named(S, "a")` | 分别声明具名提供、必需依赖和可选依赖。`"a"` 是实现名，服务键仍由 `S` 定义。 |
 | `uses_group(S, "steps")` | 声明有序服务组。宿主从 profile 读取成员及次序。对组的访问权限不自动授予各成员的独立调用权限。 |
 | `emits(E1, E2)` | 声明允许发布、询问或触发的事件契约。 |
 | `observes(E1, E2)` | 声明允许监听的事件契约。纯监听插件不需要导出服务。 |
 | `hooks(E1, E2)`、`hook_phase(E, "before")` | 声明 Hook，后者额外约束阶段，可为不同 Hook 重复声明。物理触发位置由业务调用方负责。 |
 | `scheduling = Scheduling { … }` | 可选。动态库服务和异步监听默认自适应。显式使用 `Scheduling::SINGLE` 可限制单实例一次处理一项。 |
+
+查询[当前作用域内可见的增量服务](handbook-runtime.md#按需查询服务)时，引入共享契约后直接写 `ctx.get(MemoryService)?`，无需声明 `optional(MemoryService)`。服务缺失或不可见时返回 `None`。宿主在装配时核对契约和版本。
 
 以下入口在启动时读取已经声明的 `memory` 服务。`MemoryExt` 和 `MemoryService` 来自共享的记忆契约。`SummaryService` 由当前插件提供。
 
@@ -70,7 +107,7 @@ pub trait Catalog {
 | `ctx.config_text() -> String` | `Setup`。两种构建模式共用。动态库读取 profile 的文本配置，内置模式读取宿主提供的 `String`，未设置时返回空字符串。 |
 | `ctx.config_snapshot::<C>()` | `Setup`、`Call`、`Cleanup`。读取当前实例的配置快照。局部挂载使用 `PluginConfig<C>` 解析后的值。顶层 profile 配置以 `String` 提供，JSON 须由插件解析。 |
 | `ctx.config() -> &str` | 动态库的 `Setup` 提供原始文本。调用和清理阶段可用 `ctx.config::<C>()` 读取类型化配置。 |
-| `ctx.provide::<S>(implementation) -> StartResult` | `Setup`。对外提供的服务须在 `provide` 中声明。私有实现在 `isolate` 返回的视图中登记。重复登记会返回错误。 |
+| `ctx.provide::<S>(implementation) -> StartResult` | `Setup`。入口根上下文的直接提供可自动推导。私有实现在 `isolate` 返回的视图中登记。重复登记会返回错误。 |
 | `ctx.<accessor>() -> S::Client<'_>` | `Setup`、`Call`、`Cleanup`。按声明生成借用客户端，如 `ctx.memory()`。不要把它缓存到下次调用中。 |
 | `ctx.get(S) -> Result<Option<S::Client<'_>>>` | `Setup`、`Call`、`Cleanup`。`Ok(None)` 表示没有可用绑定。声明或上下文错误返回 `Err`。 |
 | `ctx.provide_named::<S>("a", value)`、`ctx.get_named::<S>("a")`、`ctx.get_group::<S>("steps")` | 启动时注册具名服务。启动、调用和清理时均可查询已绑定的具名服务或有序服务组。 |
@@ -83,7 +120,7 @@ pub trait Catalog {
 
 ### 按名称查询服务
 
-`ctx.get(key)` 接受契约中的服务键，如 `"catalog"`。启动时仅查询已经声明、已经装配的依赖。运行期间，产品可通过 `discover` 授权插件发现后装入的服务。缺失的可选依赖不会改用其他实现。调用方无需预先枚举服务。
+`ctx.get(key)` 接受契约中的服务键，如 `"catalog"`。启动时仅查询宿主已经装配的绑定。运行期间，动态库默认能发现当前作用域内后装入的可见增量服务。产品可以用 `discover` 限定范围。缺失的可选依赖不会改用其他实现。调用方无需预先枚举服务。
 
 | 接口 | 返回与用途 |
 |---|---|
@@ -124,7 +161,7 @@ ctx.provide_factory::<WorkerService>(None, |index| Ok(Replica(index).into()))
 
 ### 局部挂载与清理
 
-顶层 `inject(S)` 控制整个插件的启停。若只有一项功能依赖 `S`，声明 `optional(S)`，再用 `ctx.inject::<S>` 登记这项功能。参考[记忆召回示例](handbook-runtime.md#动态启停记忆召回)。
+顶层 `inject(S)` 控制整个插件的启停。若只有一项功能依赖可发现的增量服务 `S`，直接用 `ctx.inject::<S>` 登记。`ctx.get`、`ctx.inject`、`ctx.isolate` 和私有 `provide`、`set` 复用宿主装配时批准的契约。提供方尚未上线时局部功能等待，未授权时挂载会被拒绝。参考[记忆召回示例](handbook-runtime.md#动态启停记忆召回)。
 
 | 操作 | 在 `apply` 中使用 | 在异步服务或监听回调中使用 |
 |---|---|---|
@@ -136,9 +173,9 @@ ctx.provide_factory::<WorkerService>(None, |index| Ok(Replica(index).into()))
 | 登记成对的申请和清理动作 | `ctx.effect(install)?` | `ctx.effect(install)?` |
 | 更新已提供的单实例服务 | `ctx.set::<S>(value)?` | `ctx.set::<S>(value)?` |
 
-异步回调接收子插件的 `Ctx<Setup>`，返回 `Box::pin(async move { … })`。`Setup` 中的 `?` 登记挂载，由宿主继续驱动初始化。`Call` 中的 `.await?` 等待本次挂载操作。不要在父插件的 `apply` 中等待尚未提交的子插件。
+异步回调接收子插件的 `Ctx<Setup>`。直接写 `|mut child| async move { … }` 即可。`Setup` 中的 `?` 登记挂载，由宿主继续驱动初始化。`Call` 中的 `.await?` 等待本次挂载操作。不要在父插件的 `apply` 中等待尚未提交的子插件。
 
-**独立配置。** 将 `PluginConfig::new(raw)` 传给 `plugin_configured` 或 `inject_configured`。异步回调使用 `plugin_configured_async` 或 `inject_configured_async`。配置可设置 `resolve`、`on_update` 和 `on_commit`。在 `Fiber` 上用 `raw_config`、`effective_config` 查询配置，用 `update` 或 `update_with` 提交变更。校验失败时原配置继续生效。
+**独立配置。** 普通值放在闭包后面。已经构造好的 `PluginConfig` 放在闭包前面，写作 `ctx.plugin(config, |child, cfg| …)` 或 `ctx.inject::<S>(config, |child, cfg| …)`。直接传具名函数时使用 `plugin_configured`、`inject_configured` 或对应的 `_async` 接口。配置可设置 `resolve`、`on_update` 和 `on_commit`。在 `Fiber` 上用 `raw_config`、`effective_config` 查询配置，用 `update` 或 `update_with` 提交变更。校验失败时原配置继续生效。
 
 **挂载。** `apply_child` 是同步函数或闭包，签名为 `Fn(&mut Ctx<'_, Setup>) -> StartResult`，满足 `Send + Sync + 'static`。依赖恢复时可能再次执行。多项依赖可写成 `ctx.inject::<(A, B)>(apply_child)?`，全部就绪后才激活。每项依赖都须已在插件声明中授权。局部挂载沿用父插件的权限，可登记监听、清理动作和隔离服务。对外新增插件及服务需经宿主装配。
 
@@ -201,6 +238,8 @@ pub struct Deny;
 
 ### 3.1 监听登记和撤销
 
+在动态库入口中，优先用 `on` 和 `once`，根据需要传入数据、上下文和选项。下表也列出可用于宏外的完整接口。
+
 | 接口 | 阶段与语义 |
 |---|---|
 | `on::<E>(handler)`、`once::<E>(handler)` | `Setup` 同步返回 `Result<ListenerDisposer>`；`Call` 使用 `.await` 返回 `Result<Fiber>`。`once` 在实际进入回调时消耗。 |
@@ -248,7 +287,7 @@ let label = ctx.waterfall::<Label>(&id, || Ok("ready".into()))?;
 
 ### 3.4 在异步 Hook 中决定是否继续
 
-下面两段代码分别放在处理方的 `apply` 和触发方的异步服务方法中。双方使用同一份 `Execute` 声明。处理方声明 `hooks(Execute)`，触发方声明 `emits(Execute)` 并依赖报告服务。
+下面两段代码分别放在处理方的 `apply` 和触发方的异步服务方法中。双方使用同一份 `Execute` 声明。触发方依赖报告服务。下面的简写要求服务方法与入口同在 `#[plugin]` 标注的内联模块中。
 
 ~~~rust
 #[event(topic = "flow/execute", version = "1.0", dispatch = "waterfall",
@@ -257,20 +296,18 @@ pub struct Execute;
 ~~~
 
 ~~~rust
-ctx.on::<Execute>(|step| {
-    Box::pin(async move {
-        if *step.payload == 15 {
-            return Ok("blocked".into());
-        }
-        let output = step.next().await?;
-        Ok(format!("v1/{output}"))
-    })
+ctx.on::<Execute>(|step| async move {
+    if *step.payload == 15 {
+        return Ok("blocked".into());
+    }
+    let output = step.next().await?;
+    Ok(format!("v1/{output}"))
 })?;
 ~~~
 
 ~~~rust
-let output = ctx.waterfall_async::<Execute>(&id, || {
-    Box::pin(async { ctx.report().render(id).await })
+let output = ctx.waterfall::<Execute>(&id, || async {
+    ctx.report().render(id).await
 }).await?;
 ~~~
 

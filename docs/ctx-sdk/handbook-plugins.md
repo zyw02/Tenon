@@ -96,7 +96,16 @@ plugin-sdk.workspace = true
 
 ### 声明插件并注册服务
 
-动态库插件使用 `#[plugin]` 声明插件 ID 和对外提供的服务，通过 `apply` 注册实现。示例用同步入口，两处 `provide` 各有分工。
+仅构建动态库时，入口可以简写如下。宏从根上下文的 `provide` 生成导出声明，显式 ID 让 `echo-v1`、`echo-v2` 共用 `echo` 这个插件槽位。
+
+```rust
+#[plugin(name = "echo")]
+fn apply(ctx: _) {
+    ctx.provide::<EchoService>(EchoImpl)?;
+}
+```
+
+上面的 `echo.rs` 同时支持内置构建，因此保留完整声明。
 
 - `#[plugin(name = "echo", provide(EchoService))]` 声明插件 `echo` 提供 `EchoService`。宿主在启动插件前读取这项声明，用于解析插件之间的依赖关系。
 - `ctx.provide::<EchoService>(EchoImpl)` 在插件启动时注册 `EchoImpl` 实例。注册成功后，对该服务的 `send` 调用由 `EchoImpl::send` 处理。
@@ -133,7 +142,7 @@ cargo +1.98.1 run --locked --manifest-path sdk/interop/basic/Cargo.toml --exampl
 
 调用 `example.echo` 时，已知契约的插件可以直接写 `ctx.echo().send(text).await?`。服务名来自请求或配置时，使用 `ctx.get(name)?` 查找服务。两种写法都受当前插件的作用域和权限约束。
 
-### 声明强类型依赖
+### 按契约查询服务
 
 调用方引用与 provider 相同的 `api` 模块，导入服务标识 `EchoService` 和扩展 `EchoExt`。调用方不需要导入 `EchoImpl`，也不需要指定 provider 的动态库文件名。
 
@@ -145,16 +154,17 @@ use api::{EchoExt, EchoService};
 
 `prelude::*` 已包含 `ctx.get` 所需的 `Get`。如果逐项导入 SDK 类型，补上 `use plugin_sdk::Get;` 即可。两种构建方式使用同一个入口，插件无需实现这个 trait。
 
-在调用方的 `#[plugin]` 中声明依赖。若缺少该服务会导致整个插件无法运行，选择 `inject`；若只有部分功能需要该服务，选择 `optional`。
+动态库查询[当前作用域内可见的增量服务](handbook-runtime.md#按需查询服务)时，直接写 `ctx.get(EchoService)?`。只有整个插件需要等待该服务时，才用 `inject` 声明启动依赖。
 
 | 声明 | 服务不可用时的行为 | 获取客户端 |
 |---|---|---|
+| 无需额外声明 | 动态库查询的增量服务缺失或不可见时返回 `None`。 | `ctx.get(EchoService)?` |
 | `inject(EchoService)` | 宿主等待服务就绪后再启动调用方。 | `ctx.echo()` |
 | `optional(EchoService)` | 调用方仍可启动，自行处理服务缺失的情况。 | `ctx.get(EchoService)` |
 
 ### 在处理函数中发起调用
 
-在 `async fn apply` 中可调用已经装配的声明依赖。启动阶段不提供额外的按名发现权限。下例中的 `ctx` 由服务方法或监听回调传入。
+在 `async fn apply` 中可调用已经装配的服务。启动阶段不提供额外的按名发现权限。下例中的 `ctx` 由服务方法或监听回调传入。
 
 对于必需依赖，直接通过 `ctx.echo()` 获取客户端并调用 `send`：
 
@@ -164,7 +174,7 @@ async fn send_text(ctx: &Ctx<'_, Call>, text: String) -> Result<String> {
 }
 ```
 
-对于可选依赖，先检查服务是否可用。下例中的函数用 `Ok(None)` 表示没有可用的 provider，用 `Err` 表示查询或调用失败。
+按需使用服务时，先检查服务是否可用。下例中的函数用 `Ok(None)` 表示没有可用的 provider，用 `Err` 表示查询或调用失败。
 
 ```rust
 async fn try_send(ctx: &Ctx<'_, Call>, text: String) -> Result<Option<String>> {
@@ -177,18 +187,18 @@ async fn try_send(ctx: &Ctx<'_, Call>, text: String) -> Result<Option<String>> {
 
 ### 只让一项功能随依赖启停
 
-假设 `reader` 在没有记忆服务时仍需工作。可在 `#[plugin]` 中声明 `optional(MemoryService)`，再用 `ctx.inject` 把记忆召回 Hook 登记在局部上下文 `child` 上。
+假设 `reader` 在没有记忆服务时仍需工作。动态库中引入授权范围内的增量契约后，直接用 `ctx.inject` 把记忆召回 Hook 登记在局部上下文 `child` 上。
 
 ~~~rust
 ctx.inject::<MemoryService>(|child| {
-    child.on_with_ctx::<Recall>(|ctx, query| {
-        Box::pin(async move { Ok(Some(ctx.memory().search(query.clone()).await?)) })
+    child.on::<Recall>(|ctx, query| async move {
+        Ok(Some(ctx.memory().search(query.clone()).await?))
     })?;
     Ok(())
 })?;
 ~~~
 
-首次装入 `memory` 时，宿主启用召回 Hook。撤下 `memory` 时，宿主仅撤销这项监听，`reader` 继续响应。重新装入后，宿主重新登记监听。若在顶层声明 `inject(MemoryService)`，整个 `reader` 都会随依赖启停。
+在 `#[plugin]` 标注的动态库入口中，编译器会根据 `child.on` 补齐 Hook 声明。跨内置和动态库构建的示例仍用完整声明。首次装入 `memory` 时，宿主启用召回 Hook。撤下 `memory` 时，宿主仅撤销这项监听，`reader` 继续响应。重新装入后，宿主重新登记监听。若在顶层声明 `inject(MemoryService)`，整个 `reader` 都会随依赖启停。
 
 `ctx.plugin` 与 `ctx.inject` 都返回 `Fiber`，便于主动重启或撤销这次挂载。两者都在当前插件内运行，不会再装载一个动态库。见[完整示例](handbook-runtime.md#动态启停记忆召回)和[局部挂载与清理](dylib-api.md#局部挂载与清理)。
 
@@ -204,7 +214,7 @@ async fn forward(ctx: &Ctx<'_, Call>, key: &str, method: &str,
 }
 ```
 
-`ctx.get("example.echo")` 使用契约中的服务键。`ctx.echo()` 使用 Rust 访问器名。已声明的依赖沿用 `inject` 或 `optional` 的绑定。对未声明的增量服务，宿主须在调用方的 profile 中授予 `discover` 权限。详见[已运行的插件如何调用新服务](handbook-runtime.md#已运行的插件如何调用新服务)。
+`ctx.get("example.echo")` 使用契约中的服务键。`ctx.echo()` 使用 Rust 访问器名。已声明的依赖沿用 `inject` 或 `optional` 的绑定。动态库默认可查询作用域内可见的增量服务，限制发现范围时才需要配置 `discover`。详见[已运行的插件如何调用新服务](handbook-runtime.md#已运行的插件如何调用新服务)。
 
 ## 4. 发布事件与调用 Hook
 
@@ -222,7 +232,7 @@ async fn forward(ctx: &Ctx<'_, Call>, key: &str, method: &str,
 
 调用方通过 `emits(Ping, Wrap)` 声明允许触发的事件和 Hook。执行 `run` 时，插件先调用 `ctx.emit` 发送 `Ping`，再调用 `ctx.waterfall_async` 触发 `Wrap`。
 
-`waterfall_async` 的第二个参数是执行默认操作的闭包。示例将 `send` 调用放在闭包内，因此 Hook 处理器可以决定是否执行它。如果将 `send` 移到 `waterfall_async` 之前，处理器开始执行时，服务调用就已经完成。
+动态库的 `#[plugin] mod` 里也可以写 `ctx.waterfall::<Wrap>(&id, || async { … }).await?`。下方双模式示例中的 `waterfall_async` 的第二个参数是执行默认操作的闭包。示例将 `send` 调用放在闭包内，因此 Hook 处理器可以决定是否执行它。如果将 `send` 移到 `waterfall_async` 之前，处理器开始执行时，服务调用就已经完成。
 
 以下是调用方的完整代码。示例宿主通过 `plugin_contracts` 包中的 `Flow` 接口处理控制台命令。`stats` 命令调用 `stats` 方法，`action 42` 命令调用 `run` 方法并传入 `42`。`Flow` 是示例控制台使用的业务契约，其他插件可以在自己的服务方法或监听回调中发起调用。
 
@@ -243,7 +253,7 @@ async fn forward(ctx: &Ctx<'_, Call>, key: &str, method: &str,
 
 ### 其他监听和派发方式
 
-需要持续监听时使用 `ctx.on`，只监听一次时使用 `ctx.once`。如果回调需要调用监听插件所依赖的服务，使用 `ctx.on_with_ctx` 获取该插件的调用上下文。宿主在卸载插件时移除其回调。若要提前取消监听，可保存 `ctx.on` 返回的句柄并调用 `dispose()`。
+需要持续监听时使用 `ctx.on`，只监听一次时使用 `ctx.once`。动态库入口可用 `ctx.on::<Ping>(|| Ok(()))` 忽略参数，用 `|id|` 接收数据，或用 `|ctx, id|` 获取监听插件自己的调用上下文。`once` 支持相同的写法。宿主在卸载插件时移除其回调。若要提前取消监听，可保存 `ctx.on` 返回的句柄并调用 `dispose()`。
 
 | 处理要求 | 契约中的 `dispatch` | 触发方法 |
 |---|---|---|

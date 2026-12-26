@@ -5,6 +5,7 @@
 | 环节 | 常用命令 | 作用 |
 |---|---|---|
 | 准备 | `kernel prepare`、`kernel sdk-id` | 从源码构建配套运行目录，查询本机 SDK 兼容标识 |
+| 本地开发 | `kernel dev NAME --src FILE` | 监听文件修改，自动构建并热加载可信源码 |
 | 构建 | `kernel build NAME --src FILE` | 编译指定插件并生成交付清单 |
 | 配置 | `kernel profile NAME --file FILE` | 导入一组插件的运行配置 |
 | 校验 | `kernel check NAME --sha256 HASH` | 仅检查制品、声明与本机授权 |
@@ -53,6 +54,24 @@ kernel sdk-id
 | 装配 | 无需访问目标机的配置和审批记录 | 在 profile 中登记插件，执行 `kernel install`，再用 `kernel load` 装入常驻进程 |
 
 **标识不同如何排查。** 比对两端运行目录中 `compiler.json` 的编译器、共享标准库、ABI、SDK 和示例契约摘要。先确认源码版本、目标平台、构建模式和依赖锁文件，再核对链接器与系统库。构建工具会统一 SDK 记录的本地路径，并在链接 ABI 库时排除编译器写入的版本注释。最终仍逐项核对库文件的完整摘要。不要通过编辑清单或复制批准记录强行安装。若系统工具链存在差异，可在与目标底座配套的 SDK 上只编译该插件。
+
+### 本地开发与热加载
+
+准备 SDK 后，在仓库根目录运行以下命令。示例源码位于 `sdk/interop/basic/dev.rs`，使用[动态库简写](dylib-api.md#动态库简写)。
+
+```sh
+kernel dev greeter --src sdk/interop/basic/dev.rs --config '{"prefix":"Hello"}'
+```
+
+进程启动后，首行 JSON 的 `plugins` 字段给出本次专用目录。在另一个终端把该路径赋给 `DIR`，等首次装入成功后调用服务。
+
+```sh
+kernel call greeter greet '" Ada "' --plugins "$DIR"
+```
+
+首次返回 `Hello, Ada!`。修改问候语并保存，再调用一次即可看到新版。开发进程监听入口和 rustc 记录的本地输入，合并连续保存。编译失败、接口不兼容或新实例启动被拒时，旧实例继续服务。修改插件 ID 或契约集合时需要重新启动开发会话。
+
+`dev` 自动批准自己编译的本地代码，只适用于可信源码。默认会话仅含目标插件，使用临时 profile 和独立的批准目录，退出时自动清理。用 Ctrl+C 或 `kernel stop --plugins "$DIR"` 退出。正式交付继续使用 `build`、`check` 和 `install`。
 
 ### 编译插件
 
@@ -103,11 +122,11 @@ echo-v1/
 
 | 字段 | 说明 |
 |---|---|
-| `id` | 必填。与源码中 `#[plugin(name = …)]` 的值一致，在同一个 profile 中不能重复。 |
+| `id` | 必填。与显式插件 ID 或默认构建名一致，在同一个 profile 中不能重复。 |
 | `name` | 必填。使用 `build` 指定的构建名称，不含 `.so` 后缀。 |
 | `disabled` | 默认为 `false`。设为 `true` 时，宿主启动时跳过该插件，仍允许手动加载。 |
 | `config` | 传给插件的配置。`ctx.config_text()` 读取文本，对象和数组以 JSON 文本传入。 |
-| `discover` | 调用方获准按名发现的增量服务。支持完整键 `["example.echo"]` 和命名空间 `["example.*"]`。默认关闭，最多 64 项，每项最多 128 字节，不能使用单独的 `*`。 |
+| `discover` | 可选。省略时，动态库可发现当前作用域内可见的增量服务。`[]` 关闭发现。非空数组限定服务键或命名空间，例如 `["example.echo"]` 或 `["example.*"]`。最多 64 项，每项最多 128 字节，不能使用单独的 `*` 或 `null`。 |
 | `groups` | 调用方声明的服务组。示例 `[{"service":"format","name":"steps","members":["b","a"]}]` 指定按 b、a 的顺序取得客户端。 |
 | `owner` | 独立子插件的父插件 ID。须指向同一 profile 中的插件，禁止循环归属。省略时该插件为根插件。 |
 | `scheduling` | 可选。产品指定并发、缓冲和超时预算。未指定时，含异步服务或异步监听的 SDK 插件默认自适应调节。插件显式指定的 `single` 始终生效。详见[插件并发控制](channels.md)。 |
@@ -121,7 +140,25 @@ echo-v1/
 ]
 ~~~
 
-宿主先登记子插件的服务和依赖。父插件通过 `ctx.child("memory")` 获取管理句柄，在调用期间请求挂载。父插件停用后，子插件不会自动转成根插件。管理授权与服务访问权限分别校验。需要读取记忆服务时，父插件还应声明可选依赖或获得 `discover` 授权。
+宿主先登记子插件的服务和依赖。父插件通过 `ctx.child("memory")` 获取管理句柄，在调用期间请求挂载。父插件停用后，子插件不会自动转成根插件。管理授权与服务访问权限分别校验。父插件可以用 `ctx.get(MemoryService)?` 查询当前可见的记忆服务。
+
+### 按需查询服务
+
+插件引入共享的 `#[service]` 契约后，直接写 `ctx.get(EchoService)?`。无需声明 `optional(EchoService)`。服务在当前上下文不可见时返回 `None`，提供方上线后，下次查询即可取得客户端。服务键来自配置时也可以写 `ctx.get("example.echo")?`。
+
+局部挂载和服务隔离使用同一组契约，直接写 `ctx.inject::<EchoService>(...)` 或 `ctx.isolate::<EchoService>(...)`。未获批准的契约不能用于挂载或登记私有实现。默认只需要在 profile 中选择插件。
+
+```json
+{ "id": "reader", "name": "reader-v1" }
+```
+
+需要限制调用方时再加 `discover`。例如，`"discover": ["example.echo"]` 只允许发现 `example.echo`。`"discover": []` 关闭对未声明服务的发现。限制同时适用于按名和强类型查询，已声明的依赖仍沿用原绑定。
+
+**升级提示**　此前省略 `discover` 会关闭发现。升级后，原有 profile 省略该字段的调用方也会获得作用域内的发现权限。需要保留原限制时，在升级前显式设置空数组，尤其要检查可以转发外部请求的插件。旧版仅有 `allowed-plugins.json` 的运行目录仍默认关闭发现。
+
+`kernel build` 将编入动态库的服务契约随镜像打包。`kernel install` 校验镜像摘要后读取契约。宿主装配时只为授权范围内的增量服务建立默认绑定，并检查版本、方法名、参数个数和签名。宿主会检查发现范围内编入库中的全部契约，即使当前分支没有调用它们。同键的契约存在冲突时，装配失败。已有的显式依赖、具名路由、组和自身导出优先，宿主内置服务仍沿用原声明。
+
+更改授权或已绑定的契约集合时，先撤回调用方，再重新加载。更换动态库 SDK 时，用 `kernel sdk-id` 核对兼容性并按目标 SDK 重编插件。
 
 ### 校验并安装插件
 
@@ -310,7 +347,7 @@ kernel install echo-v1 --profile discovery --dist target/discovery --sha256 "${d
 
 `services` 和 `call` 是受信宿主的本地管理命令。插件使用自己的 `ctx`，无权直接读取宿主全量目录。示例 `browser` 允许转发请求，实际产品还应限制调用来源、业务方法及参数，避免把它直接暴露给不受信用户。
 
-**授权与生命周期。** `discover` 只允许当前作用域中已就绪的增量服务，默认关闭。`example.*` 不匹配 `examples.secret`。单项精确授权优先选用 `["example.echo"]`。调整已加载调用方的授权时，先执行 `remove browser`，再执行 `load browser-v1`。只改配置文件不会立即撤权。新调用按新装配查找服务，在途调用沿已接纳的装配完成。
+**授权与生命周期。** 调用方默认可发现当前作用域内可见且已就绪的增量服务。本例用 `discover` 限制转发范围。`example.*` 不匹配 `examples.secret`。单项精确授权优先选用 `["example.echo"]`。调整已加载调用方的授权时，先执行 `remove browser`，再执行 `load browser-v1`。只改配置文件不会立即撤权。新调用按新装配查找服务，在途调用沿已接纳的装配完成。
 
 ### 通用调用方源码
 

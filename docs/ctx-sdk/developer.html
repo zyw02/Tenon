@@ -221,7 +221,13 @@ pub fn apply(ctx: &amp;mut Ctx&lt;'_, Setup&gt;) -&gt; StartResult {
 <h4 id="handbook-plugins--实现接口方法">实现接口方法</h4>
 <p><code>EchoImpl</code> 是示例中定义的结构体。<code>impl Echo for EchoImpl</code> 为这个结构体实现 <code>Echo</code> 接口，<code>send</code> 方法将收到的字符串原样返回。实际项目可以使用其他类型名，也可以为已有类型实现 <code>Echo</code>。</p>
 <h4 id="handbook-plugins--声明插件并注册服务">声明插件并注册服务</h4>
-<p>动态库插件使用 <code>#[plugin]</code> 声明插件 ID 和对外提供的服务，通过 <code>apply</code> 注册实现。示例用同步入口，两处 <code>provide</code> 各有分工。</p>
+<p>仅构建动态库时，入口可以简写如下。宏从根上下文的 <code>provide</code> 生成导出声明，显式 ID 让 <code>echo-v1</code>、<code>echo-v2</code> 共用 <code>echo</code> 这个插件槽位。</p>
+<div class="snippet"><div class="code-head">RUST<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-rust">#[plugin(name = "echo")]
+fn apply(ctx: _) {
+    ctx.provide::&lt;EchoService&gt;(EchoImpl)?;
+}
+</code></pre></div>
+<p>上面的 <code>echo.rs</code> 同时支持内置构建，因此保留完整声明。</p>
 <ul>
 <li><code>#[plugin(name = "echo", provide(EchoService))]</code> 声明插件 <code>echo</code> 提供 <code>EchoService</code>。宿主在启动插件前读取这项声明，用于解析插件之间的依赖关系。</li>
 <li><code>ctx.provide::&lt;EchoService&gt;(EchoImpl)</code> 在插件启动时注册 <code>EchoImpl</code> 实例。注册成功后，对该服务的 <code>send</code> 调用由 <code>EchoImpl::send</code> 处理。</li>
@@ -283,14 +289,14 @@ async fn main() -&gt; Result&lt;()&gt; {
 <p>多个内置插件共用强类型接口时，应引用同一份已编译的契约类型。相同源码分别在两个 Rust 模块中定义的类型具有不同的类型标识。独立动态库通过契约描述和数据编解码完成调用，无须跨库共享 Rust 对象。</p>
 <h3 id="handbook-plugins--3-从另一个插件调用服务">3. 从另一个插件调用服务</h3>
 <p>调用 <code>example.echo</code> 时，已知契约的插件可以直接写 <code>ctx.echo().send(text).await?</code>。服务名来自请求或配置时，使用 <code>ctx.get(name)?</code> 查找服务。两种写法都受当前插件的作用域和权限约束。</p>
-<h4 id="handbook-plugins--声明强类型依赖">声明强类型依赖</h4>
+<h4 id="handbook-plugins--按契约查询服务">按契约查询服务</h4>
 <p>调用方引用与 provider 相同的 <code>api</code> 模块，导入服务标识 <code>EchoService</code> 和扩展 <code>EchoExt</code>。调用方不需要导入 <code>EchoImpl</code>，也不需要指定 provider 的动态库文件名。</p>
 <div class="snippet"><div class="code-head">RUST<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-rust">mod api;
 use plugin_sdk::prelude::*;
 use api::{EchoExt, EchoService};
 </code></pre></div>
 <p><code>prelude::*</code> 已包含 <code>ctx.get</code> 所需的 <code>Get</code>。如果逐项导入 SDK 类型，补上 <code>use plugin_sdk::Get;</code> 即可。两种构建方式使用同一个入口，插件无需实现这个 trait。</p>
-<p>在调用方的 <code>#[plugin]</code> 中声明依赖。若缺少该服务会导致整个插件无法运行，选择 <code>inject</code>；若只有部分功能需要该服务，选择 <code>optional</code>。</p>
+<p>动态库查询<a href="#handbook-runtime--按需查询服务">当前作用域内可见的增量服务</a>时，直接写 <code>ctx.get(EchoService)?</code>。只有整个插件需要等待该服务时，才用 <code>inject</code> 声明启动依赖。</p>
 <div class="table-wrap" tabindex="0"><table>
 <thead>
 <tr>
@@ -300,6 +306,11 @@ use api::{EchoExt, EchoService};
 </tr>
 </thead>
 <tbody>
+<tr>
+<td>无需额外声明</td>
+<td>动态库查询的增量服务缺失或不可见时返回 <code>None</code>。</td>
+<td><code>ctx.get(EchoService)?</code></td>
+</tr>
 <tr>
 <td><code>inject(EchoService)</code></td>
 <td>宿主等待服务就绪后再启动调用方。</td>
@@ -313,13 +324,13 @@ use api::{EchoExt, EchoService};
 </tbody>
 </table></div>
 <h4 id="handbook-plugins--在处理函数中发起调用">在处理函数中发起调用</h4>
-<p>在 <code>async fn apply</code> 中可调用已经装配的声明依赖。启动阶段不提供额外的按名发现权限。下例中的 <code>ctx</code> 由服务方法或监听回调传入。</p>
+<p>在 <code>async fn apply</code> 中可调用已经装配的服务。启动阶段不提供额外的按名发现权限。下例中的 <code>ctx</code> 由服务方法或监听回调传入。</p>
 <p>对于必需依赖，直接通过 <code>ctx.echo()</code> 获取客户端并调用 <code>send</code>：</p>
 <div class="snippet"><div class="code-head">RUST<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-rust">async fn send_text(ctx: &amp;Ctx&lt;'_, Call&gt;, text: String) -&gt; Result&lt;String&gt; {
     ctx.echo().send(text).await
 }
 </code></pre></div>
-<p>对于可选依赖，先检查服务是否可用。下例中的函数用 <code>Ok(None)</code> 表示没有可用的 provider，用 <code>Err</code> 表示查询或调用失败。</p>
+<p>按需使用服务时，先检查服务是否可用。下例中的函数用 <code>Ok(None)</code> 表示没有可用的 provider，用 <code>Err</code> 表示查询或调用失败。</p>
 <div class="snippet"><div class="code-head">RUST<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-rust">async fn try_send(ctx: &amp;Ctx&lt;'_, Call&gt;, text: String) -&gt; Result&lt;Option&lt;String&gt;&gt; {
     let Some(client) = ctx.get(EchoService)? else {
         return Ok(None);
@@ -328,15 +339,15 @@ use api::{EchoExt, EchoService};
 }
 </code></pre></div>
 <h4 id="handbook-plugins--只让一项功能随依赖启停">只让一项功能随依赖启停</h4>
-<p>假设 <code>reader</code> 在没有记忆服务时仍需工作。可在 <code>#[plugin]</code> 中声明 <code>optional(MemoryService)</code>，再用 <code>ctx.inject</code> 把记忆召回 Hook 登记在局部上下文 <code>child</code> 上。</p>
+<p>假设 <code>reader</code> 在没有记忆服务时仍需工作。动态库中引入授权范围内的增量契约后，直接用 <code>ctx.inject</code> 把记忆召回 Hook 登记在局部上下文 <code>child</code> 上。</p>
 <div class="snippet"><div class="code-head">RUST<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-rust">ctx.inject::&lt;MemoryService&gt;(|child| {
-    child.on_with_ctx::&lt;Recall&gt;(|ctx, query| {
-        Box::pin(async move { Ok(Some(ctx.memory().search(query.clone()).await?)) })
+    child.on::&lt;Recall&gt;(|ctx, query| async move {
+        Ok(Some(ctx.memory().search(query.clone()).await?))
     })?;
     Ok(())
 })?;
 </code></pre></div>
-<p>首次装入 <code>memory</code> 时，宿主启用召回 Hook。撤下 <code>memory</code> 时，宿主仅撤销这项监听，<code>reader</code> 继续响应。重新装入后，宿主重新登记监听。若在顶层声明 <code>inject(MemoryService)</code>，整个 <code>reader</code> 都会随依赖启停。</p>
+<p>在 <code>#[plugin]</code> 标注的动态库入口中，编译器会根据 <code>child.on</code> 补齐 Hook 声明。跨内置和动态库构建的示例仍用完整声明。首次装入 <code>memory</code> 时，宿主启用召回 Hook。撤下 <code>memory</code> 时，宿主仅撤销这项监听，<code>reader</code> 继续响应。重新装入后，宿主重新登记监听。若在顶层声明 <code>inject(MemoryService)</code>，整个 <code>reader</code> 都会随依赖启停。</p>
 <p><code>ctx.plugin</code> 与 <code>ctx.inject</code> 都返回 <code>Fiber</code>，便于主动重启或撤销这次挂载。两者都在当前插件内运行，不会再装载一个动态库。见<a href="#handbook-runtime--动态启停记忆召回">完整示例</a>和<a href="#dylib-api--局部挂载与清理">局部挂载与清理</a>。</p>
 <h4 id="handbook-plugins--按服务名调用">按服务名调用</h4>
 <p>通用调用方可以直接查询服务键，无需先列出服务。下面的函数可以处理已声明的服务，也可以处理宿主启动后新装入的服务。</p>
@@ -346,7 +357,7 @@ use api::{EchoExt, EchoService};
     service.call(method, payload).await
 }
 </code></pre></div>
-<p><code>ctx.get("example.echo")</code> 使用契约中的服务键。<code>ctx.echo()</code> 使用 Rust 访问器名。已声明的依赖沿用 <code>inject</code> 或 <code>optional</code> 的绑定。对未声明的增量服务，宿主须在调用方的 profile 中授予 <code>discover</code> 权限。详见<a href="#handbook-runtime--已运行的插件如何调用新服务">已运行的插件如何调用新服务</a>。</p>
+<p><code>ctx.get("example.echo")</code> 使用契约中的服务键。<code>ctx.echo()</code> 使用 Rust 访问器名。已声明的依赖沿用 <code>inject</code> 或 <code>optional</code> 的绑定。动态库默认可查询作用域内可见的增量服务，限制发现范围时才需要配置 <code>discover</code>。详见<a href="#handbook-runtime--已运行的插件如何调用新服务">已运行的插件如何调用新服务</a>。</p>
 <h3 id="handbook-plugins--4-发布事件与调用-hook">4. 发布事件与调用 Hook</h3>
 <p>如果其他插件只需获知某项操作已经发生，使用事件通知。如果其他插件还需要决定是否继续执行，或修改返回结果，使用 Hook。两种机制都要求调用方在代码中明确指定触发位置。</p>
 <h4 id="handbook-plugins--定义事件和-hook">定义事件和 Hook</h4>
@@ -363,7 +374,7 @@ pub struct Wrap;
 <p><code>Ping</code> 事件将一个编号发送给监听器，不要求返回结果。<code>Wrap</code> 是异步 Hook，接收相同的编号，允许处理器跳过 <code>send</code> 调用或修改其返回的字符串。</p>
 <h4 id="handbook-plugins--在调用方指定触发位置">在调用方指定触发位置</h4>
 <p>调用方通过 <code>emits(Ping, Wrap)</code> 声明允许触发的事件和 Hook。执行 <code>run</code> 时，插件先调用 <code>ctx.emit</code> 发送 <code>Ping</code>，再调用 <code>ctx.waterfall_async</code> 触发 <code>Wrap</code>。</p>
-<p><code>waterfall_async</code> 的第二个参数是执行默认操作的闭包。示例将 <code>send</code> 调用放在闭包内，因此 Hook 处理器可以决定是否执行它。如果将 <code>send</code> 移到 <code>waterfall_async</code> 之前，处理器开始执行时，服务调用就已经完成。</p>
+<p>动态库的 <code>#[plugin] mod</code> 里也可以写 <code>ctx.waterfall::&lt;Wrap&gt;(&amp;id, || async { … }).await?</code>。下方双模式示例中的 <code>waterfall_async</code> 的第二个参数是执行默认操作的闭包。示例将 <code>send</code> 调用放在闭包内，因此 Hook 处理器可以决定是否执行它。如果将 <code>send</code> 移到 <code>waterfall_async</code> 之前，处理器开始执行时，服务调用就已经完成。</p>
 <p>以下是调用方的完整代码。示例宿主通过 <code>plugin_contracts</code> 包中的 <code>Flow</code> 接口处理控制台命令。<code>stats</code> 命令调用 <code>stats</code> 方法，<code>action 42</code> 命令调用 <code>run</code> 方法并传入 <code>42</code>。<code>Flow</code> 是示例控制台使用的业务契约，其他插件可以在自己的服务方法或监听回调中发起调用。</p>
 <p><strong>sdk/interop/basic/caller.rs</strong></p><div class="snippet"><div class="code-head">RUST<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-rust">mod api;
 mod events;
@@ -449,7 +460,7 @@ pub fn apply(ctx: &amp;mut Ctx&lt;'_, Setup&gt;) -&gt; StartResult {
 </tbody>
 </table></div>
 <h4 id="handbook-plugins--其他监听和派发方式">其他监听和派发方式</h4>
-<p>需要持续监听时使用 <code>ctx.on</code>，只监听一次时使用 <code>ctx.once</code>。如果回调需要调用监听插件所依赖的服务，使用 <code>ctx.on_with_ctx</code> 获取该插件的调用上下文。宿主在卸载插件时移除其回调。若要提前取消监听，可保存 <code>ctx.on</code> 返回的句柄并调用 <code>dispose()</code>。</p>
+<p>需要持续监听时使用 <code>ctx.on</code>，只监听一次时使用 <code>ctx.once</code>。动态库入口可用 <code>ctx.on::&lt;Ping&gt;(|| Ok(()))</code> 忽略参数，用 <code>|id|</code> 接收数据，或用 <code>|ctx, id|</code> 获取监听插件自己的调用上下文。<code>once</code> 支持相同的写法。宿主在卸载插件时移除其回调。若要提前取消监听，可保存 <code>ctx.on</code> 返回的句柄并调用 <code>dispose()</code>。</p>
 <div class="table-wrap" tabindex="0"><table>
 <thead>
 <tr>
@@ -508,6 +519,11 @@ pub fn apply(ctx: &amp;mut Ctx&lt;'_, Setup&gt;) -&gt; StartResult {
 <td>准备</td>
 <td><code>kernel prepare</code>、<code>kernel sdk-id</code></td>
 <td>从源码构建配套运行目录，查询本机 SDK 兼容标识</td>
+</tr>
+<tr>
+<td>本地开发</td>
+<td><code>kernel dev NAME --src FILE</code></td>
+<td>监听文件修改，自动构建并热加载可信源码</td>
 </tr>
 <tr>
 <td>构建</td>
@@ -619,6 +635,15 @@ kernel sdk-id
 </tbody>
 </table></div>
 <p><strong>标识不同如何排查。</strong> 比对两端运行目录中 <code>compiler.json</code> 的编译器、共享标准库、ABI、SDK 和示例契约摘要。先确认源码版本、目标平台、构建模式和依赖锁文件，再核对链接器与系统库。构建工具会统一 SDK 记录的本地路径，并在链接 ABI 库时排除编译器写入的版本注释。最终仍逐项核对库文件的完整摘要。不要通过编辑清单或复制批准记录强行安装。若系统工具链存在差异，可在与目标底座配套的 SDK 上只编译该插件。</p>
+<h4 id="handbook-runtime--本地开发与热加载">本地开发与热加载</h4>
+<p>准备 SDK 后，在仓库根目录运行以下命令。示例源码位于 <code>sdk/interop/basic/dev.rs</code>，使用<a href="#dylib-api--动态库简写">动态库简写</a>。</p>
+<div class="snippet"><div class="code-head">SH<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-sh">kernel dev greeter --src sdk/interop/basic/dev.rs --config '{"prefix":"Hello"}'
+</code></pre></div>
+<p>进程启动后，首行 JSON 的 <code>plugins</code> 字段给出本次专用目录。在另一个终端把该路径赋给 <code>DIR</code>，等首次装入成功后调用服务。</p>
+<div class="snippet"><div class="code-head">SH<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-sh">kernel call greeter greet '" Ada "' --plugins "$DIR"
+</code></pre></div>
+<p>首次返回 <code>Hello, Ada!</code>。修改问候语并保存，再调用一次即可看到新版。开发进程监听入口和 rustc 记录的本地输入，合并连续保存。编译失败、接口不兼容或新实例启动被拒时，旧实例继续服务。修改插件 ID 或契约集合时需要重新启动开发会话。</p>
+<p><code>dev</code> 自动批准自己编译的本地代码，只适用于可信源码。默认会话仅含目标插件，使用临时 profile 和独立的批准目录，退出时自动清理。用 Ctrl+C 或 <code>kernel stop --plugins "$DIR"</code> 退出。正式交付继续使用 <code>build</code>、<code>check</code> 和 <code>install</code>。</p>
 <h4 id="handbook-runtime--编译插件">编译插件</h4>
 <p><code>build</code> 只编译目标插件。按 <code>plugins/NAME/src/lib.rs</code> 或 <code>NAME/src/lib.rs</code> 组织源码时可直接执行 <code>kernel build NAME</code>。第一个参数指定构建名称，<code>--src</code> 指定包含 <code>apply</code> 的入口文件，<code>--dist</code> 指定输出根目录。工具在独立进程中加载本次构建的动态库并读取声明，不调用 <code>apply</code>。只构建可信源码。</p>
 <p><strong>仅构建服务提供方。</strong> 将 <code>api.rs</code> 和 <code>echo.rs</code> 放在 <code>sdk/interop/basic/</code> 下，执行以下命令。编译器根据 <code>echo.rs</code> 中的 <code>mod api;</code> 自动引入 <code>api.rs</code>。</p>
@@ -676,7 +701,7 @@ done
 <tbody>
 <tr>
 <td><code>id</code></td>
-<td>必填。与源码中 <code>#[plugin(name = …)]</code> 的值一致，在同一个 profile 中不能重复。</td>
+<td>必填。与显式插件 ID 或默认构建名一致，在同一个 profile 中不能重复。</td>
 </tr>
 <tr>
 <td><code>name</code></td>
@@ -692,7 +717,7 @@ done
 </tr>
 <tr>
 <td><code>discover</code></td>
-<td>调用方获准按名发现的增量服务。支持完整键 <code>["example.echo"]</code> 和命名空间 <code>["example.*"]</code>。默认关闭，最多 64 项，每项最多 128 字节，不能使用单独的 <code>*</code>。</td>
+<td>可选。省略时，动态库可发现当前作用域内可见的增量服务。<code>[]</code> 关闭发现。非空数组限定服务键或命名空间，例如 <code>["example.echo"]</code> 或 <code>["example.*"]</code>。最多 64 项，每项最多 128 字节，不能使用单独的 <code>*</code> 或 <code>null</code>。</td>
 </tr>
 <tr>
 <td><code>groups</code></td>
@@ -714,7 +739,16 @@ done
   {"id": "memory", "name": "memory", "owner": "parent"}
 ]
 </code></pre></div>
-<p>宿主先登记子插件的服务和依赖。父插件通过 <code>ctx.child("memory")</code> 获取管理句柄，在调用期间请求挂载。父插件停用后，子插件不会自动转成根插件。管理授权与服务访问权限分别校验。需要读取记忆服务时，父插件还应声明可选依赖或获得 <code>discover</code> 授权。</p>
+<p>宿主先登记子插件的服务和依赖。父插件通过 <code>ctx.child("memory")</code> 获取管理句柄，在调用期间请求挂载。父插件停用后，子插件不会自动转成根插件。管理授权与服务访问权限分别校验。父插件可以用 <code>ctx.get(MemoryService)?</code> 查询当前可见的记忆服务。</p>
+<h4 id="handbook-runtime--按需查询服务">按需查询服务</h4>
+<p>插件引入共享的 <code>#[service]</code> 契约后，直接写 <code>ctx.get(EchoService)?</code>。无需声明 <code>optional(EchoService)</code>。服务在当前上下文不可见时返回 <code>None</code>，提供方上线后，下次查询即可取得客户端。服务键来自配置时也可以写 <code>ctx.get("example.echo")?</code>。</p>
+<p>局部挂载和服务隔离使用同一组契约，直接写 <code>ctx.inject::&lt;EchoService&gt;(...)</code> 或 <code>ctx.isolate::&lt;EchoService&gt;(...)</code>。未获批准的契约不能用于挂载或登记私有实现。默认只需要在 profile 中选择插件。</p>
+<div class="snippet"><div class="code-head">JSON<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-json">{ "id": "reader", "name": "reader-v1" }
+</code></pre></div>
+<p>需要限制调用方时再加 <code>discover</code>。例如，<code>"discover": ["example.echo"]</code> 只允许发现 <code>example.echo</code>。<code>"discover": []</code> 关闭对未声明服务的发现。限制同时适用于按名和强类型查询，已声明的依赖仍沿用原绑定。</p>
+<p><strong>升级提示</strong>　此前省略 <code>discover</code> 会关闭发现。升级后，原有 profile 省略该字段的调用方也会获得作用域内的发现权限。需要保留原限制时，在升级前显式设置空数组，尤其要检查可以转发外部请求的插件。旧版仅有 <code>allowed-plugins.json</code> 的运行目录仍默认关闭发现。</p>
+<p><code>kernel build</code> 将编入动态库的服务契约随镜像打包。<code>kernel install</code> 校验镜像摘要后读取契约。宿主装配时只为授权范围内的增量服务建立默认绑定，并检查版本、方法名、参数个数和签名。宿主会检查发现范围内编入库中的全部契约，即使当前分支没有调用它们。同键的契约存在冲突时，装配失败。已有的显式依赖、具名路由、组和自身导出优先，宿主内置服务仍沿用原声明。</p>
+<p>更改授权或已绑定的契约集合时，先撤回调用方，再重新加载。更换动态库 SDK 时，用 <code>kernel sdk-id</code> 核对兼容性并按目标 SDK 重编插件。</p>
 <h4 id="handbook-runtime--校验并安装插件">校验并安装插件</h4>
 <p>在目标机上，<code>--dist</code> 指向接收目录。例如接收 <code>inbox/echo-v1/</code> 后，先将插件 ID 登记到 <code>basic</code> profile。<code>--sha256</code> 使用独立审核记录中的动态库摘要。若只需安装，可省略单独的 <code>check</code>。</p>
 <div class="snippet"><div class="code-head">SH<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-sh">kernel check echo-v1 --profile basic --dist inbox --sha256 "$APPROVED_SHA256"
@@ -1046,7 +1080,7 @@ kernel install echo-v1 --profile discovery --dist target/discovery --sha256 "${d
 </tbody>
 </table></div>
 <p><code>services</code> 和 <code>call</code> 是受信宿主的本地管理命令。插件使用自己的 <code>ctx</code>，无权直接读取宿主全量目录。示例 <code>browser</code> 允许转发请求，实际产品还应限制调用来源、业务方法及参数，避免把它直接暴露给不受信用户。</p>
-<p><strong>授权与生命周期。</strong> <code>discover</code> 只允许当前作用域中已就绪的增量服务，默认关闭。<code>example.*</code> 不匹配 <code>examples.secret</code>。单项精确授权优先选用 <code>["example.echo"]</code>。调整已加载调用方的授权时，先执行 <code>remove browser</code>，再执行 <code>load browser-v1</code>。只改配置文件不会立即撤权。新调用按新装配查找服务，在途调用沿已接纳的装配完成。</p>
+<p><strong>授权与生命周期。</strong> 调用方默认可发现当前作用域内可见且已就绪的增量服务。本例用 <code>discover</code> 限制转发范围。<code>example.*</code> 不匹配 <code>examples.secret</code>。单项精确授权优先选用 <code>["example.echo"]</code>。调整已加载调用方的授权时，先执行 <code>remove browser</code>，再执行 <code>load browser-v1</code>。只改配置文件不会立即撤权。新调用按新装配查找服务，在途调用沿已接纳的装配完成。</p>
 <h4 id="handbook-runtime--通用调用方源码">通用调用方源码</h4>
 <p><code>invoke</code> 直接通过 <code>ctx.get(key)?</code> 取得当前调用的服务代理，再用 <code>call(method, payload)</code> 发起调用。已知方法和参数时可直接调用，无需预先查询目录或读取契约。调用沿用底座的并发控制、载荷计量和生命周期管理。</p>
 <p>示例还为目录工具提供两个独立操作。<code>describe</code> 读取方法和版本。<code>list</code> 使用 <code>plugin_sdk::discovery::keys(ctx)</code> 列出 <code>discover</code> 授权范围内已就绪的增量服务。该列表不含已声明的依赖，不能用它判断 <code>ctx.get(key)</code> 能否成功。需要查看宿主目录时使用管理命令 <code>services</code>。</p>
@@ -1384,7 +1418,11 @@ kernel.commit(candidate)?;
 </tr>
 <tr>
 <td><code>Contracts::resolve</code> / <code>Plugin::register_async</code></td>
-<td>校验插件声明并登记工厂。异步登记允许入口在初始化时调用已声明的依赖。</td>
+<td>校验插件声明并登记工厂。异步登记允许入口在初始化时调用已装配的服务。</td>
+</tr>
+<tr>
+<td><code>Contracts::resolve_with_discovery</code></td>
+<td>结合镜像契约与调用方的发现策略校验绑定。<code>None</code> 沿用作用域可见性，<code>Some(&amp;[])</code> 关闭发现。</td>
 </tr>
 <tr>
 <td><code>Registered::select</code> / <code>Deployment::selection</code></td>
@@ -1409,14 +1447,14 @@ kernel.commit(candidate)?;
 <p><strong>宿主如何接纳新契约。</strong> 示例宿主先核验制品，在 <code>contracts.staged()</code> 生成的候选目录中解析声明，注册工厂并提交装配。提交成功后才采用候选目录。自定义宿主应串行提交目录变更，注册成功但提交失败时还需撤销新增的工厂。直接在正式目录上执行 <code>resolve</code> 会登记契约，适合已经批准的声明。</p>
 <p><strong>宿主如何更新插件。</strong> 调用 <code>deployment.replace_or_select(image).await?</code>。返回 <code>Replacement::Applied(changed)</code> 时，服务更新已经结束。返回 <code>Replacement::Target(next)</code> 时，保留其他插件的选择，用 <code>next.selection()</code> 替换目标插件并提交完整 <code>Target</code>。提交成功后保存 <code>next</code>。如果新版新增局部插件或清理动作，<code>next</code> 可能已经完成初始化，重新调用 <code>select</code> 会重复初始化。</p>
 <p><strong>宿主如何调用新服务。</strong> 使用强类型客户端调用 <code>ctx.echo().send(...)</code> 时，需要在编译时引用 <code>Echo</code>。通用管理入口可以使用 <code>contracts.services(&amp;kernel, scope)</code> 查看已就绪的增量服务，再通过 <code>contracts.call(&amp;kernel, scope, key, method, payload).await</code> 调用，无需引入业务契约。</p>
-<p><strong>插件如何获得发现权限。</strong> 动态库模式由宿主读取调用方 profile 的 <code>discover</code>，将授权传给 <code>resolve</code> 返回的插件。内置模式下，宿主可以在登记入口前对调用方的声明设置相同授权。下面的 <code>browser</code> 使用<a href="#handbook-runtime--通用调用方源码">通用调用方源码</a>。</p>
+<p><strong>插件如何获得发现权限。</strong> 动态库默认可发现当前作用域内可见的增量服务，profile 的 <code>discover</code> 可进一步限制范围。<code>kernel</code> 将授权和安装时读取的契约传给 <code>Contracts::resolve_with_discovery</code>，同时支持 <code>ctx.get("example.echo")?</code> 和 <code>ctx.get(EchoService)?</code>。内置模式下，宿主可以在登记入口前对调用方的声明设置相同授权。下面的 <code>browser</code> 使用<a href="#handbook-runtime--通用调用方源码">通用调用方源码</a>。</p>
 <div class="snippet"><div class="code-head">RUST<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-rust">use plugin_sdk::{ManifestExt, host};
 
 let mut builder = host::builder();
 let manifest = browser::plugin_manifest().allow_discovery(&amp;["example.*".into()])?;
 host::register(&amp;mut builder, manifest, browser::apply)?;
 </code></pre></div>
-<p>两种模式下插件都可直接调用 <code>ctx.get(key)</code>。已声明的依赖沿用原绑定。<code>discover</code> 仅扩展可访问的增量服务范围，由产品装配授权，插件不能自行扩大权限。</p>
+<p>两种模式下插件都可直接调用 <code>ctx.get(key)</code>。已声明的依赖沿用原绑定。动态库的 <code>discover</code> 限制未声明服务的发现范围。直接使用 <code>Contracts::resolve</code> 或内置 SDK 时，仍需显式授予发现权限。</p>
 <h3 id="handbook-host--跨进程装配">跨进程装配</h3>
 <p><code>aios-bridge</code> 负责连接运行在不同进程中的节点。各节点管理本地插件，控制端只发送已授权的插件别名和配置。</p>
 <p>先在运行插件的节点上安装插件，并配置允许远端启用的插件别名。控制端通过连接发送别名和配置参数，不传输插件代码。远端节点收到配置后，按本地依赖关系启动插件。</p>
@@ -4913,7 +4951,7 @@ pub fn isolate&lt;S: Service&gt;(&amp;mut self, label: Option&lt;ScopeLabel&gt;)
 // Call
 pub fn isolate&lt;S: Service&gt;(&amp;self, label: Option&lt;ScopeLabel&gt;) -&gt; Ctx&lt;'_, Call&gt;
 </code></pre></div>
-<p>隔离单项服务。隔离视图不向父级回退查找该服务。内置 Rust 插件通过原有导入键选择隔离实现时，仍保留该导入的注入值和拦截配置。只有局部 <code>ctx.inject</code> 重新声明该服务时，才会遮蔽父级注入值。</p>
+<p>隔离单项服务。动态库在当前作用域使用宿主已批准的增量服务契约时，无需另写 <code>optional</code>。隔离视图不向父级回退查找该服务。内置 Rust 插件通过原有导入键选择隔离实现时，仍保留该导入的注入值和拦截配置。只有局部 <code>ctx.inject</code> 重新声明该服务时，才会遮蔽父级注入值。</p>
 <p><strong>参数</strong></p>
 <ul>
 <li><code>S</code> — 服务契约标记类型。</li>
@@ -5056,7 +5094,7 @@ pub fn resolve_intercept&lt;P: ServicePolicy&gt;(&amp;self) -&gt; Result&lt;P::V
 <tr>
 <td><code>ctx.get("memory")?</code></td>
 <td><code>Option&lt;DynamicService&lt;'_&gt;&gt;</code></td>
-<td>启动阶段仅查声明依赖。调用阶段可按授权发现新服务。动态库自动生成编解码器，内置模式需启用 <code>wire</code> 并为已声明的服务生成 <code>wire</code> 契约。</td>
+<td>启动阶段仅查已装配的绑定。调用阶段可按授权发现新服务。动态库自动生成编解码器，内置模式需启用 <code>wire</code> 并为已声明的服务生成 <code>wire</code> 契约。</td>
 </tr>
 <tr>
 <td><code>ctx.get(MemoryService)?</code></td>
@@ -5066,8 +5104,8 @@ pub fn resolve_intercept&lt;P: ServicePolicy&gt;(&amp;self) -&gt; Result&lt;P::V
 </tbody>
 </table></div>
 <p><strong>清理时访问依赖。</strong> <code>defer_async</code> 可以使用 <code>ctx.get(MemoryService)?</code> 查询已绑定的服务并等待其异步方法。<code>get_named</code> 和 <code>get_group</code> 分别沿用原来的名称和成员顺序。清理时不能通过字符串发现新服务。动态库在初始化完成前回滚时尚未移交依赖，此时应允许服务不可用，并完成本地清理。</p>
-<p><strong>已知接口</strong>　声明 <code>inject(MemoryService)</code> 后可以直接调用 <code>ctx.memory().search(query)</code>。声明 <code>optional(MemoryService)</code> 时用 <code>ctx.get(MemoryService)?</code> 检查服务是否存在。未声明且无访问权限的强类型查询会返回错误。</p>
-<p><strong>按名称查询</strong>　先查调用方声明的默认依赖。可选依赖缺失或被隔离时返回 <code>None</code>，不会回退到其他实现。若同一个键对应多个主版本，需传入契约标记。具名实现和组分别使用 <code>ctx.get_named</code> 和 <code>ctx.get_group</code>。未声明的增量服务只在产品通过 <code>discover</code> 授权且服务可用时返回代理，其余情况返回 <code>None</code>。</p>
+<p><strong>已知接口</strong>　动态库通过 <code>ctx.get(MemoryService)?</code> 查询当前可用的服务。对<a href="#handbook-runtime--按需查询服务">当前作用域内可见的增量服务</a>，无需另写 <code>optional(MemoryService)</code>。缺失或不可见时返回 <code>None</code>。若整个插件都依赖此服务，声明 <code>inject(MemoryService)</code> 后直接调用 <code>ctx.memory().search(query)</code>。</p>
+<p><strong>按名称查询</strong>　先查调用方声明的默认依赖。可选依赖缺失或被隔离时返回 <code>None</code>，不会回退到其他实现。若同一个键对应多个主版本，需传入契约标记。具名实现和组分别使用 <code>ctx.get_named</code> 和 <code>ctx.get_group</code>。动态库默认可查询作用域内可见的增量服务。宿主可用 <code>discover</code> 限定范围，空数组关闭发现。</p>
 <div class="snippet"><div class="code-head">RUST<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-rust">let Some(memory) = ctx.get("memory")? else {
     return Ok(None);
 };
@@ -5546,7 +5584,7 @@ pub async fn inject&lt;S: Dependencies&gt;(
     apply: impl Fn(&amp;mut Ctx&lt;'_, Setup&gt;) -&gt; StartResult + Send + Sync + 'static,
 ) -&gt; Result&lt;Fiber&gt;
 </code></pre></div>
-<p>按依赖启停同步局部插件。<code>ctx.inject::&lt;()&gt;(apply)</code> 对应 Cordis 的 <code>ctx.inject([], apply)</code>，无需等待服务。单个服务可以写成 <code>MemoryService</code> 或 <code>(MemoryService,)</code>。</p>
+<p>按依赖启停同步局部插件。动态库使用与 <code>ctx.get</code> 相同的已批准增量契约，直接挂载即可。提供方撤下时撤销局部功能，恢复后重新挂载。<code>ctx.inject::&lt;()&gt;(apply)</code> 对应 Cordis 的 <code>ctx.inject([], apply)</code>，无需等待服务。单个服务可以写成 <code>MemoryService</code> 或 <code>(MemoryService,)</code>。</p>
 <p><strong>参数</strong></p>
 <ul>
 <li><code>S</code> — 单个依赖契约或最多 8 个契约组成的元组。空元组表示无依赖。</li>
@@ -5836,7 +5874,7 @@ pub async fn on&lt;E: Event&gt;(
     handler: impl for&lt;'a&gt; Fn(&amp;'a Input&lt;'a, E&gt;) -&gt; Output&lt;'a, E&gt; + Send + Sync + 'static,
 ) -&gt; Result&lt;Fiber&gt;
 </code></pre></div>
-<p>登记持续监听器。回调只收输入，需要读取监听方身份时改用 <code>on_with_ctx</code>。</p>
+<p>登记持续监听器。动态库 <code>#[plugin]</code> 中可直接写 <code>ctx.on::&lt;E&gt;(|ctx, input| …)?</code> 读取监听方身份，详见<a href="#dylib-api--常用写法">动态库常用写法</a>。内置构建或宏外代码需要同时接收上下文和输入时使用 <code>on_with_ctx</code>。</p>
 <p><strong>参数</strong></p>
 <ul>
 <li><code>E</code> — 事件契约，限定载荷、派发模式和返回类型。</li>
@@ -7461,7 +7499,7 @@ let decision = ctx.bail::&lt;Check&gt;(&amp;text)?;
 <tbody>
 <tr>
 <td><code>Setup</code> 启动</td>
-<td>读取配置、调用已声明依赖、提供服务、登记监听和清理操作。异步装配完成前，新实例不接收外部请求。</td>
+<td>读取配置、调用已装配的服务、提供服务、登记监听和清理操作。异步装配完成前，新实例不接收外部请求。</td>
 </tr>
 <tr>
 <td><code>Call</code> 运行</td>
@@ -7470,6 +7508,65 @@ let decision = ctx.bail::&lt;Check&gt;(&amp;text)?;
 <tr>
 <td><code>Cleanup</code> 清理</td>
 <td>在 <code>defer</code> 和 <code>defer_async</code> 中释放资源。可查询原实例绑定的依赖，需等待服务返回时用 <code>defer_async</code>。</td>
+</tr>
+</tbody>
+</table></div>
+<h4 id="dylib-api--动态库简写">动态库简写</h4>
+<div class="snippet"><div class="code-head">RUST<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-rust">#[plugin]
+fn apply(ctx: _, config: plugin_sdk::Value) {
+    let prefix = config["prefix"].as_str().unwrap_or("Hello");
+    ctx.provide::&lt;GreeterService&gt;(Greeting(prefix.to_owned()))?;
+    ctx.once::&lt;Request&gt;(|ctx, name| {
+        eprintln!("{} received its first request from {name}", ctx.component());
+        Ok(())
+    })?;
+    ctx.on::&lt;Format&gt;(|name| async move { Ok(Some(name.trim().to_owned())) })?;
+}
+</code></pre></div>
+<ul>
+<li><code>kernel build NAME</code> 和 <code>kernel dev NAME</code> 使用 NAME 作为默认插件 ID。若同一插件有多个构建名，请显式指定稳定的 <code>name</code>。</li>
+<li><code>ctx: _</code> 由宏补全为启动上下文。可省略第二个参数。声明配置类型时宏调用 <code>ctx.config_as::&lt;T&gt;()?</code>，按 JSON 反序列化，空配置按 <code>{}</code> 处理。反序列化失败会终止本次启动。原始文本仍用 <code>ctx.config()</code>。省略返回类型时，末尾带分号的语句之后自动补 <code>Ok(())</code>，有尾表达式时它须返回 <code>StartResult</code>。</li>
+<li>宏从入口上下文直接调用的 <code>provide::&lt;S&gt;</code> 推导公开服务，从 <code>on</code>、<code>once</code> 等推导监听。根据事件的分发模式区分通知和 Hook。显式阶段保留，重复使用同一契约只生成一条对应方向的声明。隔离视图或子插件中的私有提供不会变成公开导出。</li>
+<li>若服务方法中还会 <code>emit</code>、<code>serial</code>、<code>bail</code> 或 <code>waterfall</code>，把 <code>#[plugin]</code> 放在包含 <code>apply</code> 和实现的内联模块上，例如 <code>#[plugin] mod greeter { … }</code>。这样宏也能读取该模块里非泛型函数和方法对 <code>&amp;Ctx</code> 参数的直接调用。契约名要在模块中可见。其他文件、动态别名、条件编译或另一个宏生成的调用请显式声明。</li>
+<li>上述范围内的监听、异步 Hook 续体、局部挂载和清理回调可以直接返回 <code>async move { … }</code>。宏为它们补齐装箱，对 <code>inject</code>、<code>plugin</code> 和 <code>defer</code> 选择对应的异步接口。原有显式声明和 <code>Box::pin</code> 写法仍可使用。推导在编译期完成，宿主在启动前检查产物中的声明。</li>
+</ul>
+<h4 id="dylib-api--常用写法">常用写法</h4>
+<p>以下写法用于动态库 <code>#[plugin]</code> 标注的入口或内联模块。宏根据直接传入的闭包选择接口，也能识别子插件的上下文和 <code>isolate</code>、<code>extend</code>、<code>filter</code>、<code>intercept</code> 返回的视图。挂载子插件时可以省略闭包末尾不用的参数。函数指针、宏外代码和内置构建仍可使用后文列出的完整接口。</p>
+<div class="table-wrap" tabindex="0"><table>
+<thead>
+<tr>
+<th>需要做的事</th>
+<th>写法</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>忽略数据、接收数据、同时接收上下文</td>
+<td><code>ctx.on::&lt;Ping&gt;(|| Ok(()))?</code>、<code>ctx.on::&lt;Ping&gt;(|id| …)?</code>、<code>ctx.on::&lt;Ping&gt;(|ctx, id| …)?</code></td>
+</tr>
+<tr>
+<td>只监听一次并排到前面</td>
+<td><code>ctx.once::&lt;Ping&gt;(handler, true)?</code>。也可传 <code>EventOptions</code>，其中 <code>once: false</code> 不会取消单次限制。</td>
+</tr>
+<tr>
+<td>挂载带配置的子插件</td>
+<td><code>ctx.plugin(|child, cfg| …, value)?</code>，同步闭包接收 <code>&amp;C</code>，异步闭包接收 <code>Arc&lt;C&gt;</code>。</td>
+</tr>
+<tr>
+<td>随依赖启停并传配置</td>
+<td><code>ctx.inject::&lt;S&gt;(|mut child, cfg| async move { … }, value)?</code></td>
+</tr>
+<tr>
+<td>服务登记</td>
+<td><code>ctx.provide::&lt;S&gt;(value)?</code> 直接提供，<code>ctx.provide::&lt;S&gt;()?</code> 预留，<code>ctx.provide::&lt;S&gt;(value, check)?</code> 设置就绪检查。后两种返回 <code>Provision&lt;S&gt;</code>。</td>
+</tr>
+<tr>
+<td>注册异步资源与清理</td>
+<td><code>ctx.effect(|| async { Ok(|| async { Ok(()) }) }).await?</code>，可在回调后传标签。仅登记退出动作可写 <code>ctx.defer(|| async { Ok(()) })</code>。</td>
+</tr>
+<tr>
+<td>等待异步 Hook</td>
+<td><code>ctx.waterfall::&lt;Wrap&gt;(&amp;id, || async { … }).await?</code>，契约仍需 <code>asynchronous = true</code>。</td>
 </tr>
 </tbody>
 </table></div>
@@ -7483,11 +7580,11 @@ let decision = ctx.bail::&lt;Check&gt;(&amp;text)?;
 <tbody>
 <tr>
 <td><code>name = "id"</code></td>
-<td>必填，插件 ID。须与 profile 的 <code>id</code> 一致。</td>
+<td>覆盖默认插件 ID，须与 profile 的 <code>id</code> 一致。</td>
 </tr>
 <tr>
 <td><code>provide(S1, S2)</code></td>
-<td>声明导出服务，分别在 <code>apply</code> 中调用 <code>ctx.provide::&lt;S&gt;()</code>。同一服务键不能重复登记。</td>
+<td>声明导出服务，分别在 <code>apply</code> 中提供实现或预留服务。同一服务键不能重复登记。</td>
 </tr>
 <tr>
 <td><code>inject(S1, S2)</code></td>
@@ -7495,7 +7592,7 @@ let decision = ctx.bail::&lt;Check&gt;(&amp;text)?;
 </tr>
 <tr>
 <td><code>optional(S1, S2)</code></td>
-<td>声明可选依赖。调用时用 <code>ctx.get</code> 查询，或用 <code>ctx.inject</code> 让局部功能随依赖启停。</td>
+<td>显式保留可选绑定。默认可发现的增量服务可省略。</td>
 </tr>
 <tr>
 <td><code>provide_named(S, "a")</code>、<code>inject_named(S, "a")</code>、<code>optional_named(S, "a")</code></td>
@@ -7523,6 +7620,7 @@ let decision = ctx.bail::&lt;Check&gt;(&amp;text)?;
 </tr>
 </tbody>
 </table></div>
+<p>查询<a href="#handbook-runtime--按需查询服务">当前作用域内可见的增量服务</a>时，引入共享契约后直接写 <code>ctx.get(MemoryService)?</code>，无需声明 <code>optional(MemoryService)</code>。服务缺失或不可见时返回 <code>None</code>。宿主在装配时核对契约和版本。</p>
 <p>以下入口在启动时读取已经声明的 <code>memory</code> 服务。<code>MemoryExt</code> 和 <code>MemoryService</code> 来自共享的记忆契约。<code>SummaryService</code> 由当前插件提供。</p>
 <div class="snippet"><div class="code-head">RUST<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-rust">#[plugin(name = "summary", inject(MemoryService), provide(SummaryService))]
 pub async fn apply(ctx: &amp;mut Ctx&lt;'_, Setup&gt;) -&gt; StartResult {
@@ -7568,7 +7666,7 @@ pub trait Catalog {
 </tr>
 <tr>
 <td><code>ctx.provide::&lt;S&gt;(implementation) -&gt; StartResult</code></td>
-<td><code>Setup</code>。对外提供的服务须在 <code>provide</code> 中声明。私有实现在 <code>isolate</code> 返回的视图中登记。重复登记会返回错误。</td>
+<td><code>Setup</code>。入口根上下文的直接提供可自动推导。私有实现在 <code>isolate</code> 返回的视图中登记。重复登记会返回错误。</td>
 </tr>
 <tr>
 <td><code>ctx.&lt;accessor&gt;() -&gt; S::Client&lt;'_&gt;</code></td>
@@ -7602,7 +7700,7 @@ pub trait Catalog {
 </table></div>
 <p>完整示例见<span class="repo-ref">服务提供方（<code>sdk/interop/tutorial/directory.rs</code>）</span>、<span class="repo-ref">调用方（<code>sdk/interop/unit-a/src/lib.rs</code>）</span>和<span class="repo-ref">共享契约（<code>sdk/interop/contracts/src/lib.rs</code>）</span>。</p>
 <h4 id="dylib-api--按名称查询服务">按名称查询服务</h4>
-<p><code>ctx.get(key)</code> 接受契约中的服务键，如 <code>"catalog"</code>。启动时仅查询已经声明、已经装配的依赖。运行期间，产品可通过 <code>discover</code> 授权插件发现后装入的服务。缺失的可选依赖不会改用其他实现。调用方无需预先枚举服务。</p>
+<p><code>ctx.get(key)</code> 接受契约中的服务键，如 <code>"catalog"</code>。启动时仅查询宿主已经装配的绑定。运行期间，动态库默认能发现当前作用域内后装入的可见增量服务。产品可以用 <code>discover</code> 限定范围。缺失的可选依赖不会改用其他实现。调用方无需预先枚举服务。</p>
 <div class="table-wrap" tabindex="0"><table>
 <thead>
 <tr>
@@ -7700,7 +7798,7 @@ pub fn apply(ctx: &amp;mut Ctx&lt;'_, Setup&gt;) -&gt; StartResult {
 }
 </code></pre></div>
 <h4 id="dylib-api--局部挂载与清理">局部挂载与清理</h4>
-<p>顶层 <code>inject(S)</code> 控制整个插件的启停。若只有一项功能依赖 <code>S</code>，声明 <code>optional(S)</code>，再用 <code>ctx.inject::&lt;S&gt;</code> 登记这项功能。参考<a href="#handbook-runtime--动态启停记忆召回">记忆召回示例</a>。</p>
+<p>顶层 <code>inject(S)</code> 控制整个插件的启停。若只有一项功能依赖可发现的增量服务 <code>S</code>，直接用 <code>ctx.inject::&lt;S&gt;</code> 登记。<code>ctx.get</code>、<code>ctx.inject</code>、<code>ctx.isolate</code> 和私有 <code>provide</code>、<code>set</code> 复用宿主装配时批准的契约。提供方尚未上线时局部功能等待，未授权时挂载会被拒绝。参考<a href="#handbook-runtime--动态启停记忆召回">记忆召回示例</a>。</p>
 <div class="table-wrap" tabindex="0"><table>
 <thead>
 <tr>
@@ -7747,8 +7845,8 @@ pub fn apply(ctx: &amp;mut Ctx&lt;'_, Setup&gt;) -&gt; StartResult {
 </tr>
 </tbody>
 </table></div>
-<p>异步回调接收子插件的 <code>Ctx&lt;Setup&gt;</code>，返回 <code>Box::pin(async move { … })</code>。<code>Setup</code> 中的 <code>?</code> 登记挂载，由宿主继续驱动初始化。<code>Call</code> 中的 <code>.await?</code> 等待本次挂载操作。不要在父插件的 <code>apply</code> 中等待尚未提交的子插件。</p>
-<p><strong>独立配置。</strong> 将 <code>PluginConfig::new(raw)</code> 传给 <code>plugin_configured</code> 或 <code>inject_configured</code>。异步回调使用 <code>plugin_configured_async</code> 或 <code>inject_configured_async</code>。配置可设置 <code>resolve</code>、<code>on_update</code> 和 <code>on_commit</code>。在 <code>Fiber</code> 上用 <code>raw_config</code>、<code>effective_config</code> 查询配置，用 <code>update</code> 或 <code>update_with</code> 提交变更。校验失败时原配置继续生效。</p>
+<p>异步回调接收子插件的 <code>Ctx&lt;Setup&gt;</code>。直接写 <code>|mut child| async move { … }</code> 即可。<code>Setup</code> 中的 <code>?</code> 登记挂载，由宿主继续驱动初始化。<code>Call</code> 中的 <code>.await?</code> 等待本次挂载操作。不要在父插件的 <code>apply</code> 中等待尚未提交的子插件。</p>
+<p><strong>独立配置。</strong> 普通值放在闭包后面。已经构造好的 <code>PluginConfig</code> 放在闭包前面，写作 <code>ctx.plugin(config, |child, cfg| …)</code> 或 <code>ctx.inject::&lt;S&gt;(config, |child, cfg| …)</code>。直接传具名函数时使用 <code>plugin_configured</code>、<code>inject_configured</code> 或对应的 <code>_async</code> 接口。配置可设置 <code>resolve</code>、<code>on_update</code> 和 <code>on_commit</code>。在 <code>Fiber</code> 上用 <code>raw_config</code>、<code>effective_config</code> 查询配置，用 <code>update</code> 或 <code>update_with</code> 提交变更。校验失败时原配置继续生效。</p>
 <p><strong>挂载。</strong> <code>apply_child</code> 是同步函数或闭包，签名为 <code>Fn(&amp;mut Ctx&lt;'_, Setup&gt;) -&gt; StartResult</code>，满足 <code>Send + Sync + 'static</code>。依赖恢复时可能再次执行。多项依赖可写成 <code>ctx.inject::&lt;(A, B)&gt;(apply_child)?</code>，全部就绪后才激活。每项依赖都须已在插件声明中授权。局部挂载沿用父插件的权限，可登记监听、清理动作和隔离服务。对外新增插件及服务需经宿主装配。</p>
 <p><strong>挂载句柄。</strong> <code>ctx.plugin</code> 和 <code>ctx.inject</code> 返回 <code>Fiber</code>。在 <code>apply</code> 返回前，挂载仍可能处于 <code>Pending</code>。调用阶段可用 <code>fiber.state()</code> 查看状态，用 <code>fiber.settled().await?</code> 等待本轮变更完成。缺少依赖时仍可返回 <code>Pending</code>。<code>fiber.last_error()</code> 可查询启动错误，<code>fiber.restart().await?</code> 重启该挂载，<code>fiber.dispose_async().await?</code> 永久撤销它。丢弃句柄不会撤销挂载。</p>
 <p><strong>隔离与更新。</strong> 用 <code>ScopeLabel::new()</code> 创建标签，在同一插件实例中复用标签即可访问同一份私有实现。<code>None</code> 每次创建新范围，查不到服务时不会回退至公共实现。私有服务需声明为依赖，并在隔离视图中 <code>provide</code>。<code>set</code> 只能由原登记者更新，不能覆盖其他插件或其他挂载的服务。已开始的调用保留原值，后续调用使用新值。运行时 <code>set</code> 不支持多副本服务。</p>
@@ -7876,6 +7974,7 @@ pub struct Deny;
 </table></div>
 <p>表中的 <code>Value</code> 指事件契约的 Rust 结果类型 <code>E::Value</code>，不是 <code>serde_json::Value</code>。异步回调通常返回 <code>Box::pin(async move { … })</code>。<code>bail</code> 和 <code>serial</code> 按顺序查找有效决定，调用方应分别处理无结果、明确决定和派发错误，不能把无结果视为同意。需要区分三种状态时，应在契约中定义明确的拒绝值。<code>Step</code> 和 <code>AsyncStep</code> 提供 <code>payload</code> 字段和 <code>next()</code>。每个处理器最多调用一次 <code>next()</code>；不调用时，直接返回本层结果。默认操作由触发方传入，SDK 不会自动推断。</p>
 <h4 id="dylib-api--31-监听登记和撤销">3.1 监听登记和撤销</h4>
+<p>在动态库入口中，优先用 <code>on</code> 和 <code>once</code>，根据需要传入数据、上下文和选项。下表也列出可用于宏外的完整接口。</p>
 <div class="table-wrap" tabindex="0"><table>
 <thead>
 <tr>
@@ -7932,23 +8031,21 @@ pub struct Label;
 </code></pre></div>
 <p>没有处理器时返回 <code>ready</code>。装入上述处理器后，编号 42 返回 <code>v1/ready</code>，编号 0 返回 <code>blocked</code>。若默认操作需要等待其他服务，在契约中增加 <code>asynchronous = true</code>，两端同时使用异步形式。参见<a href="#handbook-plugins--在调用方指定触发位置">异步 Hook 的调用与拦截</a>。</p>
 <h4 id="dylib-api--34-在异步-hook-中决定是否继续">3.4 在异步 Hook 中决定是否继续</h4>
-<p>下面两段代码分别放在处理方的 <code>apply</code> 和触发方的异步服务方法中。双方使用同一份 <code>Execute</code> 声明。处理方声明 <code>hooks(Execute)</code>，触发方声明 <code>emits(Execute)</code> 并依赖报告服务。</p>
+<p>下面两段代码分别放在处理方的 <code>apply</code> 和触发方的异步服务方法中。双方使用同一份 <code>Execute</code> 声明。触发方依赖报告服务。下面的简写要求服务方法与入口同在 <code>#[plugin]</code> 标注的内联模块中。</p>
 <div class="snippet"><div class="code-head">RUST<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-rust">#[event(topic = "flow/execute", version = "1.0", dispatch = "waterfall",
         asynchronous = true, payload = u64, result = String, wire)]
 pub struct Execute;
 </code></pre></div>
-<div class="snippet"><div class="code-head">RUST<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-rust">ctx.on::&lt;Execute&gt;(|step| {
-    Box::pin(async move {
-        if *step.payload == 15 {
-            return Ok("blocked".into());
-        }
-        let output = step.next().await?;
-        Ok(format!("v1/{output}"))
-    })
+<div class="snippet"><div class="code-head">RUST<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-rust">ctx.on::&lt;Execute&gt;(|step| async move {
+    if *step.payload == 15 {
+        return Ok("blocked".into());
+    }
+    let output = step.next().await?;
+    Ok(format!("v1/{output}"))
 })?;
 </code></pre></div>
-<div class="snippet"><div class="code-head">RUST<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-rust">let output = ctx.waterfall_async::&lt;Execute&gt;(&amp;id, || {
-    Box::pin(async { ctx.report().render(id).await })
+<div class="snippet"><div class="code-head">RUST<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-rust">let output = ctx.waterfall::&lt;Execute&gt;(&amp;id, || async {
+    ctx.report().render(id).await
 }).await?;
 </code></pre></div>
 <p>编号 15 直接返回 <code>blocked</code>，不会调用报告服务。其他编号继续执行，处理方在返回值前加上 <code>v1/</code>。同一处理器最多调用一次 <code>next</code>。如业务要求必须有审批方，先用 <code>serial</code> 明确检查批准结果。没有监听者时，<code>waterfall</code> 会执行默认操作。</p>
@@ -8680,10 +8777,10 @@ node sdk/cordis/examples/burst.mjs "${CARGO_TARGET_DIR:-target}/debug/examples/c
 </article>
 <article id="manifest" aria-labelledby="manifest-title"><p class="eyebrow">专题参考</p><h2 id="manifest-title">插件清单与运行配置</h2>
 <p>插件清单声明服务、依赖、事件、Hook 和执行方式。Rust 插件用 <code>#[plugin]</code> 声明这些信息。内置构建由宏生成 <code>plugin_manifest()</code>，动态库构建自动导出插件声明。</p>
-<p>产品在 <code>profile.json</code> 选择插件并授予访问权限。<code>discover</code> 属于调用方的产品配置，不写入插件清单或 ctx 信封。它只授权按名发现，不建立必需依赖。未设置时，插件仍按 <code>inject</code> 和 <code>optional</code> 使用已声明的服务。</p>
+<p>产品在 <code>profile.json</code> 选择插件并授予访问权限。<code>discover</code> 属于调用方的产品配置，不写入插件清单或 ctx 信封。它同时限制动态库按名和按契约发现增量服务的范围。省略时沿用作用域可见性，空数组关闭发现。<code>inject</code> 和 <code>optional</code> 声明的服务沿用原绑定。</p>
 <h3 id="manifest--1-插件声明与清单字段">1. 插件声明与清单字段</h3>
 <h4 id="manifest--11-声明服务和依赖">1.1 声明服务和依赖</h4>
-<p>以 <code>example.echo</code> 为例，提供方和调用方分别在各自的 <code>#[plugin]</code> 中声明服务。调用方根据插件能否在缺少该服务时运行，选择 <code>inject</code> 或 <code>optional</code>。</p>
+<p>以 <code>example.echo</code> 为例，动态库提供方在入口直接注册服务即可。调用方通常直接查询或挂载局部功能，只有整个插件都需要等待服务时才声明 <code>inject</code>。</p>
 <div class="table-wrap" tabindex="0"><table>
 <thead>
 <tr>
@@ -8695,7 +8792,7 @@ node sdk/cordis/examples/burst.mjs "${CARGO_TARGET_DIR:-target}/debug/examples/c
 <tbody>
 <tr>
 <td>服务提供方</td>
-<td><code>provide(EchoService)</code></td>
+<td>动态库可省略 <code>provide(EchoService)</code></td>
 <td>在 <code>apply</code> 中调用 <code>ctx.provide::&lt;EchoService&gt;(EchoImpl)</code> 注册实现。</td>
 </tr>
 <tr>
@@ -8704,7 +8801,12 @@ node sdk/cordis/examples/burst.mjs "${CARGO_TARGET_DIR:-target}/debug/examples/c
 <td>服务就绪后启动插件。处理请求时通过 <code>ctx.echo()</code> 调用服务。</td>
 </tr>
 <tr>
-<td>可选依赖的调用方</td>
+<td>动态库局部功能</td>
+<td>对已批准的增量服务无需声明</td>
+<td><code>ctx.inject::&lt;EchoService&gt;(...)</code> 随服务启停，<code>ctx.get(EchoService)?</code> 返回当前可用的客户端。</td>
+</tr>
+<tr>
+<td>显式可选依赖的调用方</td>
 <td><code>optional(EchoService)</code></td>
 <td>服务缺失时仍可启动。处理请求时通过 <code>ctx.get(EchoService)?</code> 检查服务是否可用。</td>
 </tr>
