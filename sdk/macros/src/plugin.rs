@@ -267,15 +267,7 @@ fn prepare(entry: &mut ItemFn, sdk: &Ident, inferred: &mut Vec<TokenStream>) -> 
     }
     if matches!(sig.output, syn::ReturnType::Default) {
         sig.output = parse_quote!(-> ::#sdk::StartResult);
-        // Loops and an if without else always have unit type. They are
-        // natural final statements when registration depends on config.
-        let returns_value = match entry.block.stmts.last() {
-            Some(syn::Stmt::Expr(syn::Expr::If(i), None)) => i.else_branch.is_some(),
-            Some(syn::Stmt::Expr(syn::Expr::ForLoop(_) | syn::Expr::While(_), None)) => false,
-            Some(syn::Stmt::Expr(_, None)) => true,
-            _ => false,
-        };
-        if !returns_value {
+        if ends_in_statements(&entry.block) {
             entry.block.stmts.push(syn::Stmt::Expr(
                 parse_quote!(::core::result::Result::Ok(())),
                 None,
@@ -283,6 +275,27 @@ fn prepare(entry: &mut ItemFn, sdk: &Ident, inferred: &mut Vec<TokenStream>) -> 
         }
     }
     Ok(())
+}
+
+// A cfg block or a group of conditional registrations can itself be the
+// last statement. Leave potential Result values (including labeled breaks)
+// untouched so an error can never be converted into a successful startup.
+fn ends_in_statements(block: &syn::Block) -> bool {
+    fn statement(expr: &syn::Expr) -> bool {
+        match expr {
+            syn::Expr::ForLoop(_) | syn::Expr::While(_) => true,
+            syn::Expr::Block(b) => b.label.is_none() && ends_in_statements(&b.block),
+            syn::Expr::If(i) => match &i.else_branch {
+                None => true,
+                Some((_, other)) => ends_in_statements(&i.then_branch) && statement(other),
+            },
+            _ => false,
+        }
+    }
+    match block.stmts.last() {
+        Some(syn::Stmt::Expr(expr, None)) => statement(expr),
+        _ => true,
+    }
 }
 
 // Only aliases visible in the annotated module can identify a qualified
@@ -364,6 +377,40 @@ fn scan_helper(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn setup_blocks_accept_statements_without_discarding_results() {
+        fn expanded(tail: TokenStream) -> usize {
+            let mut entry = parse_quote!(fn apply(ctx: _) { #tail });
+            prepare(&mut entry, &parse_quote!(plugin_sdk), &mut vec![]).unwrap();
+            entry.block.stmts.len()
+        }
+        assert_eq!(
+            expanded(quote!(
+                #[cfg(all())]
+                {
+                    register()?;
+                }
+            )),
+            2
+        );
+        assert_eq!(
+            expanded(quote!(if a {
+                one()?;
+            } else {
+                two()?;
+            })),
+            2
+        );
+        assert_eq!(expanded(quote!({ Err(failure) })), 1);
+        assert_eq!(expanded(quote!(if a { Ok(()) } else { Err(failure) })), 1);
+        assert_eq!(
+            expanded(quote!('setup: {
+                break 'setup Err(failure);
+            })),
+            1
+        );
+    }
 
     #[test]
     fn conditional_locals_cannot_change_the_grant_by_source_order() {

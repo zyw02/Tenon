@@ -126,8 +126,11 @@ mod compact {
             })?;
         }
         ctx.provide::<PortService>(Image(hits), || true)?;
-        if ctx.config() == "check" {
-            ctx.once::<Audit>(|| Ok(()))?;
+        #[cfg(all())]
+        {
+            if ctx.config() == "check" {
+                ctx.once::<Audit>(|| Ok(()))?;
+            }
         }
     }
 
