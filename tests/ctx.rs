@@ -239,6 +239,22 @@ fn scoped_discovery_inherits_only_visible_parent_bindings() {
 }
 
 #[test]
+fn discovery_restrictions_never_grant_access_and_compose_across_grants() {
+    let reader = Manifest::new("reader")
+        .restrict_service_discovery::<Value>(["reserved"], |name| name != "first");
+    assert!(!reader.has_discovery::<Value>());
+    assert!(!reader.discovery_granted::<Value>("visible"));
+    let reader = reader
+        .allow_scoped_service_discovery::<Value>()
+        .restrict_service_discovery::<Value>(["second#slot"], |name| name != "second");
+    for name in ["first", "second", "reserved", "second#slot"] {
+        assert!(!reader.discovery_granted::<Value>(name));
+    }
+    assert!(reader.discovery_granted::<Value>("visible"));
+    assert!(reader.discovery_granted::<Value>("visible#slot"));
+}
+
+#[test]
 fn an_empty_list_clears_previous_discovery_grants() {
     let reader = Manifest::new("reader")
         .allow_service_discovery::<Value>(&["one".into()])

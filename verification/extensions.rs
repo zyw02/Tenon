@@ -90,6 +90,25 @@ pub proof fn reserved_families(visible: Set<nat>, allow: Option<Set<nat>>,
     }
 }
 
+/// Each filter is represented by the names it accepts. The host set can
+/// itself be the result of previous filters. A later adapter can only narrow
+/// it, and names of adapter types stay reserved alongside family names.
+pub open spec fn restrict_names(candidates: Set<nat>, types: Set<nat>,
+                               host: Set<nat>, adapter: Set<nat>) -> Set<nat> {
+    candidates.difference(types).intersect(host).intersect(adapter)
+}
+
+pub proof fn cumulative_filters(candidates: Set<nat>, types: Set<nat>,
+                                host: Set<nat>, adapter: Set<nat>, key: nat)
+    ensures
+        restrict_names(candidates,types,host,adapter).contains(key) <==>
+            candidates.contains(key) && !types.contains(key)
+            && host.contains(key) && adapter.contains(key),
+        restrict_names(candidates,types,host,adapter).contains(key) ==
+            restrict_names(candidates,types,adapter,host).contains(key),
+        !restrict_names(Set::empty(),types,host,adapter).contains(key),
+{}
+
 /// A path starts at a child and follows direct ownership (or required
 /// service) edges towards its ancestors. The path may have any finite depth.
 pub open spec fn follows(edges: Seq<Vec<usize>>, path: Seq<int>) -> bool {

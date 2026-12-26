@@ -32,23 +32,30 @@ enum Binding<'a> {
     Incremental(IncrementalServiceClient<'a>),
 }
 
-// An incremental route encodes a named binding or ordered group as
-// "service#name". It reserves the same public key as a typed import.
-#[cfg(not(plugin_image))]
-fn family(route: kernel::ServiceKey) -> &'static str {
-    use kernel::Service;
-    if route.service == IncrementalServiceService::ID
-        && let Some(name) = route.name
-    {
-        return name.split_once('#').map_or(name, |(key, _)| key);
-    }
-    route.service.name
-}
-
 #[cfg(not(plugin_image))]
 pub(crate) fn restrict(manifest: crate::Manifest) -> crate::Manifest {
+    use kernel::Service;
+    if !manifest.has_discovery::<IncrementalServiceService>() {
+        return manifest;
+    }
+    // Every declaration reserves its service type, just as resolve() does.
+    // Incremental addresses additionally reserve the public part of "key#name".
+    let mut reserved = Vec::new();
+    for route in manifest
+        .imports
+        .iter()
+        .map(|i| i.key())
+        .chain(manifest.exports.iter().map(|e| e.key()))
+    {
+        reserved.push(route.service.name);
+        if route.service == IncrementalServiceService::ID
+            && let Some(name) = route.name
+        {
+            reserved.push(name.split_once('#').map_or(name, |(key, _)| key));
+        }
+    }
     manifest
-        .restrict_service_discovery::<IncrementalServiceService>(family, |key| !key.contains('#'))
+        .restrict_service_discovery::<IncrementalServiceService>(reserved, |key| !key.contains('#'))
 }
 
 /// The kernel returns sorted, host-owned names in the invocation snapshot.

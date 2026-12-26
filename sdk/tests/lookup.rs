@@ -194,6 +194,9 @@ async fn check_incremental_families(scoped: bool) {
             assert!(ctx.get("demo.exported")?.is_none());
             assert!(ctx.get("demo.group")?.is_none());
             assert!(ctx.get("demo.named#private")?.is_none());
+            assert!(ctx.get("demo.host-policy")?.is_none());
+            assert!(ctx.get("demo.second-policy")?.is_none());
+            assert!(ctx.get("aios.native.incremental")?.is_none());
             assert_eq!(keys(ctx)?, ["demo.named.extra", "demo.named2"]);
             for key in ["demo.both", "demo.named.extra", "demo.named2"] {
                 let client = ctx.get(key)?.ok_or("missing default binding")?;
@@ -210,6 +213,9 @@ async fn check_incremental_families(scoped: bool) {
         "demo.group",
         "demo.both",
         "demo.internal#hidden",
+        "demo.host-policy",
+        "demo.second-policy",
+        "aios.native.incremental",
         "demo.named.extra",
         "demo.named2",
     ];
@@ -228,9 +234,17 @@ async fn check_incremental_families(scoped: bool) {
         Manifest::new("consumer").allow_scoped_service_discovery::<IncrementalServiceService>()
     } else {
         Manifest::new("consumer")
-            .allow_discovery(&["demo.*".into()])
+            .allow_discovery(&["demo.*".into(), "aios.native.incremental".into()])
             .unwrap()
     };
+    let consumer = consumer.restrict_service_discovery::<IncrementalServiceService>([], |key| {
+        key != "demo.host-policy"
+    });
+    assert!(!consumer.discovery_granted::<IncrementalServiceService>("demo.host-policy"));
+    let consumer = consumer.restrict_service_discovery::<IncrementalServiceService>([], |key| {
+        key != "demo.second-policy"
+    });
+    assert!(!consumer.discovery_granted::<IncrementalServiceService>("demo.second-policy"));
     host::register(
         &mut builder,
         consumer
@@ -262,6 +276,9 @@ async fn check_incremental_families(scoped: bool) {
                 "demo.exported",
                 "demo.group",
                 "demo.internal#hidden",
+                "demo.host-policy",
+                "demo.second-policy",
+                "aios.native.incremental",
             ] {
                 assert!(
                     raw.get_discovered::<IncrementalServiceService>(key)
