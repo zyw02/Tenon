@@ -547,6 +547,8 @@ impl<'c, C: Borrow<CallCtx<'c>> + Send + Sync> Portal for Frame<'_, 'c, C> {
             .map_err(err)
     }
 
+    // Inline image callbacks borrow the caller's resident SDK view. Keep
+    // both queries on that view so routes, exports and grants match ctx.get.
     fn discoverable(&self, key: &str) -> Guest<bool> {
         self.view()
             .get(key)

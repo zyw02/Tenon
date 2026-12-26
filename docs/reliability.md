@@ -379,6 +379,10 @@ GitHub Actions 使用 `sh verification/check.sh --mutations` 执行[模型清单
 
 **作用域与按名称查询**
 
+作用域发现只查询本次调用的已提交绑定。[父作用域导出](../src/runtime/composition.rs)在生成子作用域绑定前排除未就绪、已撤回及被隔离的键。[名称索引](../src/service/imports.rs)从这些绑定构建。[枚举与单键查询](../src/service/client.rs)共用[调用方权限检查](../src/service.rs)，继续检查就绪状态，并沿正常依赖路径进入服务。[父子作用域回归](../tests/ctx.rs)检查继承、按名隔离、兄弟作用域、父级撤回和恢复。
+
+动态库有两条路径。[内联回调](../native/dylib/src/events.rs)的 `Frame` 在调用方视图上执行 `get` 和 `discovery::keys`。[所有者线程](../native/dylib/src/services.rs)的 `Proxy` 用 `visible_service_keys` 生成本次调用的名称快照，描述和调用仍由宿主在同一调用方视图执行 `ctx.get(key)`。[跨库用例](../sdk/interop/tests/discovery.py)分别构建两类调用方，验证相邻命名空间、调用自身、提供方撤回和运行中变更授权等边界。
+
 [宿主发现授权](../src/interception.rs)允许宿主为一种服务显式选择作用域内发现。没有授权时仍关闭发现。作用域授权和显式允许列表可以按任意顺序配置，最终只允许发现当前作用域内命中列表的服务。多次传入非空列表会累加允许项，空列表清空允许项并关闭发现。授权判断后还要经过[当前调用的可见性检查](../src/service/client.rs)。[SDK 查询和枚举](../sdk/src/discovery.rs)按完整服务键排除显式依赖、具名绑定、服务组和自身导出占用的默认键，保留显式默认绑定的调用路径。[装配模型](../verification/extensions.rs)把契约抽象成标识，证明可见集合与允许列表取交集不会扩大范围，以及同一目录接受的两份契约在共同键上一致。模型假设输入已正确编码和筛选。实际授权、作用域和绑定行为分别由[内核测试](../tests/ctx.rs)及[SDK 查询测试](../sdk/tests/lookup.rs)验证。
 
 **宿主如何处理监听快照**

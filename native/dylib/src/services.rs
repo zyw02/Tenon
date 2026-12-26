@@ -951,6 +951,8 @@ impl Proxy {
                     .ok_or_else(|| format!("plugin did not declare {key}"))?;
                 dependency.invoke(ctx, method, payload).await
             }
+            // An owner-thread snapshot is for lookup only. Resolve again
+            // on the admitted caller's SDK view for each nested operation.
             Operation::Describe => ctx.get(key)?.ok_or("service unavailable")?.describe().await,
             Operation::Call(method) => {
                 ctx.get(key)?
