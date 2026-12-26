@@ -4,7 +4,7 @@ use crate::{
     Call, Ctx, Result, ServiceFuture, Setup, StartResult,
     config::{Apply, Body, PluginConfig, Value},
     events::Registration,
-    services::{Contract, Description, Dispatch, Shape, View},
+    services::{Contract, Description, Dispatch, Shape, View, checked_dispatch},
 };
 use std::{
     any::Any,
@@ -562,10 +562,10 @@ impl Ctx<'_, Setup> {
                 None
             });
             match (previous, replace) {
-                (Some(dispatch), true) => *dispatch = self.2.bind(S::erase(value)),
+                (Some(dispatch), true) => *dispatch = self.2.bind(checked_dispatch::<S>(value)?),
                 (None, false) => state.batch.0.push_back((
                     scopes.clone(),
-                    Action::Private(shape, self.2.bind(S::erase(value))),
+                    Action::Private(shape, self.2.bind(checked_dispatch::<S>(value)?)),
                 )),
                 _ => {
                     return Err(format!(
@@ -584,7 +584,7 @@ impl Ctx<'_, Setup> {
             }
             state
                 .entries
-                .insert(key.into(), self.2.bind(S::erase(value)));
+                .insert(key.into(), self.2.bind(checked_dispatch::<S>(value)?));
             if !scopes.is_empty() {
                 state.export_scopes.insert(key.to_owned(), scopes.clone());
             } else {
@@ -718,14 +718,17 @@ impl Ctx<'_, Call> {
         Ok(fiber)
     }
     pub fn set<S: Contract>(&self, value: impl Into<S::Implementation>) -> StartResult {
-        self.replace_service(Shape::of::<S>(), S::erase(value.into()))
+        self.replace_service(Shape::of::<S>(), checked_dispatch::<S>(value.into())?)
     }
     pub fn set_named<S: Contract>(
         &self,
         name: &'static str,
         value: impl Into<S::Implementation>,
     ) -> StartResult {
-        self.replace_service(Shape::binding::<S>(name)?, S::erase(value.into()))
+        self.replace_service(
+            Shape::binding::<S>(name)?,
+            checked_dispatch::<S>(value.into())?,
+        )
     }
     fn replace_service(&self, shape: Shape, value: Box<dyn Dispatch>) -> StartResult {
         let empty = vec![];

@@ -2,7 +2,7 @@ use dylib_loader::{
     Artifact,
     services::{Deployment, Description},
 };
-use plugin_sdk::Result;
+use plugin_sdk::{Manifest, ManifestExt, Result};
 use serde::Deserialize;
 use serde_json::Value;
 use std::{
@@ -33,7 +33,10 @@ impl PluginSource {
         }
         let rows = Profile::read(directory, profile)?;
         for (id, row) in &rows.0 {
-            rows.slot(id)?;
+            let slot = rows.slot(id)?;
+            if let Some(patterns) = &row.discover {
+                Manifest::new(slot).allow_discovery(patterns)?;
+            }
             if let Some(policy) = &row.scheduling {
                 plugin_sdk::policy::product(policy)?;
             }
@@ -42,14 +45,23 @@ impl PluginSource {
     }
     /// Check the operator's admission list without opening any plugin.
     pub fn check_slot(directory: &Path, profile: &str, id: &str) -> Result<()> {
+        Self::admission_profile(directory, profile, id).map(drop)
+    }
+
+    fn admission_profile(
+        directory: &Path,
+        profile: &str,
+        id: &str,
+    ) -> Result<(Profile, &'static str)> {
         if !safe_name(profile) {
             return Err("invalid profile name".into());
         }
         let rows = Profile::read(directory, profile)
             .map_err(|e| format!("cannot read profile {profile}: {e}"))?;
-        rows.slot(id)
+        let id = rows
+            .slot(id)
             .map_err(|_| format!("unknown slot {id} in profile {profile}"))?;
-        Ok(())
+        Ok((rows, id))
     }
 
     /// Bind an existing application-controlled directory and a profile name.
@@ -112,8 +124,8 @@ pub(super) struct Row {
     pub(super) config: Option<Value>,
     #[serde(default)]
     pub(super) disabled: bool,
-    #[serde(default)]
-    pub(super) discover: Vec<String>,
+    #[serde(default, deserialize_with = "present")]
+    pub(super) discover: Option<Vec<String>>,
     #[serde(default)]
     pub(super) groups: Vec<GroupBinding>,
     #[serde(default)]
@@ -138,16 +150,20 @@ impl Profile {
     pub(super) fn read(directory: &Path, profile: &str) -> Result<Self> {
         let directory = directory.join("profiles").join(profile);
         let current = directory.join("profile.json");
-        let path = if current.exists() {
-            current
-        } else {
+        let legacy = !current.try_exists()?;
+        let path = if legacy {
             directory.join("cordis.json")
+        } else {
+            current
         };
         match fs::read(path) {
             Ok(bytes) => {
                 let entries: Vec<Row> = serde_json::from_slice(&bytes)?;
                 let mut rows = BTreeMap::new();
-                for row in entries {
+                for mut row in entries {
+                    if legacy && row.discover.is_none() {
+                        row.discover = Some(Vec::new());
+                    }
                     let id = row.id.clone();
                     if !safe_name(&row.name) || rows.insert(id, row).is_some() {
                         return Err("invalid profile entry or duplicate plugin id".into());
@@ -185,6 +201,8 @@ impl Profile {
                     id,
                     Row {
                         disabled: true,
+                        // Legacy admission lists have no way to express restrictions.
+                        discover: Some(Vec::new()),
                         ..Row::default()
                     },
                 )
@@ -294,6 +312,28 @@ mod tests {
             config(r#"{"id":"a","name":"a","config":null}"#),
             Some(serde_json::Value::Null)
         );
+    }
+
+    #[test]
+    fn only_an_omitted_discover_uses_scope_visibility() {
+        let parse = |extra: &str| {
+            serde_json::from_str::<super::Row>(&format!(
+                r#"{{"id":"reader","name":"reader"{extra}}}"#
+            ))
+        };
+        assert_eq!(parse("").unwrap().discover, None);
+        assert_eq!(parse(r#","discover":[]"#).unwrap().discover, Some(vec![]));
+        assert_eq!(
+            parse(r#","discover":["echo"]"#).unwrap().discover,
+            Some(vec!["echo".into()])
+        );
+        for bad in [
+            r#","discover":null"#,
+            r#","discover":false"#,
+            r#","discover":"echo""#,
+        ] {
+            assert!(parse(bad).is_err());
+        }
     }
 
     #[test]

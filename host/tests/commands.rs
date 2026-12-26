@@ -77,6 +77,112 @@ fn start_with(mut command: Command, dir: &Path, profile: &str) -> Resident {
 }
 
 #[test]
+#[ignore = "requires PLUGIN_SDK_HOME from kernel prepare and rustc on PATH"]
+fn admission_checks_the_locked_profile_and_preserves_compiled_contracts() {
+    let home = PathBuf::from(std::env::var_os("PLUGIN_SDK_HOME").unwrap());
+    let kernel = home.join("kernel");
+    let work =
+        Workspace(std::env::temp_dir().join(format!("kernel admission {}", std::process::id())));
+    let dir = &work.0;
+    fs::create_dir(dir).unwrap();
+    const PROFILE: &str = "admission";
+    let profile = |grants: &[&str]| {
+        let rows = serde_json::json!([{"id":"reader","name":"reader","discover":grants}]);
+        fs::write(dir.join("profile.json"), rows.to_string()).unwrap();
+        run(dir, &["profile", PROFILE, "--file", "profile.json"]);
+    };
+    let execute = |args: &[&str]| {
+        Command::new(&kernel)
+            .current_dir(dir)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let build = |source: &str| {
+        fs::write(dir.join("reader.rs"), source).unwrap();
+        let output = execute(&["build", "reader", "--src", "reader.rs"]);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let bytes = fs::read(dir.join("dist/reader/plugin.json")).unwrap();
+        let doc: Value = serde_json::from_slice(&bytes).unwrap();
+        doc["dylib"]["sha256"].as_str().unwrap().to_owned()
+    };
+    let admit = |action: &str, sha: &str| {
+        execute(&[
+            action,
+            "reader",
+            "--profile",
+            PROFILE,
+            "--plugins",
+            ".",
+            "--sha256",
+            sha,
+        ])
+    };
+    let source = r#"
+        use plugin_sdk::prelude::*;
+        #[service(key = "memory", version = "1.0", wire)]
+        pub trait Memory { async fn search(&self, query: String) -> Result<String>; }
+        #[service(key = "cache", version = "1.0", wire)]
+        pub trait Cache { async fn clear(&self) -> Result<()>; }
+        #[accessor(key = "enabled", version = "2.0", value = bool, writable)]
+        pub struct Enabled;
+        #[accessor(key = "fixed", version = "1.0", value = bool)]
+        pub struct Fixed;
+        #[plugin(name = "reader", optional(MemoryService))]
+        pub fn apply(_ctx: &mut Ctx<'_, Setup>) -> StartResult { Ok(()) }
+    "#;
+    profile(&["cache"]);
+    let digest = build(source);
+    let reader = fs::File::open(dir).unwrap();
+    reader.try_lock().unwrap();
+    for action in ["check", "install"] {
+        let rejected = admit(action, &digest);
+        let err = String::from_utf8_lossy(&rejected.stderr);
+        assert!(
+            !rejected.status.success() && err.contains("busy"),
+            "{action}: {err}"
+        );
+    }
+    reader.unlock().unwrap();
+    reader.try_lock_shared().unwrap();
+    assert!(admit("check", &digest).status.success());
+    assert!(!admit("install", &digest).status.success());
+    assert!(!dir.join("reader.approved.json").exists());
+    drop(reader);
+    let ok = admit("install", &digest);
+    assert!(
+        ok.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
+    let read = || {
+        ["reader.so", "reader.plugin.json", "reader.approved.json"]
+            .map(|name| fs::read(dir.join(name)).unwrap())
+    };
+    let original = read();
+    // Even an unused service must survive linker garbage collection. Reading
+    // its contract must not add it to the portable list of dependencies.
+    let compiled = dylib_loader::services::image_contracts(&dir.join("reader.so")).unwrap();
+    let mut keys: Vec<_> = compiled.iter().map(|shape| shape.key.as_str()).collect();
+    keys.sort_unstable();
+    assert_eq!(keys, ["cache", "enabled", "fixed", "memory"]);
+    let property = |key: &str| compiled.iter().find(|s| s.key == key).unwrap();
+    assert_eq!(property("enabled").version, "2.0");
+    assert_eq!(property("enabled").methods["set"], 1);
+    assert_eq!(property("fixed").methods["get"], 0);
+    assert!(!property("fixed").methods.contains_key("set"));
+    // A local grant authorizes a lookup, not a portable dependency.
+    let public: Value = serde_json::from_slice(&original[1]).unwrap();
+    let imports = public["contracts"]["inject"].as_array().unwrap();
+    assert_eq!(imports.len(), 1);
+    assert_eq!(imports[0]["key"], "memory");
+}
+
+#[test]
 fn commands_target_a_specific_running_profile() {
     let work =
         Workspace(std::env::temp_dir().join(format!("kernel test {} 运行", std::process::id())));

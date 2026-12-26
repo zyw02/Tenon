@@ -81,7 +81,12 @@ pub(super) fn build(home: &Path, name: &str, source: &Path, dist: &Path) -> Resu
     let output = dist.join(name);
     let filename = format!("{name}.so");
     let image = stage.0.join(&filename);
+    let script = stage.0.join("contracts.ld");
+    fs::write(&script, dylib_loader::services::CONTRACT_LINKER_SCRIPT)?;
     let mut rustc = compiler::rustc(home, false);
+    rustc
+        .arg("-Clink-arg=-T")
+        .arg(format!("-Clink-arg={}", script.display()));
     if !spec["contract"].is_null() {
         rustc.arg("--extern").arg(format!(
             "plugin_contracts={}",
@@ -100,6 +105,7 @@ pub(super) fn build(home: &Path, name: &str, source: &Path, dist: &Path) -> Resu
             .arg("-o")
             .arg(&image),
     )?;
+    fs::remove_file(script)?;
     let declaration = describe(home, &image)?;
     let mut doc = Host::package_manifest(name, declaration.clone())?;
     doc["dylib"] =
@@ -249,12 +255,15 @@ impl Admission<'_> {
             return Err("unapproved artifact digest".into());
         }
         manifest::verify(&image, &manifest::binding(&doc)?)?;
+        dylib_loader::services::image_contracts(&image)?;
         doc.as_object_mut().unwrap().remove("dylib");
+        // The portable manifest lists explicit declarations only. Discovery
+        // grants belong to the local profile and cannot change this document.
         let public = Host::package_manifest(name, description.clone())?;
         if public != doc {
             return Err("plugin.json does not match the declaration".into());
         }
-        if install {
+        let staged = if install {
             let record = format!("{name}.approved.json");
             let catalog = format!("{name}.plugin.json");
             write_json(&stage.0.join(&catalog), &public)?;
@@ -262,9 +271,20 @@ impl Admission<'_> {
                 &stage.0.join(&record),
                 &json!({"description":description,"digest":self.sha,"shared":self.shared}),
             )?;
-            let _guard = files::lock(self.dest)?;
-            PluginSource::check_slot(self.dest, self.profile, id)?;
-            publish(&stage.0, self.dest, &[filename, catalog, record])?;
+            Some([filename, catalog, record])
+        } else {
+            None
+        };
+        // The early slot check is a preflight. Re-read the profile under
+        // the same lock as profile imports and hold it through publication.
+        let _guard = if install {
+            files::lock(self.dest)?
+        } else {
+            files::lock_shared(self.dest)?
+        };
+        PluginSource::check_slot(self.dest, self.profile, id)?;
+        if let Some(staged) = staged {
+            publish(&stage.0, self.dest, &staged)?;
         }
         let action = if install { "installed" } else { "verified" };
         println!("{action} {name} (id: {id}, profile: {})", self.profile);

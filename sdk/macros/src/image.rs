@@ -4,8 +4,30 @@ use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use syn::{Ident, ItemTrait, LitStr};
 
+/// The host reads these pointer-free records from the approved ELF without
+/// running plugin code. An empty method name terminates each record.
+pub(super) fn contract_record(
+    key: &LitStr,
+    version: &LitStr,
+    metadata: &[TokenStream],
+) -> TokenStream {
+    quote! {
+        const _: () = {
+            const RECORD: &str = concat!(#key, "\0", #version, "\0", #(#metadata)* "\0");
+            #[used]
+            #[unsafe(link_section = ".aios.contracts")]
+            static CONTRACT: [u8; RECORD.len()] = {
+                let mut bytes = [0; RECORD.len()];
+                bytes.copy_from_slice(RECORD.as_bytes());
+                bytes
+            };
+        };
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Methods {
+    pub metadata: Vec<TokenStream>,
     pub receive: Vec<TokenStream>,
     pub send: Vec<TokenStream>,
     pub uses_ctx: bool,
@@ -30,15 +52,18 @@ impl Methods {
         let client = format_ident!("{name}Client");
         let ext = format_ident!("{name}Ext");
         let Self {
+            metadata,
             receive,
             send,
             uses_ctx,
             aliases,
             scoped,
         } = self;
+        let record = contract_record(key, version, metadata);
         quote! {
             #contract
             #vis struct #marker;
+            #record
             struct #entry<T>(T);
             impl<T: #name + Send + Sync + 'static> ::#sdk::services::Dispatch for #entry<T>{
                 fn needs_port(&self) -> bool { #uses_ctx }
