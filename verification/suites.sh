@@ -90,6 +90,11 @@ snapshot_check() (
     grep -Fq '.extra/main.rs' "$scratch/extra"
     rm -- .extra/main.rs
     python3 -IB verification/check_layout.py
+    touch build.rs
+    if copy_project "$scratch/unknown-tree" >"$scratch/unknown-input" 2>&1; then exit 1; fi
+    grep -Fq 'unclassified project input: build.rs' "$scratch/unknown-input"
+    [[ ! -e $scratch/unknown-tree ]]
+    rm -- build.rs
     # Neither interpreter may run a redirected bootstrap file.
     local script
     for script in verification/suites.sh verification/check_layout.py; do
@@ -423,9 +428,9 @@ delivery() (
 
 interop() (
     echo '==> Plugin hosts and dynamic replacement'
+    copy_project "$scratch/interop"
+    cd "$scratch/interop"
     if [[ $# -gt 0 ]]; then
-        copy_project "$scratch/interop"
-        cd "$scratch/interop"
         node_dependencies
     fi
     for manifest in host/Cargo.toml sdk/interop/*/Cargo.toml; do

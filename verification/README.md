@@ -4,7 +4,7 @@
 
 | 命令 | 检查范围 |
 | --- | --- |
-| `./verify build` | 从锁定依赖构建底座与 SDK，生成 `target/kernel/kernel` |
+| `./verify build` | 从锁定依赖构建底座与 SDK，默认生成 `target/kernel/kernel` |
 | `./verify test` | 入口与依赖边界、工作区测试、装配顺序对照 |
 | `./verify check` | 包含 test，另查格式、Clippy、全功能构建、文档测试、独立 SDK 使用方、Cordis、Bridge、离线交付和原生加载器 |
 | `./verify dylib` | 用 Rust 插件验证热替换、卸载、回退、服务、事件、Hook 和独立交付 |
@@ -20,6 +20,8 @@
 - formal 使用 Linux x86_64 版 Verus `0.2026.10.04.426d8b0`（含配套 Z3）、Java 17 和 TLC 1.7.4。设置 `AIOS_VERUS` 指向 verus 可执行文件，`AIOS_TLA_JAR` 指向 tla2tools.jar。也可放在 `target/proof-verus/verus-x86-linux/verus` 和 `target/tla2tools.jar`。工具缺失会报错，单项通过不能替代完整验收。
 
 ### 内网与离线使用
+
+源码目录为只读时，先将 `CARGO_TARGET_DIR` 指向外部可写目录。`./verify build` 将 SDK 和可执行文件放在该目录的 `kernel/` 下，动态库构建缓存放在 `dylib-build/` 下。源码导出仍需可写的 `target/` 目录。
 
 临时工作目录 `TMPDIR` 必须位于源码树之外，避免独立构建继承项目级配置。将 Cargo、Rustup 的用户目录和 npm 缓存、用户配置放在源码树外或根目录的 `target/` 下。相对路径按源码根目录解析，切换工作目录后仍使用同一份缓存。
 

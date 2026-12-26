@@ -168,7 +168,10 @@ def snapshot(roots, destination):
             if path is not None:
                 files.append(path)
     else:
-        files = [p for p in map(Path, sources()) if p.parts[0] in roots and snapshot_input(p)]
+        files = []
+        for name in sources():
+            if snapshot_input(Path(name)):
+                files.append(project_path(name, b"100644", roots))
 
     check_inputs((p.as_posix() for p in files), roots)
     destination.mkdir(mode=0o700)

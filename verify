@@ -75,9 +75,11 @@ case "$targets" in
     "$root"|"$root/"*) echo 'Use CARGO_TARGET_DIR under target/ or outside the source tree' >&2; exit 2 ;;
 esac
 export CARGO_TARGET_DIR="$targets"
+export PLUGIN_SDK_TARGET="$targets/dylib-build"
 # Validate all inputs before the first Cargo command, including a build-only run.
 python3 -IB verification/check_layout.py
 if [[ $1 == build ]]; then
+    export PLUGIN_SDK_HOME="$targets/kernel"
     cargo fetch --locked
     exec cargo run --locked --bin kernel -- prepare
 fi
