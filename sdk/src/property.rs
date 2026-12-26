@@ -21,9 +21,13 @@ impl<T> Accessor<T> {
         self
     }
     fn check(self, writable: bool) -> Result<Self> {
+        self.check_setter(writable)?;
+        Ok(self)
+    }
+    fn check_setter(&self, writable: bool) -> Result<()> {
         if self.set.is_some() != writable {
             return Err("accessor setter and declared write access differ".into());
         }
-        Ok(self)
+        Ok(())
     }
 }

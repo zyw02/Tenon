@@ -112,6 +112,88 @@ fn declared_bindings_reject_incompatible_compiled_clients_even_with_discovery_cl
     }
 }
 
+fn compile_with_contracts(lab: &Lab, source: &str, name: &str) -> (std::path::PathBuf, Vec<Shape>) {
+    use plugin_dylib_host::services::{CONTRACT_LINKER_SCRIPT, image_contracts};
+    let (path, mut compiler) = lab.compiler(source, name);
+    let script = lab.0.join("contracts.ld");
+    std::fs::write(&script, CONTRACT_LINKER_SCRIPT).unwrap();
+    assert!(
+        compiler
+            .arg("-Clink-arg=-T")
+            .arg(format!("-Clink-arg={}", script.display()))
+            .status()
+            .unwrap()
+            .success()
+    );
+    let compiled = image_contracts(&path).unwrap();
+    (path, compiled)
+}
+
+#[tokio::test]
+async fn property_setter_mismatch_cannot_replace_a_live_property() {
+    use serde_json::{Value, json};
+
+    let lab = Lab::new();
+    let (path, compiled) = compile_with_contracts(&lab, "typed_property.rs", "property");
+    let shape = |key: &str| compiled.iter().find(|s| s.key == key).unwrap().clone();
+    let mut spec = Description::new("property");
+    spec.provide = vec![
+        shape("editor"),
+        shape("counter"),
+        shape("fixed"),
+        Shape {
+            key: "counter#backup".into(),
+            ..shape("counter")
+        },
+    ];
+    spec.optional.push(shape("shadow"));
+    let h = Host::new(BUDGET, 4, WAIT).unwrap();
+    let mut builder = host::builder();
+    let catalog = Contracts::new().with_incremental_services();
+    let plugin = catalog
+        .resolve_with_discovery("property", spec, &compiled, Some(&[]))
+        .unwrap()
+        .register_async(&mut builder, &h)
+        .unwrap();
+    let k = builder.build();
+    let select = |mode| plugin.select(SCOPE, artifact(&path, mode)).selection();
+    k.set_target_async(SCOPE, Target::new(&[select("valid")]))
+        .await
+        .unwrap();
+    let get = |key| catalog.call(&k, SCOPE, key, "get", Value::Null);
+    for key in ["counter", "counter#backup"] {
+        catalog
+            .call(&k, SCOPE, key, "set", json!(42))
+            .await
+            .unwrap();
+    }
+    // Exercise both a live registration handle and ctx.set from inside a call.
+    catalog
+        .call(&k, SCOPE, "editor", "edit", Value::Null)
+        .await
+        .unwrap();
+    let error = k
+        .set_target_async(SCOPE, Target::new(&[select("invalid")]))
+        .await
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("accessor setter and declared write access differ"),
+        "{error}"
+    );
+    for key in ["counter", "counter#backup"] {
+        assert_eq!(get(key).await.unwrap(), json!(42));
+        catalog
+            .call(&k, SCOPE, key, "set", json!(43))
+            .await
+            .unwrap();
+        assert_eq!(get(key).await.unwrap(), json!(43));
+    }
+    assert_eq!(get("fixed").await.unwrap(), json!(99));
+    unload(&k, &h);
+}
+
 #[tokio::test]
 async fn typed_get_uses_the_compiled_contract_without_an_image_import() {
     use serde_json::{Value, json};
@@ -134,19 +216,7 @@ async fn typed_get_uses_the_compiled_contract_without_an_image_import() {
             .map(|&(k, v)| (k.into(), v.into()))
             .collect(),
     });
-    let (path, mut compiler) = lab.compiler("typed_lookup.rs", "reader");
-    let script = lab.0.join("contracts.ld");
-    use plugin_dylib_host::services::{CONTRACT_LINKER_SCRIPT, image_contracts};
-    std::fs::write(&script, CONTRACT_LINKER_SCRIPT).unwrap();
-    assert!(
-        compiler
-            .arg("-Clink-arg=-T")
-            .arg(format!("-Clink-arg={}", script.display()))
-            .status()
-            .unwrap()
-            .success()
-    );
-    let compiled = image_contracts(&path).unwrap();
+    let (path, compiled) = compile_with_contracts(&lab, "typed_lookup.rs", "reader");
     let expected = spec().provide.remove(0);
     assert_eq!(compiled.len(), 2);
     assert!(compiled.contains(&expected));

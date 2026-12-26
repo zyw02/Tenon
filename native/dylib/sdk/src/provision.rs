@@ -2,7 +2,7 @@
 //! activation. It never owns the implementation or extends the image lifetime.
 use crate::{
     Ctx, Result, ServiceFuture, Setup, StartResult,
-    services::{Contract, Dispatch, Shape, View},
+    services::{Contract, Dispatch, Shape, View, checked_dispatch},
 };
 use std::{
     marker::PhantomData,
@@ -49,7 +49,7 @@ impl<S: Contract> Provision<S> {
         self.0
             .get()
             .ok_or("registration not attached")?
-            .set(S::erase(value.into()))
+            .set(checked_dispatch::<S>(value.into())?)
             .await
     }
     pub async fn notify(&self) -> Result<bool> {
@@ -80,26 +80,26 @@ impl Ctx<'_, Setup> {
         &mut self,
         value: impl Into<S::Implementation>,
     ) -> Result<Provision<S>> {
-        self.provision::<S>(None, Some(S::erase(value.into())), None)
+        self.provision::<S>(None, Some(value.into()), None)
     }
     pub fn provide_checked<S: Contract>(
         &mut self,
         value: impl Into<S::Implementation>,
         check: impl Fn() -> bool + Send + Sync + 'static,
     ) -> Result<Provision<S>> {
-        self.provision::<S>(None, Some(S::erase(value.into())), Some(Box::new(check)))
+        self.provision::<S>(None, Some(value.into()), Some(Box::new(check)))
     }
     pub fn provide_named_with_handle<S: Contract>(
         &mut self,
         name: &'static str,
         value: impl Into<S::Implementation>,
     ) -> Result<Provision<S>> {
-        self.provision::<S>(Some(name), Some(S::erase(value.into())), None)
+        self.provision::<S>(Some(name), Some(value.into()), None)
     }
     fn provision<S: Contract>(
         &mut self,
         name: Option<&'static str>,
-        value: Option<Box<dyn Dispatch>>,
+        value: Option<S::Implementation>,
         check: Option<Check>,
     ) -> Result<Provision<S>> {
         let View::Setup(state, scopes) = &mut self.0 else {
@@ -124,6 +124,7 @@ impl Ctx<'_, Setup> {
                 shape.key
             ));
         }
+        let value = value.map(checked_dispatch::<S>).transpose()?;
         let link = Link::default();
         state.offers.insert(
             shape.key.clone(),
