@@ -159,6 +159,26 @@ snapshot_check() (
         (umask 022; tar -xf target/kernel-source.tar -C "$scratch/unpacked")
         [[ $(stat -c %a "$scratch/unpacked/kernel/verify") == 755 ]]
         (cd "$scratch/unpacked/kernel"; ./verify --help >/dev/null; python3 -IB verification/check_layout.py)
+        # Local replacement refs must not change the tree identified in the receipt.
+        local original alternate
+        original=$(git rev-parse HEAD)
+        printf '\nFixture revision\n' >> README.md
+        git commit -qm 'distinct snapshot' -- README.md
+        alternate=$(git rev-parse HEAD)
+        git replace "$alternate" "$original"
+        ./verify source > "$scratch/receipt"
+        [[ $(head -1 "$scratch/receipt") == "$alternate" &&
+           $(git get-tar-commit-id < target/kernel-source.tar) == "$alternate" ]]
+        tar -xOf target/kernel-source.tar kernel/README.md | cmp - README.md
+        git replace -d "$alternate" >/dev/null
+        mkdir -p examples/extra
+        touch examples/extra/main.rs
+        git add examples/extra/main.rs
+        git commit -qm 'forbidden second entry'
+        if ./verify source >"$scratch/extra-main" 2>&1; then exit 1; fi
+        grep -Fq 'examples/extra/main.rs' "$scratch/extra-main"
+        tail -1 "$scratch/receipt" | sha256sum -c -
+        git rm -q examples/extra/main.rs
         # Working files cannot substitute for a missing committed bootstrap script.
         git rm -q --cached verification/suites.sh
         git commit -qm 'untracked verification suite'

@@ -169,13 +169,15 @@ def snapshot(roots, destination):
 
 def export_source(roots):
     """Validate one immutable tree. Publish only after reading back the completed archive."""
+    command = ["git", "--no-replace-objects"]
+
     def git(*args):
-        return subprocess.check_output(["git", *args], cwd=ROOT)
+        return subprocess.check_output([*command, *args], cwd=ROOT)
 
     if Path(os.fsdecode(git("rev-parse", "--show-toplevel").rstrip(b"\n"))).resolve() != ROOT:
         raise SystemExit("run source in the project checkout")
     revision = git("rev-parse", "--verify", "HEAD^{commit}").strip().decode("ascii")
-    if subprocess.call(["git", "diff", "--no-ext-diff", "--quiet", revision, "--"], cwd=ROOT):
+    if subprocess.call([*command, "diff", "--no-ext-diff", "--quiet", revision, "--"], cwd=ROOT):
         raise SystemExit("commit tracked changes before exporting")
     expected = {}
     for row in git("ls-tree", "-rz", revision).split(b"\0")[:-1]:
@@ -185,7 +187,9 @@ def export_source(roots):
         if path is None:
             continue
         expected[f"kernel/{path}"] = (oid.decode("ascii"), mode == b"100755")
-    check_inputs((name.removeprefix("kernel/") for name in expected), roots)
+    files = sorted(name.removeprefix("kernel/") for name in expected)
+    check_inputs(files, roots)
+    check_names(files)
     if not expected["kernel/verify"][1]:
         raise SystemExit("expected executable verify in the commit")
 
@@ -199,12 +203,14 @@ def export_source(roots):
         fd = os.open(temp, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=directory)
         try:
             with os.fdopen(fd, "w+b") as stream:
-                subprocess.run(["git", "-c", "tar.umask=0022", "archive",
+                subprocess.run([*command, "-c", "tar.umask=0022", "archive",
                                 "--format=tar", "--prefix=kernel/",
                                 revision, "--", *roots], cwd=ROOT, stdout=stream, check=True)
                 os.fsync(stream.fileno())
                 stream.seek(0)
                 with tarfile.open(fileobj=stream, mode="r:") as archive:
+                    if archive.pax_headers.get("comment") != revision:
+                        raise SystemExit("archive revision differs from the requested commit")
                     for entry in archive:
                         if entry.isdir():
                             if entry.mode != 0o755:
@@ -220,6 +226,10 @@ def export_source(roots):
                                 blob.update(chunk)
                         if blob.hexdigest() != oid or entry.mode != (0o755 if executable else 0o644):
                             raise SystemExit(f"archive differs from commit: {entry.name}")
+                        name = entry.name.removeprefix("kernel/")
+                        if is_manual(name):
+                            with archive.extractfile(entry) as data:
+                                check_manual(name, data.read().decode("utf-8"))
                 if expected:
                     raise SystemExit(f"missing archive entry: {min(expected)}")
                 stream.seek(0)
@@ -233,23 +243,32 @@ def export_source(roots):
     print(f"{revision}\n{digest}  target/{dest}")
 
 
-def main() -> None:
-    files = sorted(sources())
-    entries = [f for f in files if Path(f).name == "main.rs" and (ROOT / f).is_file()]
+def check_names(files):
+    entries = [f for f in files if Path(f).name == "main.rs"]
     if any(path.startswith(("agent/", "research/", "sdk/agent-loop/")) for path in files):
         raise SystemExit("Keep application sources and experiments in the companion repositories")
     if entries != [ENTRY]:
         raise SystemExit(f"expected only {ENTRY}, found {entries}")
 
-    # Keep product-specific names out of the developer commands and examples.
+
+def is_manual(name):
+    path = Path(name)
+    return path.name == "README.md" or (
+        name.startswith("docs/ctx-sdk/") and path.suffix in {".md", ".html"}
+    )
+
+
+def check_manual(name, text):
+    if re.search(r"\baios[-_ ]kernel\b", text, re.I):
+        raise SystemExit(f"{name}: use kernel for the runtime and plugin-sdk for plugin code")
+
+
+def main() -> None:
+    files = sorted(sources())
+    check_names(files)
     for name in files:
-        path = ROOT / name
-        if path.name != "README.md" and not (
-            name.startswith("docs/ctx-sdk/") and path.suffix in {".md", ".html"}
-        ):
-            continue
-        if path.is_file() and re.search(r"\baios[-_ ]kernel\b", path.read_text(), re.I):
-            raise SystemExit(f"{name}: use kernel for the runtime and plugin-sdk for plugin code")
+        if is_manual(name):
+            check_manual(name, (ROOT / name).read_text(encoding="utf-8"))
 
     root = metadata("Cargo.toml")
     packages = {p["name"]: p for p in root["packages"]}
