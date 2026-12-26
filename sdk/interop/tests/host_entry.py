@@ -30,7 +30,8 @@ def resident(process, sig, loaded):
             lab.require(first["pid"] == proc.pid and first["state"] == "started", first)
             status = Path("/proc/self/status").read_text().splitlines()
             pids = next((row.split()[1:] for row in status if row.startswith("NSpid:")), [])
-            lab.require(pids, "cannot determine the PID namespace of this procfs mount")
+            # Without CONFIG_PID_NS there is no NSpid field or translation.
+            parent = os.readlink("/proc/self")
             pid = str(proc.pid)
             if len(pids) > 1:
                 # A pidfd reports the child's PID as seen from this procfs mount.
@@ -57,7 +58,7 @@ def resident(process, sig, loaded):
                     for opt in options[0]), "cannot verify child processes with filtered procfs")
                 rows = sp.check_output(["ps", "-e", "-o", "pid=,ppid="], text=True)
                 parents = dict(row.split() for row in rows.splitlines())
-                lab.require(parents.get(pid) == pids[0], "host missing from process list")
+                lab.require(parents.get(pid) == parent, "host missing from process list")
                 lab.require(pid not in parents.values(), pid)
             lab.require(proc.poll() is None, "stdin EOF terminated a resident host")
             proc.send_signal(sig)

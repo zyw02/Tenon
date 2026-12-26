@@ -35,7 +35,7 @@ def demonstrate(work, interactive):
         lab.require("error" not in reply, reply)
         state = reply.get("state", reply)
         if "pid" in state:
-            lab.require(state["pid"] == start["pid"] and not state["children"], state)
+            lab.require(state["pid"] == start["pid"] and state["children_complete"] and state["children"] == [], state)
         if command.startswith("call "):
             answers.append(reply["result"])
             print(f"{command}  ->  {reply['result']}")

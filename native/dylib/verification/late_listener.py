@@ -56,7 +56,7 @@ def run(folder):
             require(("error" in row) == expect_error, (line, row))
             state = row.get("state", row)
             if "pid" in state:
-                require(state["pid"] == proc.pid and not state["children"], state)
+                require(state["pid"] == proc.pid and state["children_complete"] and state["children"] == [], state)
             return row
 
         try:

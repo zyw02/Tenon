@@ -188,7 +188,7 @@ def probe(repeat, late_build=False):
 
         def state(row, count):
             s = row.get("state", row)
-            require(s["pid"] == proc.pid and not s["children"], s)
+            require(s["pid"] == proc.pid and s["children_complete"] and s["children"] == [], s)
             live = {v["id"]: v for v in s["mapped"] if not v["quarantine"]}
             ids = {v["inode"] for v in live.values()}
             require(len(live) == len(s["mapped"]) == count and ids == set(s["proc_inodes"]), s)
