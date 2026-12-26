@@ -592,6 +592,21 @@ impl Ctx<'_, Setup> {
             .unwrap_or_default()
     }
 
+    /// Decode a host-supplied JSON value. A String stays a JSON string, even
+    /// when it looks like a number. Use config_snapshot for native Rust types.
+    #[cfg(feature = "wire")]
+    pub fn config_as<T: serde::de::DeserializeOwned>(&self) -> crate::Result<T> {
+        let value = if let Some(json) = self.config::<crate::Value>() {
+            std::sync::Arc::unwrap_or_clone(json)
+        } else if let Some(text) = self.config::<String>() {
+            crate::Value::String(std::sync::Arc::unwrap_or_clone(text))
+        } else {
+            crate::Value::Object(Default::default())
+        };
+        serde_json::from_value(value)
+            .map_err(|error| format!("invalid plugin configuration: {error}").into())
+    }
+
     pub fn extend<T: Send + Sync + 'static>(&mut self, meta: T) -> Ctx<'_, Setup> {
         Ctx(self.0.extend(meta))
     }
