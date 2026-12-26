@@ -14,11 +14,19 @@ formal_tools() {
     }
     AIOS_VERUS=$(realpath "$AIOS_VERUS")
     AIOS_TLA_JAR=$(realpath "$AIOS_TLA_JAR")
+    if [[ ${AIOS_Z3:-} == */* ]]; then AIOS_Z3=$(realpath "$AIOS_Z3"); fi
+}
+
+# The dynamic library's mutation tests build a peer workspace under native/.
+formal_workspace() {
+    copy_project "$1"
+    cd "$1"
 }
 
 formal() (
     echo '==> Verus, TLC and runtime counterexamples'
     formal_tools
+    formal_workspace "$scratch/formal"
     sh verification/prove.sh --mutations
     sh verification/check.sh --mutations
     python3 -B verification/runtime_mutations.py
@@ -46,6 +54,17 @@ copy_project() {
 snapshot_check() (
     local copy="$scratch/snapshot-probe"
     export PROBE_DIR="$scratch"
+    (
+        local src=$PWD
+        chmod a-w native
+        trap 'chmod u+w "$src/native"' EXIT
+        formal_workspace "$scratch/formal-probe"
+        [[ $PWD != "$src" ]]
+        mkdir native/.rust-negative-probe
+        cmp native/dylib/.cargo/config.toml "$src/native/dylib/.cargo/config.toml"
+        cmp src/lib.rs "$src/src/lib.rs"
+    )
+    [[ ! -e native/.rust-negative-probe ]]
     mkdir -p target/custom/fixture sdk/.cargo .venv/lib
     ln -s lib .venv/lib64
     touch .venv/lib/main.rs
