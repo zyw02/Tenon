@@ -1,6 +1,6 @@
 # 构建与验证
 
-在源码根目录运行 `./verify`。构建、测试和联调都可以从解压后的源码执行，无需连接代码托管平台。构建产物默认写入 `target/`，测试使用临时插件目录。
+在源码根目录运行 `./verify`。构建、测试和联调都可以从解压后的源码执行，无需连接代码托管平台。构建产物默认写入 `target/`，测试使用临时插件目录。自定义 `CARGO_TARGET_DIR` 时，请使用 `target/` 下的子目录或源码树外的路径。
 
 | 命令 | 检查范围 |
 | --- | --- |
@@ -16,7 +16,7 @@
 ### 环境
 
 - 运行底座使用 64 位 GNU/Linux、Bash、Rustup、[Rust 1.98.1](../rust-toolchain.toml) 和系统链接器。加载动态库需要可用的 procfs 和支持可执行密封 memfd 的内核。构建原生插件不需要 Node.js 或 Python。
-- 测试驱动使用 Python 3.11+，各项检查还会用到 rustfmt、Clippy、GNU tar、unzip 和 sha256sum。check 与 interop 使用 Node.js 24 和 npm。可用 `PLUGIN_SDK_NODE` 指定 Node 的绝对路径。开发目录已有的 node_modules 不会被清空。
+- 测试驱动使用 Python 3.11+，各项检查还会用到 rustfmt、Clippy、GNU coreutils、tar、cmp 和 unzip。check 与 interop 使用 Node.js 24 和 npm。可用 `PLUGIN_SDK_NODE` 指定 Node 的绝对路径。开发目录已有的 node_modules 不会被清空。
 - formal 使用 Linux x86_64 版 Verus `0.2026.10.04.426d8b0`（含配套 Z3）、Java 17 和 TLC 1.7.4。设置 `AIOS_VERUS` 指向 verus 可执行文件，`AIOS_TLA_JAR` 指向 tla2tools.jar。也可放在 `target/proof-verus/verus-x86-linux/verus` 和 `target/tla2tools.jar`。工具缺失会报错，单项通过不能替代完整验收。
 
 ### 内网与离线使用
@@ -34,7 +34,7 @@ export VERIFY_OFFLINE=1
 
 ### 同步完整源码
 
-在已提交的 Git 工作区执行 `./verify source`，从当前提交导出 `target/kernel-source.tar`，同时输出提交号和 SHA-256。解压后进入 `kernel/`，即可运行上面的命令。导出只包含项目目录中的已提交文件。临时构建在 Git 工作区使用已跟踪文件的当前内容，新增文件需先执行 `git add`。解压目录按源码路径检查，排除构建缓存及本机隐藏配置，保留动态库链接配置。插件开发者使用的精简 SDK 包另由 [package-sdk.py](package-sdk.py) 生成。
+在已提交的 Git 工作区执行 `./verify source`，从当前提交导出 `target/kernel-source.tar`，同时输出提交号和 SHA-256。解压后进入 `kernel/`，即可运行上面的命令。导出只包含项目目录中的已提交文件。临时构建在 Git 工作区使用已跟踪文件的当前内容，新增文件需先执行 `git add`。解压目录按源码路径检查，排除构建缓存及本机隐藏配置，保留动态库链接配置。源码文件和父目录不允许使用符号链接。插件开发者使用的精简 SDK 包另由 [package-sdk.py](package-sdk.py) 生成。
 
 下面列出单独定位失败项时可用的命令。
 

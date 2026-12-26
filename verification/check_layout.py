@@ -1,8 +1,11 @@
 """Keep a checkout or extracted source tree free of alternate host entries and application code."""
+from contextlib import ExitStack
 import json
 import os
 from pathlib import Path
 import re
+import shutil
+import stat
 import subprocess
 import sys
 
@@ -51,25 +54,50 @@ def sources(*, tracked_only=False):
 
     for base, dirs, files in os.walk(ROOT, onerror=fail):
         dirs[:] = [d for d in dirs if not generated(Path(base), d)]
+        for d in dirs:
+            if (Path(base) / d).is_symlink():
+                raise SystemExit(f"unexpected source symlink: {Path(base) / d}")
         parent = Path(base).relative_to(ROOT)
         yield from ((parent / name).as_posix() for name in files)
 
 
-def project_paths(roots, *, exporting):
-    """Use the index in a checkout, never propagate user config or credentials."""
+def snapshot(roots, destination=None):
+    """Copy working files from the index or an unpacked tree, excluding private configuration."""
     allowed = {".gitignore", "native/dylib/.gitignore", "native/dylib/.cargo/config.toml"}
+    if destination:
+        destination.mkdir(mode=0o700)
     for name in sources(tracked_only=True):
         path = Path(name)
         if path.parts[0] not in roots:
             continue
+        if path.is_absolute() or ".." in path.parts:
+            raise SystemExit(f"invalid project path: {name}")
         hidden = any(part.startswith(".") for part in path.parts)
         reserved = any(generated((ROOT / p).parent, p.name) for p in path.parents if p != Path("."))
-        if (hidden and name not in allowed) or reserved or (ROOT / name).is_symlink():
-            if exporting:
+        if (hidden and name not in allowed) or reserved:
+            if not destination:
                 raise SystemExit(f"unexpected path in source export: {name}")
             continue
-        if not exporting:
-            sys.stdout.buffer.write(os.fsencode(name) + b"\0")
+
+        # A tracked directory may have been replaced after the index was read.
+        # Open every component relative to its parent, never following a link.
+        with ExitStack() as stack:
+            parent = os.open(ROOT, os.O_DIRECTORY)
+            stack.callback(os.close, parent)
+            for part in path.parts[:-1]:
+                parent = os.open(part, os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+                stack.callback(os.close, parent)
+            fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+            source = stack.enter_context(os.fdopen(fd, "rb"))
+            mode = os.fstat(fd).st_mode
+            if not stat.S_ISREG(mode):
+                raise SystemExit(f"not a regular source file: {name}")
+            if destination:
+                output = destination / path
+                output.parent.mkdir(parents=True, exist_ok=True)
+                with output.open("xb") as stream:
+                    shutil.copyfileobj(source, stream)
+                output.chmod(0o755 if mode & 0o111 else 0o644)
 
 
 def main() -> None:
@@ -137,8 +165,10 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    if sys.argv[1:2] in (["--snapshot"], ["--check-export"]):
-        project_paths(set(sys.argv[2:]), exporting=sys.argv[1] == "--check-export")
+    if sys.argv[1:2] == ["--snapshot"] and len(sys.argv) >= 4:
+        snapshot(set(sys.argv[3:]), Path(sys.argv[2]))
+    elif sys.argv[1:2] == ["--check-export"]:
+        snapshot(set(sys.argv[2:]))
     elif len(sys.argv) == 1:
         main()
     else:

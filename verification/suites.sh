@@ -39,24 +39,49 @@ benchmark() (
 # Copy only project files. npm ci can replace node_modules, so it runs in a
 # disposable tree. Independent authors also build from a second source path.
 copy_project() {
-    mkdir -p "$1"
-    python3 -B verification/check_layout.py --snapshot "${project[@]}" |
-        tar -cf - --no-recursion --null -T - |
-        tar -xf - -C "$1"
+    python3 -B verification/check_layout.py --snapshot "$1" "${project[@]}"
 }
 
 # Work only inside disposable copies. A second validation after a build must
 # ignore generated source, retain linker settings and exclude local credentials.
 snapshot_check() (
     local copy="$scratch/snapshot-probe"
-    mkdir -p target/fixture sdk/.cargo
-    touch target/fixture/main.rs sdk/cordis/.npmrc sdk/.cargo/credentials.toml
-    python3 -B verification/check_layout.py
+    mkdir -p target/custom/fixture sdk/.cargo
+    touch target/custom/fixture/main.rs sdk/cordis/.npmrc sdk/.cargo/credentials.toml
+    CARGO_TARGET_DIR=target/custom python3 -B verification/check_layout.py
+    if CARGO_TARGET_DIR=out ./verify test >"$scratch/target-check" 2>&1; then
+        echo "Accepted an in-tree build outside target/" >&2
+        exit 1
+    fi
+    grep -q 'Use CARGO_TARGET_DIR' "$scratch/target-check"
     copy_project "$copy"
     cmp native/dylib/.cargo/config.toml "$copy/native/dylib/.cargo/config.toml"
-    [[ ! -e $copy/target/fixture/main.rs && ! -e $copy/sdk/cordis/.npmrc &&
-        ! -e $copy/sdk/.cargo/credentials.toml ]]
-    rm -- target/fixture/main.rs sdk/cordis/.npmrc sdk/.cargo/credentials.toml
+    [[ ! -e $copy/target && ! -e $copy/sdk/cordis/.npmrc && ! -e $copy/sdk/.cargo/credentials.toml ]]
+    rm -- target/custom/fixture/main.rs sdk/cordis/.npmrc sdk/.cargo/credentials.toml
+
+    # The unpacked tree and the index-backed tree both reject directory links.
+    cd "$copy"
+    mv sdk/src "$scratch/external"
+    ln -s "$scratch/external" sdk/src
+    if copy_project "$scratch/invalid-copy" >"$scratch/symlink-check" 2>&1; then
+        echo "Accepted an external source directory" >&2
+        exit 1
+    fi
+    grep -q 'unexpected source symlink' "$scratch/symlink-check"
+    if command -v git >/dev/null; then
+        unlink sdk/src
+        mv "$scratch/external" sdk/src
+        git init -q --template=
+        git -c core.hooksPath=/dev/null add -- sdk/src/lib.rs
+        mv sdk/src "$scratch/external"
+        ln -s "$scratch/external" sdk/src
+        if copy_project "$scratch/stale-index" >"$scratch/index-check" 2>&1; then
+            echo "Read a tracked path through a substituted directory" >&2
+            exit 1
+        fi
+        grep -q 'NotADirectoryError' "$scratch/index-check"
+        [[ ! -e $scratch/stale-index/sdk/src/lib.rs ]]
+    fi
 )
 
 fetch_dependencies() (

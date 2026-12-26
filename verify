@@ -50,6 +50,12 @@ if [[ $1 == fetch ]]; then
 fi
 # Never replace a separately installed SDK or touch its live plugin directory.
 unset PLUGIN_SDK_HOME PLUGIN_SDK_TARGET
+targets=$(realpath -m -- "${CARGO_TARGET_DIR:-$root/target}")
+case "$targets" in
+    "$root/target"|"$root/target/"*) ;;
+    "$root"|"$root/"*) echo 'Use CARGO_TARGET_DIR under target/ or outside the source tree' >&2; exit 2 ;;
+esac
+export CARGO_TARGET_DIR="$targets"
 if [[ $1 == build ]]; then
     cargo fetch --locked
     exec cargo run --locked --bin kernel -- prepare
@@ -57,10 +63,6 @@ fi
 scratch=$(mktemp -d)
 trap 'rm -r -- "$scratch"' EXIT
 scratch=$(cd "$scratch" && pwd -P)
-export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$root/target}"
-mkdir -p "$CARGO_TARGET_DIR"
-CARGO_TARGET_DIR=$(cd "$CARGO_TARGET_DIR" && pwd -P)
-targets=$CARGO_TARGET_DIR
 source verification/suites.sh
 case "$1" in
     fetch) fetch_dependencies ;;
