@@ -229,6 +229,12 @@ impl Host {
                 serial,
                 binary.shared() || direct_dispatch,
             )?);
+            // Service deployments can use operator-provided approvals without
+            // running the CLI. Check their sealed bytes before starting a lane.
+            #[cfg(feature = "services")]
+            if _origin.is_some() {
+                image.contracts()?;
+            }
             self.registry
                 .lock()
                 .unwrap()

@@ -86,6 +86,12 @@ impl Image {
         Ok(image)
     }
 
+    // Inspect the same sealed, digest-verified bytes that dlopen will receive.
+    #[cfg(feature = "services")]
+    pub(super) fn contracts(&self) -> Result<Vec<plugin_abi::services::Shape>> {
+        crate::services::file_contracts(&self.file).map_err(err)
+    }
+
     fn path(&self) -> CString {
         CString::new(format!("/proc/self/fd/{}", self.file.as_raw_fd())).unwrap()
     }

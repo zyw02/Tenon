@@ -146,7 +146,10 @@ fn admission_checks_the_locked_profile_and_preserves_compiled_contracts() {
         #[accessor(key = "fixed", version = "1.0", value = bool)]
         pub struct Fixed;
         #[plugin(name = "reader", optional(MemoryService))]
-        pub fn apply(_ctx: &mut Ctx<'_, Setup>) -> StartResult { Ok(()) }
+        pub fn apply(_ctx: &mut Ctx<'_, Setup>) -> StartResult {
+            std::fs::write("reader-started", "ready").unwrap();
+            Ok(())
+        }
     "#;
     profile(&["cache"]);
     let digest = build(source);
@@ -242,6 +245,25 @@ fn admission_checks_the_locked_profile_and_preserves_compiled_contracts() {
     unchanged(&empty, "expected an exact service name");
     profile(&["cache"]);
 
+    // A product may deploy an image and a trusted approval directly. Use a
+    // separate directory to leave the CLI's installed package untouched.
+    let direct = dir.join("direct");
+    let settings = Path::new("profiles").join(PROFILE).join("profile.json");
+    fs::create_dir_all(direct.join(&settings).parent().unwrap()).unwrap();
+    fs::copy(dir.join(&settings), direct.join(&settings)).unwrap();
+    let load = |bytes: &[u8], sha: &str| {
+        let mut approval: Value = serde_json::from_slice(&original[2]).unwrap();
+        approval["digest"] = serde_json::json!(sha);
+        fs::write(direct.join("reader.approved.json"), approval.to_string()).unwrap();
+        fs::write(direct.join("reader.so"), bytes).unwrap();
+        prepared_kernel()
+            .current_dir(&direct)
+            .args(["console", "--profile", PROFILE, "--plugins", "."])
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    };
+    let started = direct.join("reader-started");
     // Keep the manifest valid and approve the changed digest. Only the
     // retained metadata can reject either of these otherwise valid files.
     use object::{Object, ObjectSection, read::elf::ElfFile64};
@@ -260,9 +282,13 @@ fn admission_checks_the_locked_profile_and_preserves_compiled_contracts() {
             .collect::<String>();
         let mut doc: Value = serde_json::from_slice(&manifest).unwrap();
         doc["dylib"]["sha256"] = serde_json::json!(sha);
-        fs::write(dir.join("dist/reader/reader.so"), changed).unwrap();
+        fs::write(dir.join("dist/reader/reader.so"), &changed).unwrap();
         fs::write(dir.join("dist/reader/plugin.json"), doc.to_string()).unwrap();
         unchanged(&sha, error);
+        let output = load(&changed, &sha);
+        let err = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success() && err.contains(error), "{err}");
+        assert!(!started.exists());
     };
     change(
         section.name_bytes().unwrap(),
@@ -276,6 +302,13 @@ fn admission_checks_the_locked_profile_and_preserves_compiled_contracts() {
         .find(|s| *s == b"clear\0")
         .unwrap();
     change(clear, 0, "invalid compiled service contract cache");
+    let output = load(&image, &digest);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(fs::read_to_string(started).unwrap(), "ready");
 
     // A local grant authorizes a lookup, not a portable dependency.
     let public: Value = serde_json::from_slice(&original[1]).unwrap();

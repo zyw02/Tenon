@@ -6,6 +6,7 @@
 pub mod events;
 mod incremental;
 mod metadata;
+pub(super) use metadata::file_contracts;
 pub use metadata::{CONTRACT_LINKER_SCRIPT, image_contracts};
 mod scopes;
 use crate::{Artifact, Host, host::Instance, owner::Op};
