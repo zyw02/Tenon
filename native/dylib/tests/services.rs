@@ -268,13 +268,13 @@ async fn property_setter_mismatch_cannot_replace_a_live_property() {
     let shape = |key: &str| compiled.iter().find(|s| s.key == key).unwrap().clone();
     let mut spec = Description::new("property");
     spec.provide = vec![
-        shape("editor"),
         shape("counter"),
         shape("fixed"),
         Shape {
             key: "counter#backup".into(),
             ..shape("counter")
         },
+        shape("editor"),
     ];
     spec.optional.push(shape("shadow"));
     let h = Host::new(BUDGET, 4, WAIT).unwrap();
@@ -450,6 +450,85 @@ async fn replacing_a_reader_checks_the_actual_compiled_client_before_apply() {
     );
     assert!(marker.exists());
     unload(&k, &h);
+}
+
+#[tokio::test]
+async fn replica_setup_cannot_mistake_an_implicit_import_for_an_absent_service() {
+    use kernel::{CallError, ScheduleError};
+    use plugin_sdk::host::{ChannelLimits, QueueLimits};
+    use reader_contract::ReaderService;
+    use std::num::NonZeroUsize;
+
+    let lab = Lab::new();
+    let (path, compiled) =
+        compile_with_contracts(&lab, "typed_lookup.rs", "reader", &["replicated"]);
+    let text = lab.build("typed.rs", "v1");
+    let mut reader = Description::new("typed-reader").scheduling(plugin_abi::Scheduling {
+        replication: plugin_abi::Replication::Stateless,
+        ..plugin_abi::Scheduling::SINGLE
+    });
+    reader.provide.push(
+        compiled
+            .iter()
+            .find(|s| s.key == "typed.reader")
+            .unwrap()
+            .clone(),
+    );
+    let two = NonZeroUsize::new(2).unwrap();
+    for grants in [None, Some([].as_slice())] {
+        let h = Host::new(BUDGET, 4, WAIT).unwrap();
+        let mut builder = host::builder();
+        builder.service_channel(
+            "typed-reader",
+            ChannelLimits::new(two, QueueLimits::NONE)
+                .with_replicas(NonZeroUsize::MIN, two)
+                .unwrap(),
+        );
+        let mut catalog = Contracts::new().with_incremental_services();
+        catalog.add::<ReaderService>().unwrap();
+        let provider = catalog
+            .resolve("text-provider", spec())
+            .unwrap()
+            .register_async(&mut builder, &h)
+            .unwrap()
+            .select(SCOPE, artifact(&text, ""));
+        let consumer = catalog
+            .resolve_with_discovery("typed-reader", reader.clone(), &compiled, grants)
+            .unwrap()
+            .register_async(&mut builder, &h)
+            .unwrap()
+            .select(SCOPE, artifact(&path, "get-only"));
+        let k = builder.build();
+        k.set_target_async(SCOPE, Target::new(&[provider.selection()]))
+            .await
+            .unwrap();
+        k.set_target_async(
+            SCOPE,
+            Target::new(&[provider.selection(), consumer.selection()]),
+        )
+        .await
+        .unwrap();
+        let service = k.service::<ReaderService>(SCOPE).unwrap();
+        let client = ReaderService::bind(&service);
+        let expected = grants.is_none().then_some("v1-7");
+        assert_eq!(client.at_start().await.unwrap().as_deref(), expected);
+        let resize = service.resize_replicas(two).await;
+        let count = if grants.is_none() {
+            // Only the primary instance can borrow the asynchronous startup view.
+            assert!(matches!(
+                resize,
+                Err(CallError::Scheduling(ScheduleError::FactoryFailed))
+            ));
+            1
+        } else {
+            // A denied key is genuinely absent on every replica.
+            resize.unwrap();
+            2
+        };
+        assert_eq!(service.load().unwrap().unwrap().ready_replicas, count);
+        assert_eq!(client.at_start().await.unwrap().as_deref(), expected);
+        unload(&k, &h);
+    }
 }
 
 #[tokio::test]

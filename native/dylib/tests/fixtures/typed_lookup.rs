@@ -48,7 +48,8 @@ impl Reader for ReaderImpl {
     }
 }
 
-#[cfg_attr(not(explicit_text), plugin(name = "typed-reader"))]
+#[cfg_attr(not(any(explicit_text, replicated)), plugin(name = "typed-reader"))]
+#[cfg_attr(replicated, plugin(name = "typed-reader", scheduling = Scheduling { replication: Replication::Stateless, ..Scheduling::SINGLE }))]
 #[cfg_attr(explicit_text, plugin(name = "typed-reader", optional(TextService)))]
 pub async fn apply(ctx: _) {
     if let Some(path) = ctx.config().strip_prefix("mark:") {

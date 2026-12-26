@@ -509,7 +509,9 @@ fn scan_helper(
     owner: Option<&Type>,
     inferred: &mut Vec<TokenStream>,
 ) {
-    if !sig.generics.params.is_empty() {
+    // ServiceFuture callbacks often name the borrow shared by the
+    // context, payload and result. Type/const parameters stay local.
+    if sig.generics.type_params().next().is_some() || sig.generics.const_params().next().is_some() {
         return;
     }
     let arguments = |plain_ctx| {
@@ -653,8 +655,12 @@ mod tests {
                     other.subscribe::<Hidden>();
                     other.emit::<Hidden>(&0);
                 }
-                fn register(ctx: &plugin_sdk::prelude::Ctx<'_, Call>) {
+                fn register<'a>(ctx: &'a plugin_sdk::prelude::Ctx<'_, Call>) {
                     ctx.on::<Other>(|| Ok(()));
+                    ctx.emit::<Borrowed<'a>>(&0);
+                }
+                fn generic<T>(ctx: &api::Ctx<'_, Call>) {
+                    ctx.emit::<T>(&0);
                 }
             }
         };
@@ -689,18 +695,44 @@ mod tests {
     }
 
     #[test]
+    fn callback_blocks_bind_only_the_returned_closure() {
+        let mut block = parse_quote!({
+            ctx.on_with_ctx::<Input>({
+                let capture = |bus: &Local| bus.emit::<Hidden>(&id);
+                (move |bus, id| bus.emit::<Output>(id))
+            });
+        });
+        let mut inferred = vec![];
+        calls::expand(
+            &mut block,
+            [(parse_quote!(ctx), Binding::Root)],
+            None,
+            &mut inferred,
+        );
+        assert_eq!(inferred.len(), 2);
+        assert!(inferred[1].to_string().contains("Output"));
+    }
+
+    #[test]
     fn infer_properties_only_on_the_public_entry_context() {
         let mut block = parse_quote!({
             ctx.accessor::<Public>(read)?;
             ctx.accessor_with_handle::<Writable>(write)?;
             let mut local = ctx.isolate::<Private>(Some(label));
             local.accessor::<Private>(read)?;
+            local.isolate::<Other>(None).provide::<Public>(value)?;
+            {
+                type Private = Other;
+                local.provide::<Uncertain>(value)?;
+            }
+            local = ctx.isolate::<Replacement>(None);
+            local.provide::<Replacement>(value)?;
             ctx.plugin(|child| child.accessor::<Nested>(read))?;
         });
         let ctx: Ident = parse_quote!(ctx);
         let mut inferred = vec![];
         calls::expand(&mut block, [(ctx, Binding::Root)], None, &mut inferred);
-        assert_eq!(inferred.len(), 2);
+        assert_eq!(inferred.len(), 4);
         for (item, name) in inferred.iter().zip(["Public", "Writable"]) {
             let item = item.to_string();
             assert!(
@@ -708,6 +740,10 @@ mod tests {
                 "{item}"
             );
         }
+        // Private plus the requested type, then two nested keys plus the
+        // requested type. No public declaration for ambiguous or child views.
+        assert_eq!(inferred[2].to_string().matches("KEY").count(), 2);
+        assert_eq!(inferred[3].to_string().matches("KEY").count(), 3);
     }
 
     #[test]

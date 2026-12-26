@@ -52,21 +52,13 @@ impl Editor for Edits {
     }
 }
 
-fn private(ctx: &mut Ctx<'_, Setup>) -> StartResult {
-    let mut local = ctx.isolate::<Shadow>(None);
-    rejected(local.provide::<Shadow>(readonly()))?;
-    local.provide::<Shadow>(writable())?;
-    rejected(local.set::<Shadow>(readonly()))
-}
-
 #[plugin(
     name = "property",
-    provide(EditorService, Counter, Fixed),
+    provide(Counter, Fixed),
     provide_named(Counter, "backup"),
     optional(Shadow)
 )]
 pub fn apply(ctx: &mut Ctx<'_, Setup>) -> StartResult {
-    private(ctx)?;
     rejected(ctx.provide::<Counter>(readonly()))?;
     rejected(ctx.provide_factory::<Counter>(None, |_| Ok(readonly())))?;
     rejected(ctx.provide_checked::<Counter>(readonly(), || true))?;
@@ -85,5 +77,11 @@ pub fn apply(ctx: &mut Ctx<'_, Setup>) -> StartResult {
         writable()
     };
     let handle = ctx.provide_with_handle::<Counter>(counter)?;
-    ctx.provide::<EditorService>(Edits(handle))
+    // The alias remains private, but the editor is a public scoped service.
+    use self::Shadow as Hidden;
+    let mut local = ctx.isolate::<Hidden>(None);
+    rejected(local.provide::<Shadow>(readonly()))?;
+    local.provide::<Shadow>(writable())?;
+    rejected(local.set::<Shadow>(readonly()))?;
+    local.provide::<EditorService>(Edits(handle))
 }

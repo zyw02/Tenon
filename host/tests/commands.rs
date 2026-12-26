@@ -534,11 +534,36 @@ fn legacy_discovery_stays_closed_until_an_explicit_grant_is_applied() {
     };
     profile(None);
     let basic = Path::new(env!("CARGO_MANIFEST_DIR")).join("../sdk/interop/basic");
-    // An unused typed client in the image must not invalidate the legacy
-    // browser's explicit grant to look up that same service by name.
+    // Use one caller and one image for both lookup forms. A legacy grant
+    // must still admit the named call without creating a typed import.
     fs::copy(basic.join("api.rs"), dir.join("api.rs")).unwrap();
-    let browser = fs::read_to_string(basic.join("browser.rs")).unwrap();
-    fs::write(dir.join("browser.rs"), format!("{browser}\nmod api;\n")).unwrap();
+    fs::write(
+        dir.join("browser.rs"),
+        r#"
+        mod api;
+        use plugin_sdk::{prelude::*, Value};
+        #[service(key = "demo.browser", version = "1.0", wire)]
+        pub trait Browser {
+            async fn probe(&self, ctx: &Ctx<'_, Call>, typed: bool) -> Result<Value>;
+        }
+        struct Client;
+        impl Browser for Client {
+            async fn probe(&self, ctx: &Ctx<'_, Call>, typed: bool) -> Result<Value> {
+                if typed {
+                    let echo = ctx.get(api::EchoService)?.ok_or("service unavailable")?;
+                    return echo.send("seen".into()).await.map(Value::String);
+                }
+                let echo = ctx.get("example.echo")?.ok_or("service unavailable")?;
+                echo.call("send", Value::String("seen".into())).await
+            }
+        }
+        #[plugin(name = "browser", provide(BrowserService))]
+        pub fn apply(ctx: &mut Ctx<'_, Setup>) -> StartResult {
+            ctx.provide::<BrowserService>(Client)
+        }
+    "#,
+    )
+    .unwrap();
     for (name, source) in [
         ("echo", basic.join("echo.rs")),
         ("browser", dir.join("browser.rs")),
@@ -568,12 +593,8 @@ fn legacy_discovery_stays_closed_until_an_explicit_grant_is_applied() {
     fs::write(&path, legacy.to_string()).unwrap();
     let mut host = start_with(prepared_kernel(), dir, PROFILE);
     let request = |cmd: &[&str]| run(dir, &[cmd, &["--profile", PROFILE]].concat());
-    let invoke = [
-        "call",
-        "demo.browser",
-        "invoke",
-        r#"["example.echo","send","seen"]"#,
-    ];
+    let invoke = ["call", "demo.browser", "probe", "false"];
+    let typed = ["call", "demo.browser", "probe", "true"];
     let denied = |cmd: &[&str], reason: &str| {
         let out = cli(dir)
             .args(cmd)
@@ -587,6 +608,7 @@ fn legacy_discovery_stays_closed_until_an_explicit_grant_is_applied() {
         );
     };
     denied(&invoke, "service unavailable");
+    denied(&typed, "service unavailable");
     for grants in [Some(json!([])), None] {
         profile(grants);
         assert_eq!(request(&["load", "browser"])["replaced"], false);
@@ -596,9 +618,11 @@ fn legacy_discovery_stays_closed_until_an_explicit_grant_is_applied() {
     request(&["remove", "browser"]);
     request(&["load", "browser"]);
     assert_eq!(request(&invoke)["result"], "seen");
+    denied(&typed, "service unavailable");
     fs::write(&path, approval.to_string()).unwrap();
     denied(&["load", "browser"], "discovery grants changed");
     assert_eq!(request(&invoke)["result"], "seen");
+    denied(&typed, "service unavailable");
     request(&["remove", "browser"]);
     fs::write(&path, legacy.to_string()).unwrap();
     profile(None);
@@ -618,18 +642,22 @@ fn legacy_discovery_stays_closed_until_an_explicit_grant_is_applied() {
     request(&["remove", "browser"]);
     request(&["load", "browser"]);
     assert_eq!(request(&invoke)["result"], "seen");
+    assert_eq!(request(&typed)["result"], "seen");
     profile(Some(json!([])));
     denied(&["load", "browser"], "discovery grants changed");
     assert_eq!(request(&invoke)["result"], "seen");
+    assert_eq!(request(&typed)["result"], "seen");
     request(&["remove", "browser"]);
     request(&["load", "browser"]);
     denied(&invoke, "service unavailable");
+    denied(&typed, "service unavailable");
     profile(Some(json!(["example.echo"])));
     denied(&["load", "browser"], "discovery grants changed");
     denied(&invoke, "service unavailable");
     request(&["remove", "browser"]);
     request(&["load", "browser"]);
     assert_eq!(request(&invoke)["result"], "seen");
+    assert_eq!(request(&typed)["result"], "seen");
     request(&["stop"]);
     assert!(host.0.wait().unwrap().success());
 }
@@ -857,6 +885,34 @@ fn missing_plugin_sources_report_the_path_and_option() {
     }
 }
 
+#[test]
+#[ignore = "requires PLUGIN_SDK_HOME from kernel prepare and rustc on PATH"]
+fn dev_stop_during_the_first_build_does_not_retry_after_shutdown() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../sdk/interop/basic/dev.rs")
+        .canonicalize()
+        .unwrap();
+    let mut server = Resident(
+        prepared_kernel()
+            .args(["dev", "greeter", "--src"])
+            .arg(source)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let mut output = BufReader::new(server.0.stdout.take().unwrap());
+    let mut line = String::new();
+    output.read_line(&mut line).unwrap();
+    let header: Value = serde_json::from_str(&line).unwrap();
+    let dir = Path::new(header["plugins"].as_str().unwrap());
+    assert_eq!(run(dir, &["stop"])["state"], "stopped");
+    let log = std::io::read_to_string(server.0.stderr.take().unwrap()).unwrap();
+    assert!(server.0.wait().unwrap().success(), "{log}");
+    assert!(!log.contains("waiting for changes"), "{log}");
+    assert!(!dir.exists());
+}
+
 /// Run against the actual prepared kernel, including the compiler and loader.
 #[test]
 #[ignore = "requires PLUGIN_SDK_HOME from kernel prepare and rustc on PATH"]
@@ -867,12 +923,12 @@ fn dev_reloads_dependencies_and_recovers_without_losing_the_last_generation() {
     let source = work.0.join("main.rs");
     let parts = work.0.join("parts");
     fs::create_dir(&parts).unwrap();
-    let body = parts.join("body.rs");
-    let errors = work.0.join("errors.log");
+    let body = parts.join("body.inc");
+    let errors = work.0.join("errors.txt");
     let example = include_str!("../../sdk/interop/basic/dev.rs");
     fs::write(work.0.join("original.rs"), "mod parts;").unwrap();
     std::os::unix::fs::symlink("original.rs", &source).unwrap();
-    fs::write(parts.join("mod.rs"), "include!(\"body.rs\");").unwrap();
+    fs::write(parts.join("mod.rs"), "include!(\"body.inc\");").unwrap();
     let example = example.lines().skip(1).collect::<Vec<_>>().join("\n");
     let primary = "ctx.provide::<GreeterService>(Greeting(prefix.to_owned()))?;";
     let backup = r#"ctx.provide_named::<GreeterService>("backup", Greeting("Backup".into()))?;"#;

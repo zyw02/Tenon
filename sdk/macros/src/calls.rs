@@ -23,12 +23,14 @@ pub(super) fn expand(
     let start = inferred.len();
     let mut calls = Calls {
         bindings,
+        scopes: Vec::new(),
+        scope_start: 0,
         inferred,
         names: ContractNames::default(),
     };
     calls.visit_block_mut(block);
     if let Some(ty) = owner
-        && calls.names.0.iter().any(|name| name == "Self")
+        && calls.names.idents.iter().any(|name| name == "Self")
     {
         // Resolve the impl type outside the method's local imports. One of
         // them may shadow the name of the type that Self refers to.
@@ -91,6 +93,7 @@ fn attributes(expr: &Expr) -> &[syn::Attribute] {
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Binding {
     Root,
+    Isolated(usize),
     View,
     Other,
     Conditional,
@@ -98,12 +101,25 @@ pub(super) enum Binding {
 
 struct Calls<'a> {
     bindings: Vec<(Ident, Binding)>,
+    scopes: Vec<(Binding, syn::TypePath)>,
+    scope_start: usize,
     inferred: &'a mut Vec<TokenStream>,
     names: ContractNames,
 }
 
+fn contract_path(call: &ExprMethodCall) -> Option<&syn::TypePath> {
+    call.turbofish
+        .as_ref()?
+        .args
+        .iter()
+        .find_map(|arg| match arg {
+            GenericArgument::Type(Type::Path(p)) => Some(p),
+            _ => None,
+        })
+}
+
 impl Calls<'_> {
-    fn receiver(&self, expr: &Expr) -> Binding {
+    fn receiver(&mut self, expr: &Expr) -> Binding {
         match expr {
             Expr::Path(p) => self
                 .bindings
@@ -112,12 +128,20 @@ impl Calls<'_> {
                 .find(|(name, _)| p.path.is_ident(name))
                 .map_or(Binding::Other, |(_, kind)| *kind),
             Expr::MethodCall(c) => match c.method.to_string().as_str() {
-                // Extension and interception preserve the service owner. An
-                // isolated binding must never become a public export.
                 "extend" | "intercept" => self.receiver(&c.receiver),
-                "with_receiver" | "with_timeout" | "isolate" | "filter" | "with_payload_bytes" => {
+                "isolate" => match self.receiver(&c.receiver) {
+                    owner @ (Binding::Root | Binding::Isolated(_)) => {
+                        let Some(path) = contract_path(c) else {
+                            return Binding::View;
+                        };
+                        self.scopes.push((owner, path.clone()));
+                        Binding::Isolated(self.scopes.len() - 1)
+                    }
+                    other => other,
+                },
+                "with_receiver" | "with_timeout" | "filter" | "with_payload_bytes" => {
                     match self.receiver(&c.receiver) {
-                        Binding::Root | Binding::View => Binding::View,
+                        Binding::Root | Binding::Isolated(_) | Binding::View => Binding::View,
                         other => other,
                     }
                 }
@@ -157,18 +181,98 @@ impl Calls<'_> {
         self.bindings.truncate(saved);
     }
 
-    fn declare(&mut self, call: &ExprMethodCall, root: bool) {
-        let Some(contract) = call.turbofish.as_ref().and_then(|g| {
-            g.args.iter().find_map(|a| match a {
-                GenericArgument::Type(Type::Path(p)) => Some(p),
-                _ => None,
-            })
-        }) else {
+    // A callback may be the tail of a capture block. Visit its initializer
+    // statements normally and bind a context only in the returned closure.
+    fn context_callback(&mut self, expr: &mut Expr) {
+        let start = self.inferred.len();
+        match expr {
+            Expr::Closure(c) => self.closure(c, true),
+            Expr::Paren(p) => self.context_callback(&mut p.expr),
+            Expr::Group(g) => self.context_callback(&mut g.expr),
+            Expr::Block(b) if b.label.is_none() => self.block(&mut b.block, true),
+            _ => return self.visit_expr_mut(expr),
+        }
+        guard(self.inferred, start, attributes(expr));
+    }
+
+    fn block(&mut self, block: &mut syn::Block, callback_tail: bool) {
+        let saved = self.bindings.len();
+        let depth = self.scopes.len();
+        let scope_start = self.scope_start;
+        // An inner import or item can shadow an outer isolate::<Type>.
+        // Do not resolve that type again under different bindings.
+        if block
+            .stmts
+            .iter()
+            .any(|stmt| matches!(stmt, Stmt::Item(_) | Stmt::Macro(_)))
+        {
+            self.scope_start = depth;
+        }
+        let start = self.inferred.len();
+        let outer = std::mem::take(&mut self.names);
+        let len = block.stmts.len();
+        for (index, statement) in block.stmts.iter_mut().enumerate() {
+            if let Stmt::Local(local) = statement {
+                let start = self.inferred.len();
+                // The initializer still sees the previous binding.
+                let kind = if let Some(init) = &mut local.init {
+                    self.visit_local_init_mut(init);
+                    self.receiver(&init.expr)
+                } else {
+                    Binding::Other
+                };
+                let before = self.bindings.len();
+                self.bind(&mut local.pat, kind);
+                if conditional(&local.attrs) {
+                    // The proc macro cannot evaluate the plugin's cfg. Never
+                    // choose between two different receivers by source order.
+                    let (outer, inner) = self.bindings.split_at_mut(before);
+                    for (name, kind) in inner {
+                        if let Some((_, previous)) = outer.iter().rev().find(|(id, _)| id == &*name)
+                            && *previous != *kind
+                        {
+                            *kind = Binding::Conditional;
+                        }
+                    }
+                }
+                guard(self.inferred, start, &local.attrs);
+            } else if callback_tail
+                && index + 1 == len
+                && let Stmt::Expr(tail, None) = statement
+            {
+                self.context_callback(tail);
+            } else {
+                self.visit_stmt_mut(statement);
+            }
+        }
+        self.bindings.truncate(saved);
+        self.scopes.truncate(depth);
+        self.scope_start = scope_start;
+        let names = std::mem::replace(&mut self.names, outer);
+        if self.inferred.len() > start {
+            let aliases = names.resolve(block, &mut self.names);
+            if !aliases.is_empty() {
+                let inner = self.inferred.split_off(start);
+                self.inferred.push(quote! {
+                    let __sdk_manifest = {
+                        #(#[allow(unused_imports, dead_code)] #aliases)*
+                        #(#inner)*
+                        __sdk_manifest
+                    };
+                });
+            }
+        }
+    }
+
+    fn declare(&mut self, call: &ExprMethodCall, owner: Binding) {
+        let Some(contract) = contract_path(call) else {
             return;
         };
         let mut contract = contract.clone();
         let mut needed = ContractNames::default();
         needed.visit_type_path_mut(&mut contract);
+        let root = owner == Binding::Root;
+        let mut private = Vec::new();
         let named_provider = |name: &syn::ExprLit| {
             let argument = if let syn::Lit::Str(alias) = &name.lit
                 && let Err(error) = check_binding(alias)
@@ -198,8 +302,18 @@ impl Calls<'_> {
             | "reserve_service"
             | "accessor"
             | "accessor_with_handle"
-                if root =>
+                if root || matches!(owner, Binding::Isolated(_)) =>
             {
+                let mut binding = owner;
+                while let Binding::Isolated(index) = binding {
+                    if index < self.scope_start {
+                        return;
+                    }
+                    let (parent, mut path) = self.scopes[index].clone();
+                    needed.visit_type_path_mut(&mut path);
+                    private.push(path);
+                    binding = parent;
+                }
                 quote!(.infer_provider::<#contract>(::core::option::Option::None))
             }
             "provide_named" | "provide_named_with_handle" if root => {
@@ -222,9 +336,23 @@ impl Calls<'_> {
             },
             _ => return,
         };
-        self.names.0.append(&mut needed.0);
-        self.inferred
-            .push(quote!(let __sdk_manifest = __sdk_manifest #declaration;));
+        if needed.borrowed {
+            return;
+        }
+        self.names.idents.append(&mut needed.idents);
+        let next = quote!(__sdk_manifest #declaration);
+        // Setup::put routes only the isolated keys privately. Resolve keys in
+        // the image so aliases and different Rust types for one service agree.
+        let next = if private.is_empty() {
+            next
+        } else {
+            quote! {
+                if [#(<#private as ::plugin_sdk::services::Contract>::KEY),*]
+                    .contains(&<#contract as ::plugin_sdk::services::Contract>::KEY)
+                { __sdk_manifest } else { #next }
+            }
+        };
+        self.inferred.push(quote!(let __sdk_manifest = #next;));
     }
 }
 
@@ -258,6 +386,20 @@ impl VisitMut for Calls<'_> {
         self.visit_expr_mut(&mut expr.expr);
         self.visit_pat_mut(&mut expr.pat);
     }
+    fn visit_expr_assign_mut(&mut self, expr: &mut syn::ExprAssign) {
+        visit_mut::visit_expr_assign_mut(self, expr);
+        // A reassignment (possibly conditional) can replace the whole view.
+        if let Expr::Path(p) = &*expr.left
+            && let Some((_, binding)) = self
+                .bindings
+                .iter_mut()
+                .rev()
+                .find(|(name, _)| p.path.is_ident(name))
+            && matches!(binding, Binding::Root | Binding::Isolated(_))
+        {
+            *binding = Binding::View;
+        }
+    }
     fn visit_expr_if_mut(&mut self, expr: &mut syn::ExprIf) {
         let saved = self.bindings.len();
         self.visit_expr_mut(&mut expr.cond);
@@ -273,53 +415,7 @@ impl VisitMut for Calls<'_> {
         self.bindings.truncate(saved);
     }
     fn visit_block_mut(&mut self, block: &mut syn::Block) {
-        let saved = self.bindings.len();
-        let start = self.inferred.len();
-        let outer = std::mem::take(&mut self.names);
-        for statement in &mut block.stmts {
-            if let Stmt::Local(local) = statement {
-                let start = self.inferred.len();
-                // The initializer still sees the previous binding.
-                let kind = if let Some(init) = &mut local.init {
-                    self.visit_local_init_mut(init);
-                    self.receiver(&init.expr)
-                } else {
-                    Binding::Other
-                };
-                let before = self.bindings.len();
-                self.bind(&mut local.pat, kind);
-                if conditional(&local.attrs) {
-                    // The proc macro cannot evaluate the plugin's cfg. Never
-                    // choose between two different receivers by source order.
-                    let (outer, inner) = self.bindings.split_at_mut(before);
-                    for (name, kind) in inner {
-                        if let Some((_, previous)) = outer.iter().rev().find(|(id, _)| id == &*name)
-                            && *previous != *kind
-                        {
-                            *kind = Binding::Conditional;
-                        }
-                    }
-                }
-                guard(self.inferred, start, &local.attrs);
-            } else {
-                self.visit_stmt_mut(statement);
-            }
-        }
-        self.bindings.truncate(saved);
-        let names = std::mem::replace(&mut self.names, outer);
-        if self.inferred.len() > start {
-            let aliases = names.resolve(block, &mut self.names);
-            if !aliases.is_empty() {
-                let inner = self.inferred.split_off(start);
-                self.inferred.push(quote! {
-                    let __sdk_manifest = {
-                        #(#[allow(unused_imports, dead_code)] #aliases)*
-                        #(#inner)*
-                        __sdk_manifest
-                    };
-                });
-            }
-        }
+        self.block(block, false);
     }
     fn visit_expr_mut(&mut self, expr: &mut Expr) {
         let start = self.inferred.len();
@@ -344,7 +440,7 @@ impl VisitMut for Calls<'_> {
         }
         self.visit_expr_mut(&mut call.receiver);
         lower(call);
-        self.declare(call, kind == Binding::Root);
+        self.declare(call, kind);
         let takes_ctx = matches!(
             call.method.to_string().as_str(),
             "on_with_ctx"
@@ -361,10 +457,8 @@ impl VisitMut for Calls<'_> {
         );
         let count = call.args.len();
         for (i, arg) in call.args.iter_mut().enumerate() {
-            if i + 1 == count
-                && let Expr::Closure(c) = arg
-            {
-                self.closure(c, takes_ctx);
+            if takes_ctx && i + 1 == count {
+                self.context_callback(arg);
             } else {
                 self.visit_expr_mut(arg);
             }
@@ -375,12 +469,20 @@ impl VisitMut for Calls<'_> {
 // The manifest is a separate function. Only bring in names needed by
 // inferred contracts, since other aliases may depend on block-local items.
 #[derive(Default)]
-struct ContractNames(BTreeSet<Ident>);
+struct ContractNames {
+    idents: BTreeSet<Ident>,
+    borrowed: bool,
+}
 
 impl VisitMut for ContractNames {
+    fn visit_lifetime_mut(&mut self, lifetime: &mut syn::Lifetime) {
+        // A helper's lifetime parameter is not in scope in plugin_manifest.
+        self.borrowed |= lifetime.ident != "static" && lifetime.ident != "_";
+    }
+
     fn visit_path_mut(&mut self, path: &mut syn::Path) {
         if path.leading_colon.is_none() {
-            self.0.insert(path.segments[0].ident.clone());
+            self.idents.insert(path.segments[0].ident.clone());
             if path.segments[0].ident == "Self" {
                 path.segments[0].ident = parse_quote!(__SdkSelf);
             }
@@ -396,11 +498,11 @@ impl ContractNames {
         // Items are visible throughout the block. An alias can depend on
         // imports or other aliases declared either before or after it.
         loop {
-            let before = self.0.len();
+            let before = self.idents.len();
             aliases.clear();
             for stmt in &block.stmts {
                 match stmt {
-                    Stmt::Item(Item::Type(alias)) if self.0.contains(&alias.ident) => {
+                    Stmt::Item(Item::Type(alias)) if self.idents.contains(&alias.ident) => {
                         let mut alias = alias.clone();
                         self.visit_item_type_mut(&mut alias);
                         if !conditional(&alias.attrs) {
@@ -421,12 +523,12 @@ impl ContractNames {
                     _ => {}
                 }
             }
-            if self.0.len() == before {
+            if self.idents.len() == before {
                 break;
             }
         }
         // A conditional declaration might fall back to the enclosing scope.
-        outer.0.extend(self.0.difference(&bound).cloned());
+        outer.idents.extend(self.idents.difference(&bound).cloned());
         aliases
     }
 
@@ -448,7 +550,7 @@ impl ContractNames {
                 }
                 let keep = self.select(&mut p.tree, Some(&p.ident), bound, block);
                 if keep && parent.is_none() {
-                    self.0.insert(p.ident.clone());
+                    self.idents.insert(p.ident.clone());
                 }
                 return keep;
             }
@@ -466,13 +568,13 @@ impl ContractNames {
             UseTree::Name(n) if n.ident == "self" => parent.unwrap_or(&n.ident),
             UseTree::Name(n) => &n.ident,
             UseTree::Rename(r) => {
-                if parent.is_none() && self.0.contains(&r.rename) {
-                    self.0.insert(r.ident.clone());
+                if parent.is_none() && self.idents.contains(&r.rename) {
+                    self.idents.insert(r.ident.clone());
                 }
                 &r.rename
             }
         };
-        if self.0.contains(name) {
+        if self.idents.contains(name) {
             bound.insert(name.clone());
             true
         } else {
@@ -481,10 +583,34 @@ impl ContractNames {
     }
 }
 
+fn tail_expr(expr: &mut Expr) -> Option<&mut Expr> {
+    match expr {
+        Expr::Paren(p) => tail_expr(&mut p.expr),
+        Expr::Group(g) => tail_expr(&mut g.expr),
+        Expr::Block(b) => {
+            if b.label.is_some() {
+                return None;
+            }
+            match b.block.stmts.last_mut()? {
+                Stmt::Expr(tail, None) => tail_expr(tail),
+                _ => None,
+            }
+        }
+        _ => Some(expr),
+    }
+}
+
+fn callback(call: &mut ExprMethodCall) -> Option<&mut ExprClosure> {
+    match tail_expr(call.args.last_mut()?)? {
+        Expr::Closure(c) => Some(c),
+        _ => None,
+    }
+}
+
 // The public form puts options after the callback, as in Cordis. Keep the
 // SDK's explicit options-first form usable for an inline callback as well.
 fn callback_last(call: &mut ExprMethodCall) -> bool {
-    if call.args.len() == 2 && !matches!(call.args.last(), Some(Expr::Closure(_))) {
+    if call.args.len() == 2 && callback(call).is_none() {
         let mut args = call.args.iter_mut();
         let first = args.next().unwrap();
         let second = args.next().unwrap();
@@ -500,7 +626,7 @@ fn listener(call: &mut ExprMethodCall) {
     callback_last(call);
     let options = call.args.len() == 2;
     let mut context = false;
-    if let Some(Expr::Closure(handler)) = call.args.last_mut() {
+    if let Some(handler) = callback(call) {
         match handler.inputs.len() {
             0 => handler.inputs.push(parse_quote!(_)),
             2 => context = true,
@@ -532,7 +658,7 @@ fn mount(call: &mut ExprMethodCall) {
         *config = parse_quote!(::plugin_sdk::PluginConfig::new(#config));
     }
     // A plugin may ignore its configuration or both callback arguments.
-    if let Some(Expr::Closure(handler)) = call.args.last_mut() {
+    if let Some(handler) = callback(call) {
         while handler.inputs.len() < arity {
             handler.inputs.push(parse_quote!(_));
         }
@@ -566,7 +692,7 @@ fn lower(call: &mut ExprMethodCall) {
             callback_last(call);
         }
         "defer" => {
-            if let Some(Expr::Closure(c)) = call.args.last_mut()
+            if let Some(c) = callback(call)
                 && c.inputs.is_empty()
             {
                 c.inputs.push(parse_quote!(_));
@@ -588,7 +714,7 @@ fn lower(call: &mut ExprMethodCall) {
         | "waterfall_async" => {}
         _ => return,
     }
-    let Some(Expr::Closure(c)) = call.args.last_mut() else {
+    let Some(c) = callback(call) else {
         return;
     };
     if c.asyncness.take().is_some() {
@@ -603,7 +729,7 @@ fn lower(call: &mut ExprMethodCall) {
             }),
         };
     }
-    let Some(tail) = async_tail(&mut c.body) else {
+    let Some(tail @ Expr::Async(_)) = tail_expr(&mut c.body) else {
         return;
     };
     if method == "effect" {
@@ -620,16 +746,5 @@ fn lower(call: &mut ExprMethodCall) {
         "inject" | "plugin" | "inject_configured" | "plugin_configured" | "waterfall" | "defer"
     ) {
         call.method = format_ident!("{}_async", call.method);
-    }
-}
-
-fn async_tail(expr: &mut Expr) -> Option<&mut Expr> {
-    match expr {
-        Expr::Async(_) => Some(expr),
-        Expr::Block(b) => match b.block.stmts.last_mut()? {
-            Stmt::Expr(tail, None) => async_tail(tail),
-            _ => None,
-        },
-        _ => None,
     }
 }

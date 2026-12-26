@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
     fs,
+    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     sync::mpsc,
     thread,
@@ -40,7 +41,7 @@ fn dependencies(info: &str) -> impl Iterator<Item = PathBuf> + '_ {
 
 // Identical source text in another directory may import different modules.
 type Inputs = BTreeMap<PathBuf, Option<(PathBuf, String)>>;
-type LocalSources = BTreeMap<PathBuf, Option<std::time::SystemTime>>;
+type LocalSources = BTreeMap<PathBuf, Option<(std::time::SystemTime, u64)>>;
 
 struct Watch {
     inputs: Inputs,
@@ -111,6 +112,9 @@ fn local_sources(source: &Path) -> LocalSources {
     let Some(parent) = source.parent() else {
         return files;
     };
+    // Compiler output may be redirected to a file beside the sources.
+    let outputs = ["/proc/self/fd/1", "/proc/self/fd/2"]
+        .map(|path| fs::metadata(path).ok().map(|m| (m.dev(), m.ino())));
     // rustc can reject a nested module before emitting any dep-info. Bound
     // the fallback even if the entry file is at the root of a monorepo.
     let mut budget = 4096;
@@ -140,13 +144,17 @@ fn local_sources(source: &Path) -> LocalSources {
                     pending.push(entry.path());
                 }
             } else if kind.is_file() {
-                // Creating a missing include_str! input must be visible, but
-                // appending to a build log must not trigger another attempt.
+                // include! accepts any extension. Keep directory membership
+                // even for logs, but don't retry on our own diagnostics.
                 let path = entry.path();
-                let modified = if path.extension().is_some_and(|ext| ext == "rs") {
-                    entry.metadata().and_then(|m| m.modified()).ok()
-                } else {
+                let modified = if path.extension().is_some_and(|ext| ext == "log") {
                     None
+                } else {
+                    entry
+                        .metadata()
+                        .ok()
+                        .filter(|m| !outputs.contains(&Some((m.dev(), m.ino()))))
+                        .and_then(|m| Some((m.modified().ok()?, m.len())))
                 };
                 files.insert(path, modified);
             }
@@ -155,8 +163,13 @@ fn local_sources(source: &Path) -> LocalSources {
     files
 }
 
+// The host owns the only sender and drops it on exit.
+fn running(stop: &mpsc::Receiver<()>) -> bool {
+    matches!(stop.try_recv(), Err(mpsc::TryRecvError::Empty))
+}
+
 impl Session<'_> {
-    fn rebuild(&self, watch: &mut Watch) -> Result<bool> {
+    fn rebuild(&self, watch: &mut Watch, stop: &mpsc::Receiver<()>) -> Result<bool> {
         let dist = Stage::new(self.directory)?;
         let dep = dist.0.join("inputs.d");
         let build = package::compile(self.home, self.name, &self.source, &dist.0, Some(&dep));
@@ -171,6 +184,10 @@ impl Session<'_> {
             return Ok(true);
         }
         build?;
+        // A stop during compilation leaves only the disposable build output.
+        if !running(stop) {
+            return Ok(false);
+        }
         let doc = manifest::read(&dist.0.join(self.name).join("plugin.json"))?;
         let id = doc["id"].as_str().ok_or("missing plugin id")?;
         let sha = doc["dylib"]["sha256"]
@@ -204,7 +221,9 @@ impl Session<'_> {
             shared: false,
         }
         .verify(self.name, true)?;
-        control::request(self.directory, PROFILE, &format!("load {}", self.name))?;
+        if running(stop) {
+            control::request(self.directory, PROFILE, &format!("load {}", self.name))?;
+        }
         Ok(false)
     }
 
@@ -214,8 +233,13 @@ impl Session<'_> {
             // A syntax error can prevent dep-info. Start the fallback before
             // compiling so a fix saved during that failed attempt is visible.
             watch.fallback = Some(local_sources(&self.source));
-            let mut dirty = self.rebuild(&mut watch).unwrap_or_else(|e| {
-                eprintln!("dev: {e}; waiting for changes");
+            if !running(&stop) {
+                return;
+            }
+            let mut dirty = self.rebuild(&mut watch, &stop).unwrap_or_else(|e| {
+                if running(&stop) {
+                    eprintln!("dev: {e}; waiting for changes");
+                }
                 false
             });
             loop {
@@ -312,14 +336,19 @@ mod tests {
     fn failure_fallback_notices_new_resources_but_ignores_compiler_churn() {
         let temp = Stage::new(&std::env::temp_dir()).unwrap();
         let source = temp.0.join("lib.rs");
+        let body = temp.0.join("body.inc");
         let log = temp.0.join("dev.log");
-        fs::write(&source, "").unwrap();
+        fs::write(&source, r#"include!("body.inc");"#).unwrap();
+        fs::write(&body, "fn unfinished(").unwrap();
         fs::write(&log, "").unwrap();
         let mut watch = Watch::new(&source);
         watch.fallback = Some(local_sources(&source));
         assert!(!watch.needs_confirmation(snapshot([source.clone()]), false));
         drop(Stage::new(&temp.0).unwrap());
         fs::write(&log, "failed").unwrap();
+        assert!(!watch.changed(&source));
+        fs::write(&body, "fn fixed() {}").unwrap();
+        assert!(watch.changed(&source));
         assert!(!watch.changed(&source));
         fs::write(temp.0.join("message.txt"), "ready").unwrap();
         assert!(watch.changed(&source));

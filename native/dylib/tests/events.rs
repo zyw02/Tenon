@@ -394,7 +394,11 @@ async fn compact_handlers_share_the_existing_event_and_lifecycle_paths() -> Resu
     // Notify is explicit. The image registers Record before Audit,
     // but the inferred descriptor must still match Audit then Record.
     d.observes.insert(0, topic::<Notify>("parallel"));
-    d.emits = vec![topic::<Around>("waterfall_async"), topic::<Audit>("emit")];
+    d.emits = vec![
+        topic::<Around>("waterfall_async"),
+        topic::<Audit>("emit"),
+        topic::<Record>("emit"),
+    ];
     d.hooks.truncate(1);
     let registration = contracts()
         .resolve("bridge", d)?

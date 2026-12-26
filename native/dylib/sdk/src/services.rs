@@ -747,9 +747,12 @@ impl Ctx<'_, Setup> {
         let View::Setup(state, scopes) = &self.0 else {
             unreachable!()
         };
+        // The startup port already reflects inherited labels. A new label
+        // masks the whole service, including its named bindings and groups.
+        let base = key.split_once('#').map_or(key, |(base, _)| base);
         scopes
             .iter()
-            .any(|entry| entry.0.key == key && !state.inherited.contains(entry))
+            .any(|entry| entry.0.key == base && !state.inherited.contains(entry))
     }
     fn startup(&self, key: &str) -> Result<Ctx<'_, Call>> {
         if self.shadowed(key) {
@@ -777,12 +780,14 @@ impl Ctx<'_, Setup> {
         if let Some(path) = &setup.startup {
             return Ok(path.declared(key).unwrap_or(false));
         }
-        // Preserve the diagnostic for declared imports without a startup port.
+        // Synchronously opened replicas have no startup port. An assembled
+        // import cannot be treated as absent just because it was implicit.
         if setup
             .description
             .inject
             .iter()
             .chain(&setup.description.optional)
+            .chain(setup.status.discovered.iter())
             .any(|s| s.key == key)
         {
             self.startup_path()?;
@@ -798,9 +803,8 @@ impl Ctx<'_, Setup> {
     }
     pub fn get_named<S: Contract>(&self, name: &'static str) -> Result<Option<S::Client<'_>>> {
         let key = named(S::KEY, name)?;
-        Ok(self
-            .startup_path()?
-            .visible(&vec![], &key)?
+        let present = self.startup_path()?.visible(&vec![], &key)?;
+        Ok((present && !self.shadowed(&key))
             .then(|| S::client(Client(Source::Setup(self), Cow::Owned(key), None))))
     }
     pub fn get_group<S: Contract>(&self, name: &'static str) -> Result<Vec<S::Client<'_>>> {
@@ -812,6 +816,9 @@ impl Ctx<'_, Setup> {
             .copied()
             .find(|&(k, _)| k == key)
             .ok_or_else(|| format!("undeclared group {key}"))?;
+        if self.shadowed(key) {
+            return Ok(Vec::new());
+        }
         Ok((0..count)
             .map(|index| S::client(Client(Source::Setup(self), Cow::Borrowed(key), Some(index))))
             .collect())

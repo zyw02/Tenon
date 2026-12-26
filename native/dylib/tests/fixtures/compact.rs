@@ -36,8 +36,8 @@ mod compact {
         Ok(())
     }
     impl Audit {
-        fn send(ctx: &CallCtx<'_, Call>, id: &u64) -> StartResult {
-            ctx.emit::<Self>(id)
+        fn send<'a>(ctx: &'a CallCtx<'_, Call>, id: &'a u64) -> ServiceFuture<'a, StartResult> {
+            Box::pin(async move { ctx.emit::<Self>(id) })
         }
     }
 
@@ -136,10 +136,14 @@ mod compact {
                 let once = once.clone();
                 async move {
                     child.once::<Audit>(
-                        move |call, id| {
-                            assert_eq!(call.receiver::<u64>(), Some(id));
-                            once.fetch_add(*step, SeqCst);
-                            Ok(())
+                        {
+                            use super::Record as Topic;
+                            let step = *step;
+                            move |call, id| {
+                                assert_eq!(call.receiver::<u64>(), Some(id));
+                                once.fetch_add(step, SeqCst);
+                                call.emit::<Topic>(id)
+                            }
                         },
                         EventOptions {
                             prepend: true,
@@ -156,9 +160,12 @@ mod compact {
         {
             type Layer = LocalHook;
             let mut extended = ctx.extend(42usize);
-            extended.on::<Layer>(async |call, step| -> Result<String> {
-                assert_eq!(call.component(), "bridge");
-                Ok(format!("wrapped:{}", step.next().await?))
+            extended.on::<Layer>({
+                let component = "bridge";
+                async move |call, step| -> Result<String> {
+                    assert_eq!(call.component(), component);
+                    Ok(format!("wrapped:{}", step.next().await?))
+                }
             })?;
         }
         ctx.provide::<PortService>(Image(hits), || true)?;
@@ -174,7 +181,7 @@ mod compact {
         async fn attempt(&self, ctx: &CallCtx<'_, Call>, id: u64) -> Result<String> {
             let filtered = ctx.filter(|_| true);
             let view = filtered.with_receiver(id);
-            Audit::send(&view, &id)?;
+            Audit::send(&view, &id).await?;
             let group = ctx.effect(|| async { Ok(|| async { Ok(()) }) }).await?;
             assert!(group.dispose().await?);
             let value = self.0.load(SeqCst);

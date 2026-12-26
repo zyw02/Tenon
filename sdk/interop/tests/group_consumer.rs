@@ -35,6 +35,26 @@ impl Pipeline for Reader {
 )]
 pub async fn apply(ctx: &mut Ctx<'_, Setup>) -> StartResult {
     let size = ctx.get_group::<FormatService>("steps")?.len();
+    // An image's startup port holds the outer named grants. A fresh
+    // isolation must hide both the primary and all ordered group members.
+    #[cfg(not(test))]
+    {
+        let primary = ctx.get_named::<FormatService>("a")?.ok_or("no primary")?;
+        assert_eq!(primary.suffix().await?, "A");
+        for step in ctx.get_group::<FormatService>("steps")? {
+            assert!(matches!(step.suffix().await?.as_str(), "A" | "B"));
+        }
+        let local = ctx.isolate::<FormatService>(None);
+        if let Some(outer) = local.get_named::<FormatService>("a")? {
+            return Err(format!(
+                "isolated primary leaked {:?}",
+                outer.suffix().await
+            ));
+        }
+        if let Some(outer) = local.get_group::<FormatService>("steps")?.first() {
+            return Err(format!("isolated group leaked {:?}", outer.suffix().await));
+        }
+    }
     ctx.defer_async(move |cleanup| {
         Box::pin(async move {
             let primary = cleanup
