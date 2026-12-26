@@ -4,7 +4,8 @@ use crate::plugin::conditional;
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use syn::{
-    Expr, ExprClosure, ExprMethodCall, GenericArgument, Ident, Item, Pat, Stmt, Type, parse_quote,
+    Expr, ExprClosure, ExprMethodCall, GenericArgument, Ident, Item, Pat, ReturnType, Stmt, Type,
+    parse_quote,
     visit_mut::{self, VisitMut},
 };
 
@@ -54,21 +55,25 @@ impl Calls<'_> {
             },
             Expr::Paren(p) => self.receiver(&p.expr),
             Expr::Reference(r) => self.receiver(&r.expr),
+            Expr::Unary(u) if matches!(u.op, syn::UnOp::Deref(_)) => self.receiver(&u.expr),
             _ => Binding::Other,
         }
     }
 
-    fn bind(&mut self, pat: &Pat, binding: Binding) {
+    fn bind(&mut self, pat: &mut Pat, binding: Binding) {
         match pat {
-            Pat::Ident(p) => self.bindings.push((p.ident.clone(), binding)),
-            Pat::Type(p) => self.bind(&p.pat, binding),
-            _ => {}
+            Pat::Ident(p) if p.subpat.is_none() => self.bindings.push((p.ident.clone(), binding)),
+            Pat::Type(p) => self.bind(&mut p.pat, binding),
+            Pat::Paren(p) => self.bind(&mut p.pat, binding),
+            // Destructured values shadow older names without inheriting the
+            // receiver identity of the value being destructured.
+            _ => self.visit_pat_mut(pat),
         }
     }
 
     fn closure(&mut self, c: &mut ExprClosure, takes_ctx: bool) {
         let saved = self.bindings.len();
-        for (index, p) in c.inputs.iter().enumerate() {
+        for (index, p) in c.inputs.iter_mut().enumerate() {
             self.bind(
                 p,
                 if index == 0 && takes_ctx {
@@ -125,31 +130,89 @@ impl Calls<'_> {
             },
             _ => return,
         };
-        self.inferred.push(declaration);
+        self.inferred
+            .push(quote!(let __sdk_manifest = __sdk_manifest #declaration;));
     }
 }
 
 impl VisitMut for Calls<'_> {
     fn visit_item_mut(&mut self, _: &mut Item) {}
+    fn visit_pat_ident_mut(&mut self, pat: &mut syn::PatIdent) {
+        self.bindings.push((pat.ident.clone(), Binding::Other));
+        visit_mut::visit_pat_ident_mut(self, pat);
+    }
+    fn visit_arm_mut(&mut self, arm: &mut syn::Arm) {
+        let saved = self.bindings.len();
+        visit_mut::visit_arm_mut(self, arm);
+        self.bindings.truncate(saved);
+    }
+    fn visit_expr_for_loop_mut(&mut self, expr: &mut syn::ExprForLoop) {
+        self.visit_expr_mut(&mut expr.expr);
+        let saved = self.bindings.len();
+        self.visit_pat_mut(&mut expr.pat);
+        self.visit_block_mut(&mut expr.body);
+        self.bindings.truncate(saved);
+    }
+    fn visit_expr_let_mut(&mut self, expr: &mut syn::ExprLet) {
+        // The new names are visible to subsequent let-chain conditions.
+        self.visit_expr_mut(&mut expr.expr);
+        self.visit_pat_mut(&mut expr.pat);
+    }
+    fn visit_expr_if_mut(&mut self, expr: &mut syn::ExprIf) {
+        let saved = self.bindings.len();
+        self.visit_expr_mut(&mut expr.cond);
+        self.visit_block_mut(&mut expr.then_branch);
+        self.bindings.truncate(saved);
+        if let Some((_, other)) = &mut expr.else_branch {
+            self.visit_expr_mut(other);
+        }
+    }
+    fn visit_expr_while_mut(&mut self, expr: &mut syn::ExprWhile) {
+        let saved = self.bindings.len();
+        visit_mut::visit_expr_while_mut(self, expr);
+        self.bindings.truncate(saved);
+    }
     fn visit_block_mut(&mut self, block: &mut syn::Block) {
         let saved = self.bindings.len();
+        let start = self.inferred.len();
         for statement in &mut block.stmts {
             if let Stmt::Local(local) = statement {
                 if conditional(&local.attrs) {
                     continue;
                 }
                 // The initializer still sees the previous binding.
-                self.visit_local_mut(local);
-                let kind = local
-                    .init
-                    .as_ref()
-                    .map_or(Binding::Other, |i| self.receiver(&i.expr));
-                self.bind(&local.pat, kind);
+                let kind = if let Some(init) = &mut local.init {
+                    self.visit_local_init_mut(init);
+                    self.receiver(&init.expr)
+                } else {
+                    Binding::Other
+                };
+                self.bind(&mut local.pat, kind);
             } else {
                 self.visit_stmt_mut(statement);
             }
         }
         self.bindings.truncate(saved);
+        // Keep each block's local imports and aliases in scope for the
+        // manifest too. Otherwise an outer type with the same name can be
+        // silently selected instead of the contract used by the plugin.
+        if self.inferred.len() > start {
+            let mut aliases = block
+                .stmts
+                .iter()
+                .filter(|stmt| matches!(stmt, Stmt::Item(Item::Use(_) | Item::Type(_))))
+                .peekable();
+            if aliases.peek().is_some() {
+                let inner = self.inferred.split_off(start);
+                self.inferred.push(quote! {
+                    let __sdk_manifest = {
+                        #(#[allow(unused_imports, dead_code)] #aliases)*
+                        #(#inner)*
+                        __sdk_manifest
+                    };
+                });
+            }
+        }
     }
     fn visit_expr_mut(&mut self, expr: &mut Expr) {
         let attrs = match expr {
@@ -314,7 +377,15 @@ fn lower(call: &mut ExprMethodCall) {
     };
     if c.asyncness.take().is_some() {
         let body = &c.body;
-        c.body = parse_quote!(async move { #body });
+        // An explicit async return type describes the future's output,
+        // not the boxed future returned by the generated closure.
+        c.body = match std::mem::replace(&mut c.output, ReturnType::Default) {
+            ReturnType::Default => parse_quote!(async move { #body }),
+            ReturnType::Type(_, ty) => parse_quote!(async move {
+                let result: #ty = #body;
+                result
+            }),
+        };
     }
     let Some(tail) = async_tail(&mut c.body) else {
         return;

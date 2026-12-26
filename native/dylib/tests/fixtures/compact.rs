@@ -11,7 +11,34 @@ mod compact {
 
     struct Image(Arc<AtomicUsize>);
 
+    struct Local;
+    impl Local {
+        fn on(&self, visit: impl FnOnce(u64, u64)) {
+            visit(1, 2);
+        }
+    }
+
     async fn apply(ctx: _) {
+        // Pattern bindings can reuse the name of the SDK context. These
+        // calls must stay on Local, and the original ctx must be restored.
+        let mut local = vec![Local];
+        for ctx in &local {
+            ctx.on(|_, _| {});
+        }
+        if let Some(ctx) = local.first() {
+            ctx.on(|_, _| {});
+        }
+        match local.as_slice() {
+            [ctx] => ctx.on(|_, _| {}),
+            _ => unreachable!(),
+        }
+        while let Some(ctx) = local.pop() {
+            ctx.on(|_, _| {});
+        }
+        {
+            let (ctx, _) = (Local, ());
+            ctx.on(|_, _| {});
+        }
         let hits = Arc::new(AtomicUsize::new(0));
         ctx.plugin(|| Ok(()))?;
         ctx.inject::<()>(PluginConfig::new(4usize), |child| {
@@ -21,9 +48,11 @@ mod compact {
         let every = hits.clone();
         ctx.plugin(
             move |child, step| {
+                // The outer Secret is an unapproved, different topic.
+                use super::Audit as Secret;
                 let step = *step;
                 let every = every.clone();
-                child.on::<Audit>(
+                child.on::<Secret>(
                     move || {
                         every.fetch_add(step, SeqCst);
                         Ok(())
@@ -61,8 +90,9 @@ mod compact {
             10usize,
         )?;
         {
+            type Layer = Around;
             let mut extended = ctx.extend(42usize);
-            extended.on::<Around>(|call, step| async move {
+            extended.on::<Layer>(async |call, step| -> Result<String> {
                 assert_eq!(call.component(), "bridge");
                 Ok(format!("wrapped:{}", step.next().await?))
             })?;

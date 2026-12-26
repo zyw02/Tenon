@@ -159,11 +159,10 @@ fn expand_entry(
         Ok(())
     });
     parser.parse2(args)?;
+    let mut inferred = Vec::new();
     if image {
-        let mut inferred = Vec::new();
         prepare(&mut entry, sdk, &mut inferred)?;
-        declarations.extend(inferred);
-        declarations.extend(extra);
+        inferred.extend(extra);
     }
     let sig = &entry.sig;
     let name = match name {
@@ -195,7 +194,9 @@ fn expand_entry(
         return Ok(quote! {
             #entry
             pub fn plugin_manifest() -> ::#sdk::services::Description {
-                ::#sdk::services::Description::new(#name) #(#declarations)*
+                let __sdk_manifest = ::#sdk::services::Description::new(#name) #(#declarations)*;
+                #(#inferred)*
+                __sdk_manifest
             }
             #export
         });
