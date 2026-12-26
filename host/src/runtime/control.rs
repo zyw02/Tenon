@@ -14,8 +14,71 @@ use plugin_sdk::Result;
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs,
+    fs, io,
 };
+
+fn task_gone(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::NotFound || error.raw_os_error() == Some(libc::ESRCH)
+}
+
+// Linux can expose task names without CONFIG_PROC_CHILDREN. In that case
+// find direct children by PPid once per diagnostic request.
+fn children_by_parent() -> io::Result<BTreeSet<String>> {
+    let mut children = BTreeSet::new();
+    let parent = std::process::id().to_string();
+    for entry in fs::read_dir("/proc")? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(pid) = name.to_str().filter(|s| s.parse::<u32>().is_ok()) else {
+            continue;
+        };
+        let stat = match fs::read(entry.path().join("stat")) {
+            Ok(stat) => stat,
+            Err(e) if task_gone(&e) || e.kind() == io::ErrorKind::PermissionDenied => continue,
+            Err(e) => return Err(e),
+        };
+        // The parenthesized comm field can contain spaces and ')' characters.
+        if String::from_utf8_lossy(&stat)
+            .rsplit_once(") ")
+            .and_then(|(_, tail)| tail.split_whitespace().nth(1))
+            == Some(parent.as_str())
+        {
+            children.insert(pid.to_owned());
+        }
+    }
+    Ok(children)
+}
+
+fn task_name(comm: &[u8]) -> String {
+    // Linux truncates task names in bytes. Only the final newline belongs to procfs.
+    String::from_utf8_lossy(comm.strip_suffix(b"\n").unwrap_or(comm)).into_owned()
+}
+
+fn process_tasks() -> io::Result<(Vec<String>, BTreeSet<String>)> {
+    let has_children = std::path::Path::new("/proc/thread-self/children").try_exists()?;
+    let mut children = BTreeSet::new();
+    let mut threads = Vec::new();
+    for task in fs::read_dir("/proc/self/task")? {
+        let path = task?.path();
+        // A transient dlclose supervisor can exit between readdir and read.
+        match fs::read(path.join("comm")) {
+            Ok(name) => threads.push(task_name(&name)),
+            Err(e) if task_gone(&e) => continue,
+            Err(e) => return Err(e),
+        }
+        if has_children {
+            match fs::read_to_string(path.join("children")) {
+                Ok(text) => children.extend(text.split_whitespace().map(str::to_owned)),
+                Err(e) if task_gone(&e) => continue,
+                Err(e) => return Err(e),
+            }
+        }
+    }
+    if !has_children {
+        children = children_by_parent()?;
+    }
+    Ok((threads, children))
+}
 
 #[cfg(feature = "examples")]
 pub(super) fn with_example_contracts(mut contracts: Contracts) -> Result<Contracts> {
@@ -58,25 +121,7 @@ impl Host {
             .iter()
             .map(|(id, selected)| (*id, &selected.name))
             .collect::<BTreeMap<_, _>>();
-        let mut child_pids = BTreeSet::new();
-        let mut threads = Vec::new();
-        for t in fs::read_dir("/proc/self/task")? {
-            let path = t?.path();
-            // A transient dlclose supervisor can exit between readdir and read.
-            let (thread, text) = match fs::read_to_string(path.join("comm")).and_then(|name| {
-                fs::read_to_string(path.join("children")).map(|children| (name, children))
-            }) {
-                Ok(pair) => pair,
-                Err(e)
-                    if e.kind() == std::io::ErrorKind::NotFound || e.raw_os_error() == Some(3) =>
-                {
-                    continue;
-                }
-                Err(e) => return Err(e.into()),
-            };
-            threads.push(thread.trim().to_string());
-            child_pids.extend(text.split_whitespace().map(str::to_owned));
-        }
+        let (threads, child_pids) = process_tasks()?;
         let shared_workers = threads
             .iter()
             .filter(|name| name.starts_with("aios-dylib-"))
@@ -182,5 +227,33 @@ impl Host {
                     .into(),
             ),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::{Command, Stdio};
+
+    #[test]
+    fn task_names_preserve_whitespace_and_tolerate_truncated_utf8() {
+        assert_eq!(task_name(b"worker-\xe4\xb8\n"), "worker-\u{fffd}");
+        assert_eq!(task_name(b" aios-rust-1 \n"), " aios-rust-1 ");
+        assert_eq!(task_name(b"worker\n\n"), "worker\n");
+    }
+
+    #[test]
+    fn diagnostics_keep_thread_names_and_find_direct_children() -> io::Result<()> {
+        let mut child = Command::new("cat").stdin(Stdio::piped()).spawn()?;
+        let pid = child.id().to_string();
+        let fallback = children_by_parent();
+        let tasks = process_tasks();
+        child.wait()?;
+        let (names, children) = tasks?;
+        let current = fs::read("/proc/thread-self/comm")?;
+        assert!(names.contains(&task_name(&current)));
+        assert!(children.contains(&pid));
+        assert!(fallback?.contains(&pid));
+        Ok(())
     }
 }
