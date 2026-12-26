@@ -1,6 +1,6 @@
 //! Lower direct image SDK calls before collecting the static manifest.
 //! Keep the registration, lifetime and dispatch checks in the existing SDK.
-use crate::plugin::conditional;
+use crate::plugin::check_binding;
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use syn::{
@@ -9,15 +9,59 @@ use syn::{
     visit_mut::{self, VisitMut},
 };
 
-pub fn expand(block: &mut syn::Block, ctx: &Ident, root: bool, inferred: &mut Vec<TokenStream>) {
-    Calls {
-        bindings: vec![(
-            ctx.clone(),
-            if root { Binding::Root } else { Binding::View },
-        )],
-        inferred,
+pub fn expand<'a>(
+    block: &mut syn::Block,
+    contexts: impl IntoIterator<Item = &'a Ident>,
+    root: bool,
+    inferred: &mut Vec<TokenStream>,
+) {
+    let binding = if root { Binding::Root } else { Binding::View };
+    let bindings: Vec<_> = contexts
+        .into_iter()
+        .map(|id| (id.clone(), binding))
+        .collect();
+    if bindings.is_empty() {
+        return;
     }
-    .visit_block_mut(block);
+    Calls { bindings, inferred }.visit_block_mut(block);
+}
+
+// Keep generated statements under the source item's cfg, evaluated by
+// rustc for this plugin (not by the compiler running the proc macro).
+pub(super) fn guard(inferred: &mut Vec<TokenStream>, start: usize, attrs: &[syn::Attribute]) {
+    if start == inferred.len() {
+        return;
+    }
+    for attr in attrs {
+        if attr.path().is_ident("cfg") {
+            for statement in &mut inferred[start..] {
+                *statement = quote!(#attr #statement);
+            }
+        } else if attr.path().is_ident("cfg_attr") {
+            // Arbitrary cfg_attr may expand to non-statement attributes.
+            // These sites continue to require an explicit declaration.
+            inferred.truncate(start);
+            return;
+        }
+    }
+}
+
+// syn stores attributes on each expression variant. Even an outer return,
+// match or loop can disable calls several blocks below it.
+fn attributes(expr: &Expr) -> &[syn::Attribute] {
+    macro_rules! attrs {
+        ($($kind:ident),*) => {
+            match expr {
+                $(Expr::$kind(node) => &node.attrs,)*
+                _ => &[],
+            }
+        };
+    }
+    attrs!(
+        Array, Assign, Async, Await, Binary, Block, Break, Call, Cast, Closure, Const, Field,
+        ForLoop, Group, If, Index, Let, Loop, Match, MethodCall, Paren, Range, RawAddr, Reference,
+        Repeat, Return, Struct, Try, TryBlock, Tuple, Unary, Unsafe, While, Yield
+    )
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -96,6 +140,15 @@ impl Calls<'_> {
         }) else {
             return;
         };
+        let named_provider = |name: &syn::ExprLit| {
+            if let syn::Lit::Str(alias) = &name.lit
+                && let Err(error) = check_binding(alias)
+            {
+                let diagnostic = error.into_compile_error();
+                return quote!({ #diagnostic });
+            }
+            quote!(let __sdk_manifest = __sdk_manifest.infer_provider::<#contract>(Some(#name));)
+        };
         let declaration = match call.method.to_string().as_str() {
             "on"
             | "once"
@@ -114,7 +167,8 @@ impl Calls<'_> {
                 let Some(Expr::Lit(name)) = call.args.first() else {
                     return;
                 };
-                quote!(.infer_provider::<#contract>(Some(#name)))
+                self.inferred.push(named_provider(name));
+                return;
             }
             "provide_factory" if root => match call.args.first() {
                 Some(Expr::Path(n)) if n.path.is_ident("None") => {
@@ -122,9 +176,10 @@ impl Calls<'_> {
                 }
                 Some(Expr::Call(c))
                     if matches!(&*c.func, Expr::Path(p) if p.path.is_ident("Some"))
-                        && matches!(c.args.first(), Some(Expr::Lit(_))) =>
+                        && let Some(Expr::Lit(name)) = c.args.first() =>
                 {
-                    quote!(.infer_provider::<#contract>(#c))
+                    self.inferred.push(named_provider(name));
+                    return;
                 }
                 _ => return,
             },
@@ -143,7 +198,9 @@ impl VisitMut for Calls<'_> {
     }
     fn visit_arm_mut(&mut self, arm: &mut syn::Arm) {
         let saved = self.bindings.len();
+        let start = self.inferred.len();
         visit_mut::visit_arm_mut(self, arm);
+        guard(self.inferred, start, &arm.attrs);
         self.bindings.truncate(saved);
     }
     fn visit_expr_for_loop_mut(&mut self, expr: &mut syn::ExprForLoop) {
@@ -177,9 +234,7 @@ impl VisitMut for Calls<'_> {
         let start = self.inferred.len();
         for statement in &mut block.stmts {
             if let Stmt::Local(local) = statement {
-                if conditional(&local.attrs) {
-                    continue;
-                }
+                let start = self.inferred.len();
                 // The initializer still sees the previous binding.
                 let kind = if let Some(init) = &mut local.init {
                     self.visit_local_init_mut(init);
@@ -188,6 +243,7 @@ impl VisitMut for Calls<'_> {
                     Binding::Other
                 };
                 self.bind(&mut local.pat, kind);
+                guard(self.inferred, start, &local.attrs);
             } else {
                 self.visit_stmt_mut(statement);
             }
@@ -215,17 +271,9 @@ impl VisitMut for Calls<'_> {
         }
     }
     fn visit_expr_mut(&mut self, expr: &mut Expr) {
-        let attrs = match expr {
-            Expr::Block(b) => &b.attrs,
-            Expr::Try(t) => &t.attrs,
-            Expr::Await(a) => &a.attrs,
-            Expr::If(i) => &i.attrs,
-            Expr::MethodCall(c) => &c.attrs,
-            _ => return visit_mut::visit_expr_mut(self, expr),
-        };
-        if !conditional(attrs) {
-            visit_mut::visit_expr_mut(self, expr);
-        }
+        let start = self.inferred.len();
+        visit_mut::visit_expr_mut(self, expr);
+        guard(self.inferred, start, attributes(expr));
     }
     fn visit_expr_closure_mut(&mut self, closure: &mut ExprClosure) {
         self.closure(closure, false);

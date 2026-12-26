@@ -6,6 +6,22 @@ use syn::{
     punctuated::Punctuated,
 };
 
+pub(super) fn check_binding(alias: &LitStr) -> syn::Result<()> {
+    let text = alias.value();
+    if text.len() > 128
+        || !text.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+        || !text
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+    {
+        return Err(Error::new(
+            alias.span(),
+            "invalid service binding name: start with a letter and use up to 128 ASCII letters, digits, '.', '_' or '-'",
+        ));
+    }
+    Ok(())
+}
+
 pub fn expand(
     args: TokenStream,
     item: Item,
@@ -28,20 +44,16 @@ pub fn expand(
             let mut extra = Vec::new();
             for item in items.iter_mut() {
                 match item {
-                    Item::Impl(block)
-                        if !conditional(&block.attrs) && block.generics.params.is_empty() =>
-                    {
+                    Item::Impl(block) if block.generics.params.is_empty() => {
+                        let start = extra.len();
                         for method in &mut block.items {
-                            if let syn::ImplItem::Fn(f) = method
-                                && !conditional(&f.attrs)
-                            {
-                                scan_helper(&f.sig, &mut f.block, &mut extra);
+                            if let syn::ImplItem::Fn(f) = method {
+                                scan_helper(&f.sig, &mut f.block, &f.attrs, &mut extra);
                             }
                         }
+                        calls::guard(&mut extra, start, &block.attrs);
                     }
-                    Item::Fn(f) if !conditional(&f.attrs) => {
-                        scan_helper(&f.sig, &mut f.block, &mut extra)
-                    }
+                    Item::Fn(f) => scan_helper(&f.sig, &mut f.block, &f.attrs, &mut extra),
                     _ => {}
                 }
             }
@@ -97,14 +109,8 @@ fn expand_entry(
             let path: Path = body.parse()?;
             body.parse::<Token![,]>()?;
             let alias: LitStr = body.parse()?;
-            let text = alias.value();
-            if !body.is_empty()
-                || text.len() > 128
-                || !text.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
-                || !text
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
-            {
+            check_binding(&alias)?;
+            if !body.is_empty() {
                 return Err(meta.error("expected service type and a valid binding name"));
             }
             if image {
@@ -230,14 +236,6 @@ fn expand_entry(
     })
 }
 
-// Only inspect syntax inside the annotated item. In particular, never read
-// sibling files, execute apply, or infer public exports from a child scope.
-pub(crate) fn conditional(attrs: &[syn::Attribute]) -> bool {
-    attrs
-        .iter()
-        .any(|a| a.path().is_ident("cfg") || a.path().is_ident("cfg_attr"))
-}
-
 fn prepare(entry: &mut ItemFn, sdk: &Ident, inferred: &mut Vec<TokenStream>) -> syn::Result<()> {
     let sig = &mut entry.sig;
     let config = if sig.inputs.len() == 2 {
@@ -253,7 +251,7 @@ fn prepare(entry: &mut ItemFn, sdk: &Ident, inferred: &mut Vec<TokenStream>) -> 
     }
     if let Pat::Ident(ctx) = &*input.pat {
         let ident = &ctx.ident;
-        calls::expand(&mut entry.block, ident, true, inferred);
+        calls::expand(&mut entry.block, [ident], true, inferred);
         if let Some(FnArg::Typed(config)) = config {
             entry
                 .block
@@ -268,7 +266,15 @@ fn prepare(entry: &mut ItemFn, sdk: &Ident, inferred: &mut Vec<TokenStream>) -> 
     }
     if matches!(sig.output, syn::ReturnType::Default) {
         sig.output = parse_quote!(-> ::#sdk::StartResult);
-        if !matches!(entry.block.stmts.last(), Some(syn::Stmt::Expr(_, None))) {
+        // Loops and an if without else always have unit type. They are
+        // natural final statements when registration depends on config.
+        let returns_value = match entry.block.stmts.last() {
+            Some(syn::Stmt::Expr(syn::Expr::If(i), None)) => i.else_branch.is_some(),
+            Some(syn::Stmt::Expr(syn::Expr::ForLoop(_) | syn::Expr::While(_), None)) => false,
+            Some(syn::Stmt::Expr(_, None)) => true,
+            _ => false,
+        };
+        if !returns_value {
             entry.block.stmts.push(syn::Stmt::Expr(
                 parse_quote!(::core::result::Result::Ok(())),
                 None,
@@ -278,18 +284,53 @@ fn prepare(entry: &mut ItemFn, sdk: &Ident, inferred: &mut Vec<TokenStream>) -> 
     Ok(())
 }
 
-fn scan_helper(sig: &syn::Signature, body: &mut syn::Block, inferred: &mut Vec<TokenStream>) {
+fn scan_helper(
+    sig: &syn::Signature,
+    body: &mut syn::Block,
+    attrs: &[syn::Attribute],
+    inferred: &mut Vec<TokenStream>,
+) {
     if !sig.generics.params.is_empty() {
         return;
     }
-    for input in &sig.inputs {
+    let contexts = sig.inputs.iter().filter_map(|input| {
         if let FnArg::Typed(arg) = input
             && let Pat::Ident(ctx) = &*arg.pat
             && let Type::Reference(r) = &*arg.ty
             && let Type::Path(p) = &*r.elem
             && p.path.segments.last().is_some_and(|s| s.ident == "Ctx")
         {
-            calls::expand(body, &ctx.ident, false, inferred);
+            Some(&ctx.ident)
+        } else {
+            None
+        }
+    });
+    let start = inferred.len();
+    calls::expand(body, contexts, false, inferred);
+    calls::guard(inferred, start, attrs);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn invalid_inferred_names_fail_at_the_literal_before_describing_an_image() {
+        for call in [
+            quote!(ctx.provide_named::<Api>("bad name", value)),
+            quote!(ctx.provide_named_with_handle::<Api>("0", value)),
+            quote!(ctx.provide_factory::<Api>(Some("name#other"), build)),
+        ] {
+            let mut block = parse_quote!({ #call?; });
+            let ctx: Ident = parse_quote!(ctx);
+            let mut inferred = vec![];
+            calls::expand(&mut block, [&ctx], true, &mut inferred);
+            assert_eq!(inferred.len(), 1);
+            assert!(
+                inferred[0]
+                    .to_string()
+                    .contains("invalid service binding name")
+            );
         }
     }
 }

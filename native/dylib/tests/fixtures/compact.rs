@@ -19,6 +19,15 @@ mod compact {
     }
 
     async fn apply(ctx: _) {
+        #[cfg(any())]
+        for _ in 0..1 {
+            ctx.on::<NotCompiled>(|| Ok(()))?;
+        }
+        match () {
+            #[cfg(any())]
+            () => ctx.on::<NotCompiled>(|| Ok(()))?,
+            () => (),
+        }
         // Pattern bindings can reuse the name of the SDK context. These
         // calls must stay on Local, and the original ctx must be restored.
         let mut local = vec![Local];
@@ -52,6 +61,7 @@ mod compact {
                 use super::Audit as Secret;
                 let step = *step;
                 let every = every.clone();
+                #[cfg(all())]
                 child.on::<Secret>(
                     move || {
                         every.fetch_add(step, SeqCst);
@@ -98,6 +108,9 @@ mod compact {
             })?;
         }
         ctx.provide::<PortService>(Image(hits), || true)?;
+        if ctx.config() == "check" {
+            ctx.once::<Audit>(|| Ok(()))?;
+        }
     }
 
     impl Port for Image {

@@ -126,6 +126,12 @@ fn expand(
         })?,
     };
     let text = key.value();
+    if image && (text.contains('#') || text.contains('\0')) {
+        return Err(Error::new(
+            key.span(),
+            "service keys cannot contain '#' or NUL; use a named binding instead",
+        ));
+    }
     if text.is_empty() || text.chars().any(char::is_whitespace) {
         return Err(Error::new(
             key.span(),
