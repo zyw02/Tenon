@@ -71,6 +71,8 @@ snapshot_check() (
     if command -v git >/dev/null; then
         unlink sdk/src
         mv "$scratch/external" sdk/src
+        unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY
+        export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
         git init -q --template=
         git -c core.hooksPath=/dev/null add -- sdk/src/lib.rs
         mv sdk/src "$scratch/external"

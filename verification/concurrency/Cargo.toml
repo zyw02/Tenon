@@ -4,6 +4,11 @@ version = "0.1.0"
 edition = "2024"
 publish = false
 
+# Keep this independent test crate out of an enclosing checkout when
+# verifying a source archive extracted inside another Cargo project.
+[workspace]
+resolver = "3"
+
 [dev-dependencies]
 kernel = { path = "../.." }
 serde = { version = "1", features = ["derive"] }
