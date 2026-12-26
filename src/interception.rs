@@ -60,11 +60,12 @@ type Layers = BTreeMap<Key, Vec<Layer>>;
 #[cfg(feature = "ctx")]
 #[derive(Clone, Debug, Default)]
 struct Discovery {
-    // A missing entry denies discovery. An entry without a list admits
-    // the current scope. An explicit list (even empty) restricts it.
+    // Restrictions alone never grant discovery. Once supplied, an explicit
+    // list (even empty) takes precedence over a scope-wide opt-in.
+    scoped: bool,
     patterns: Option<BTreeSet<String>>,
     reserved: BTreeSet<&'static str>,
-    public: Option<fn(&str) -> bool>,
+    filters: Vec<fn(&str) -> bool>,
 }
 
 #[cfg(feature = "ctx")]
@@ -119,41 +120,37 @@ impl crate::Manifest {
     #[doc(hidden)]
     pub fn allow_scoped_service_discovery<S: Service>(mut self) -> Self {
         let data = Arc::make_mut(self.declarations.get_or_insert_default());
-        data.discovery.entry(TypeId::of::<S>()).or_default();
+        data.discovery.entry(TypeId::of::<S>()).or_default().scoped = true;
         self
     }
 
-    /// An adapter may multiplex several contracts on one service type. At
-    /// registration, project the final imports and exports onto the names
-    /// they reserve, without teaching the kernel the adapter's encoding.
-    /// This does not grant discovery or change explicit dependency access.
+    /// Adapters and hosts may each narrow discovery. Reservations accumulate
+    /// and every name filter must pass, even if a grant is configured later.
+    /// Neither kind of restriction changes explicit dependency access.
     #[doc(hidden)]
     pub fn restrict_service_discovery<S: Service>(
         mut self,
-        family: fn(ServiceKey) -> &'static str,
-        public: fn(&str) -> bool,
+        reserved: impl IntoIterator<Item = &'static str>,
+        filter: fn(&str) -> bool,
     ) -> Self {
-        if !self.has_discovery::<S>() {
-            return self;
-        }
         let data = Arc::make_mut(self.declarations.get_or_insert_default());
         let policy = data.discovery.entry(TypeId::of::<S>()).or_default();
-        policy.public = Some(public);
-        policy.reserved.extend(
-            self.imports
-                .iter()
-                .map(|i| i.key())
-                .chain(self.exports.iter().map(|e| e.key()))
-                .map(family),
-        );
+        policy.reserved.extend(reserved);
+        policy.filters.push(filter);
         self
     }
 
-    pub(crate) fn has_discovery<S: Service>(&self) -> bool {
+    #[doc(hidden)]
+    pub fn has_discovery<S: Service>(&self) -> bool {
         self.declarations
             .as_ref()
             .and_then(|d| d.discovery.get(&TypeId::of::<S>()))
-            .is_some_and(|policy| policy.patterns.as_ref().is_none_or(|p| !p.is_empty()))
+            .is_some_and(|policy| {
+                policy
+                    .patterns
+                    .as_ref()
+                    .map_or(policy.scoped, |p| !p.is_empty())
+            })
     }
 
     /// Inspect the configured grant during host assembly. This alone does
@@ -167,17 +164,14 @@ impl crate::Manifest {
         else {
             return false;
         };
-        if policy.public.is_some_and(|public| !public(name)) || policy.reserved.contains(name) {
-            return false;
-        }
-        let Some(patterns) = &policy.patterns else {
-            return true;
-        };
-        patterns.contains(name)
-            || patterns.iter().any(|p| {
-                p.strip_suffix('*')
-                    .is_some_and(|prefix| name.len() > prefix.len() && name.starts_with(prefix))
-            })
+        let granted = policy.patterns.as_ref().map_or(policy.scoped, |patterns| {
+            patterns.contains(name)
+                || patterns.iter().any(|p| {
+                    p.strip_suffix('*')
+                        .is_some_and(|prefix| name.len() > prefix.len() && name.starts_with(prefix))
+                })
+        });
+        granted && !policy.reserved.contains(name) && policy.filters.iter().all(|test| test(name))
     }
 
     /// Declare the required service associated with a policy. The supplied
