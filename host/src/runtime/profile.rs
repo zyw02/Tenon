@@ -45,14 +45,42 @@ impl PluginSource {
     }
     /// Check the operator's admission list without opening any plugin.
     pub fn check_slot(directory: &Path, profile: &str, id: &str) -> Result<()> {
+        Self::admission_profile(directory, profile, id).map(drop)
+    }
+
+    /// Validate an image's contracts against the selected profile without
+    /// loading it or publishing anything into a running host's catalog.
+    pub fn check_contracts(
+        directory: &Path,
+        profile: &str,
+        declaration: &Value,
+        compiled: &[Shape],
+    ) -> Result<()> {
+        let spec = Description::deserialize(declaration)?;
+        let (rows, id) = Self::admission_profile(directory, profile, &spec.name)?;
+        super::Host::initial_contracts()?.resolve_with_discovery(
+            id,
+            spec,
+            compiled,
+            rows.0[id].discover.as_deref(),
+        )?;
+        Ok(())
+    }
+
+    fn admission_profile(
+        directory: &Path,
+        profile: &str,
+        id: &str,
+    ) -> Result<(Profile, &'static str)> {
         if !safe_name(profile) {
             return Err("invalid profile name".into());
         }
         let rows = Profile::read(directory, profile)
             .map_err(|e| format!("cannot read profile {profile}: {e}"))?;
-        rows.slot(id)
+        let id = rows
+            .slot(id)
             .map_err(|_| format!("unknown slot {id} in profile {profile}"))?;
-        Ok(())
+        Ok((rows, id))
     }
 
     /// Bind an existing application-controlled directory and a profile name.

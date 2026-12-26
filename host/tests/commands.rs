@@ -70,6 +70,143 @@ fn start(dir: &Path, profile: &str) -> Resident {
 }
 
 #[test]
+fn admission_respects_discovery_grants_and_legacy_allowlists() {
+    use plugin_host::{PluginSource, ServiceDescription};
+    use serde_json::json;
+
+    let work =
+        Workspace(std::env::temp_dir().join(format!("kernel grants {}", std::process::id())));
+    let profile = work.0.join("profiles/lab");
+    fs::create_dir_all(&profile).unwrap();
+    let shape = |version: &str| ServiceDescription {
+        key: "memory".into(),
+        version: version.into(),
+        methods: [("search".into(), 1)].into(),
+        signatures: [("search".into(), "String -> Result<String>".into())].into(),
+    };
+    let compiled = [shape("1.0"), shape("2.0")];
+    let check = |spec: &Value| PluginSource::check_contracts(&work.0, "lab", spec, &compiled);
+    let implicit = json!({"name": "reader", "inject": [], "optional": [], "provide": []});
+    let mut explicit = implicit.clone();
+    explicit["optional"] = json!([compiled[0]]);
+
+    fs::write(profile.join("allowed-plugins.json"), r#"["reader"]"#).unwrap();
+    check(&implicit).unwrap();
+    let path = profile.join("profile.json");
+    for grant in [r#","discover":[]"#, r#","discover":["other.*"]"#] {
+        fs::write(
+            &path,
+            format!(r#"[{{"name":"reader","id":"reader"{grant}}}]"#),
+        )
+        .unwrap();
+        check(&implicit).unwrap();
+        let error = check(&explicit).unwrap_err().to_string();
+        assert!(error.contains("compiled contract mismatch"), "{error}");
+    }
+    for grant in ["", r#","discover":["memory"]"#] {
+        fs::write(
+            &path,
+            format!(r#"[{{"name":"reader","id":"reader"{grant}}}]"#),
+        )
+        .unwrap();
+        let error = check(&implicit).unwrap_err().to_string();
+        assert!(
+            error.contains("ambiguous service contract memory"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires PLUGIN_SDK_HOME from kernel prepare and rustc on PATH"]
+fn admission_rejects_mixed_image_before_replacing_an_approved_package() {
+    let home = PathBuf::from(std::env::var_os("PLUGIN_SDK_HOME").unwrap());
+    let kernel = home.join("kernel");
+    let work =
+        Workspace(std::env::temp_dir().join(format!("kernel admission {}", std::process::id())));
+    let dir = &work.0;
+    fs::create_dir(dir).unwrap();
+    let profile = |grants: &[&str]| {
+        let rows = serde_json::json!([{"id":"reader","name":"reader","discover":grants}]);
+        fs::write(dir.join("profile.json"), rows.to_string()).unwrap();
+        run(dir, &["profile", "default", "--file", "profile.json"]);
+    };
+    let execute = |args: &[&str]| {
+        Command::new(&kernel)
+            .current_dir(dir)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let build = |source: &str| {
+        fs::write(dir.join("reader.rs"), source).unwrap();
+        let output = execute(&["build", "reader", "--src", "reader.rs"]);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let bytes = fs::read(dir.join("dist/reader/plugin.json")).unwrap();
+        let doc: Value = serde_json::from_slice(&bytes).unwrap();
+        doc["dylib"]["sha256"].as_str().unwrap().to_owned()
+    };
+    let admit =
+        |action: &str, sha: &str| execute(&[action, "reader", "--plugins", ".", "--sha256", sha]);
+    let source = r#"
+        use plugin_sdk::prelude::*;
+        #[service(key = "memory", version = "1.0", wire)]
+        pub trait Memory { async fn search(&self, query: String) -> Result<String>; }
+        #[service(key = "cache", version = "1.0", wire)]
+        pub trait Cache { async fn clear(&self) -> Result<()>; }
+        #[plugin(name = "reader", optional(MemoryService))]
+        pub fn apply(_ctx: &mut Ctx<'_, Setup>) -> StartResult { Ok(()) }
+    "#;
+    profile(&["cache"]);
+    let digest = build(source);
+    let reader = fs::File::open(dir).unwrap();
+    reader.try_lock_shared().unwrap();
+    assert!(admit("check", &digest).status.success());
+    assert!(!admit("install", &digest).status.success());
+    drop(reader);
+    let ok = admit("install", &digest);
+    assert!(
+        ok.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
+    let read = || {
+        ["reader.so", "reader.plugin.json", "reader.approved.json"]
+            .map(|name| fs::read(dir.join(name)).unwrap())
+    };
+    let original = read();
+    // A local grant authorizes a lookup, not a portable dependency.
+    let public: Value = serde_json::from_slice(&original[1]).unwrap();
+    let imports = public["contracts"]["inject"].as_array().unwrap();
+    assert_eq!(imports.len(), 1);
+    assert_eq!(imports[0]["key"], "memory");
+    profile(&[]);
+    let mixed = build(&format!(
+        r#"{source}
+        #[service(key = "memory", version = "2.0", accessor = "next", wire)]
+        pub trait Next {{ async fn search(&self, query: String) -> Result<String>; }}
+    "#
+    ));
+    for action in ["check", "install"] {
+        let result = admit(action, &mixed);
+        let error = String::from_utf8_lossy(&result.stderr);
+        assert!(
+            !result.status.success(),
+            "{action} accepted the mixed image"
+        );
+        assert!(
+            error.contains("compiled contract mismatch"),
+            "{action}: {error}"
+        );
+        assert!(read() == original, "{action} changed the approved package");
+    }
+}
+
+#[test]
 fn commands_target_a_specific_running_profile() {
     let work =
         Workspace(std::env::temp_dir().join(format!("kernel test {} 运行", std::process::id())));

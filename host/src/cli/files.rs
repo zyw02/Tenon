@@ -47,6 +47,14 @@ pub(super) fn lock(directory: &Path) -> Result<File> {
     Ok(handle)
 }
 
+pub(super) fn lock_shared(directory: &Path) -> Result<File> {
+    let handle = File::open(directory)?;
+    handle
+        .try_lock_shared()
+        .map_err(|e| format!("{} is busy: {e}", directory.display()))?;
+    Ok(handle)
+}
+
 pub(super) fn regular(path: &Path) -> Result<File> {
     let open = File::options()
         .read(true)
