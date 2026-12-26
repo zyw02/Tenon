@@ -996,6 +996,9 @@ impl Table {
         description: Description,
         config: String,
     ) -> Result<Setup> {
+        // The compiled contracts alone do not identify the plugin or its
+        // grants. Check the actual declaration before either form of apply.
+        owner.0.check_description(&description)?;
         let mut names = BTreeSet::new();
         if description
             .inject

@@ -672,7 +672,7 @@ pub(super) struct Factory {
     policy: ClientPolicy,
     id: &'static str,
     replicated: bool,
-    spec: Arc<Description>,
+    pub(super) spec: Arc<Description>,
     discovered: Arc<[Shape]>,
     addresses: Arc<scopes::Addresses>,
     events: Arc<Grants>,

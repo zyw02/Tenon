@@ -333,6 +333,29 @@ async fn property_setter_mismatch_cannot_replace_a_live_property() {
     unload(&k, &h);
 }
 
+#[test]
+fn a_different_plugin_is_rejected_before_synchronous_apply() {
+    let lab = Lab::new();
+    let (k, h, binding) = loader();
+    let log = lab.0.join("applied");
+    let observer = lab.build("typed_observer.rs", "observer");
+    let path = log.to_str().unwrap();
+    let candidate = binding.select(SCOPE, artifact(&observer, path));
+    let error = k
+        .set_target(SCOPE, Target::new(&[candidate.selection()]))
+        .unwrap_err();
+    assert!(format!("{error:?}").contains("loaded image does not match registered plugin"));
+    assert!(!log.exists());
+    unload(&k, &h);
+
+    let (k, h) = support::host("text-tool", false);
+    let tool = selection("text-tool", &observer, path);
+    let error = k.set_target(SCOPE, Target::new(&[tool])).unwrap_err();
+    assert!(format!("{error:?}").contains("cannot bind a service image as a text tool"));
+    assert!(!log.exists());
+    unload(&k, &h);
+}
+
 #[tokio::test]
 async fn replacing_a_reader_checks_the_actual_compiled_client_before_apply() {
     use serde_json::{Value, json};
@@ -342,6 +365,11 @@ async fn replacing_a_reader_checks_the_actual_compiled_client_before_apply() {
     let catalog = Contracts::new().with_incremental_services();
     let (v1, compiled) = compile_with_contracts(&lab, "typed_lookup.rs", "reader", &[]);
     let (v2, changed) = compile_with_contracts(&lab, "typed_lookup.rs", "reader-2", &["text_v2"]);
+    // The same service definitions can be used by a different declaration.
+    let (explicit, same) =
+        compile_with_contracts(&lab, "typed_lookup.rs", "explicit", &["explicit_text"]);
+    assert_eq!(compiled.len(), same.len());
+    assert!(compiled.iter().all(|shape| same.contains(shape)));
     assert!(
         changed
             .iter()
@@ -357,7 +385,12 @@ async fn replacing_a_reader_checks_the_actual_compiled_client_before_apply() {
     );
     let mut batch = host::PluginBatch::new();
     let binding = catalog
-        .resolve_with_discovery("typed-reader", spec_reader, &compiled, None)
+        .resolve_with_discovery(
+            "typed-reader",
+            spec_reader,
+            &compiled,
+            Some(&["text".into()]),
+        )
         .unwrap()
         .register_async(&mut batch, &h)
         .unwrap();
@@ -387,29 +420,29 @@ async fn replacing_a_reader_checks_the_actual_compiled_client_before_apply() {
     );
 
     let marker = lab.0.join("applied");
-    let candidate = || artifact(&v2, &format!("mark:{}", marker.display()));
-    let failure = reader
-        .replace_or_select(candidate())
-        .await
-        .err()
-        .expect("replaced a text@1 client with text@2");
-    assert!(
-        failure
-            .to_string()
-            .contains("compiled service bindings changed"),
-        "{failure}"
-    );
-    assert!(!marker.exists());
-    let next = binding.select(SCOPE, candidate());
-    assert!(
-        k.set_target_async(
-            SCOPE,
-            Target::new(&[provider.selection(), next.selection()])
-        )
-        .await
-        .is_err()
-    );
-    assert!(!marker.exists());
+    for (path, reason) in [
+        (&v2, "compiled service bindings changed"),
+        (&explicit, "loaded image does not match registered plugin"),
+    ] {
+        let candidate = || artifact(path, &format!("mark:{}", marker.display()));
+        let failure = reader
+            .replace_or_select(candidate())
+            .await
+            .err()
+            .expect("replaced a reader with incompatible declarations");
+        assert!(failure.to_string().contains(reason), "{failure}");
+        assert!(!marker.exists(), "unexpected apply for {path:?}");
+        let next = binding.select(SCOPE, candidate());
+        let error = k
+            .set_target_async(
+                SCOPE,
+                Target::new(&[provider.selection(), next.selection()]),
+            )
+            .await
+            .unwrap_err();
+        assert!(format!("{error:?}").contains(reason), "{error:?}");
+        assert!(!marker.exists(), "unexpected apply for {path:?}");
+    }
     assert_eq!(
         catalog
             .call(&k, SCOPE, "typed.reader", "read", json!(3))

@@ -48,7 +48,8 @@ impl Reader for ReaderImpl {
     }
 }
 
-#[plugin(name = "typed-reader")]
+#[cfg_attr(not(explicit_text), plugin(name = "typed-reader"))]
+#[cfg_attr(explicit_text, plugin(name = "typed-reader", optional(TextService)))]
 pub async fn apply(ctx: _) {
     if let Some(path) = ctx.config().strip_prefix("mark:") {
         std::fs::write(path, b"called").map_err(|e| e.to_string())?;

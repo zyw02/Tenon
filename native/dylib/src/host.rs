@@ -229,6 +229,8 @@ impl Host {
                 #[cfg(feature = "services")]
                 replica: _origin.as_ref().map_or(0, |o| o.index),
                 #[cfg(feature = "services")]
+                expected: _origin.as_ref().map(|o| o.factory.spec.clone()),
+                #[cfg(feature = "services")]
                 discovered: _origin
                     .as_ref()
                     .map(|o| o.factory.checked_clients(&image))
