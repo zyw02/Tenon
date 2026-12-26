@@ -1363,6 +1363,7 @@ kernel stop
 </tr>
 </tbody>
 </table></div>
+<p><code>kernel status</code> 的 <code>workers</code> 是当前工作线程数。要确认宿主没有子进程，请同时检查 <code>children_complete</code> 为 <code>true</code> 且 <code>children</code> 为 <code>[]</code>。如果系统限制了进程可见范围，宿主无法查全时会返回 <code>children_complete: false</code> 和 <code>children: null</code>，仍会报告可见的工作线程。</p>
 <p>也可以单独启动 <code>kernel console --profile app</code>。命令直接写入控制台，例如 <code>status</code>、<code>load NAME</code>、<code>remove ID</code> 和 <code>stop</code>，关闭标准输入即可停机。控制台与常驻模式共用同一个程序和装配逻辑。只有 <code>serve</code> 打开本机管理通道。</p>
 <h3 id="handbook-host--在应用中嵌入宿主">在应用中嵌入宿主</h3>
 <p>已有 Rust 应用可以直接依赖 <code>plugin-host</code>，无需再启动一个进程。以下示例假定底座源码与应用目录并列，目录名为 <code>kernel</code>。</p>
@@ -7614,7 +7615,7 @@ fn apply(ctx: _, config: plugin_sdk::Value) {
 </code></pre></div>
 <ul>
 <li><code>kernel build NAME</code> 和 <code>kernel dev NAME</code> 使用 NAME 作为默认插件 ID。若同一插件有多个构建名，请显式指定稳定的 <code>name</code>。</li>
-<li><code>ctx: _</code> 由宏补全为启动上下文。配置参数可省略。省略返回类型时，末尾带分号的语句、<code>for</code>、<code>while</code> 或没有 <code>else</code> 的 <code>if</code> 之后自动补 <code>Ok(())</code>。其他尾表达式须返回 <code>StartResult</code>。</li>
+<li><code>ctx: _</code> 由宏补全为启动上下文。配置参数可省略。省略返回类型时，入口可以用带分号的语句、<code>for</code>、<code>while</code> 或没有 <code>else</code> 的 <code>if</code> 结尾，宏会补上 <code>Ok(())</code>。在普通代码块、<code>#[cfg]</code> 代码块或 <code>if/else</code> 的各分支中也可以这样写。其他尾表达式须返回 <code>StartResult</code>，其中的错误会交给宿主处理。</li>
 <li>宏从入口上下文直接调用的 <code>provide::&lt;S&gt;</code> 推导公开服务，从 <code>on</code>、<code>once</code> 等推导监听。根据事件的分发模式区分通知和 Hook。显式阶段保留，重复使用同一契约只生成一条对应方向的声明。隔离视图或子插件中的私有提供不会变成公开导出。</li>
 <li>若服务方法中还会 <code>emit</code>、<code>serial</code>、<code>bail</code> 或 <code>waterfall</code>，把 <code>#[plugin]</code> 放在包含 <code>apply</code> 和实现的内联模块上，例如 <code>#[plugin] mod greeter { … }</code>。宏可以读取该模块里非泛型函数和方法对 <code>&amp;Ctx</code> 参数的直接调用，保留局部 <code>use</code>、类型别名和 <code>#[cfg]</code> 条件。辅助函数中的公开服务、其他文件、动态别名、<code>cfg_attr</code> 或另一个宏生成的调用请显式声明。</li>
 <li>在内联模块里可直接使用 <code>Ctx</code>、<code>plugin_sdk::Ctx</code> 或模块内导入的 SDK 别名。按条件切换上下文时，把声明和调用写在同一个 <code>#[cfg(...)]</code> 块内，或使用不同的变量名。这样宏可以区分私有和公开绑定。</li>

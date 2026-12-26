@@ -66,6 +66,8 @@ kernel stop
 | 撤下指定插件 | `kernel remove ID --profile app` |
 | 退出并等待回收 | `kernel stop --profile app` |
 
+`kernel status` 的 `workers` 是当前工作线程数。要确认宿主没有子进程，请同时检查 `children_complete` 为 `true` 且 `children` 为 `[]`。如果系统限制了进程可见范围，宿主无法查全时会返回 `children_complete: false` 和 `children: null`，仍会报告可见的工作线程。
+
 也可以单独启动 `kernel console --profile app`。命令直接写入控制台，例如 `status`、`load NAME`、`remove ID` 和 `stop`，关闭标准输入即可停机。控制台与常驻模式共用同一个程序和装配逻辑。只有 `serve` 打开本机管理通道。
 
 ## 在应用中嵌入宿主
