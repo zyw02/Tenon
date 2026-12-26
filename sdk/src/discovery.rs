@@ -32,6 +32,18 @@ enum Binding<'a> {
     Incremental(IncrementalServiceClient<'a>),
 }
 
+// An incremental route encodes a named binding or ordered group as
+// "service#name". It reserves the same public key as a typed import.
+#[cfg(not(plugin_image))]
+fn reserves(route: kernel::ServiceKey, key: &str) -> bool {
+    use kernel::Service;
+    route.service.name == key
+        || route.service == IncrementalServiceService::ID
+            && route
+                .name
+                .is_some_and(|name| name.split('#').next() == Some(key))
+}
+
 /// The kernel returns sorted, host-owned names in the invocation snapshot.
 /// Only used by the resident image loader. No reference points into a plugin.
 #[cfg(not(plugin_image))]
@@ -41,9 +53,7 @@ pub fn visible_service_keys(ctx: &Ctx<'_, Call>) -> Result<Vec<&'static str>> {
     // A typed import reserves its public key even if the provider is absent.
     // Keep the catalog consistent with get(name) across the two service types.
     let imports = ctx.0.declared_imports();
-    names.retain(|name| {
-        !name.contains('#') && !imports.iter().any(|i| i.key().service.name == *name)
-    });
+    names.retain(|name| !name.contains('#') && !imports.iter().any(|i| reserves(i.key(), name)));
     Ok(names)
 }
 
@@ -170,7 +180,7 @@ pub(crate) fn resolve<'a>(ctx: &'a Ctx<'_, Call>, key: &str) -> Result<Option<Dy
     }
     // A declared key wins even if it is absent or private. Never try a second
     // path via a wildcard grant. Named/group bindings have their own APIs.
-    let mut declared = imports.iter().filter(|i| i.key().service.name == key);
+    let mut declared = imports.iter().filter(|i| reserves(i.key(), key));
     if let Some(first) = declared.next() {
         let mut defaults = std::iter::once(first)
             .chain(declared)

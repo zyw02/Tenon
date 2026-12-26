@@ -167,6 +167,75 @@ async fn an_undeclared_name_cannot_recover_a_private_or_missing_route() {
 
 #[cfg(feature = "wire")]
 #[tokio::test]
+async fn incremental_aliases_and_groups_reserve_exact_families_under_a_wildcard() {
+    use plugin_sdk::discovery::{IncrementalService, IncrementalServiceService, keys};
+    use serde_json::Value;
+
+    struct Endpoint(&'static str);
+    impl IncrementalService for Endpoint {
+        async fn request(&self, _: &Ctx<'_, Call>, _: String, _: Value) -> Result<Value> {
+            Ok(self.0.into())
+        }
+        async fn describe(&self) -> Result<Value> {
+            Ok(self.0.into())
+        }
+    }
+    struct Consumer;
+    impl Probe for Consumer {
+        async fn inspect(&self, ctx: &Ctx<'_, Call>) -> Result<String> {
+            assert!(ctx.get("demo.named")?.is_none());
+            assert!(ctx.get("demo.group")?.is_none());
+            assert!(ctx.get("demo.named#private")?.is_none());
+            assert_eq!(keys(ctx)?, ["demo.named.extra", "demo.named2"]);
+            for key in ["demo.both", "demo.named.extra", "demo.named2"] {
+                let client = ctx.get(key)?.ok_or("missing default binding")?;
+                assert_eq!(client.call("id", Value::Null).await?, key);
+            }
+            Ok("ok".into())
+        }
+    }
+
+    let mut builder = host::builder();
+    let keys = [
+        "demo.named",
+        "demo.group",
+        "demo.both",
+        "demo.named.extra",
+        "demo.named2",
+    ];
+    let services = keys.iter().fold(Manifest::new("provider"), |m, key| {
+        m.provide_named::<IncrementalServiceService>(key, 0)
+    });
+    host::register(&mut builder, services, move |ctx| {
+        for key in keys {
+            ctx.provide_named::<IncrementalServiceService>(key, Endpoint(key))?;
+        }
+        Ok(())
+    })
+    .unwrap();
+    host::register(
+        &mut builder,
+        Manifest::new("consumer")
+            .provide::<ProbeService>(0)
+            .uses_optional_named::<IncrementalServiceService>("demo.named#private", 0)
+            .uses_group::<IncrementalServiceService>("demo.group#steps", 0)
+            .uses_optional_named::<IncrementalServiceService>("demo.both#private", 0)
+            .uses_optional_named::<IncrementalServiceService>("demo.both", 0)
+            .allow_discovery(&["demo.*".into()])
+            .unwrap(),
+        |ctx| ctx.provide::<ProbeService>(Consumer),
+    )
+    .unwrap();
+    let kernel = builder.build();
+    kernel
+        .set_target("main", host::Target::from_ids(&["consumer", "provider"]))
+        .unwrap();
+    let handle = kernel.service::<ProbeService>("main").unwrap();
+    assert_eq!(ProbeService::bind(&handle).inspect().await.unwrap(), "ok");
+}
+
+#[cfg(feature = "wire")]
+#[tokio::test]
 async fn catalog_does_not_advertise_a_key_reserved_by_an_absent_import() {
     use plugin_sdk::discovery::{IncrementalService, IncrementalServiceService};
     use serde_json::Value;
