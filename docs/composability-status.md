@@ -1,6 +1,6 @@
 # 十一项准则的实现与验收
 
-[项目设计准则](architecture.md#项目设计准则)要求十一项能力同时成立。内核通过 `Kernel::set_target` 保存每个作用域的目标装配，通过统一 `Context` 追踪实例及其登记项。标准版、增强版和精简版的[配置入口](https://git.xiling.dev/Tenon/examples/src/branch/main/src/config.rs)共用这条路径。
+[项目设计准则](architecture.md#项目设计准则)要求十一项能力同时成立。内核通过 `Kernel::set_target` 保存每个作用域的目标装配，通过统一 `Context` 追踪实例及其登记项。[三种配置的集成用例](../verification/native-composition/tests/product_profiles.rs)覆盖服务共享和局部切换。
 
 | 设计准则 | 底座行为 | 验收方法 |
 | --- | --- | --- |
@@ -36,7 +36,7 @@
 - 固定一个拓扑序，枚举 64 张必需依赖图和 16 × 16 种健康状态转换，共 16,384 组。对照算法枚举所有满足依赖的子集并取并集。实际服务、调用结果和存活实例数均与预期一致。
 - [装配顺序实验](../examples/assembly_order.rs)覆盖 288 组装卸组合，合并重复操作后有 96 条独立路径。改动前有 84 组监听顺序不同，10 条独立路径在回调报错时执行了不同的监听。改按目标计划排序后，两类差异均为零。自动与手动装配的服务、共享配置、监听顺序也逐项一致。倒序重提相同选择时，修订号保持不变。
 - [内核集成测试](../tests/composability.rs)覆盖父子作用域、晚登记、故障撤回、备选切换、异步回滚、并发启动和等值重载。退役额度为一时，父子作用域连续换绑 120 次。另有长期任务跨越三层作用域和 30 次无关更新，旧装配均可回收。准备、实例和退役名额被占满后，名额释放即可触发待处理的自动装配。
-- [跨包验收](../verification/native-composition/tests/product_profiles.rs)使用三个产品配置。公共来源更新时，继承它的产品使用新来源，使用独立来源的产品保留原实例。[Agent 验收](https://git.xiling.dev/Tenon/examples/src/branch/main/agent/tests/composition.rs)还检查模型恢复不会重置会话所有者。
+- [跨包验收](../verification/native-composition/tests/product_profiles.rs)使用三个产品配置。公共来源更新时，继承它的产品使用新来源，使用独立来源的产品保留原实例。Agent 验收还检查模型恢复不会重置会话所有者。
 
 ## 框架层代码热更新验收
 
@@ -50,17 +50,21 @@
 
 两个作用域同时装入同一份动态库，分别触发一次性监听。只在第一个作用域新增监听、替换实现和卸载。第二个作用域继续使用原有句柄，原 Hook 返回值、累计通知数和动态库映射均符合预期。独立监听插件的[同一份源码](../native/dylib/verification/late_listener.rs)同时接受普通 SDK 的 Cargo 检查和动态库 SDK 的编译与运行检查。
 
-[热更新](code-update.md)复用准则 1、3、5、6、11，按框架能力单独验收。[导入图对照](https://git.xiling.dev/Tenon/examples/src/branch/main/agent/src/code_update/tests.rs)枚举三个模块含自环的全部 512 张有向图与八种入口集合，共 4,096 组。验证 4,096 个模块组成的环能够结束，连续更新 120 次后只保留当前、上一版和仍被持有的代码。
-
-[五项联调](https://git.xiling.dev/Tenon/examples/src/branch/main/agent/tests/hot_update.py)覆盖现场编译的 Rust 工具、共享依赖整组更新、自动检查与后台准备、上线后故障回退、跨生态插件联合换版。跨生态测试使用 OpenClaw 原生加载器、DSH Cordis 运行时和 Claude Code 命令 Hook 接口加载测试插件。
-
 [进程内动态库测试](../native/tests/lifecycle.rs)直接装载独立构建的 Rust 库，检查同一文件的两次加载相互独立。正常退出依次核对调用返回、后台任务结束、停止回调、实例析构、线程局部变量析构和映射消失。另行制造清理失败、后台任务异常、执行线程退出超时、系统加载器仍持有引用等故障，验证底座拒绝误报卸载成功。
-
-[Agent 动态库联调](https://git.xiling.dev/Tenon/examples/src/branch/main/agent/tests/native_libraries.py)在进程外核对宿主映射、文件描述符、线程数和子进程。覆盖在途调用跨越换版和回退、容量释放后自动重试、动态库与工作进程整组提交、逐个卸载、系统析构超时，以及 OpenClaw Loop 调用 DSH 工具时替换 Rust 权限插件并保留 Claude Code 命令 Hook。
 
 ## 工程验收结果
 
-以下为各版本的历史验证记录。应用联调与性能对照已分别移至独立的示例和评测仓库，相关链接需要相应仓库的读取权限。
+以下为各版本的历史验证记录。完整应用与对照评测已拆出，当前源码的复测范围见文末。
+
+### 拆分前的 Agent 热更新联调
+
+历史用例可在拆分前的源码版本 `243b4ac6ece0dd677702a7aa40da032ea42a278c` 中查阅。导入图与长环测试见 `agent/src/code_update/tests.rs`，换版与回退见 `agent/tests/hot_update.py` 和 `agent/tests/native_libraries.py`。这些用例不计入当前底座的验收结果。
+
+[热更新](code-update.md)应用联调覆盖准则 1、3、5、6、11。导入图对照枚举三个模块含自环的全部 512 张有向图与八种入口集合，共 4,096 组。验证 4,096 个模块组成的环能够结束，连续更新 120 次后只保留当前、上一版和仍被持有的代码。
+
+五项联调覆盖现场编译的 Rust 工具、共享依赖整组更新、自动检查与后台准备、上线后故障回退、跨生态插件联合换版。跨生态测试使用 OpenClaw 原生加载器、DSH Cordis 运行时和 Claude Code 命令 Hook 接口加载测试插件。
+
+Agent 动态库联调在进程外核对宿主映射、文件描述符、线程数和子进程。覆盖在途调用跨越换版和回退、容量释放后自动重试、动态库与工作进程整组提交、逐个卸载、系统析构超时，以及 OpenClaw Loop 调用 DSH 工具时替换 Rust 权限插件并保留 Claude Code 命令 Hook。
 
 ### 2026-12-24　根工作区、可嵌入宿主与动态库兼容
 
@@ -86,7 +90,7 @@
 - 4 个逻辑 CPU，保持单线程 Tokio 示例入口和插件源码不变。每轮同时放行 1,000 个请求，服务、并行通知、顺序裁决、异步 waterfall 各 250 次，每次等待 2 ms。与仅支持纯异步服务自动并发的上一版相比，最终联调包六轮 P95 中位数从 2,015.58 ms 降至 33.66 ms，最后完成时间中位数从 2,121.34 ms 降至 34.11 ms。宿主峰值 RSS 中位数从 11.60 MiB 增至 14.75 MiB。两版各 6,000 项结果全部正确。该结果只适用于本次插件等待型负载。
 - [宿主控制台](../host/src/console.rs)使用单一控制台读线程，避免重复提交阻塞读取时临时增加输入线程。完整宿主在启动后编译新版插件并交替更换 50 次，另用预构建插件交替更换 20 次。服务提供方与监听器各替换 70 次，消费者未重建。两轮各 1,000 次状态查询均只有一个读线程，停止命令和输入关闭均可正常退出。
 - [清单回归](../verification/concurrency/tests/sdk_manifest.rs)区分自动生成的异步入口声明和未经分类的手写接口。允许并发的单实例插件仍不能按多副本装配。内置和动态库 SDK 的 79 个 ctx 固有方法、126 种方法与阶段组合及异步声明相符。
-- [DSH 兼容性回归](https://git.xiling.dev/Tenon/benchmarks/src/branch/main/verification/concurrency/cordis-sdk/live/sessions.mjs)使用 DSH 0.3.0-rc.4 原有 Agent Loop、工具和技能组件以及固定的模型响应。跨进程调用与本地委托各完成 1,000 个独立会话，每组 4,000 次受管调用无拒绝、取消或过期。该回归只检查功能。
+- DSH 兼容性回归使用 DSH 0.3.0-rc.4 原有 Agent Loop、工具和技能组件以及固定的模型响应。跨进程调用与本地委托各完成 1,000 个独立会话，每组 4,000 次受管调用无拒绝、取消或过期。该回归只检查功能。
 - [模型与假设](reliability.md#异步服务背压与自动并发调节)明确程序集成检查与形式化检查各自的范围。内核全功能测试通过 328 项，SDK 全功能测试通过 100 项，288 种装配组合结果一致。
 
 ### 2026-12-24　纯异步服务的默认策略（前一轮）
@@ -153,19 +157,19 @@ Linux x86_64 上，节点模块全部特性下通过 50 项测试，关闭默认
 
 ### 2026-12-23　共享额度、实例路由与排队取消
 
-两个插件继续通过 SDK 生成的服务代理调用同一提供方。本次沿用前一版的依赖预解析、授权和调用链。插件声明、ctx 信封及调用方法不变。宿主新增 [execution_resources()](ctx-sdk/channels.md#宿主如何查看任务资源)，可一次读取异步和阻塞任务的执行上限及共享等待预算。[配对实测](https://git.xiling.dev/Tenon/benchmarks/src/branch/main/research/concurrency/queue-routing.md)将新旧调度实现的差异与负载、实例数和线程数分开核对。
+两个插件继续通过 SDK 生成的服务代理调用同一提供方。本次沿用前一版的依赖预解析、授权和调用链。插件声明、ctx 信封及调用方法不变。宿主新增 [execution_resources()](ctx-sdk/channels.md#宿主如何查看任务资源)，可一次读取异步和阻塞任务的执行上限及共享等待预算。配对实测将新旧调度实现的差异与负载、实例数和线程数分开核对。
 
 | 相关准则 | 检查方法与范围 |
 | --- | --- |
 | 额度、授权与独立撤销（1、2、9） | [调度测试](../tests/scheduling.rs)在首次入队与跨线程归还竞态下分别检查一个多路实例和七个固定串行实例。重复 20 轮共 2,560 次，均无额外放行或残留等待。[委托测试](../tests/local_channel.rs)覆盖尚未调用的服务先移交通道、持有在途调用时拒绝移交以及委托结束后恢复。 |
-| 作用域、保序和换版（3、4、5、10） | [保序轨迹](https://git.xiling.dev/Tenon/benchmarks/src/branch/main/verification/concurrency/ordered_trace.rs)以相同输入逐步比对两版的实例分配、唤醒、撤回与负载统计。13 种实例规模的 78 组记录逐字节一致，共核对 329,684 步，其中 298 次撤回已预留且尚未领取的名额。此对照只覆盖保序路由。无状态副本并列空闲时允许选择不同的可用副本。换版、撤销和依赖变化另由 [ctx 测试](../tests/ctx.rs)及[联合测试](../tests/extension_contract.rs)检查。 |
+| 作用域、保序和换版（3、4、5、10） | 保序轨迹以相同输入逐步比对两版的实例分配、唤醒、撤回与负载统计。13 种实例规模的 78 组记录逐字节一致，共核对 329,684 步，其中 298 次撤回已预留且尚未领取的名额。此对照只覆盖保序路由。无状态副本并列空闲时允许选择不同的可用副本。换版、撤销和依赖变化另由 [ctx 测试](../tests/ctx.rs)及[联合测试](../tests/extension_contract.rs)检查。 |
 | 混合负载与回收（1、2、5、9） | [分类队列](../src/scheduling/blocking/pending.rs)与按来源顺序扫描的参考实现逐步比较。核对取消、混合队首和无可执行任务时的轮转顺序。[SDK 测试](../sdk/tests/channels.rs)核对嵌套调用的字节计量和两类任务合计。三插件循环等待连续 128 轮，每轮 1,000 项中 999 项得到结果，闭合等待环的 1 项收到对应错误，随后三个服务均能再次调用。 |
 
 递归装配、局部启停、装配收敛和激活顺序（6、7、8、11）沿用原有装配测试与联合验收。Linux x86_64 内核全特性测试 307 项、SDK 全特性测试 87 项、JavaScript 对照 80 项及装配顺序 288 组通过。另以 Cordis 4.1.0 和 4.2.1 分别运行 7 项跨生态用例。Windows GNU 和 Wasm 目标只做了内核库编译检查。各测试组有重叠，分别列示。
 
 ### 2026-12-22　多插件共享服务与多实例调度
 
-两个独立插件均通过 SDK 生成的代理请求同一文档服务。内核沿用原有准入和调用权限，未扩充 SDK、ctx 信封或插件声明。[对照实测](https://git.xiling.dev/Tenon/benchmarks/src/branch/main/research/concurrency/shared-services.md)分别报告请求时延、持续吞吐、内存、过载和恢复。[复现步骤](https://git.xiling.dev/Tenon/benchmarks/src/branch/main/verification/concurrency/shared-services/README.md)保留固定的工作线程数、队列容量和副本数。
+两个独立插件均通过 SDK 生成的代理请求同一文档服务。内核沿用原有准入和调用权限，未扩充 SDK、ctx 信封或插件声明。对照实测分别报告请求时延、持续吞吐、内存、过载和恢复。该轮测量使用固定的工作线程数、队列容量和副本数。
 
 | 相关准则 | 检查方法 |
 | --- | --- |
@@ -177,49 +181,49 @@ Linux x86_64 上，节点模块全部特性下通过 50 项测试，关闭默认
 
 | 验收范围 | 机制和验证 |
 |---|---|
-| 服务归属、依赖更新和撤回 | [会话与任务](https://git.xiling.dev/Tenon/examples/src/branch/main/sdk/agent-loop/tests/workflow.rs)核对千会话双轮历史。仅重新装配 Agent Loop 时会话保留。关闭作用域再装配时，旧会话和旧客户端失效 |
-| 授权、调度和生命周期 | [PTC 注册插件](https://git.xiling.dev/Tenon/examples/src/branch/main/sdk/agent-loop/src/registry.rs)在受管调用内驱动脚本和各子调用。[顺序测试](https://git.xiling.dev/Tenon/examples/src/branch/main/sdk/agent-loop/tests/ordered.rs)检查慢请求、窗口复用、乱序完成和顺序交还。[工作流测试](https://git.xiling.dev/Tenon/examples/src/branch/main/sdk/agent-loop/tests/workflow.rs)检查越界访问、队列满、超时与取消时的资源释放 |
+| 服务归属、依赖更新和撤回 | 会话与任务核对千会话双轮历史。仅重新装配 Agent Loop 时会话保留。关闭作用域再装配时，旧会话和旧客户端失效 |
+| 授权、调度和生命周期 | PTC 注册插件在受管调用内驱动脚本和各子调用。顺序测试检查慢请求、窗口复用、乱序完成和顺序交还。工作流测试检查越界访问、队列满、超时与取消时的资源释放 |
 | 失败归因 | [waterfall 回归](../sdk/tests/waterfall_control.rs)核对嵌套 Hook 及单个回调的调度错误类型，另用同名文本和插件 panic 验证失败归因 |
 
-本次只修改了 Rust SDK 对受管调度错误的传递，并新增独立示例，内核装配与调度规则未变。既有十一项准则仍按原模型、反例和联合测试验收。应用样本、测量边界及结果见[PTC 对照](https://git.xiling.dev/Tenon/benchmarks/src/branch/main/research/concurrency/sdk-ptc.md)。
+本次只修改了 Rust SDK 对受管调度错误的传递，并新增独立示例，内核装配与调度规则未变。既有十一项准则仍按原模型、反例和联合测试验收。此项为应用层历史对照。
 
 ### 2026-12-22　Rust 与跨生态插件的异步调用
 
 | 验收范围 | 机制和验证 |
 |---|---|
 | 调用归属与访问约束（1、4、9、10、11） | [异步调用链](../src/service/continuation.rs)复用提供方、调用方、装配视图、请求与时限的核对规则。[借用测试](../tests/scheduling.rs)检查并发重复借用、不同请求和取消后的再次调用。异步回调权随调用结束失效，不通过公开信封传递。 |
-| 有界等待与进展（1、4、5、9） | [连接队列](https://git.xiling.dev/Tenon/examples/src/branch/main/agent/src/adapter/channel/cooperative.rs)复用同步请求的等待预算。满载时嵌套调用沿用连接名额，仍须服从目标插件并发上限。[反例](https://git.xiling.dev/Tenon/examples/src/branch/main/agent/src/adapter/channel_tests.rs)覆盖单名额、零等待、取消、队头唤醒、独立持有者能释放容量以及真正的循环等待。 |
-| 撤销与换版（1、2、5、8、11） | [IPC 测试](https://git.xiling.dev/Tenon/examples/src/branch/main/agent/src/adapter/async_process_tests.rs)检查丢弃 Future、回执前保留名额、父子收尾顺序、断线、无应答和单线程卸载。[产品联调](https://git.xiling.dev/Tenon/examples/src/branch/main/agent/tests/async_ecosystem.py)取消正在执行的工具并切换配置，检查旧处理器停止及新请求结果。 |
+| 有界等待与进展（1、4、5、9） | 连接队列复用同步请求的等待预算。满载时嵌套调用沿用连接名额，仍须服从目标插件并发上限。反例覆盖单名额、零等待、取消、队头唤醒、独立持有者能释放容量以及真正的循环等待。 |
+| 撤销与换版（1、2、5、8、11） | IPC 测试检查丢弃 Future、回执前保留名额、父子收尾顺序、断线、无应答和单线程卸载。产品联调取消正在执行的工具并切换配置，检查旧处理器停止及新请求结果。 |
 | 原有组合行为（全部十一项） | [联合验收](../tests/extension_contract.rs)、[装配顺序对照](../examples/assembly_order.rs)及宿主回归继续执行。模型与反例范围见[可靠性说明](reliability.md#形式化检查及范围)。 |
 
-[回调排队的枚举对照](https://git.xiling.dev/Tenon/examples/src/branch/main/agent/src/adapter/channel/cooperative.rs)固定三个目标，每个允许 1～2 个请求。逐个加入嵌套调用时，独立穷举剩余请求可完成的顺序，和通道的循环等待判定对照。累计核对 5,992 次，其中 288 次没有可行的完成顺序，结论全部一致。该用例只覆盖同一连接、每个等待方持有一个目标名额的情况。
+回调排队的枚举对照固定三个目标，每个允许 1～2 个请求。逐个加入嵌套调用时，独立穷举剩余请求可完成的顺序，和通道的循环等待判定对照。累计核对 5,992 次，其中 288 次没有可行的完成顺序，结论全部一致。该用例只覆盖同一连接、每个等待方持有一个目标名额的情况。
 
-本次内核默认、全功能、文档测试分别通过 168、281、6 项。288 组装配顺序对照一致。Agent 常规用例 45 项，另有 21 项外部依赖用例分组执行。跨包、C ABI 宿主、独立 Rust 动态库宿主分别通过 3、13、28 项。Rust SDK 默认、全功能用例 62、83 项，JS 与互操作用例 80 项。各组有重叠，不合并计数。实际 Agent Loop 组合和逐会话结果另见[跨生态性能对照](https://git.xiling.dev/Tenon/benchmarks/src/branch/main/research/concurrency/async-ecosystem.md)。
+本次内核默认、全功能、文档测试分别通过 168、281、6 项。288 组装配顺序对照一致。Agent 常规用例 45 项，另有 21 项外部依赖用例分组执行。跨包、C ABI 宿主、独立 Rust 动态库宿主分别通过 3、13、28 项。Rust SDK 默认、全功能用例 62、83 项，JS 与互操作用例 80 项。各组有重叠，不合并计数。逐会话时延来自当时的 Agent Loop 联调。
 
 ### 2026-12-22　有限异步任务与动态库共享线程
 
 | 验收项 | 边界与证据 |
 |---|---|
 | 任务归属与资源上限 | [内核调度回归](../tests/scheduling.rs)覆盖异步和阻塞任务共用的条数、字节和作用域预算，取消等待、撤回、执行器丢弃任务、过期和回执次序。[连续满载](../verification/concurrency/tests/residency.rs)在同一进程反复取消、拒绝及重新受理，逐轮核对计数与回收。 |
-| 同一实例导出多个接口 | [同步调用回归](https://git.xiling.dev/Tenon/examples/src/branch/main/agent/tests/composition.rs)将插件上限设为 1，分别验证 Node 插件包裹自身工具，以及模型 Hook 在 `next` 内执行请求变换与观测。同一提供方仅占用一个名额，独立请求不得借用。 |
-| 会话与外部适配 | [Agent 命令行](https://git.xiling.dev/Tenon/examples/src/branch/main/agent/tests/async_http.py)核对重复提交、满队列、取消、重置、超时、恢复、持久化重开及同步回退。本组历史对照保留了 OpenClaw、DSH、Claude Code 的同步联调。 |
-| 进程内动态库加载 | [Agent 集成](https://git.xiling.dev/Tenon/examples/src/branch/main/agent/dylib/tests/agent.rs)验证 1,000 个独立会话共用一个串行工具，另测拒绝授权、审批不可用及在途取消。[共享线程](../native/dylib/tests/shared.rs)验证多实例、换版、旧调用、线程局部状态限制与卸载。实验性 Rust ABI 制品需配套重编。 [动态库并发通道](../native/dylib/tests/scheduled.rs)核对实际服务代理的并发、队列上限、取消、副本路由和整组换版。 |
+| 同一实例导出多个接口 | 同步调用回归将插件上限设为 1，分别验证 Node 插件包裹自身工具，以及模型 Hook 在 `next` 内执行请求变换与观测。同一提供方仅占用一个名额，独立请求不得借用。 |
+| 会话与外部适配 | Agent 命令行核对重复提交、满队列、取消、重置、超时、恢复、持久化重开及同步回退。本组历史对照保留了 OpenClaw、DSH、Claude Code 的同步联调。 |
+| 进程内动态库加载 | Agent 集成验证 1,000 个独立会话共用一个串行工具，另测拒绝授权、审批不可用及在途取消。[共享线程](../native/dylib/tests/shared.rs)验证多实例、换版、旧调用、线程局部状态限制与卸载。实验性 Rust ABI 制品需配套重编。 [动态库并发通道](../native/dylib/tests/scheduled.rs)核对实际服务代理的并发、队列上限、取消、副本路由和整组换版。 |
 
-本轮内核默认、全功能和文档测试分别通过 168、280、6 项，288 组装配顺序对照一致。Agent 常规测试 38 项，外部依赖测试 16 项。跨包、C ABI 宿主、独立 Rust 动态库宿主分别通过 3、13、28 项。各组覆盖有重叠。[资源与交付时延](https://git.xiling.dev/Tenon/benchmarks/src/branch/main/research/concurrency/async-runtime.md)单独记录。模型、证明与实际运行分别验收。
+本轮内核默认、全功能和文档测试分别通过 168、280、6 项，288 组装配顺序对照一致。Agent 常规测试 38 项，外部依赖测试 16 项。跨包、C ABI 宿主、独立 Rust 动态库宿主分别通过 3、13、28 项。各组覆盖有重叠。资源与交付时延单独记录。模型、证明与实际运行分别验收。
 
 ### 2026-12-22　SDK 0.4.0 调用与回收
 
 - 准则 1、2、5、8、9、11 涉及准入、撤回和回收。[当前实现](../src/runtime.rs)在每个装配版本第一次撤回提供方前设置标识。固定装配视图内，尚未发生撤回时，检查提供方可用性可省去重复加锁。顶层调用仍逐次核对实例、权限与额度。最后一次调用返回时仅通知已退役版本的等待者。
 - [GateDrain](../verification/GateDrain.tla) 检查撤回、返回与休眠之间的先后关系。[Verus](../verification/admissions.rs) 核对既有调用的快速检查与完整判断的一致性，以及最后归还和唤醒的条件。[运行时反例](../verification/runtime_mutations.py)故意隐藏撤回标识，要求已准入事件跳过失效监听器的测试捕获它。有限状态假设和证明边界见[可靠性说明](reliability.md)。
 - Rust 的[单次解码入口](../sdk/tests/wire_services.rs)与字节入口共用授权、原帧字节计量、取消和在途请求登记。JS 端覆盖[传输提前结束](../sdk/cordis/tests/local.test.mjs)、[帧复用与迟到回调](../sdk/cordis/tests/channel.test.mjs)和[原生分发差分](../verification/concurrency/cordis-sdk/scoped-events.test.mjs)。受控范围仍限于进入底座的调用。
-- 本轮内核默认、全功能与文档测试分别通过 168、274、6 项。288 组装配顺序对照一致。Rust SDK 默认与全功能测试分别通过 62、83 项。JS 与互操作测试通过 80 项。[过载测试](https://git.xiling.dev/Tenon/benchmarks/src/branch/main/verification/concurrency/cordis-sdk/live/capacity.mjs)核对 2,000 次请求在相同预算下的执行、排队、拒绝与取消，确认队列回收后可继续受理。不同构建存在重复用例，各组单独计数。
+- 本轮内核默认、全功能与文档测试分别通过 168、274、6 项。288 组装配顺序对照一致。Rust SDK 默认与全功能测试分别通过 62、83 项。JS 与互操作测试通过 80 项。过载测试核对 2,000 次请求在相同预算下的执行、排队、拒绝与取消，确认队列回收后可继续受理。不同构建存在重复用例，各组单独计数。
 
 ### 2026-12-22　SDK 0.3.0 事件分发与专用通道
 
 - Rust 的[事件路由](../src/resource.rs)按装配版本索引。涉及准则 1、2、4、5、6、8、9 和 11。首次派发建立索引，后续从本次调用固定的版本读取。索引不持有插件实例。实际执行仍校验组件可用性、过滤器、监听撤销与通道名额。[回归测试](../tests/inline_events.rs)覆盖同名不同主版本、撤回、再次装配和在途调用。
 - [专用通道](../src/service/local.rs)涉及准则 1、4、5、8、9 和 11。委托前核验通道空闲且不承担共享配额。委托期间原入口拒绝调用，退出时校验回执。失联、超过预算和提前归还均有[内核测试](../tests/local_channel.rs)、[Rust 宿主](../sdk/tests/local_channel.rs)和[JS 宿主](../sdk/cordis/tests/delegated.test.mjs)覆盖。可信宿主必须监听撤回。无法确认工作进程状态时放弃复用该通道。
 - [DSH 差分](../verification/concurrency/cordis-sdk/scoped-events.test.mjs)覆盖作用域嵌套、父级变化、订阅顺序、一次性回调、全局监听和不同根的隔离。作用域索引与通道委托均为宿主可选扩展。未改变 ctx 信封 0.1 和插件清单 0.2。
-- 本轮内核默认、全功能和文档测试分别通过 167、273、6 项，装配顺序对照 288 组。Rust SDK 默认与全功能分别通过 62、81 项。JS 与互操作测试通过 74 项。不同构建和测试集存在重复用例，分别统计。正式对照条件见[复测说明](https://git.xiling.dev/Tenon/benchmarks/src/branch/main/verification/concurrency/cordis-sdk/live/README.md)。
+- 本轮内核默认、全功能和文档测试分别通过 167、273、6 项，装配顺序对照 288 组。Rust SDK 默认与全功能分别通过 62、81 项。JS 与互操作测试通过 74 项。不同构建和测试集存在重复用例，分别统计。该轮数据来自当时的应用联调环境。
 
 ### 2026-12-21　ctx、Rust 插件 SDK 与 Cordis SDK 0.2.0
 
@@ -230,14 +234,14 @@ Linux x86_64 上，节点模块全部特性下通过 50 项测试，关闭默认
 - [局部装配](../tests/ctx.rs)与 [SDK 作用域测试](../sdk/tests/scopes.rs)核对可选依赖撤回、恢复、父插件保持、显式撤销、隔离查询、旧修订写入和回滚清理。服务代理不允许将客户端保存到当前调用之外。对应准则 1、2、3、4、5、7、8、9、10、11。
 - [上下游差分测试](../verification/concurrency/cordis-sdk/compare.test.mjs)实际运行 Cordis 4.2.1 和 Rust SDK，核对五步换绑流程的服务返回、监听顺序、裁决、Hook 及清理记录，另核对配置更新和对象式依赖元数据。语义差异和未覆盖项见[兼容表](ctx-sdk/compatibility.md)。[装配顺序对照](../examples/assembly_order.rs)的 288 种组合中未发现服务、配置或事件顺序差异，对应准则 6。
 - [等待图测试](../src/scheduling/waits.rs)枚举四个串行实例的 4,096 张无自环有向图，对每张图的 12 个有序端点分别与传递闭包算法核对，共 49,152 次。另通过 [SDK 通道测试](../sdk/tests/channels.rs)检查回调到自身、两条独立请求互相等待、等待取消、额度回收及过载恢复。2,000 次提交是通道功能验证，未测量完整会话吞吐量。
-- [真实适配层](https://git.xiling.dev/Tenon/examples/src/branch/main/agent/tests/replica_channel.rs)使用 DSH 0.3.0-rc.4 的原版工具，在同一个工作进程内测试两个挂载的访问和回收。与[服务通道](https://git.xiling.dev/Tenon/examples/src/branch/main/agent/tests/s3_channel.rs)及[组合场景](https://git.xiling.dev/Tenon/examples/src/branch/main/agent/tests/channel_composition.rs)合计 11 项通过。另用[官方技能服务](../sdk/cordis/examples/burst.mjs)实测 JSON 转发和同宿主原生调用。此处的控制范围仅限实际进入通道的调用。
+- 真实适配层使用 DSH 0.3.0-rc.4 的原版工具，在同一个工作进程内测试两个挂载的访问和回收。与服务通道及组合场景合计 11 项通过。另用[官方技能服务](../sdk/cordis/examples/burst.mjs)实测 JSON 转发和同宿主原生调用。此处的控制范围仅限实际进入通道的调用。
 - [原版 DSH 多会话](cordis-parity.md#原版-dsh-多会话验证)使用固定模型响应、官方 Agent Loop、dsh-tool-skill 和 dsh-skill。原生和受管两条路径各跑 5 轮，每轮 1,000 个独立会话，逐项核对同名技能返回值和最终答复。受管路径每轮 4,000 次服务调用，峰值执行 8 次，排队 992 次，结束后均归零。各轮会话 P95 的中位数为原生 5.35 秒、受管 5.61 秒。该结果包括测试进程间通信，适用于本次 4 vCPU 机器及固定输入。
 
 ### 2026-12-19 服务通道与任务组
 
 Agent 宿主在插件激活时自动启用服务通道。[任务组测试](../tests/task_scope.rs)检查普通插件、调用嵌套、上限合并、排队、取消、重新激活和等待退出。1,000 个等待请求中撤回一半，再补入 500 个，存活请求仍按组内先后顺序获得名额。另在一个阻塞池中撤回 750 项排队任务，其余 250 项按序完成。两项检查均核对退出后的计数和载荷归还。
 
-[适配层测试](https://git.xiling.dev/Tenon/examples/src/branch/main/agent/tests/replica_channel.rs)验证原版 DSH 文件工具沿用原登记接口，工具和目录共享额度。[重叠调用](https://git.xiling.dev/Tenon/examples/src/branch/main/agent/tests/channel_composition.rs)检查 DSH 与 Claude Code 的独立取消。[命令行测试](https://git.xiling.dev/Tenon/examples/src/branch/main/agent/tests/native_agent.py)检查同一个内置模型的一个请求等待响应时，另一个请求仍能完成工具调用。
+适配层测试验证原版 DSH 文件工具沿用原登记接口，工具和目录共享额度。重叠调用检查 DSH 与 Claude Code 的独立取消。命令行测试检查同一个内置模型的一个请求等待响应时，另一个请求仍能完成工具调用。
 
 内核默认构建 166 项、全功能构建 256 项、文档测试 6 项通过。288 组装配顺序对照结果一致，跨包测试和清单测试各 3 项通过。配置间存在重复用例，分别计数。
 
@@ -245,13 +249,13 @@ Agent 宿主在插件激活时自动启用服务通道。[任务组测试](../te
 
 [联合准入测试](../tests/joint_scheduling.rs)覆盖上限检查、多个副本指向同一资源、同时归还、等待者撤回、排队期间卸载、换版和作用域间共享额度，对应准则 1、2、4、5、9、10、11。14 项测试包括 1,000 个等待请求的交接和 256 种取消组合。固定副本数的无状态服务和单实例服务可以接入。有状态路由和弹性副本保留原有路径，显式要求联合准入时返回不支持。
 
-默认构建 166 项内核测试、全功能构建 245 项、文档测试 6 项、清单测试 3 项通过。Agent 启用联合准入后通过 32 项常规测试。另执行三个通道测试文件的全部 11 项测试，其中 4 项使用外部环境，其余与常规测试重叠。另有 6 项 Node 适配器及组合测试通过。[原版 DSH 工具与 Rust 服务](https://git.xiling.dev/Tenon/examples/src/branch/main/agent/tests/replica_channel.rs)共享一项本地额度，验证等待、交接、真实文件读取与释放。外部 Worker 自身仍单独检查容量。时延和 CPU 结果见[联合调度对照](https://git.xiling.dev/Tenon/benchmarks/src/branch/main/docs/joint-scheduling-evaluation.md)。
+默认构建 166 项内核测试、全功能构建 245 项、文档测试 6 项、清单测试 3 项通过。Agent 启用联合准入后通过 32 项常规测试。另执行三个通道测试文件的全部 11 项测试，其中 4 项使用外部环境，其余与常规测试重叠。另有 6 项 Node 适配器及组合测试通过。原版 DSH 工具与 Rust 服务共享一项本地额度，验证等待、交接、真实文件读取与释放。外部 Worker 自身仍单独检查容量。
 
 ### 2026-12-19 副本路由与共享宿主调度
 
 同一服务的等价副本按在途数选择。有状态服务按宿主签发的标识保持归属与顺序。新标识的首次分配同时选择副本与执行名额。[服务路由测试](../tests/replica_routing.rs)覆盖并发首调、服务别名、继承授权、取消交接、关闭、缩容和换版。对应准则 1、2、4、5、9、10、11。关闭标识不自动迁移已有状态。
 
-[共享宿主队列](../tests/dispatch.rs)分别比较整批最早完成与兼顾其余目标的方案。等长模型中，4,000 组整批调度和 13,944 组双目标调度达到相应下界。[持续到达检查](../tests/dispatch_refill.rs)按同一批初始请求比较两套队列，并在 72 组不同并发上限下检验积压界。另用 16,605 组副本分配对照独立枚举。[原版 DSH 工具](https://git.xiling.dev/Tenon/examples/src/branch/main/agent/tests/replica_channel.rs)在同一进程挂载两次，验证保序、并发准入、返回值及撤回。调用耗时和资源代价单列于[调度与路由设计](dispatch-routing.md)。
+[共享宿主队列](../tests/dispatch.rs)分别比较整批最早完成与兼顾其余目标的方案。等长模型中，4,000 组整批调度和 13,944 组双目标调度达到相应下界。[持续到达检查](../tests/dispatch_refill.rs)按同一批初始请求比较两套队列，并在 72 组不同并发上限下检验积压界。另用 16,605 组副本分配对照独立枚举。原版 DSH 工具在同一进程挂载两次，验证保序、并发准入、返回值及撤回。调用耗时和资源代价单列于[调度与路由设计](dispatch-routing.md)。
 
 默认构建通过 166 项内核测试，全功能构建通过 231 项，另外通过 6 项文档测试、288 组装配顺序对照、3 项跨包测试和 3 项清单测试。两个原生宿主分别通过 13 项和 21 项测试。Agent 通过 37 项默认运行的全功能测试，另外 14 项依赖外部环境的用例按各自指定的依赖分别通过。不同构建的覆盖有重叠。
 
@@ -259,17 +263,17 @@ Agent 宿主在插件激活时自动启用服务通道。[任务组测试](../te
 
 [调度测试](../tests/scheduling.rs)覆盖同一插件多个服务共享额度、跨作用域轮转、超时与取消、独立任务的资源归属、实例扩缩及换版等待。对应准则 1、2、4、5、9、10、11。旧调用保留原视图，未获准执行的独立请求不能使用过期绑定。扩缩不会重新注册插件。另有[并发回收测试](../tests/composability.rs)验证最后一个任务触发自动清理时，显式回收方遵守等待预算，清理只执行一次。
 
-默认配置通过 166 项内核测试，全功能配置通过 188 项，其中调度专项 22 项。文档测试 6 项，跨包测试 3 项，装配顺序对照 288 组。[插件和产品清单接入测试](../verification/concurrency/tests/sdk_manifest.rs)通过 2 项。Agent 开启全部特性并计入外部生态用例后通过 30 项。两组原生宿主分别通过 13 项和 21 项。各构建包含重叠测试，计数不相加。[并发实测](https://git.xiling.dev/Tenon/benchmarks/src/branch/main/research/concurrency/README.md)单独报告资源增量与交付时延。
+默认配置通过 166 项内核测试，全功能配置通过 188 项，其中调度专项 22 项。文档测试 6 项，跨包测试 3 项，装配顺序对照 288 组。[插件和产品清单接入测试](../verification/concurrency/tests/sdk_manifest.rs)通过 2 项。Agent 开启全部特性并计入外部生态用例后通过 30 项。两组原生宿主分别通过 13 项和 21 项。各构建包含重叠测试，计数不相加。并发实测单独报告资源增量与交付时延。
 
 ### 2026-12-14 Rust ABI 动态库原型
 
 [独立宿主](../native/dylib/README.md)使用内核原有的装配与回收接口。GNU/Linux x86_64 上 21 项测试通过，覆盖作用域隔离、候选失败、撤回、取消、并发换版、任务与回调回收，以及 Agent 文本工具与后置 Hook 的整组切换。单进程运行 32 个插件，连续换版一个插件 10,000 次，其余 31 个实例保持不变。全部停用后插件映射归零，线程数与文件描述符数恢复至初始值，进程 PSS 仍高于初始值。
 
-[验证记录](../native/dylib/results/verification.txt)分别列出执行结果、源码级判定及协议证明、有限状态模型和违规改动。原型尚未替换现有命令行的 C ABI 动态库路径。[资源复测](https://git.xiling.dev/Tenon/benchmarks/src/branch/main/research/assembly-budget/README.md)区分纯底座、含加载器的空载部署与启用单个工具后的占用。
+[验证记录](../native/dylib/results/verification.txt)分别列出执行结果、源码级判定及协议证明、有限状态模型和违规改动。原型尚未替换现有命令行的 C ABI 动态库路径。资源复测区分纯底座、含加载器的空载部署与启用单个工具后的占用。
 
 ### 2026-12-13 动态库验证
 
-GNU/Linux x86_64 本地通过 1 项映射识别测试和 12 项动态库生命周期测试。动态库由宿主按需启用，默认内核和未启用该功能的 Agent 不引入加载器。ARM64 动态库测试已加入 CI 配置。
+GNU/Linux x86_64 本地通过 1 项映射识别测试和 12 项动态库生命周期测试。动态库由宿主按需启用，默认内核和未启用该功能的 Agent 不引入加载器。
 
 同一 release 配置下，仅启用 `provider-http` 的宿主文件为 7,348,880 字节，额外启用 `native-plugins` 后为 7,721,224 字节，增加 372,344 字节。关闭该特性时，启动配置和运行时安装请求均明确返回 `unsupported`。
 
@@ -299,7 +303,7 @@ GNU/Linux x86_64 本地通过 1 项映射识别测试和 12 项动态库生命�
 
 | 检查层次 | 验收结果 |
 | --- | --- |
-| Rust 决策函数与协议证明 | 底座仓库的 Verus 报告 `143 verified, 0 errors`，包含函数、循环和协议证明。覆盖[局部注入遮蔽和拦截顺序](../verification/scope_proof.rs)、按名发现授权、连接代次、远端授权、路由、撤权保持、分片额度守恒、局部交接条件、混合服务与异步监听的默认准入判定、自动窗口增幅与内存放行条件、有限任务上限、调用链借用名额和已选定依赖的预解析等价性。向底座规则及协议的临时副本注入 97 处错误，Verus 全部拒绝。[上层应用的依赖图证明](https://git.xiling.dev/Tenon/examples/src/branch/main/verification/prove_agent.py)独立通过 6 项，检出 3 处错误。 |
+| Rust 决策函数与协议证明 | 底座仓库的 Verus 报告 `143 verified, 0 errors`，包含函数、循环和协议证明。覆盖[局部注入遮蔽和拦截顺序](../verification/scope_proof.rs)、按名发现授权、连接代次、远端授权、路由、撤权保持、分片额度守恒、局部交接条件、混合服务与异步监听的默认准入判定、自动窗口增幅与内存放行条件、有限任务上限、调用链借用名额和已选定依赖的预解析等价性。向底座规则及协议的临时副本注入 97 处错误，Verus 全部拒绝。上层应用的依赖图证明独立通过 6 项，检出 3 处错误。 |
 | 调度模型的数学核验 | [Z3 核验](../verification/concurrency/theory/README.md)通过 77 组整数命题。每组分别检查前提有解和否定结论无解。范围限于明确给出的代数关系。 |
 | 并发状态模型 | 54 份 TLA+ 模型按各自有限配置检查，共计 4,602,764 个不同状态，其中默认异步准入 1,242 个、连接启停 9 个、通知顺序 57 个、监听路径 66 个、运行时恢复 24 个、节点连接 50 个、断开撤权 12 个、异步回调 67 个、嵌套等待 51 个、调用链借用 9,225 个、有限任务调度 8,193 个、分片名额交接 655 个、服务调度 35,975 个、发送等待 2,383 个、副本路由 2,128 个、联合准入 4,637 个、任务组 3,248 个、跨进程请求 229 个、原生执行准入 240 个、专用通道委托 21 个、回收交接 27 个、局部挂载 150 个、挂载控制 996 个、动态库子插件换版 26 个、初始化与清理绑定 33 个、单服务换版 17 个、串行实例等待 37 个、多名额等待 358 个、在途访问与退役唤醒 30 个。42 份模型的 163 组错误变体均得到预期的安全性或活性反例。状态数按模型分别统计后相加。 |
 | Rust 运行时反例 | [故障注入](../verification/runtime_mutations.py)覆盖十一项准则。在同一源码快照中分别注入 110 处错误，包含错误地串行执行异步服务、忽略异步监听器、放宽未分类接口的并发限制、忽略可用 CPU 数、将等待误计为拒绝、漏发共享额度通知、按名发现时跳过产品授权、忽略私有服务隔离、用过期修订替换服务、允许已结束的调用继续编辑等反例。每个变体均通过编译并触发指定的公开接口测试失败。十一项联合测试通过。 |
@@ -312,19 +316,8 @@ GNU/Linux x86_64 本地通过 1 项映射识别测试和 12 项动态库生命�
 
 ## 本地复测
 
-在仓库根目录执行以下命令。DSH 原版行为的复测方法见 [Cordis 对照](cordis-parity.md)。Verus 使用 Linux x86_64 版本，TLC 使用 Java 17。脚本支持用 `AIOS_VERUS` 和 `AIOS_TLA_JAR` 指向本地工具。
+底座、SDK、动态库、跨进程通信和形式化检查的复测步骤见[本地验证指南](../verification/README.md)。[动态装配示例](../examples/dynamic-assembly/README.md)可单独复现服务接入、换版和撤回。
 
-```sh
-sh verification/prove.sh --mutations
-sh verification/check.sh --mutations
-RUSTUP_TOOLCHAIN=1.98.1 python3 verification/runtime_mutations.py
-sh bridge/verification/check.sh --mutations
-cargo +1.98.1 test --offline --locked --all-features --all-targets
-cargo +1.98.1 test --offline --locked --doc
-cargo +1.98.1 test --offline --locked -p plugin-sdk --all-features
-cargo +1.98.1 run --offline --locked --manifest-path sdk/consumer/Cargo.toml
-cargo +1.98.1 run --offline --locked --example assembly_order -- --check
-cargo +1.98.1 test --offline --locked --manifest-path verification/native-composition/Cargo.toml --workspace --all-features
-```
+桥接层分别验证两类行为。运行 `sh bridge/verification/check.sh --mutations` 检查错误改动能否被测试检出，按[桥接层指南](../bridge/README.md)配置 DSH 后运行 `sh bridge/verification/check.sh --dsh` 检查插件互通。
 
-热更新联调的编译及运行命令见[复测说明](code-update.md#复测)。Agent 默认测试跳过需外部运行环境的用例。按[联调环境说明](https://git.xiling.dev/Tenon/examples/src/branch/main/docs/agent-contract-and-compatibility.md#复跑现场验收)准备依赖后，在 Agent 测试命令末尾增加 `-- --include-ignored`。复测 37 项[命令行验证](https://git.xiling.dev/Tenon/examples/src/branch/main/agent/tests/native_agent.py)时，除 Node、DSH 和 OpenClaw 参数外，另用 `--lossless-root` 指定 Lossless Claw 1.3.0，`--clawhub-echo-root` 指定 ClawHub 的 test-echo 安装目录。模型响应由本地 HTTP 服务提供。
+上文的应用联调和性能数据属于历史记录。涉及完整 Agent、外部工具或产品配置的场景由相应应用工程维护，不能用本仓库的检查结果代替。
