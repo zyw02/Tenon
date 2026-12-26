@@ -842,6 +842,19 @@ impl<'view> CallContext<'view> {
         &self.owner.imports
     }
 
+    /// Only this caller's declarations and local overrides. Adapters use
+    /// these keys to avoid falling back to a different service family.
+    #[doc(hidden)]
+    #[cfg(all(feature = "contract-metadata", feature = "ctx"))]
+    pub fn local_service_keys(&self) -> impl Iterator<Item = ServiceKey> + '_ {
+        self.owner
+            .imports
+            .iter()
+            .map(|i| i.key())
+            .chain(self.owner.exports.iter().map(|e| e.key()))
+            .chain(self.local.labels.isolated_keys())
+    }
+
     /// Revision of the assembly that admitted this call.
     pub fn revision(&self) -> Option<u64> {
         match self.access {
