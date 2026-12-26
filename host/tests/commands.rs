@@ -132,3 +132,88 @@ fn invalid_profile_cannot_overwrite_the_active_config() {
     assert!(String::from_utf8_lossy(&result.stderr).contains("duplicate JSON field"));
     assert_eq!(run(dir, &["profile", "app"]), before);
 }
+
+/// Run against the actual prepared kernel, including the compiler and loader.
+#[test]
+#[ignore = "requires PLUGIN_SDK_HOME from kernel prepare and rustc on PATH"]
+fn dev_reloads_dependencies_and_recovers_without_losing_the_last_generation() {
+    use std::time::{Duration, Instant};
+    let home = PathBuf::from(std::env::var_os("PLUGIN_SDK_HOME").unwrap());
+    let kernel = home.join("kernel");
+    let work = Workspace(std::env::temp_dir().join(format!("kernel dev {}", std::process::id())));
+    fs::create_dir(&work.0).unwrap();
+    let source = work.0.join("main.rs");
+    let body = work.0.join("body.rs");
+    let errors = work.0.join("errors.log");
+    let example = include_str!("../../sdk/interop/basic/dev.rs");
+    fs::write(&source, "include!(\"body.rs\");").unwrap();
+    let example = example.lines().skip(1).collect::<Vec<_>>().join("\n");
+    fs::write(&body, "compile_error!(\"first edit\");").unwrap();
+    let mut server = Resident(
+        Command::new(&kernel)
+            .args(["dev", "greeter", "--config", r#"{"prefix":"Hi"}"#, "--src"])
+            .arg(&source)
+            .stderr(fs::File::create(&errors).unwrap())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let mut line = String::new();
+    let mut output = BufReader::new(server.0.stdout.take().unwrap());
+    output.read_line(&mut line).unwrap();
+    let header: Value = serde_json::from_str(&line).unwrap();
+    let dir = Path::new(header["plugins"].as_str().unwrap());
+    let command = |args: &[&str]| {
+        Command::new(&kernel)
+            .args(args)
+            .arg("--plugins")
+            .arg(dir)
+            .output()
+            .unwrap()
+    };
+    let wait = |expected: &str, error: &str| {
+        let start = Instant::now();
+        loop {
+            let reply = command(&["call", "greeter", "greet", r#"" Ada ""#]);
+            let log = fs::read_to_string(&errors).unwrap();
+            if reply.status.success()
+                && log.contains(error)
+                && serde_json::from_slice::<Value>(&reply.stdout).unwrap()["result"] == expected
+            {
+                break;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(45),
+                "{log} {:?}",
+                reply
+            );
+            std::thread::sleep(Duration::from_millis(150));
+        }
+    };
+    let start = Instant::now();
+    while !fs::read_to_string(&errors)
+        .unwrap()
+        .contains("waiting for changes")
+    {
+        assert!(start.elapsed() < Duration::from_secs(45));
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    fs::write(&body, &example).unwrap();
+    wait("Hi, Ada!", "first edit");
+    fs::write(&body, "compile_error!(\"broken edit\");").unwrap();
+    wait("Hi, Ada!", "broken edit");
+    fs::write(
+        &body,
+        example.replace(
+            "let prefix =",
+            "if config.is_object() { return Err(\"reject edit\".into()); } let prefix =",
+        ),
+    )
+    .unwrap();
+    wait("Hi, Ada!", "failed to start: reject edit");
+    fs::write(&body, example.replace("{name}!", "{name}!!")).unwrap();
+    wait("Hi, Ada!!", "");
+    assert!(command(&["stop"]).status.success());
+    assert!(server.0.wait().unwrap().success());
+    assert!(!dir.exists());
+}

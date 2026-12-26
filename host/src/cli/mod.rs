@@ -1,6 +1,7 @@
 //! One executable for source builds, offline admission and the running host.
 //! The library API stays independent of the name of this program.
 mod compiler;
+mod dev;
 pub(crate) mod files;
 mod manifest;
 mod package;
@@ -19,6 +20,7 @@ fn usage() {
         r#"{BIN} <command> [options]
 
 Build in a trusted source workspace
+  dev NAME [--src FILE] [--config JSON]  watch, build and reload trusted code in a private host
   prepare [--examples]                   create the runtime and SDK in target/{BIN}
   rebuild-host                           replace the executable only if the ABI matches
   sdk-id                                 print the local SDK compatibility ID
@@ -188,6 +190,20 @@ pub(crate) fn run() -> Result<()> {
             args.count(0)?;
             println!("{}", compiler::id(&home)?);
             return Ok(());
+        }
+        "dev" => {
+            let src = args.option("--src")?.map(PathBuf::from);
+            let config = args
+                .option("--config")?
+                .map(|v| serde_json::from_str(&v))
+                .transpose()?;
+            let name = args.name()?;
+            require_ready(&home)?;
+            let source = match src {
+                Some(path) => path,
+                None => package::source(name)?,
+            };
+            return dev::run(&home, name, &source, config);
         }
         "build" => {
             let src = args.option("--src")?.map(PathBuf::from);
