@@ -1,11 +1,25 @@
-"""Keep the public checkout free of alternate host entries and application code."""
+"""Keep a checkout or extracted source tree free of alternate host entries and application code."""
+from contextlib import ExitStack
+import hashlib
 import json
+import os
 from pathlib import Path
 import re
+import secrets
+import shutil
+import stat
 import subprocess
+import sys
+import tarfile
+import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
 ENTRY = "host/src/main.rs"
+LOCAL_FILES = {"credentials", "credentials.toml", "npmrc", ".npmrc"}
+HIDDEN_INPUTS = {".gitignore", "native/dylib/.gitignore", "native/dylib/.cargo/config.toml"}
+INPUTS = "verification/inputs.toml"
+BOOTSTRAP = {INPUTS, "verify", "verification/check_layout.py", "verification/suites.sh",
+             "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ENTRY, "src/lib.rs"} | HIDDEN_INPUTS
 MEMBERS = {
     "kernel": "Cargo.toml",
     "plugin-host": "host/Cargo.toml",
@@ -15,32 +29,299 @@ MEMBERS = {
 }
 
 
+def check_user_paths():
+    for key, value in os.environ.items():
+        if not value or key.lower() not in {"cargo_home", "rustup_home", "npm_config_cache",
+                                           "npm_config_userconfig", "npm_config_globalconfig"}:
+            continue
+        path = (ROOT / value).resolve()
+        if path.is_relative_to(ROOT) and not path.is_relative_to(ROOT / "target"):
+            raise SystemExit(f"Use {key} under target/ or outside the source tree")
+    if "TMPDIR" in os.environ and sys.argv[1:2] != ["--export"]:
+        tmp = Path(os.environ["TMPDIR"]).resolve()
+        home = Path(os.getenv("CARGO_HOME") or Path.home() / ".cargo").resolve()
+        for parent in (tmp, *tmp.parents):
+            config = parent / ".cargo"
+            if config.resolve() != home and any((config / n).exists() for n in ("config", "config.toml")):
+                raise SystemExit(f"Set TMPDIR outside the Cargo project at {parent}")
+
+
 def metadata(manifest):
-    return json.loads(subprocess.check_output([
+    value = json.loads(subprocess.check_output([
         "cargo", "metadata", "--no-deps", "--locked", "--offline",
         "--format-version", "1", "--manifest-path", manifest,
     ], cwd=ROOT))
+    if value.get("build_directory", value["target_directory"]) != value["target_directory"]:
+        raise SystemExit("Use CARGO_TARGET_DIR without a separate build.build-dir")
+    return value
 
 
-def main() -> None:
-    files = subprocess.check_output(
-        ["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z"], cwd=ROOT,
-    ).decode().split("\0")
-    entries = [f for f in files if Path(f).name == "main.rs" and (ROOT / f).is_file()]
+def generated_dir(path):
+    # Mirror the checkout's known build directories, not every directory named target.
+    parent = path.parent.as_posix()
+    if path.name == ".venv" or (parent == "native" and path.name.startswith(".rust-negative-")):
+        return True
+    if path.name == "target":
+        return parent in {".", "host", "sdk", "sdk/consumer", "native", "native/dylib",
+                          "bridge", "bridge/compat5", "verification/concurrency",
+                          "verification/native-composition"} or bool(re.fullmatch("sdk/interop/[^/]+", parent))
+    if path.name == "node_modules":
+        return parent in {"sdk/cordis", "verification/concurrency/cordis-sdk"}
+    if path.name == "__pycache__":
+        return parent in {"verification", "verification/concurrency", "tools"} or any(
+            path.is_relative_to(prefix) for prefix in ("bridge", "sdk/interop", "native/dylib")
+        )
+    return False
+
+
+def generated_file(path):
+    if path.parent == Path("dist"):
+        return path.suffix in {".so", ".json"}
+    if path.parent.parent == Path("dist"):
+        return path.suffix == ".so" or path.name == "plugin.json"
+    return False
+
+
+def snapshot_input(path):
+    """Exclude local configuration only when copying, never when counting entries."""
+    if path.name in LOCAL_FILES:
+        return False
+    if path.as_posix() in HIDDEN_INPUTS:
+        return True
+    return not any(part.startswith(".") for part in path.parts)
+
+
+def regular(path, *, deleted=False):
+    file = ROOT / path
+    if file.is_symlink() or file.resolve() != file:
+        raise SystemExit(f"unexpected source symlink: {path}")
+    try:
+        info = file.lstat()
+    except FileNotFoundError:
+        if deleted and path.as_posix() not in BOOTSTRAP:
+            return None
+        raise SystemExit(f"missing source file: {path}") from None
+    if not stat.S_ISREG(info.st_mode):
+        raise SystemExit(f"expected a regular source file: {path}")
+    return path.as_posix()
+
+
+def sources():
+    """Use Git's own ignore rules in a checkout, and filter local caches in loose sources."""
+    if (ROOT / ".git").exists():
+        # A working tree may contain unstaged deletions. Check redirections
+        # first and never relax the index snapshot or a committed archive.
+        deleted = set(subprocess.check_output(
+            ["git", "ls-files", "--deleted", "-z"], cwd=ROOT,
+        ).split(b"\0"))
+        data = subprocess.check_output(
+            ["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z"], cwd=ROOT,
+        )
+        for name in data.split(b"\0")[:-1]:
+            source = regular(Path(os.fsdecode(name)), deleted=name in deleted)
+            if source is not None:
+                yield source
+        return
+
+    # Unclassified hidden directories still count for the single-entry check.
+    def fail(error):
+        raise error
+
+    for base, dirs, files in os.walk(ROOT, onerror=fail):
+        parent = Path(base).relative_to(ROOT)
+        dirs[:] = [d for d in dirs if not generated_dir(parent / d)]
+        for d in dirs:
+            if (Path(base) / d).is_symlink():
+                raise SystemExit(f"unexpected source symlink: {parent / d}")
+        for name in files:
+            if not generated_file(parent / name):
+                yield regular(parent / name)
+
+
+def project_path(name, mode, roots):
+    path = Path(name)
+    if not path.parts or path.is_absolute() or ".." in path.parts:
+        raise SystemExit(f"invalid project path: {name}")
+    if mode not in (b"100644", b"100755"):
+        raise SystemExit(f"not a regular Git file: {name}")
+    # Exclude only the existing hosted job until the controller cutover.
+    if name == ".github/workflows/ci.yml":
+        return None
+    if path.parts[0] not in roots:
+        raise SystemExit(f"unclassified project input: {name} (update project roots in verify)")
+    hidden = any(part.startswith(".") for part in path.parts)
+    outputs = {"target", "node_modules", "dist", "__pycache__"}
+    if path.name in LOCAL_FILES or (hidden and name not in HIDDEN_INPUTS) or not outputs.isdisjoint(path.parts):
+        raise SystemExit(f"unexpected project path: {name}")
+    return path
+
+
+def check_inputs(names, roots, read_manifest):
+    paths = set(names)
+    if INPUTS not in paths:
+        raise SystemExit(f"missing project input: {INPUTS}")
+    manifest = tomllib.loads(read_manifest().decode("utf-8"))
+    required = BOOTSTRAP | set(MEMBERS.values())
+    if not manifest:
+        raise SystemExit("empty verification inputs")
+    for directory, names in manifest.items():
+        if not isinstance(names, list) or not names or not all(isinstance(n, str) and n for n in names):
+            raise SystemExit(f"invalid verification inputs for {directory}")
+        required.update((Path(directory) / name).as_posix() for name in names)
+    missing = required.difference(paths) | set(roots).difference(p.split("/", 1)[0] for p in paths)
+    if missing:
+        raise SystemExit("missing project input: " + ", ".join(sorted(missing)))
+
+
+def snapshot(roots, destination):
+    """Read the current contents of tracked files, never copying local credentials."""
+    indexed = (ROOT / ".git").exists()
+    if indexed:
+        records = subprocess.check_output(
+            ["git", "ls-files", "--stage", "-z"], cwd=ROOT,
+        )
+        files = []
+        for row in records.split(b"\0")[:-1]:
+            meta, name = row.split(b"\t", 1)
+            mode, _, stage = meta.split()
+            if stage != b"0":
+                raise SystemExit("resolve conflicting files before verification")
+            path = project_path(os.fsdecode(name), mode, roots)
+            if path is not None:
+                files.append(path)
+    else:
+        files = []
+        for name in sources():
+            if snapshot_input(Path(name)):
+                files.append(project_path(name, b"100644", roots))
+
+    destination.mkdir(mode=0o700)
+    for path in files:
+        # A tracked directory may have been replaced after the index was read.
+        # Open every component relative to its parent, never following a link.
+        with ExitStack() as stack:
+            parent = os.open(ROOT, os.O_DIRECTORY)
+            stack.callback(os.close, parent)
+            for part in path.parts[:-1]:
+                parent = os.open(part, os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+                stack.callback(os.close, parent)
+            fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+            source = stack.enter_context(os.fdopen(fd, "rb"))
+            mode = os.fstat(fd).st_mode
+            if not stat.S_ISREG(mode):
+                raise SystemExit(f"not a regular source file: {path}")
+            output = destination / path
+            output.parent.mkdir(parents=True, exist_ok=True)
+            with output.open("xb") as stream:
+                shutil.copyfileobj(source, stream)
+            output.chmod(0o755 if mode & 0o111 else 0o644)
+    check_inputs((p.as_posix() for p in files), roots, (destination / INPUTS).read_bytes)
+
+
+def export_source(roots):
+    """Validate one immutable tree. Publish only after reading back the completed archive."""
+    command = ["git", "--no-replace-objects"]
+
+    def git(*args):
+        return subprocess.check_output([*command, *args], cwd=ROOT)
+
+    if Path(os.fsdecode(git("rev-parse", "--show-toplevel").rstrip(b"\n"))).resolve() != ROOT:
+        raise SystemExit("run source in the project checkout")
+    revision = git("rev-parse", "--verify", "HEAD^{commit}").strip().decode("ascii")
+    if subprocess.call([*command, "diff", "--no-ext-diff", "--quiet", revision, "--"], cwd=ROOT):
+        raise SystemExit("commit tracked changes before exporting")
+    expected = {}
+    for row in git("ls-tree", "-rz", revision).split(b"\0")[:-1]:
+        meta, name = row.split(b"\t", 1)
+        mode, _, oid = meta.split()
+        path = project_path(os.fsdecode(name), mode, roots)
+        if path is None:
+            continue
+        expected[f"kernel/{path}"] = (oid.decode("ascii"), mode == b"100755")
+    files = sorted(name.removeprefix("kernel/") for name in expected)
+    check_inputs(files, roots, lambda: git("cat-file", "blob", f"{revision}:{INPUTS}"))
+    check_names(files)
+    if not expected["kernel/verify"][1]:
+        raise SystemExit("expected executable verify in the commit")
+
+    output = ROOT / "target"
+    output.mkdir(exist_ok=True)
+    dest = "kernel-source.tar"
+    temp = ".kernel-source-" + secrets.token_hex(12)
+    with ExitStack() as stack:
+        directory = os.open(output, os.O_DIRECTORY | os.O_NOFOLLOW)
+        stack.callback(os.close, directory)
+        fd = os.open(temp, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=directory)
+        try:
+            with os.fdopen(fd, "w+b") as stream:
+                subprocess.run([*command, "-c", "tar.umask=0022", "archive",
+                                "--format=tar", "--prefix=kernel/",
+                                revision, "--", *roots], cwd=ROOT, stdout=stream, check=True)
+                os.fsync(stream.fileno())
+                stream.seek(0)
+                with tarfile.open(fileobj=stream, mode="r:") as archive:
+                    if archive.pax_headers.get("comment") != revision:
+                        raise SystemExit("archive revision differs from the requested commit")
+                    for entry in archive:
+                        if entry.isdir():
+                            if entry.mode != 0o755:
+                                raise SystemExit(f"invalid directory permissions: {entry.name}")
+                            continue
+                        if not entry.isfile() or entry.name not in expected:
+                            raise SystemExit(f"invalid archive entry: {entry.name}")
+                        oid, executable = expected.pop(entry.name)
+                        blob = hashlib.new("sha1" if len(oid) == 40 else "sha256", usedforsecurity=False)
+                        blob.update(f"blob {entry.size}\0".encode("ascii"))
+                        with archive.extractfile(entry) as data:
+                            for chunk in iter(lambda: data.read(65536), b""):
+                                blob.update(chunk)
+                        if blob.hexdigest() != oid or entry.mode != (0o755 if executable else 0o644):
+                            raise SystemExit(f"archive differs from commit: {entry.name}")
+                        name = entry.name.removeprefix("kernel/")
+                        if is_manual(name):
+                            with archive.extractfile(entry) as data:
+                                check_manual(name, data.read().decode("utf-8"))
+                if expected:
+                    raise SystemExit(f"missing archive entry: {min(expected)}")
+                stream.seek(0)
+                digest = hashlib.file_digest(stream, "sha256").hexdigest()
+            os.replace(temp, dest, src_dir_fd=directory, dst_dir_fd=directory)
+        finally:
+            try:
+                os.unlink(temp, dir_fd=directory)
+            except FileNotFoundError:
+                pass
+    print(f"{revision}\n{digest}  target/{dest}")
+
+
+def check_names(files):
+    entries = [f for f in files if Path(f).name == "main.rs"]
     if any(path.startswith(("agent/", "research/", "sdk/agent-loop/")) for path in files):
         raise SystemExit("Keep application sources and experiments in the companion repositories")
     if entries != [ENTRY]:
         raise SystemExit(f"expected only {ENTRY}, found {entries}")
 
-    # Keep product-specific names out of the developer commands and examples.
+
+def is_manual(name):
+    path = Path(name)
+    return path.name == "README.md" or (
+        name.startswith("docs/ctx-sdk/") and path.suffix in {".md", ".html"}
+    )
+
+
+def check_manual(name, text):
+    if re.search(r"\baios[-_ ]kernel\b", text, re.I):
+        raise SystemExit(f"{name}: use kernel for the runtime and plugin-sdk for plugin code")
+
+
+def main() -> None:
+    files = sorted(sources())
+    check_names(files)
+    # Cargo auto-discovers tests. Check the inventory before missing tests can silently disappear.
+    check_inputs(files, (), (ROOT / INPUTS).read_bytes)
     for name in files:
-        path = ROOT / name
-        if path.name != "README.md" and not (
-            name.startswith("docs/ctx-sdk/") and path.suffix in {".md", ".html"}
-        ):
-            continue
-        if path.is_file() and re.search(r"\baios[-_ ]kernel\b", path.read_text(), re.I):
-            raise SystemExit(f"{name}: use kernel for the runtime and plugin-sdk for plugin code")
+        if is_manual(name):
+            check_manual(name, (ROOT / name).read_text(encoding="utf-8"))
 
     root = metadata("Cargo.toml")
     packages = {p["name"]: p for p in root["packages"]}
@@ -89,4 +370,12 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    check_user_paths()
+    if sys.argv[1:2] == ["--snapshot"] and len(sys.argv) >= 4:
+        snapshot(sys.argv[3:], Path(sys.argv[2]))
+    elif sys.argv[1:2] == ["--export"] and len(sys.argv) >= 3:
+        export_source(sys.argv[2:])
+    elif len(sys.argv) == 1:
+        main()
+    else:
+        raise SystemExit("unexpected layout check arguments")

@@ -1,6 +1,54 @@
-# 本地检查与回归验证
+# 构建与验证
 
-以下命令均在仓库根目录执行。Rust 版本见 [rust-toolchain.toml](../rust-toolchain.toml)。完整的持续集成步骤见 [CI 配置](../.github/workflows/ci.yml)。
+在源码根目录运行 `./verify`。验证命令使用 Bash 和 Python 3.11+，只构建底座和编写原生插件可直接用 [Rust 命令](../README.md#快速开始)。构建、测试和联调都可以从解压后的源码执行，无需连接代码托管平台。构建产物默认写入 `target/`，测试使用临时插件目录。自定义 `CARGO_TARGET_DIR` 时，请使用 `target/` 下的子目录或源码树外的路径。
+
+| 命令 | 检查范围 |
+| --- | --- |
+| `./verify build` | 从锁定依赖构建底座与 SDK，默认生成 `target/kernel/kernel` |
+| `./verify test` | 入口与依赖边界、工作区测试、装配顺序对照 |
+| `./verify check` | 包含 test，另查格式、Clippy、全功能构建、文档测试、独立 SDK 使用方、Cordis、Bridge、离线交付和原生加载器 |
+| `./verify dylib` | 用 Rust 插件验证热替换、卸载、回退、服务、事件、Hook 和独立交付 |
+| `./verify interop` | 在 dylib 基础上增加与原版 Cordis 的行为对照 |
+| `./verify benchmark` | 在同一进程内通过两个动态库插件发起 1,000 次服务调用 |
+| `./verify formal` | Verus 证明、Z3 检查、TLC 模型、内核和动态库的违规改动检出 |
+| `./verify all` | 顺序运行 check、interop、formal 和 benchmark，任一失败即退出 |
+
+### 环境
+
+- 运行底座使用 64 位 GNU/Linux、Bash、Rustup、[Rust 1.98.1](../rust-toolchain.toml) 和系统链接器。加载动态库需要可用的 procfs 和支持可执行密封 memfd 的内核。构建原生插件不需要 Node.js 或 Python。
+- 测试驱动使用 Python 3.11+，各项检查还会用到 rustfmt、Clippy、GNU coreutils、tar、cmp 和 unzip。check 与 interop 使用 Node.js 24 和 npm。可用 `PLUGIN_SDK_NODE` 指定 Node 的绝对路径。开发目录已有的 node_modules 不会被清空。
+- formal 使用 Linux x86_64 版 Verus `0.2026.10.04.426d8b0`（含配套 Z3）、Java 17 和 TLC 1.7.4。设置 `AIOS_VERUS` 指向 verus 可执行文件，`AIOS_TLA_JAR` 指向 tla2tools.jar。也可放在 `target/proof-verus/verus-x86-linux/verus` 和 `target/tla2tools.jar`。工具缺失会报错，单项通过不能替代完整验收。
+
+### 内网与离线使用
+
+源码目录为只读时，将 `CARGO_TARGET_DIR` 指向独立的可写目录，避开源码目录及其父目录。验证入口在该目录下使用三个专用子目录，`kernel/` 存放 SDK 和可执行文件，`dylib-build/` 和 `verify-build/` 分别存放动态库和其他构建缓存。输出路径及这三个子目录不允许包含符号链接。npm 等工具缓存可与它们并列存放。源码导出仍需可写的 `target/` 目录。
+
+临时工作目录 `TMPDIR` 必须位于源码树之外。请选用本级和上级目录均无项目级 Cargo 配置的路径。检测到此类配置时，验证会在调用 Cargo 前停止。用户级 Cargo 配置仍然生效。将 Cargo、Rustup 的用户目录和 npm 缓存、用户配置放在源码树外或根目录的 `target/` 下。相对路径按源码根目录解析，切换工作目录后仍使用同一份缓存。
+
+验证入口使用本机目标和 Cargo 默认的构建目录结构。请保持用户配置中的 `build.target` 和 `build.build-dir` 未设置。若环境变量 `CARGO_BUILD_TARGET` 指定本机目标，验证时会还原为默认目录结构。
+
+先安装所需工具链。如需内网镜像，在用户级配置（`$CARGO_HOME/config.toml` 和 `~/.npmrc`）中设置。独立交付验证会在临时目录中构建，不会复制项目根目录的镜像配置或凭据。在可访问依赖源的环境中运行 `./verify fetch` 预取锁定的依赖。该命令仅准备 Rust 和 JavaScript 依赖。离线机器还需要对应架构的编译工具、依赖缓存与所选验证项要求的本地工具。
+
+```sh
+export VERIFY_OFFLINE=1
+./verify build
+./verify test
+./verify dylib
+```
+
+`VERIFY_OFFLINE=1` 使 Cargo 和 npm 仅使用本地依赖，缓存不全时返回错误。跨进程测试仍会使用本机回环网络和 Unix 套接字。测量时单独运行 `./verify benchmark`，查看 `ok`、`p95_ms`、`batch_ms` 和 `hwm_kib`。该用例测量插件间调用，不包含模型推理。
+
+`./verify check` 还会模拟接收方联调。装有 Git 时，脚本在临时仓库打包并解压当前源码。没有 Git 时，使用独立源码副本。预取依赖后，脚本在新目录中离线构建底座和 SDK，运行动态装配示例，检查插件替换时调用方实例是否保持不变，以及卸载后是否仍有插件占用内存。
+
+### 同步完整源码
+
+在已提交的 Git 工作区用 Git 和 Python 3.11+ 执行 `./verify source`，从当前提交导出 `target/kernel-source.tar`，逐文件核对提交内容和可执行权限后替换旧包，并输出提交号和 SHA-256。请解压到空目录，进入 `kernel/` 后运行上面的命令。导出只包含项目目录中的已提交文件。临时构建在 Git 工作区使用已跟踪文件的当前内容，新增文件需先执行 `git add`。解压目录按源码路径检查，排除构建缓存及本机隐藏配置，保留动态库链接配置。源码文件和父目录不允许使用符号链接。插件开发者使用的精简 SDK 包另由 [package-sdk.py](package-sdk.py) 生成。
+
+新增顶层源码路径时，同步更新 `verify` 中的 `project` 清单。导出前会核对完整提交树，发现未归类的路径就停止并保留上次的源码包。Git 工作区按 Git 的忽略规则检查未跟踪文件，包括隐藏目录中的额外入口。
+
+构建、测试和 SDK 打包的必需文件列在 [inputs.toml](inputs.toml)。增删或重命名必需文件时同步更新这份清单。导出时从同一提交读取清单和源码，缺少必需文件就停止。清单只用于检查完整性，其他已跟踪的项目文件也会一并导出。
+
+下面列出单独定位失败项时可用的命令。
 
 ## 工作区与公开接口
 
@@ -39,7 +87,12 @@ python3 -B sdk/interop/tests/delivery.py --author-root "$AUTHOR_ROOT" --author-s
 
 该测试只在临时目录中安装两个经审核的示例版本。安装端清空 `PATH`，验证没有 Rust 工具链时仍能核对标识和安装。检查项包括两文件交付、错误清单与错误制品拒绝、原服务可用性、热替换、回退和卸载。
 
-[跨包测试](native-composition/tests/product_profiles.rs)覆盖配置、服务切换与资源回收。对 Git 来源进行独立检查时，运行 `python3 verification/check_git_consumer.py "file://$PWD" "$(git rev-parse HEAD)"`，该命令读取已提交的源码。
+[跨包测试](native-composition/tests/product_profiles.rs)覆盖配置、服务切换与资源回收。对 Git 来源进行独立检查时，从当前仓库的已提交版本构建独立使用方。用文件 URI 表示目录，保留中文和空格。
+
+```sh
+uri=$(python3 -c 'from pathlib import Path; print(Path.cwd().as_uri())')
+python3 -B verification/check_git_consumer.py "$uri" "$(git rev-parse HEAD)"
+```
 
 ## 可组合性与可靠性
 
@@ -57,4 +110,4 @@ python3 -B native/dylib/verification/runtime_mutations.py
 
 - [Cordis SDK 与 TypeScript](../sdk/cordis/README.md)。装好锁定的 JS 依赖后，可为动态库检查添加 `--cordis`。
 - [跨进程与跨设备](../bridge/README.md)。运行 `sh bridge/verification/check.sh --dsh` 前按该文档准备参考环境。
-- [发布工具](package-sdk.py)。使用 `--source-only --with-compat5 --with-dylib` 导出含宿主、插件示例和 Bridge 的完整源码包。
+- [发布工具](package-sdk.py)。使用 `--source-only --with-compat5 --with-dylib` 导出含宿主、插件示例和 Bridge 的 SDK 源码包。

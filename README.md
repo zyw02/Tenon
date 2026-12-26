@@ -17,6 +17,12 @@ kernel --help
 
 `kernel` 是底座的唯一可执行程序。直接运行 `kernel` 可启动空底座，按 Ctrl+C 停机。要在运行期间管理插件，先用 `kernel serve` 启动常驻进程，再在另一终端执行 `kernel status` 和 `kernel stop`。两个终端使用同一运行目录和 profile。
 
+## 本地验证与源码同步
+
+验证入口需要 Bash 和 Python 3.11+。执行 `./verify build` 可在上述构建前检查源码目录和依赖边界。
+
+运行 `./verify test` 检查工作区和装配顺序，`./verify dylib` 验证插件热替换。运行 `./verify source` 可从当前提交导出含示例与验证用例的源码包。完整验收、所需工具和离线步骤见[验证指南](verification/README.md)。
+
 ## 编写插件与动态装配
 
 插件只依赖 `plugin-sdk`，入口为 `apply`。使用 [greeting 插件](examples/greeting-plugin/README.md)练习服务注册与调用，再按[动态装配示例](examples/dynamic-assembly/README.md)在同一进程内完成换版与回退。

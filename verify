@@ -1,0 +1,131 @@
+#!/usr/bin/env bash
+# Commands here are also the entry points for automated checks.
+set -euo pipefail
+unset CDPATH
+cd -P -- "$(dirname -- "$0")"
+root=$(pwd -P)
+project=(Cargo.toml Cargo.lock rust-toolchain.toml README.md verify src host native sdk examples tests verification tools bridge docs AGENTS.md .gitignore)
+usage() {
+    cat <<'HELP'
+Usage: ./verify COMMAND
+  fetch       Cache locked Rust and JavaScript dependencies for offline runs
+  build       Build the runtime and SDK in target/kernel
+  test        Run workspace tests and check assembly order
+  check       Rust, SDK, Cordis, bridge, packaging and native checks
+  dylib       Rust plugin loading, replacement and independent delivery
+  interop     Run dylib with the Cordis reference checks
+  benchmark   Measure 1,000 requests between two dynamic plugins
+  formal      Verus, TLC and executable counterexamples
+  all         Run check, interop, formal and benchmark
+  source      Export the committed source tree to target/kernel-source.tar
+Set VERIFY_OFFLINE=1 to require local dependencies. See verification/README.md.
+HELP
+}
+case "$#:${1:-}" in
+    0:|1:-h|1:--help) usage; exit 0 ;;
+    1:fetch|1:build|1:test|1:check|1:dylib|1:interop|1:benchmark|1:formal|1:all|1:source) ;;
+    *) usage >&2; exit 2 ;;
+esac
+case "${VERIFY_OFFLINE:-0}" in
+    0) ;;
+    1) export CARGO_NET_OFFLINE=true npm_config_offline=true ;;
+    *) echo "VERIFY_OFFLINE must be 0 or 1" >&2; exit 2 ;;
+esac
+export PYTHONDONTWRITEBYTECODE=1
+unset PYTHONOPTIMIZE
+# Preserve the version pin when a check enters a temporary consumer workspace.
+export RUSTUP_TOOLCHAIN=1.98.1
+# Check the bootstrap files before executing either interpreter on them.
+if [[ ! -d verification || -L verification ]]; then
+    echo 'Expected a local verification directory' >&2; exit 1
+fi
+for path in verify verification/check_layout.py verification/suites.sh; do
+    if [[ ! -f $path || -L $path ]]; then
+        echo "Expected a regular local file: $path" >&2; exit 1
+    fi
+done
+if [[ $1 == source ]]; then
+    exec python3 -IB verification/check_layout.py --export "${project[@]}"
+fi
+# Resolve user paths once, before commands enter independent workspaces.
+for name in CARGO_HOME RUSTUP_HOME npm_config_{cache,userconfig,globalconfig} NPM_CONFIG_{CACHE,USERCONFIG,GLOBALCONFIG}; do
+    if [[ -n ${!name:-} ]]; then
+        absolute=$(realpath -m -- "${!name}")
+        export "$name=$absolute"
+    fi
+done
+if [[ ${PLUGIN_SDK_NODE:-} == */* ]]; then
+    PLUGIN_SDK_NODE=$(realpath -m -- "$PLUGIN_SDK_NODE")
+    export PLUGIN_SDK_NODE
+fi
+# Cargo searches all ancestors for .cargo/config.toml, even after a clean copy.
+TMPDIR=$(realpath -e -- "${TMPDIR:-/tmp}")
+case "$TMPDIR" in
+    "$root"|"$root/"*) echo 'Set TMPDIR outside the source tree' >&2; exit 2 ;;
+esac
+export TMPDIR TMP="$TMPDIR" TEMP="$TMPDIR"
+if [[ $1 == fetch ]]; then
+    echo 'Use Cargo and npm user settings for private mirrors. Temporary builds do not inherit project settings.' >&2
+fi
+# Never replace a separately installed SDK or touch its live plugin directory.
+unset PLUGIN_SDK_HOME PLUGIN_SDK_TARGET
+output=${CARGO_TARGET_DIR:-$root/target}
+[[ $output == /* ]] || output="$root/$output"
+# Check every original path component, including links hidden by .. or a trailing slash.
+part=$output
+while [[ -n $part ]]; do
+    if [[ -L $part ]]; then
+        echo "Redirected build directory: ${part#"$root"/}" >&2; exit 2
+    fi
+    part=${part%/*}
+done
+output=$(realpath -m -- "$output")
+if [[ "$root/" == "${output%/}/"* ]]; then
+    echo 'Use CARGO_TARGET_DIR separate from the source and its parents' >&2; exit 2
+fi
+case "$output" in
+    "$root/target"|"$root/target/"*) ;;
+    "$root"|"$root/"*) echo 'Use CARGO_TARGET_DIR under target/ or outside the source tree' >&2; exit 2 ;;
+esac
+# Scan the complete build trees, including triples, but never unrelated tool caches.
+targets="$output/verify-build"
+export CARGO_TARGET_DIR="$targets/root" PLUGIN_SDK_TARGET="$output/dylib-build"
+for dir in "$targets" "$PLUGIN_SDK_TARGET" "$output/kernel"; do
+    [[ -e $dir || -L $dir ]] || continue
+    link=$(find -P "$dir" -type l -print -quit)
+    if [[ -n $link ]]; then
+        echo "Redirected build directory: ${link#"$output"/}" >&2; exit 2
+    fi
+done
+# The host loads native artifacts from debug/ and release/ without a triple.
+if [[ -n ${CARGO_BUILD_TARGET:-} ]]; then
+    host=$(rustc -vV | sed -n 's/^host: //p')
+    [[ $CARGO_BUILD_TARGET == "$host" ]] || { echo "Use the native target: $host" >&2; exit 2; }
+    unset CARGO_BUILD_TARGET
+fi
+# Validate all inputs before the first Cargo command, including a build-only run.
+python3 -IB verification/check_layout.py
+if [[ $1 == build ]]; then
+    export PLUGIN_SDK_HOME="$output/kernel"
+    cargo fetch --locked
+    exec cargo run --locked --bin kernel -- prepare
+fi
+scratch=$(mktemp -d -- "$TMPDIR/kernel-check.XXXXXXXX")
+trap 'rm -r -- "$scratch"' EXIT
+source ./verification/suites.sh
+case "$1" in
+    fetch) fetch_dependencies ;;
+    test) CARGO_TARGET_DIR="$targets/workspace-test" workspace_tests ;;
+    check) check ;;
+    dylib) interop ;;
+    interop) interop --cordis ;;
+    benchmark) benchmark ;;
+    formal) formal ;;
+    all)
+        formal_tools
+        check
+        interop --cordis
+        formal
+        benchmark
+        ;;
+esac
