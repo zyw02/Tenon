@@ -143,7 +143,8 @@ fn load_after_grant_change(initial: &[String], grants: &[String]) {
         .register(&mut builder, &host)
         .unwrap();
     let kernel = builder.build();
-    let deployment = reader.select(SCOPE, artifact(&path, log.to_str().unwrap()));
+    let image = artifact(&path, log.to_str().unwrap());
+    let deployment = reader.select(SCOPE, image.clone());
     let result = kernel.set_target(SCOPE, Target::new(&[deployment.selection()]));
     if grants.is_empty() {
         result.unwrap();
@@ -152,6 +153,13 @@ fn load_after_grant_change(initial: &[String], grants: &[String]) {
         let error = result.unwrap_err();
         assert!(format!("{error:?}").contains("compiled service bindings changed"));
         assert!(!log.exists());
+
+        // A legacy approval authorizes only name lookup on this exact image.
+        let legacy = reader.select(SCOPE, image.name_grants_only());
+        kernel
+            .set_target(SCOPE, Target::new(&[legacy.selection()]))
+            .unwrap();
+        assert!(log.exists());
     }
     unload(&kernel, &host);
 }
