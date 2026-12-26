@@ -8127,7 +8127,7 @@ pub struct Deny;
 <h4 id="dylib-api--32-筛选回调快照和历史">3.2 筛选、回调快照和历史</h4>
 <ul>
 <li><code>with_receiver(value)</code> 派生携带接收对象的调用上下文，回调通过 <code>receiver::&lt;T&gt;() -&gt; Option&lt;&amp;T&gt;</code> 读取。<code>filter(|identity| …)</code> 按监听方身份筛选，可查 <code>component()</code>、<code>scope()</code> 和 <code>activation_revision()</code>。这些是事件派发视图，不改变服务访问授权。</li>
-<li><code>ctx.events().dispatch::&lt;E&gt;() -&gt; Result&lt;Vec&lt;Callback&lt;'_, E&gt;&gt;&gt;</code> 向宿主请求当前回调快照。<code>Callback::component()</code> 返回所属插件。宿主在枚举时过滤已撤销和已领取的 <code>once</code> 监听。旧快照保留原来的候选项，执行时仍由宿主检查登记是否有效。保存快照不能锁定回调的执行权。</li>
+<li><code>ctx.events().dispatch::&lt;E&gt;() -&gt; Result&lt;Vec&lt;Callback&lt;'_, E&gt;&gt;&gt;</code> 向宿主请求当前回调快照。只读取快照的插件需要显式声明 <code>emits(E)</code>。宏不会从快照查询推导发布权限。<code>Callback::component()</code> 返回所属插件。宿主在枚举时过滤已撤销和已领取的 <code>once</code> 监听。旧快照保留原来的候选项，执行时仍由宿主检查登记是否有效。保存快照不能锁定回调的执行权。</li>
 <li><code>publish::&lt;E&gt;(payload) -&gt; Result&lt;u64&gt;</code> 与 <code>subscribe::&lt;E&gt;() -&gt; Result&lt;MessageSubscription&lt;E&gt;&gt;</code> 只用于 <code>emit</code> 契约的有界消息历史。<code>emit</code> 自身不向历史写入。订阅者调用 <code>poll()</code>、<code>wait(duration)</code> 或 <code>wait_async().await</code> 得到 <code>MessageBatch</code>；处理 <code>lagged</code> 标记，不要假定消息历史无损。消息含 <code>sequence</code>、<code>revision</code>、<code>publisher</code>、<code>payload</code>。在异步服务或监听中优先使用 <code>wait_async</code>。</li>
 </ul>
 <p>示例：<span class="repo-ref">事件监听与 Hook 处理（<code>sdk/interop/unit-guard/src/lib.rs</code>）</span>。</p>
