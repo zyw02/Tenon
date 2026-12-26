@@ -384,8 +384,10 @@ async fn compact_handlers_share_the_existing_event_and_lifecycle_paths() -> Resu
     let h = Host::new(BUDGET, 4, WAIT)?;
     let mut b = host::builder();
     let mut d = description();
-    d.observes.truncate(1);
-    d.emits = vec![topic::<Audit>("emit"), topic::<Around>("waterfall_async")];
+    // Notify is explicit. The image registers Record before Audit,
+    // but the inferred descriptor must still match Audit then Record.
+    d.observes.insert(0, topic::<Notify>("parallel"));
+    d.emits = vec![topic::<Around>("waterfall_async"), topic::<Audit>("emit")];
     d.hooks.truncate(1);
     let deployment = contracts()
         .resolve("bridge", d)?

@@ -1,7 +1,7 @@
 extern crate plugin_abi as plugin_sdk;
 include!("event_contracts.rs");
 
-#[plugin(name = "bridge", hook_phase(Around, "around"))]
+#[plugin(name = "bridge", observes(Notify), hook_phase(Around, "around"))]
 mod compact {
     use super::*;
     use std::sync::{
@@ -63,6 +63,7 @@ mod compact {
             ctx.on(|_, _| {});
         }
         let hits = Arc::new(AtomicUsize::new(0));
+        ctx.on::<Record>(|| Ok(()))?;
         ctx.plugin(|| Ok(()))?;
         ctx.inject::<()>(PluginConfig::new(4usize), |child| {
             assert_eq!(*child.config_snapshot::<usize>().unwrap(), 4);

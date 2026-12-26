@@ -198,11 +198,24 @@ fn expand_entry(
         } else {
             quote!(::#sdk::export_services!(plugin_manifest, apply);)
         };
+        // Reload compares descriptors exactly. Sort only inferred topics,
+        // preserving the explicit prefix and the callback order in apply.
         return Ok(quote! {
             #entry
             pub fn plugin_manifest() -> ::#sdk::services::Description {
                 let __sdk_manifest = ::#sdk::services::Description::new(#name) #(#declarations)*;
+                let __sdk_emits = __sdk_manifest.emits.len();
+                let __sdk_observes = __sdk_manifest.observes.len();
+                let __sdk_hooks = __sdk_manifest.hooks.len();
                 #(#inferred)*
+                let mut __sdk_manifest = __sdk_manifest;
+                for __sdk_events in [
+                    &mut __sdk_manifest.emits[__sdk_emits..],
+                    &mut __sdk_manifest.observes[__sdk_observes..],
+                    &mut __sdk_manifest.hooks[__sdk_hooks..],
+                ] {
+                    __sdk_events.sort_by(|__sdk_a, __sdk_b| __sdk_a.topic.cmp(&__sdk_b.topic));
+                }
                 __sdk_manifest
             }
             #export
