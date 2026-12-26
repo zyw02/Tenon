@@ -29,7 +29,6 @@ struct Enrollment {
     description: Description,
     registration: Registered,
     discover: Option<Vec<String>>,
-    legacy: bool,
 }
 
 /// Snapshot for embedders. Selection does not imply dependency readiness.
@@ -141,7 +140,6 @@ impl Host {
                 let plugin = entry.resolve(&contracts, id, &approval)?;
                 let enrollment = Enrollment {
                     discover: entry.grants(&approval).map(<[String]>::to_vec),
-                    legacy: approval.contracts.is_none(),
                     description: approval.description,
                     registration: plugin.register_async(&mut builder, &loader)?,
                 };
@@ -311,22 +309,11 @@ impl Host {
         let row = &profile.0[id];
         let image = approval.artifact(&source.directory, name, row.config.as_ref())?;
         let discover = row.grants(&approval);
-        let legacy = approval.contracts.is_none();
         let owner = row.owner.as_deref().map(|v| profile.slot(v)).transpose()?;
         let mut staged = None;
         let mut first = None;
         if let Some(existing) = self.registered.get(id) {
-            // Reinstalling an identical image may add metadata for explicit
-            // contracts without changing a single effective client binding.
-            let compiled = approval.contracts.as_deref().unwrap_or_default();
-            let mode_changed = legacy != existing.legacy
-                && discover.is_some_and(|names| !names.is_empty())
-                && (self.active.get(id).is_none_or(|s| {
-                    s.image != image || s.groups != row.groups || s.owner != owner
-                }) || !existing
-                    .registration
-                    .matches_clients(compiled, discover.unwrap_or_default())?);
-            if existing.discover.as_deref() != discover || mode_changed {
+            if existing.discover.as_deref() != discover {
                 return Err(
                     "discovery grants changed; remove the plugin before reloading it".into(),
                 );
@@ -340,7 +327,9 @@ impl Host {
             }
             // An unchanged declaration may still hide a changed client type,
             // even when the profile disables all undeclared service lookups.
-            existing.registration.validate_clients(compiled)?;
+            existing
+                .registration
+                .validate_clients(approval.contracts.as_deref().unwrap_or_default())?;
         } else {
             let catalog = self.contracts.staged();
             let plugin = row.resolve(&catalog, id, &approval)?;
@@ -354,7 +343,6 @@ impl Host {
                     description: approval.description,
                     registration,
                     discover: discover.map(<[String]>::to_vec),
-                    legacy,
                 },
             );
             staged = Some(catalog);
@@ -366,7 +354,7 @@ impl Host {
             // Compare the full artifact, including the configuration format.
             // The legacy text alone cannot distinguish e.g. 123 from "123".
             // Identical intent is a no-op even with a missing dependency.
-            let same_image = selected.image == image;
+            let same_image = selected.image.same_input(&image);
             let replacement = if selected.groups != row.groups
                 || selected.owner != owner
                 || (owner.is_some() && !same_image)

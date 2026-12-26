@@ -622,6 +622,11 @@ fn legacy_discovery_stays_closed_until_an_explicit_grant_is_applied() {
     fs::write(&path, approval.to_string()).unwrap();
     assert_eq!(request(&["load", "browser"])["replaced"], false);
     denied(&typed, "service unavailable");
+    let mut changed = approval.clone();
+    changed["config"] = json!("updated");
+    fs::write(&path, changed.to_string()).unwrap();
+    assert_eq!(request(&["load", "browser"])["replaced"], true);
+    denied(&typed, "service unavailable");
     fs::write(&path, legacy.to_string()).unwrap();
     profile(Some(json!(["example.echo"])));
     request(&["remove", "browser"]);
@@ -629,7 +634,13 @@ fn legacy_discovery_stays_closed_until_an_explicit_grant_is_applied() {
     assert_eq!(request(&invoke)["result"], "seen");
     denied(&typed, "service unavailable");
     fs::write(&path, approval.to_string()).unwrap();
-    denied(&["load", "browser"], "discovery grants changed");
+    denied(&["load", "browser"], "compiled service bindings changed");
+    assert_eq!(request(&invoke)["result"], "seen");
+    denied(&typed, "service unavailable");
+    // Forged metadata cannot suppress the check on the actual replacement.
+    changed["contracts"] = json!([]);
+    fs::write(&path, changed.to_string()).unwrap();
+    denied(&["load", "browser"], "compiled service bindings changed");
     assert_eq!(request(&invoke)["result"], "seen");
     denied(&typed, "service unavailable");
     request(&["remove", "browser"]);

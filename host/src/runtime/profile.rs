@@ -177,16 +177,12 @@ impl Row {
         id: &'static str,
         approval: &Approved,
     ) -> Result<Plugin> {
-        let spec = approval.description.clone();
-        let grants = self.grants(approval);
-        match &approval.contracts {
-            Some(compiled) => catalog.resolve_with_discovery(id, spec, compiled, grants),
-            // Legacy grants authorize name lookup only. Unused client types in
-            // the image must not acquire bindings or invalidate a named grant.
-            None => catalog
-                .resolve(id, spec)?
-                .allow_discovery(grants.unwrap_or_default()),
-        }
+        catalog.resolve_with_discovery(
+            id,
+            approval.description.clone(),
+            approval.contracts.as_deref().unwrap_or_default(),
+            self.grants(approval),
+        )
     }
 
     pub(super) fn apply_groups(&self, mut deployment: Deployment) -> Result<Deployment> {
@@ -346,6 +342,9 @@ impl Approved {
                 config,
             )
         };
+        if self.contracts.is_none() {
+            image = image.name_grants_only();
+        }
         if self.shared {
             // SAFETY: the extra approval covers cooperative work, no TLS or jobs.
             image = unsafe { image.allow_shared() };

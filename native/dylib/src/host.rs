@@ -198,7 +198,7 @@ impl Host {
         output: owner::Signal,
         origin: Option<Origin<'_>>,
     ) -> Result<Arc<Instance>> {
-        let file = File::open(&binary.path).map_err(|e| e.to_string())?;
+        let file = File::open(&binary.input.path).map_err(|e| e.to_string())?;
         let meta = file.metadata().map_err(|e| e.to_string())?;
         if !meta.is_file() || meta.len() == 0 {
             return Err("invalid Rust dylib".into());
@@ -209,7 +209,7 @@ impl Host {
             let image = Arc::new(Image::prepare(
                 file,
                 meta.len(),
-                &binary.sha256,
+                &binary.input.sha256,
                 serial,
                 match origin {
                     Some(_) => Entry::Service,
@@ -221,7 +221,7 @@ impl Host {
             let ready = owner::Status {
                 output,
                 #[cfg(feature = "services")]
-                config_format: binary.config_format,
+                config_format: binary.input.config_format,
                 #[cfg(feature = "services")]
                 replica: origin.as_ref().map_or(0, |o| o.index),
                 #[cfg(feature = "services")]
@@ -229,7 +229,7 @@ impl Host {
                 #[cfg(feature = "services")]
                 discovered: origin
                     .as_ref()
-                    .map(|o| o.factory.checked_clients(&image))
+                    .map(|o| o.factory.checked_clients(&image, binary.name_grants_only))
                     .transpose()?
                     .unwrap_or_default(),
                 #[cfg(feature = "services")]
@@ -252,9 +252,9 @@ impl Host {
                 .inode = Some(image.inode);
             let held = image.clone();
             let controller = root.clone();
-            let config = binary.config.clone();
+            let config = binary.input.config.clone();
             #[cfg(feature = "shared-runtime")]
-            if binary.shared {
+            if binary.input.shared {
                 let pool = self
                     .shared
                     .as_ref()

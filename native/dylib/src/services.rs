@@ -324,7 +324,7 @@ impl Contracts {
             grants: manifest.clone(),
             resident: self.2.as_ref().map(|_| self.0.keys().copied().collect()),
         };
-        let selected = policy.select(&spec, compiled)?;
+        let selected = policy.select(&spec, compiled, false)?;
         let compiled_discovery: Option<Arc<[Shape]>> =
             (!compiled.is_empty()).then(|| selected.into_iter().cloned().collect());
         let lookup = compiled_discovery.as_deref().unwrap_or_default();
@@ -473,7 +473,12 @@ impl ClientPolicy {
             .is_some_and(|names| !names.contains(key))
     }
 
-    fn select<'a>(&self, spec: &Description, compiled: &'a [Shape]) -> Result<Vec<&'a Shape>> {
+    fn select<'a>(
+        &self,
+        spec: &Description,
+        compiled: &'a [Shape],
+        name_grants_only: bool,
+    ) -> Result<Vec<&'a Shape>> {
         if compiled.is_empty() {
             return Ok(Vec::new());
         }
@@ -517,7 +522,8 @@ impl ClientPolicy {
                 }
                 continue;
             }
-            if !self.incremental(key)
+            if name_grants_only
+                || !self.incremental(key)
                 || key.contains('#')
                 || !self
                     .grants
@@ -789,13 +795,14 @@ impl Factory {
     pub(super) fn checked_clients(
         &self,
         image: &crate::image::Image,
+        name_grants_only: bool,
     ) -> crate::Result<Arc<[Shape]>> {
-        self.validate_clients(&image.contracts()?)
+        self.validate_clients(&image.contracts()?, name_grants_only)
             .map_err(|e| e.to_string())?;
         Ok(self.discovered.clone())
     }
-    fn validate_clients(&self, compiled: &[Shape]) -> Result<()> {
-        let selected = self.policy.select(&self.spec, compiled)?;
+    fn validate_clients(&self, compiled: &[Shape], name_grants_only: bool) -> Result<()> {
+        let selected = self.policy.select(&self.spec, compiled, name_grants_only)?;
         if !selected.into_iter().eq(self.discovered.iter()) {
             return Err(format!(
                 "compiled service bindings changed for {}: remove the plugin before reloading it",
@@ -862,7 +869,7 @@ impl Factory {
             });
         Ok(Arc::new(Proxy {
             implementation: None,
-            scope: Arc::new(scopes::Layout::new(self, &image.config)),
+            scope: Arc::new(scopes::Layout::new(self, &image.input.config)),
             instance,
             events: self.events.clone(),
             routes,
@@ -936,23 +943,10 @@ pub struct Deployment {
     selection: ComponentSelection<'static>,
 }
 impl Registered {
-    /// A legacy name grant can survive an approval upgrade if the same
-    /// filters still select exactly the clients bound by this factory.
-    pub fn matches_clients(&self, compiled: &[Shape], grants: &[String]) -> Result<bool> {
-        let policy = ClientPolicy {
-            grants: Manifest::new(self.0.id).allow_discovery(grants)?,
-            resident: self.0.policy.resident.clone(),
-        };
-        Ok(policy
-            .select(&self.0.spec, compiled)?
-            .into_iter()
-            .eq(self.0.discovered.iter()))
-    }
-
     /// Verify a replacement under the original grants and declaration without
     /// reserving permanent names for clients that cannot join the live slot.
     pub fn validate_clients(&self, compiled: &[Shape]) -> Result<()> {
-        self.0.validate_clients(compiled)
+        self.0.validate_clients(compiled, false)
     }
 
     /// Listeners and service exports must become visible in one kernel commit.

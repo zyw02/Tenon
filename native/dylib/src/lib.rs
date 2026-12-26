@@ -42,6 +42,13 @@ pub use plugin_abi::{Reply, Request, Result};
 /// Deployment configuration. Two equal selections preserve the live instance.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Artifact {
+    input: ImageInput,
+    #[cfg(feature = "services")]
+    name_grants_only: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ImageInput {
     path: PathBuf,
     sha256: [u8; 32],
     config: String,
@@ -61,14 +68,33 @@ impl Artifact {
     /// jobs and hooks. Finalizers must not retain resources or start work.
     pub unsafe fn approved(path: PathBuf, sha256: [u8; 32], config: String) -> Self {
         Self {
-            path,
-            sha256,
-            config,
+            input: ImageInput {
+                path,
+                sha256,
+                config,
+                #[cfg(feature = "services")]
+                config_format: plugin_abi::services::ConfigFormat::Text,
+                #[cfg(feature = "shared-runtime")]
+                shared: false,
+            },
             #[cfg(feature = "services")]
-            config_format: plugin_abi::services::ConfigFormat::Text,
-            #[cfg(feature = "shared-runtime")]
-            shared: false,
+            name_grants_only: false,
         }
+    }
+
+    /// A legacy approval grants name lookup but cannot authorize additional
+    /// typed clients. Explicit imports and exports are always verified.
+    #[cfg(feature = "services")]
+    pub fn name_grants_only(mut self) -> Self {
+        self.name_grants_only = true;
+        self
+    }
+
+    /// Compare runtime inputs after checking that the effective client
+    /// bindings match. Adding approval metadata alone need not restart a slot.
+    #[cfg(feature = "services")]
+    pub fn same_input(&self, other: &Self) -> bool {
+        self.input == other.input
     }
 
     /// Select a profile against the original approved default. Legacy readers
@@ -94,7 +120,7 @@ impl Artifact {
         };
         // SAFETY: the caller supplies the approval for this exact image.
         let mut image = unsafe { Self::approved(path, sha256, text) };
-        image.config_format = format;
+        image.input.config_format = format;
         image
     }
 
@@ -108,13 +134,13 @@ impl Artifact {
     /// work. The host rejects detectable violations before running the image.
     #[cfg(feature = "shared-runtime")]
     pub unsafe fn allow_shared(mut self) -> Self {
-        self.shared = true;
+        self.input.shared = true;
         self
     }
 
     fn shared(&self) -> bool {
         #[cfg(feature = "shared-runtime")]
-        return self.shared;
+        return self.input.shared;
         #[cfg(not(feature = "shared-runtime"))]
         false
     }
