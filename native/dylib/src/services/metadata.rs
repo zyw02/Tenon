@@ -7,10 +7,6 @@ use object::{
 };
 use std::{fs::File, path::Path};
 
-/// Keep contract records even when the linker collects unused sections.
-pub const CONTRACT_LINKER_SCRIPT: &str =
-    "SECTIONS { .aios.contracts : { KEEP(*(.aios.contracts)) } } INSERT AFTER .text;";
-
 /// Read the private, digest-checked image before publishing an approval.
 pub fn image_contracts(path: &Path) -> Result<Vec<Shape>> {
     file_contracts(&File::open(path)?)

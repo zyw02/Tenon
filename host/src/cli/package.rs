@@ -81,12 +81,7 @@ pub(super) fn build(home: &Path, name: &str, source: &Path, dist: &Path) -> Resu
     let output = dist.join(name);
     let filename = format!("{name}.so");
     let image = stage.0.join(&filename);
-    let script = stage.0.join("contracts.ld");
-    fs::write(&script, dylib_loader::services::CONTRACT_LINKER_SCRIPT)?;
     let mut rustc = compiler::rustc(home, false);
-    rustc
-        .arg("-Clink-arg=-T")
-        .arg(format!("-Clink-arg={}", script.display()));
     if !spec["contract"].is_null() {
         rustc.arg("--extern").arg(format!(
             "plugin_contracts={}",
@@ -105,7 +100,6 @@ pub(super) fn build(home: &Path, name: &str, source: &Path, dist: &Path) -> Resu
             .arg("-o")
             .arg(&image),
     )?;
-    fs::remove_file(script)?;
     let declaration = describe(home, &image)?;
     let mut doc = Host::package_manifest(name, declaration.clone())?;
     doc["dylib"] =
@@ -116,7 +110,7 @@ pub(super) fn build(home: &Path, name: &str, source: &Path, dist: &Path) -> Resu
     dylib_loader::services::image_contracts(&image)?;
     doc["dylib"]["sha256"] = json!(sha);
     write_json(&stage.0.join("plugin.json"), &doc)?;
-    let _guard = files::lock(&dist)?;
+    let guard = files::lock(&dist)?;
     check_dir(&output)?;
     if output.try_exists()? {
         for file in fs::read_dir(&output)? {
@@ -133,6 +127,7 @@ pub(super) fn build(home: &Path, name: &str, source: &Path, dist: &Path) -> Resu
     } else {
         fs::rename(&stage.0, &output)?;
     }
+    drop(guard);
     println!(
         "{}  SHA-256 {sha}\n{}",
         output.join(filename).display(),
@@ -280,7 +275,7 @@ impl Admission<'_> {
         };
         // The early slot check is a preflight. Re-read the profile under
         // the same lock as profile imports and hold it through publication.
-        let _guard = if install {
+        let guard = if install {
             files::lock(self.dest)?
         } else {
             files::lock_shared(self.dest)?
@@ -289,6 +284,8 @@ impl Admission<'_> {
         if let Some(staged) = staged {
             publish(&stage.0, self.dest, &staged)?;
         }
+        // A paused reader of stdout must not block another profile writer.
+        drop(guard);
         let action = if install { "installed" } else { "verified" };
         println!("{action} {name} (id: {id}, profile: {})", self.profile);
         Ok(())

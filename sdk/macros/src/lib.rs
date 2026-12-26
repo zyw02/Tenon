@@ -1003,7 +1003,7 @@ fn parse_accessor(args: TokenStream, item: TokenStream, backend: Backend) -> Tok
             if writable {
                 metadata.push(quote!("set", "\0", "1", "\0", #set_sig, "\0",));
             }
-            let record = image::contract_record(&key, &version, &metadata);
+            let record = image::contract_record(marker, &key, &version, &metadata);
             let set = writable.then(|| quote! {("set",1),});
             let set_sig = writable.then(|| quote! {("set",#set_sig),});
             return Ok(quote! {
