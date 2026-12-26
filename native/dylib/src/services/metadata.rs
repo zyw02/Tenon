@@ -7,12 +7,15 @@ use object::{
 };
 use std::{fs::File, path::Path};
 
-/// Read the private, digest-checked image before publishing an approval.
-pub fn image_contracts(path: &Path) -> Result<Vec<Shape>> {
-    file_contracts(&File::open(path)?)
+/// Apply the loader's read-only checks before publishing a service image.
+pub fn check_image(path: &Path) -> Result<Vec<Shape>> {
+    let file = File::open(path)?;
+    crate::image::preflight(&file, crate::image::Entry::Service)?;
+    read_contracts(&file)
 }
 
-pub(crate) fn file_contracts(file: &File) -> Result<Vec<Shape>> {
+/// Inspect metadata across SDK builds. Use [`check_image`] for admission.
+pub fn read_contracts(file: &File) -> Result<Vec<Shape>> {
     let data = ReadCache::new(file);
     let elf = ElfFile64::<object::LittleEndian, _>::parse(&data)?;
     let mut sections = elf

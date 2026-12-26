@@ -52,8 +52,7 @@ fn run(dir: &Path, args: &[&str]) -> Value {
 }
 
 fn prepared_kernel() -> Command {
-    // Cargo runs tests from host/ even when invoked at the workspace root.
-    // Resolve the SDK before the subprocess moves to its temporary directory.
+    // Cargo runs tests from host/, including for workspace-relative SDKs.
     let path = PathBuf::from(std::env::var_os("PLUGIN_SDK_HOME").unwrap());
     let home = if path.is_relative() && !path.join("kernel").is_file() {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(path)
@@ -158,27 +157,38 @@ fn admission_checks_the_locked_profile_and_preserves_compiled_contracts() {
             .map(|name| fs::read(dir.join("dist/reader").join(name)).unwrap())
     };
     let good = package();
-    // The plugin does not import or export this service. Its methods still
-    // count toward the same per-contract limit as check and install.
+    let reject_build = |candidate: String, expected: &str| {
+        fs::write(dir.join("reader.rs"), candidate).unwrap();
+        let rejected = execute(&["build", "reader", "--src", "reader.rs"]);
+        let err = String::from_utf8_lossy(&rejected.stderr);
+        assert!(
+            !rejected.status.success() && err.contains(expected),
+            "{err}"
+        );
+        assert!(package() == good);
+    };
+    reject_build(
+        source.replace(
+            "Ok(())",
+            r#"
+        thread_local! { static SLOT: std::cell::Cell<u8> = const { std::cell::Cell::new(0) }; }
+        SLOT.with(|p| std::hint::black_box(p).set(1));
+        Ok(())"#,
+        ),
+        "plugin TLS",
+    );
+    // Unused contracts still count toward the method limit.
     let methods: String = (0..129)
         .map(|n| format!("async fn read{n}(&self) -> Result<()>;\n"))
         .collect();
-    fs::write(
-        dir.join("reader.rs"),
+    reject_build(
         format!(
             r#"{source}
         #[service(key = "unused", version = "1.0", wire)]
         pub trait Unused {{ {methods} }}"#
         ),
-    )
-    .unwrap();
-    let rejected = execute(&["build", "reader", "--src", "reader.rs"]);
-    let err = String::from_utf8_lossy(&rejected.stderr);
-    assert!(
-        !rejected.status.success() && err.contains("unused exceeds 128 methods"),
-        "{err}"
+        "unused exceeds 128 methods",
     );
-    assert!(package() == good, "failed build replaced a valid package");
     let reader = fs::File::open(dir).unwrap();
     reader.try_lock().unwrap();
     for action in ["check", "install"] {
@@ -206,9 +216,9 @@ fn admission_checks_the_locked_profile_and_preserves_compiled_contracts() {
             .map(|name| fs::read(dir.join(name)).unwrap())
     };
     let original = read();
-    // Even an unused service must survive linker garbage collection. Reading
-    // its contract must not add it to the portable list of dependencies.
-    let compiled = dylib_loader::services::image_contracts(&dir.join("reader.so")).unwrap();
+    // Linker collection must preserve even unused contracts.
+    let file = fs::File::open(dir.join("reader.so")).unwrap();
+    let compiled = dylib_loader::services::read_contracts(&file).unwrap();
     let mut keys: Vec<_> = compiled.iter().map(|shape| shape.key.as_str()).collect();
     keys.sort_unstable();
     assert_eq!(keys, ["cache", "enabled", "fixed", "memory"]);
@@ -218,7 +228,6 @@ fn admission_checks_the_locked_profile_and_preserves_compiled_contracts() {
     assert_eq!(property("fixed").methods["get"], 0);
     assert!(!property("fixed").methods.contains_key("set"));
 
-    // A plugin with no service traits has a valid, versioned section too.
     let empty = build(
         r#"use plugin_sdk::prelude::*;
         #[plugin(name = "reader")]
@@ -245,8 +254,7 @@ fn admission_checks_the_locked_profile_and_preserves_compiled_contracts() {
     unchanged(&empty, "expected an exact service name");
     profile(&["cache"]);
 
-    // A product may deploy an image and a trusted approval directly. Use a
-    // separate directory to leave the CLI's installed package untouched.
+    // Load directly, independently of the installed package.
     let direct = dir.join("direct");
     let settings = Path::new("profiles").join(PROFILE).join("profile.json");
     fs::create_dir_all(direct.join(&settings).parent().unwrap()).unwrap();
@@ -264,9 +272,7 @@ fn admission_checks_the_locked_profile_and_preserves_compiled_contracts() {
             .unwrap()
     };
     let started = direct.join("reader-started");
-    // Keep the manifest valid and approve the changed digest. Only the
-    // retained metadata can reject either of these otherwise valid files.
-    use object::{Object, ObjectSection, read::elf::ElfFile64};
+    use object::{Object, ObjectSection, ObjectSymbol, read::elf::ElfFile64};
     use ring::digest;
     let [image, manifest] = good;
     let elf = ElfFile64::<object::LittleEndian, _>::parse(&image[..]).unwrap();
@@ -290,6 +296,15 @@ fn admission_checks_the_locked_profile_and_preserves_compiled_contracts() {
         assert!(!output.status.success() && err.contains(error), "{err}");
         assert!(!started.exists());
     };
+    let entry = elf
+        .dynamic_symbols()
+        .find(|s| s.name().ok() == Some("aios_describe_v1"))
+        .unwrap();
+    change(
+        entry.name_bytes().unwrap(),
+        b'_',
+        "expected a service image",
+    );
     change(
         section.name_bytes().unwrap(),
         b'_',
@@ -407,7 +422,6 @@ fn legacy_discovery_stays_closed_until_an_explicit_grant_is_applied() {
             sha,
         ]);
     }
-    // Pin the approval to the three fields accepted by the original host.
     let path = dir.join("browser.approved.json");
     let approval: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     let legacy = json!({

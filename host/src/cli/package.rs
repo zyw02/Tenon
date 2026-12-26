@@ -107,7 +107,7 @@ pub(super) fn build(home: &Path, name: &str, source: &Path, dist: &Path) -> Resu
     let sha = manifest::bind(&image, &doc)?;
     // Validate the final file after binding the manifest. A compiler can
     // retain extra contracts even if they are absent from the declaration.
-    dylib_loader::services::image_contracts(&image)?;
+    dylib_loader::services::check_image(&image)?;
     doc["dylib"]["sha256"] = json!(sha);
     write_json(&stage.0.join("plugin.json"), &doc)?;
     let guard = files::lock(&dist)?;
@@ -253,7 +253,7 @@ impl Admission<'_> {
             return Err("unapproved artifact digest".into());
         }
         manifest::verify(&image, &manifest::binding(&doc)?)?;
-        dylib_loader::services::image_contracts(&image)?;
+        dylib_loader::services::check_image(&image)?;
         doc.as_object_mut().unwrap().remove("dylib");
         // The portable manifest lists explicit declarations only. Discovery
         // grants belong to the local profile and cannot change this document.

@@ -9,7 +9,7 @@ use support::*;
 #[test]
 fn direct_rustc_keeps_unused_contracts_with_linker_gc() {
     use object::{SectionFlags, elf::SHF_GNU_RETAIN};
-    use plugin_dylib_host::services::image_contracts;
+    use plugin_dylib_host::services::check_image;
 
     let lab = Lab::new();
     let source = lab.0.join("unused.rs");
@@ -54,7 +54,7 @@ fn direct_rustc_keeps_unused_contracts_with_linker_gc() {
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
-        image_contracts(&path)
+        check_image(&path)
     };
     let mut records = compile(1).unwrap();
     records.sort_by(|a, b| a.key.cmp(&b.key));
@@ -69,8 +69,7 @@ fn direct_rustc_keeps_unused_contracts_with_linker_gc() {
         assert_eq!(record.methods["ping"], 0);
     }
 
-    // Check every input section before the linker coalesces them. A retained
-    // version marker alone could hide an unprotected contract in the output.
+    // Check each input section before the linker coalesces them.
     let (obj, mut cmd) = lab.compiler(source.to_str().unwrap(), "gc-object");
     assert!(
         cmd.args(["--emit=obj", "-Ccodegen-units=1"])
@@ -117,7 +116,7 @@ fn rejected(path: &Path, needle: &str) {
 #[cfg(feature = "services")]
 #[tokio::test]
 async fn service_start_and_replacement_require_contracts_before_mapping() {
-    use plugin_dylib_host::services::{Contracts, Description, image_contracts};
+    use plugin_dylib_host::services::{Contracts, Description, check_image};
     use plugin_sdk::host;
 
     let lab = Lab::new();
@@ -131,7 +130,7 @@ async fn service_start_and_replacement_require_contracts_before_mapping() {
     fs::write(&bad, bytes).unwrap();
     // Approve the modified digest directly, without going through the CLI.
     let mut spec = Description::new("text-provider");
-    spec.provide = image_contracts(&good).unwrap();
+    spec.provide = check_image(&good).unwrap();
     let contracts = Contracts::new().with_incremental_services();
     let h = Host::new(BUDGET, 4, WAIT).unwrap();
     let mut builder = host::builder();
