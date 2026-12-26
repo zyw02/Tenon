@@ -115,7 +115,8 @@ fn named_isolation_shadows_only_the_selected_contract_and_reactivates_local_inje
 
 #[test]
 fn scoped_discovery_excludes_other_scopes_self_and_group_members() {
-    use kernel::ComponentSelection;
+    use kernel::{ComponentSelection, ScopeLabel, ServiceKey};
+    let shadow = [(ServiceKey::named(Value::ID, "same"), ScopeLabel::new())];
     let mut builder = KernelBuilder::new();
     for name in ["same", "same#peer", "other", "member"] {
         builder
@@ -131,7 +132,9 @@ fn scoped_discovery_excludes_other_scopes_self_and_group_members() {
         .uses_group::<Value>("group", 0)
         .provide_named::<Value>("self", 0);
     builder
-        .register(reader, |ctx| {
+        .register(reader, move |ctx| {
+            ctx.isolate_keys(&shadow)
+                .provide_named::<Value>("same", Box::new(9))?;
             ctx.provide_named::<Value>("self", Box::new(0))
         })
         .unwrap();
@@ -159,7 +162,13 @@ fn scoped_discovery_excludes_other_scopes_self_and_group_members() {
                 ctx.discovered_names::<Value>().unwrap(),
                 ["same", "same#peer"]
             );
-            assert!(ctx.get_discovered::<Value>("same").unwrap().is_some());
+            let local = ctx.isolate_keys(&shadow);
+            assert_eq!(local.discovered_names::<Value>().unwrap(), ["same#peer"]);
+            assert!(local.get_discovered::<Value>("same").unwrap().is_none());
+            let private = local.get_named::<Value>("same").unwrap().unwrap();
+            assert_eq!(private.invoke(|v, _| *v).unwrap(), 9);
+            let public = ctx.get_discovered::<Value>("same").unwrap().unwrap();
+            assert_eq!(public.invoke(|v, _| *v).unwrap(), 1);
             assert!(ctx.get_discovered::<Value>("same#peer").unwrap().is_some());
             for hidden in ["self", "other", "member", "group"] {
                 assert!(ctx.get_discovered::<Value>(hidden).unwrap().is_none());
