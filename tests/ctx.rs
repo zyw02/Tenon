@@ -114,6 +114,55 @@ fn named_isolation_shadows_only_the_selected_contract_and_reactivates_local_inje
 }
 
 #[test]
+fn scoped_discovery_excludes_other_scopes_self_and_group_members() {
+    use kernel::ComponentSelection;
+    let mut builder = KernelBuilder::new();
+    for name in ["same", "other", "member"] {
+        builder
+            .register(
+                Manifest::new(name).provide_named::<Value>(name, 0),
+                move |ctx| ctx.provide_named::<Value>(name, Box::new(1)),
+            )
+            .unwrap();
+    }
+    let reader = Manifest::new("reader")
+        .with_dynamic_lookups()
+        .allow_scoped_service_discovery::<Value>()
+        .uses_group::<Value>("group", 0)
+        .provide_named::<Value>("self", 0);
+    builder
+        .register(reader, |ctx| {
+            ctx.provide_named::<Value>("self", Box::new(0))
+        })
+        .unwrap();
+    let kernel = builder.build();
+    kernel
+        .set_target("remote", Target::from_ids(&["other"]))
+        .unwrap();
+    kernel
+        .set_target(
+            "local",
+            Target::new(&[
+                ComponentSelection::new("reader").bind_group::<Value>("group", &[Some("member")]),
+                ComponentSelection::new("member"),
+                ComponentSelection::new("same"),
+            ]),
+        )
+        .unwrap();
+    kernel
+        .service_named::<Value>("local", "self")
+        .unwrap()
+        .call(|_, ctx| {
+            assert_eq!(ctx.discovered_names::<Value>().unwrap(), ["same"]);
+            assert!(ctx.get_discovered::<Value>("same").unwrap().is_some());
+            for hidden in ["self", "other", "member", "group"] {
+                assert!(ctx.get_discovered::<Value>(hidden).unwrap().is_none());
+            }
+        })
+        .unwrap();
+}
+
+#[test]
 fn discovery_is_granted_per_caller_and_bound_to_one_invocation() {
     use kernel::ComponentSelection;
     let mut builder = KernelBuilder::new();

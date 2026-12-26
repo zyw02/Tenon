@@ -59,9 +59,16 @@ type Layers = BTreeMap<Key, Vec<Layer>>;
 
 #[cfg(feature = "ctx")]
 #[derive(Clone, Debug, Default)]
+struct Discovery {
+    scope: bool,
+    patterns: BTreeSet<String>,
+}
+
+#[cfg(feature = "ctx")]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct Declarations {
     injection: Layers,
-    discovery: BTreeMap<TypeId, BTreeSet<String>>,
+    discovery: BTreeMap<TypeId, Discovery>,
     #[cfg(feature = "contract-metadata")]
     descriptor: Option<Arc<dyn std::any::Any + Send + Sync>>,
 }
@@ -79,7 +86,11 @@ impl crate::Manifest {
             return Ok(self);
         }
         let data = Arc::make_mut(self.declarations.get_or_insert_default());
-        let allowed = data.discovery.entry(TypeId::of::<S>()).or_default();
+        let allowed = &mut data
+            .discovery
+            .entry(TypeId::of::<S>())
+            .or_default()
+            .patterns;
         for pattern in patterns {
             let name = pattern.strip_suffix(".*").unwrap_or(pattern);
             if name.is_empty()
@@ -97,22 +108,35 @@ impl crate::Manifest {
         Ok(self)
     }
 
+    /// Host opt-in for named services of one type in the current scope.
+    /// Invocation visibility, route exclusions and readiness still apply.
+    #[doc(hidden)]
+    pub fn allow_scoped_service_discovery<S: Service>(mut self) -> Self {
+        let data = Arc::make_mut(self.declarations.get_or_insert_default());
+        data.discovery.entry(TypeId::of::<S>()).or_default().scope = true;
+        self
+    }
+
     pub(crate) fn has_discovery<S: Service>(&self) -> bool {
         self.declarations
             .as_ref()
             .is_some_and(|d| d.discovery.contains_key(&TypeId::of::<S>()))
     }
 
-    pub(crate) fn discovery_granted<S: Service>(&self, name: &str) -> bool {
-        let Some(patterns) = self
+    /// Inspect the configured grant during host assembly. This alone does
+    /// not establish that a service is visible in an invocation.
+    #[doc(hidden)]
+    pub fn discovery_granted<S: Service>(&self, name: &str) -> bool {
+        let Some(policy) = self
             .declarations
             .as_ref()
             .and_then(|d| d.discovery.get(&TypeId::of::<S>()))
         else {
             return false;
         };
-        patterns.contains(name)
-            || patterns.iter().any(|p| {
+        policy.scope
+            || policy.patterns.contains(name)
+            || policy.patterns.iter().any(|p| {
                 p.strip_suffix('*')
                     .is_some_and(|prefix| name.len() > prefix.len() && name.starts_with(prefix))
             })
