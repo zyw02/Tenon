@@ -151,8 +151,8 @@ def export_source(roots):
         mode, _, oid = meta.split()
         path = project_path(os.fsdecode(name), mode)
         expected[f"kernel/{path}"] = (oid.decode("ascii"), mode == b"100755")
-    if "kernel/verify" not in expected:
-        raise SystemExit("missing verification entry point")
+    if "kernel/verify" not in expected or not expected["kernel/verify"][1]:
+        raise SystemExit("expected executable verify in the commit")
 
     output = ROOT / "target"
     output.mkdir(exist_ok=True)
@@ -164,13 +164,16 @@ def export_source(roots):
         fd = os.open(temp, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=directory)
         try:
             with os.fdopen(fd, "w+b") as stream:
-                subprocess.run(["git", "archive", "--format=tar", "--prefix=kernel/",
+                subprocess.run(["git", "-c", "tar.umask=0022", "archive",
+                                "--format=tar", "--prefix=kernel/",
                                 revision, "--", *roots], cwd=ROOT, stdout=stream, check=True)
                 os.fsync(stream.fileno())
                 stream.seek(0)
                 with tarfile.open(fileobj=stream, mode="r:") as archive:
                     for entry in archive:
                         if entry.isdir():
+                            if entry.mode != 0o755:
+                                raise SystemExit(f"invalid directory permissions: {entry.name}")
                             continue
                         if not entry.isfile() or entry.name not in expected:
                             raise SystemExit(f"invalid archive entry: {entry.name}")
@@ -180,7 +183,7 @@ def export_source(roots):
                         with archive.extractfile(entry) as data:
                             for chunk in iter(lambda: data.read(65536), b""):
                                 blob.update(chunk)
-                        if blob.hexdigest() != oid or bool(entry.mode & 0o111) != executable:
+                        if blob.hexdigest() != oid or entry.mode != (0o755 if executable else 0o644):
                             raise SystemExit(f"archive differs from commit: {entry.name}")
                 if expected:
                     raise SystemExit(f"missing archive entry: {min(expected)}")

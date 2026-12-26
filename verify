@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Commands here are also the entry points for automated checks.
 set -euo pipefail
-cd -- "$(dirname -- "$0")"
+unset CDPATH
+cd -P -- "$(dirname -- "$0")"
 root=$(pwd -P)
 project=(Cargo.toml Cargo.lock rust-toolchain.toml README.md verify src host native sdk examples tests verification tools bridge docs AGENTS.md .gitignore)
 usage() {
@@ -34,8 +35,17 @@ export PYTHONDONTWRITEBYTECODE=1
 unset PYTHONOPTIMIZE
 # Preserve the version pin when a check enters a temporary consumer workspace.
 export RUSTUP_TOOLCHAIN=1.98.1
+# Check the bootstrap files before executing either interpreter on them.
+if [[ ! -d verification || -L verification ]]; then
+    echo 'Expected a local verification directory' >&2; exit 1
+fi
+for path in verify verification/check_layout.py verification/suites.sh; do
+    if [[ ! -f $path || -L $path ]]; then
+        echo "Expected a regular local file: $path" >&2; exit 1
+    fi
+done
 if [[ $1 == source ]]; then
-    exec python3 -B verification/check_layout.py --export "${project[@]}"
+    exec python3 -IB verification/check_layout.py --export "${project[@]}"
 fi
 # Disposable builds run outside the checkout. Never copy local registry credentials.
 if [[ $1 == fetch ]]; then
@@ -53,12 +63,12 @@ if [[ $1 == build ]]; then
     cargo fetch --locked
     exec cargo run --locked --bin kernel -- prepare
 fi
+# Validate the checkout before loading the suite or compiling test fixtures.
+python3 -IB verification/check_layout.py
 scratch=$(mktemp -d)
 trap 'rm -r -- "$scratch"' EXIT
 scratch=$(cd "$scratch" && pwd -P)
-source verification/suites.sh
-# Validate the checkout before compiling any test fixtures.
-python3 -B verification/check_layout.py
+source ./verification/suites.sh
 case "$1" in
     fetch) fetch_dependencies ;;
     test) CARGO_TARGET_DIR="$targets/workspace-test" workspace_tests ;;

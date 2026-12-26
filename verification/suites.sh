@@ -38,7 +38,7 @@ benchmark() (
 # Copy only project files. npm ci can replace node_modules, so it runs in a
 # disposable tree. Independent authors also build from a second source path.
 copy_project() {
-    python3 -B verification/check_layout.py --snapshot "$1" "${project[@]}"
+    python3 -IB verification/check_layout.py --snapshot "$1" "${project[@]}"
 }
 
 # Work only inside disposable copies. A second validation after a build must
@@ -60,8 +60,31 @@ snapshot_check() (
     [[ ! -e $copy/target && ! -e $copy/sdk/cordis/.npmrc && ! -e $copy/sdk/.cargo/credentials.toml ]]
     rm -- target/custom/fixture/main.rs sdk/cordis/.npmrc sdk/.cargo/credentials.toml
 
-    # Reject a linked source file before Cargo reads the unpacked project.
     cd "$copy"
+    # Neither interpreter may run a redirected bootstrap file.
+    local script
+    for script in verification/suites.sh verification/check_layout.py; do
+        mv "$script" "$scratch/original"
+        if [[ $script == *.sh ]]; then
+            printf 'touch "%s"\n' "$scratch/followed" > "$scratch/link-probe"
+        else
+            printf 'raise SystemExit(0)\n' > "$scratch/link-probe"
+        fi
+        ln -s "$scratch/link-probe" "$script"
+        if ./verify test >"$scratch/bootstrap" 2>&1; then exit 1; fi
+        grep -Fq "Expected a regular local file: $script" "$scratch/bootstrap"
+        [[ ! -e $scratch/followed ]]
+        unlink "$script"
+        mv "$scratch/original" "$script"
+    done
+    mv verification "$scratch/scripts"
+    ln -s "$scratch/scripts" verification
+    if ./verify source >"$scratch/bootstrap" 2>&1; then exit 1; fi
+    grep -q 'Expected a local verification directory' "$scratch/bootstrap"
+    unlink verification
+    mv "$scratch/scripts" verification
+
+    # Reject a linked source file before Cargo reads the unpacked project.
     mv sdk/src/lib.rs "$scratch/external.rs"
     ln -s "$scratch/external.rs" sdk/src/lib.rs
     if ./verify test >"$scratch/linked-file" 2>&1; then exit 1; fi
@@ -84,6 +107,8 @@ snapshot_check() (
         export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
         git init -q --template=
         git config core.hooksPath /dev/null
+        git config tar.umask 0100
+        git config core.filemode true
         git config user.name Verification
         git config user.email verification@example.invalid
         git add -- .
@@ -96,11 +121,23 @@ snapshot_check() (
            $(cat "$scratch/sentinel") == untouched && ! -L target/kernel-source.tar ]]
         tail -1 "$scratch/receipt" | sha256sum -c -
         tar -xOf target/kernel-source.tar kernel/sdk/src/lib.rs | cmp - sdk/src/lib.rs
+        mkdir "$scratch/unpacked"
+        (umask 022; tar -xf target/kernel-source.tar -C "$scratch/unpacked")
+        [[ $(stat -c %a "$scratch/unpacked/kernel/verify") == 755 ]]
+        "$scratch/unpacked/kernel/verify" --help >/dev/null
         mkdir -p .git/info
         echo 'sdk/src/lib.rs export-ignore' > .git/info/attributes
         if ./verify source >"$scratch/incomplete" 2>&1; then exit 1; fi
         grep -q 'missing archive entry' "$scratch/incomplete"
         rm -- .git/info/attributes
+        chmod -x verify
+        git add --chmod=-x verify
+        git commit -qm 'non-executable entry'
+        if bash verify source >"$scratch/mode-check" 2>&1; then exit 1; fi
+        grep -q 'expected executable verify' "$scratch/mode-check"
+        tail -1 "$scratch/receipt" | sha256sum -c -
+        chmod +x verify
+        git add --chmod=+x verify
         ln -s lib.rs sdk/src/symlink.rs
         git add sdk/src/symlink.rs
         git commit -qm 'symlink in the committed tree'
