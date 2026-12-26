@@ -17,6 +17,16 @@ ROOT = Path(__file__).resolve().parents[1]
 ENTRY = "host/src/main.rs"
 LOCAL_FILES = {"credentials", "credentials.toml", "npmrc", ".npmrc"}
 HIDDEN_INPUTS = {".gitignore", "native/dylib/.gitignore", "native/dylib/.cargo/config.toml"}
+INPUTS = "verification/inputs.toml"
+BOOTSTRAP = {INPUTS, "verify", "verification/check_layout.py", "verification/suites.sh",
+             "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ENTRY, "src/lib.rs"} | HIDDEN_INPUTS
+MEMBERS = {
+    "kernel": "Cargo.toml",
+    "plugin-host": "host/Cargo.toml",
+    "greeting-plugin": "examples/greeting-plugin/Cargo.toml",
+    "plugin-sdk": "sdk/Cargo.toml",
+    "plugin-macros": "sdk/macros/Cargo.toml",
+}
 ADAPTER_FIXTURES = {
     f"adapter/ecosystems/claude-code/tests/fixtures/{name}/.claude-plugin/plugin.json"
     for name in ("dice-tool", "middleware-probe")
@@ -28,19 +38,18 @@ ADAPTER_INPUTS = ADAPTER_FIXTURES | {
     "adapter/ecosystems/dsh/Cargo.toml", "adapter/ecosystems/openclaw/Cargo.toml",
     "adapter/ecosystems/claude-code/Cargo.toml",
     "adapter/ecosystems/dsh/tests/fixtures/service-mirror.test.mjs",
+    "adapter/ecosystems/dsh/tests/fixtures/mock-llm.test.mjs",
+    "adapter/ecosystems/dsh/tests/fixtures/profile-overlay.test.mjs",
+    "adapter/ecosystems/dsh/tests/fixtures/tool-root-sync.test.mjs",
+    "adapter/ecosystems/dsh/tests/fixtures/red-8x8.png",
+    "adapter/ecosystems/dsh/tests/sdk-minimal-fs-local.rs",
+    "adapter/ecosystems/dsh/tests/sdk-minimal-read-image.rs",
+    "adapter/ecosystems/dsh/tests/sdk-minimal-service-sync.rs",
+    "adapter/ecosystems/dsh/tests/sdk-minimal-tool-bash.rs",
+    "adapter/ecosystems/dsh/tests/sdk-minimal-tool-registry-native.rs",
     "adapter/ecosystems/dsh/tests/sdk-minimal-tool-fs.rs",
     "adapter/ecosystems/openclaw/tests/correlation-id-generator.rs",
     "adapter/ecosystems/claude-code/tests/dice-tool.rs",
-}
-INPUTS = "verification/inputs.toml"
-BOOTSTRAP = {INPUTS, "verify", "verification/check_layout.py", "verification/suites.sh",
-             "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ENTRY, "src/lib.rs"} | HIDDEN_INPUTS
-MEMBERS = {
-    "kernel": "Cargo.toml",
-    "plugin-host": "host/Cargo.toml",
-    "greeting-plugin": "examples/greeting-plugin/Cargo.toml",
-    "plugin-sdk": "sdk/Cargo.toml",
-    "plugin-macros": "sdk/macros/Cargo.toml",
 }
 
 
@@ -250,8 +259,6 @@ def export_source(roots):
         path = project_path(os.fsdecode(name), mode, roots)
         expected[f"kernel/{path}"] = (oid.decode("ascii"), mode == b"100755")
     files = sorted(name.removeprefix("kernel/") for name in expected)
-    if any(name.startswith("adapter/") for name in files):
-        roots = [*roots, "adapter"]
     check_inputs(files, roots, lambda: git("cat-file", "blob", f"{revision}:{INPUTS}"))
     check_names(files)
     if not expected["kernel/verify"][1]:
