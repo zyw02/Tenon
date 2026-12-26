@@ -137,6 +137,32 @@ fn admission_checks_the_locked_profile_and_preserves_compiled_contracts() {
     "#;
     profile(&["cache"]);
     let digest = build(source);
+    let package = || {
+        ["reader.so", "plugin.json"]
+            .map(|name| fs::read(dir.join("dist/reader").join(name)).unwrap())
+    };
+    let good = package();
+    // The plugin does not import or export this service. Its methods still
+    // count toward the same per-contract limit as check and install.
+    let methods: String = (0..129)
+        .map(|n| format!("async fn read{n}(&self) -> Result<()>;\n"))
+        .collect();
+    fs::write(
+        dir.join("reader.rs"),
+        format!(
+            r#"{source}
+        #[service(key = "unused", version = "1.0", wire)]
+        pub trait Unused {{ {methods} }}"#
+        ),
+    )
+    .unwrap();
+    let rejected = execute(&["build", "reader", "--src", "reader.rs"]);
+    let err = String::from_utf8_lossy(&rejected.stderr);
+    assert!(
+        !rejected.status.success() && err.contains("unused exceeds 128 methods"),
+        "{err}"
+    );
+    assert!(package() == good, "failed build replaced a valid package");
     let reader = fs::File::open(dir).unwrap();
     reader.try_lock().unwrap();
     for action in ["check", "install"] {
@@ -221,6 +247,97 @@ fn commands_target_a_specific_running_profile() {
     );
     assert_eq!(run(dir, &["stop", "--profile", "second"])["loaded"], 0);
     assert!(second.0.wait().unwrap().success());
+}
+
+#[test]
+#[ignore = "requires PLUGIN_SDK_HOME from kernel prepare and rustc on PATH"]
+fn legacy_discovery_stays_closed_until_an_explicit_grant_is_applied() {
+    use serde_json::json;
+    const PROFILE: &str = "legacy";
+    let kernel = PathBuf::from(std::env::var_os("PLUGIN_SDK_HOME").unwrap()).join("kernel");
+    let work =
+        Workspace(std::env::temp_dir().join(format!("kernel grants {}", std::process::id())));
+    let dir = &work.0;
+    fs::create_dir(dir).unwrap();
+    let profile = |grants: Option<Value>| {
+        let mut rows = json!([{"id":"echo","name":"echo"}, {"id":"browser","name":"browser"}]);
+        if let Some(grants) = grants {
+            rows[1]["discover"] = grants;
+        }
+        fs::write(dir.join("rows.json"), rows.to_string()).unwrap();
+        run(dir, &["profile", PROFILE, "--file", "rows.json"]);
+    };
+    let package = |args: &[&str]| {
+        let output = Command::new(&kernel)
+            .current_dir(dir)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    profile(None);
+    for name in ["echo", "browser"] {
+        let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../sdk/interop/basic")
+            .join(format!("{name}.rs"));
+        package(&["build", name, "--src", source.to_str().unwrap()]);
+        let file = dir.join("dist").join(name).join("plugin.json");
+        let doc: Value = serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
+        let sha = doc["dylib"]["sha256"].as_str().unwrap();
+        package(&[
+            "install",
+            name,
+            "--profile",
+            PROFILE,
+            "--plugins",
+            ".",
+            "--sha256",
+            sha,
+        ]);
+    }
+    // Exercise the old approval format using a binary built with this SDK.
+    let path = dir.join("browser.approved.json");
+    let mut approval: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    approval.as_object_mut().unwrap().remove("contracts");
+    fs::write(&path, approval.to_string()).unwrap();
+    let mut host = start_with(Command::new(&kernel), dir, PROFILE);
+    let request = |cmd: &[&str]| run(dir, &[cmd, &["--profile", PROFILE]].concat());
+    let invoke = [
+        "call",
+        "demo.browser",
+        "invoke",
+        r#"["example.echo","send","seen"]"#,
+    ];
+    let denied = |cmd: &[&str], reason: &str| {
+        let out = cli(dir)
+            .args(cmd)
+            .args(["--profile", PROFILE, "--plugins", "."])
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success() && err.contains(reason),
+            "{cmd:?}: {err}"
+        );
+    };
+    denied(&invoke, "service unavailable");
+    for grants in [Some(json!([])), None] {
+        profile(grants);
+        assert_eq!(request(&["load", "browser"])["replaced"], false);
+        denied(&invoke, "service unavailable");
+    }
+    profile(Some(json!(["example.echo"])));
+    denied(&["load", "browser"], "discovery grants changed");
+    denied(&invoke, "service unavailable");
+    request(&["remove", "browser"]);
+    request(&["load", "browser"]);
+    assert_eq!(request(&invoke)["result"], "seen");
+    request(&["stop"]);
+    assert!(host.0.wait().unwrap().success());
 }
 
 #[test]

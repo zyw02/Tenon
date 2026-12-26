@@ -141,7 +141,7 @@ impl Host {
                 let image = approval.artifact(directory, name, entry.config.as_ref())?;
                 let plugin = contracts
                     .resolve(id, approval.description.clone())?
-                    .allow_discovery(entry.discover.as_deref().unwrap_or_default())?;
+                    .allow_discovery(&entry.discover)?;
                 let registration = plugin.register_async(&mut builder, &loader)?;
                 initial.push((id, name.clone(), image, approval.description, registration));
             }
@@ -157,7 +157,7 @@ impl Host {
                 Enrollment {
                     description,
                     registration,
-                    discover: profile.0[id].discover.clone().unwrap_or_default(),
+                    discover: profile.0[id].discover.clone(),
                 },
             );
             next.insert(
@@ -314,13 +314,13 @@ impl Host {
         let id = profile.slot(&approval.description.name)?;
         let image = approval.artifact(&source.directory, name, profile.0[id].config.as_ref())?;
         let description = approval.description;
-        let discover = profile.0[id].discover.as_deref().unwrap_or_default();
+        let discover = &profile.0[id].discover;
         let row = &profile.0[id];
         let owner = row.owner.as_deref().map(|v| profile.slot(v)).transpose()?;
         let mut staged = None;
         let mut first = None;
         if let Some(existing) = self.registered.get(id) {
-            if existing.discover != discover {
+            if &existing.discover != discover {
                 return Err(
                     "discovery grants changed; remove the plugin before reloading it".into(),
                 );
@@ -345,7 +345,7 @@ impl Host {
                 Enrollment {
                     description,
                     registration,
-                    discover: discover.to_vec(),
+                    discover: discover.clone(),
                 },
             );
             staged = Some(catalog);
