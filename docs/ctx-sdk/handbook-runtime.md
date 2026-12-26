@@ -63,13 +63,17 @@ kernel sdk-id
 kernel dev greeter --src sdk/interop/basic/dev.rs --config '{"prefix":"Hello"}'
 ```
 
-进程启动后，首行 JSON 的 `plugins` 字段给出本次专用目录。在另一个终端把该路径赋给 `DIR`，等首次装入成功后调用服务。构建错误从标准错误输出，宿主在标准输出上逐行报告 JSON 状态。
+进程启动后，首行 JSON 的 `plugins` 字段给出本次专用目录。在另一个终端进入仓库根目录，把同一运行目录加入 `PATH`，将 `DIR` 设为刚才的 `plugins` 路径。下面沿用[准备构建环境](#准备构建环境)中的 `target/kernel-basic`。等首次装入成功后调用服务。
 
 ```sh
+export PATH="$PWD/target/kernel-basic:$PATH"
+DIR='替换为首行 JSON 中的 plugins 路径'
 kernel call greeter greet '" Ada "' --plugins "$DIR"
 ```
 
-首次返回 `Hello, Ada!`。修改问候语并保存，再调用一次即可看到新版。开发进程监听入口和 rustc 记录的本地输入，合并连续保存。编译失败、接口不兼容或新实例启动被拒时，旧实例继续服务。修改插件 ID 或契约集合时需要重新启动开发会话。
+首次返回 `Hello, Ada!`。把 `greet` 方法里的 `"{}, {name}!"` 改为 `"{}, {name}!!"` 并保存。等第一个终端报告装入成功，再执行同一条 `kernel call`，应返回 `Hello, Ada!!`。命令行的 `--config` 已指定前缀，修改源码里的默认前缀不会改变这次调用的结果。
+
+开发进程监听入口和 rustc 记录的本地输入，合并连续保存。宿主在标准输出上逐行报告 JSON 状态，构建错误写到标准错误。编译失败、接口不兼容或新实例启动被拒时，旧实例继续服务。修改插件 ID 或契约集合时需要重新启动开发会话。
 
 首次编译失败时，rustc 可能尚未列出所需的文件。此时 `dev` 也会检查入口目录下的嵌套 Rust 文件和目录变化。每轮最多检查 4096 个目录项，跳过隐藏目录、`target`、`node_modules` 和符号链接。如果修复的是扫描范围外的文件，保存一次入口文件即可重试。
 

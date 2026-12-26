@@ -86,14 +86,15 @@ fn apply(ctx: _, config: Config) {
 | 注册异步资源与清理 | `ctx.effect(\|\| async { Ok(\|\| async { Ok(()) }) }).await?`，可在回调后传标签。仅登记退出动作可写 `ctx.defer(\|\| async { Ok(()) })`。 |
 | 等待异步 Hook | `ctx.waterfall::<Wrap>(&id, \|\| async { … }).await?`，契约仍需 `asynchronous = true`。 |
 
-可重复触发的异步监听器需要为每次调用保留独立的捕获值。若编译器提示不能移出闭包持有的 `String` 或 `Arc`，可以在进入异步块之前复制这一份值。
+可重复触发的异步监听器需要为每次调用保留独立的捕获值。例如，把上面的 `Format` 监听器换成以下写法，每次进入异步块之前先复制一份日志标签。`Request` 使用同步的 `emit`，它的监听器直接返回 `Ok(())`。
 
 ```rust
-ctx.on::<Request>(move |name| {
-    let prefix = prefix.clone();
+let label = "greeter".to_owned();
+ctx.on::<Format>(move |name| {
+    let label = label.clone();
     async move {
-        eprintln!("{prefix}, {name}");
-        Ok(())
+        eprintln!("{label}: {name}");
+        Ok(Some(name.trim().to_owned()))
     }
 })?;
 ```

@@ -149,13 +149,13 @@ pub fn apply(ctx: &mut Ctx<'_, Setup>) -> StartResult {
 
 发起方需要声明 `emits(Deny)`，在执行实际操作前调用 `ctx.bail::<Deny>(&id)?` 并处理返回值。这里 `Some(reason)` 表示拒绝，`None` 表示没有监听器返回拒绝。业务是否还需显式批准，由发起方按契约判断。包内[流程插件](../../sdk/interop/unit-flow/src/lib.rs)同时执行拒绝检查和显式审批，[完整守卫示例](../../sdk/interop/unit-guard/src/rules.rs)实现两者。
 
-将插件代码保存为 `demo-guard.rs`。在默认 `lab` profile 中加入 `{"id":"demo-guard","name":"demo-guard","disabled":true}`，按第 4 节编译并批准制品。启动控制台，依次装入 `unit-a`、`unit-b`、`unit-flow`、`demo-guard`，执行 `action 13` 将返回 `denied/demo`。
+将插件代码保存为 `demo-guard.rs`。在示例 `lab` profile 中加入 `{"id":"demo-guard","name":"demo-guard","disabled":true}`，按第 4 节编译并批准制品。启动 `kernel console --profile lab`，依次装入 `unit-a`、`unit-b`、`unit-flow`、`demo-guard`，执行 `action 13` 将返回 `denied/demo`。
 
 <a id="sdk-13-delivery"></a>
 
 ## 4　构建、交付和装配
 
-按[示例运行步骤](../../sdk/interop/README.md)准备示例契约并安装 `unit-a` 和 `unit-b`，然后运行 `kernel console --profile lab`。
+按[示例运行步骤](../../sdk/interop/README.md)准备示例契约并安装 `unit-a` 和 `unit-b`。运行第 3 节的 Hook 示例还需安装 `unit-flow`。然后运行 `kernel console --profile lab`。
 
 在控制台执行下面四行。先装入报告插件时，它会等待目录依赖。装入目录插件后，再触发一次服务调用。
 

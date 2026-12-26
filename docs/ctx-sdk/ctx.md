@@ -244,7 +244,7 @@ let local = ctx.fiber();
 
 ### ctx.config_as
 
-`let config = ctx.config_as::<Config>()?;` 将 JSON 配置读成实现了 `DeserializeOwned` 的类型。类型不匹配时返回错误。动态库的根插件读取 profile 配置，子插件读取本次挂载时解析出的配置。 使用 `#[plugin]` 时，也可以把配置类型写在 `apply` 的第二个参数上。
+`let config = ctx.config_as::<Config>()?;` 将 JSON 配置读成实现了 `DeserializeOwned` 的类型。类型不匹配时返回错误。动态库的根插件读取 profile 配置，子插件读取本次挂载时解析出的配置。动态库的 `#[plugin]` 入口也可以把配置类型写在 `apply` 的第二个参数上。
 
 内置 SDK 需要启用 `wire`。两种模式都能读取 `plugin_sdk::Value` 和 `String`。字符串 `"123"` 保持为字符串，数字 `123` 仍是数字，空字符串和 `null` 也能区分。没有 JSON 或文本配置时，默认读取空对象 `{}`。直接传入 Rust 结构体时，用 `ctx.config_snapshot::<C>()` 取得对应类型的值。
 
@@ -445,9 +445,9 @@ let limits = ctx.resolve_intercept::<SearchPolicy>()?;
 
 **清理时访问依赖。** `defer_async` 可以使用 `ctx.get(MemoryService)?` 查询已绑定的服务并等待其异步方法。`get_named` 和 `get_group` 分别沿用原来的名称和成员顺序。清理时不能通过字符串发现新服务。动态库在初始化完成前回滚时尚未移交依赖，此时应允许服务不可用，并完成本地清理。
 
-**已知接口**　动态库通过 `ctx.get(MemoryService)?` 查询当前可用的服务。对[当前作用域内可见的增量服务](handbook-runtime.md#按需查询服务)，无需另写 `optional(MemoryService)`。缺失或不可见时返回 `None`。若整个插件都依赖此服务，声明 `inject(MemoryService)` 后直接调用 `ctx.memory().search(query)`。
+**已知接口**　动态库通过 `ctx.get(MemoryService)?` 查询当前可用的服务。对[当前作用域内可见的增量服务](handbook-runtime.md#按需查询服务)，无需另写 `optional(MemoryService)`。缺失或不可见时返回 `None`。若整个插件都依赖此服务，声明 `inject(MemoryService)` 后直接调用 `ctx.memory().search(query).await?`。
 
-**隔离后挂载**　启动时新登记的私有实现要等当前装配提交后才可见。在同一隔离视图上通过 `inject` 挂载的子插件启动时，`child.get(MemoryService)?` 和 `child.get("memory")?` 都能读取该私有绑定。若在子插件内再次隔离到一个新标签，查询返回 `None`，不会回退到上层服务。
+**隔离后挂载**　动态库在 `apply` 中登记私有实现后，当前启动视图还看不到它。在同一隔离视图上通过 `inject` 挂载的子插件启动时，`child.get(MemoryService)?` 和 `child.get("memory")?` 都能读取该私有绑定。若在子插件内再次隔离到一个新标签，查询返回 `None`，不会回退到上层服务。内置模式在登记私有实现后可立即通过同一隔离视图访问，见[隔离同名服务](quickstart.md#3-隔离同名服务)。
 
 **按名称查询**　先查调用方声明的默认依赖。可选依赖缺失或被隔离时返回 `None`，不会回退到其他实现。若同一个键对应多个主版本，需传入契约标记。具名实现和组分别使用 `ctx.get_named` 和 `ctx.get_group`。动态库默认可查询作用域内可见的增量服务。宿主可用 `discover` 限定范围，空数组关闭发现。
 
@@ -455,7 +455,7 @@ let limits = ctx.resolve_intercept::<SearchPolicy>()?;
 let Some(memory) = ctx.get("memory")? else {
     return Ok(None);
 };
-let result = memory.call("search", plugin_sdk::Value::from("AIOS")).await?;
+let result = memory.call("search", plugin_sdk::Value::from("project")).await?;
 Ok(Some(result))
 ~~~
 
@@ -2617,13 +2617,13 @@ debounce<F extends (...args: any[]) => any>(callback: F, delay: number): Schedul
 
 ### Cordis 与 Rust 接口对照
 
-以下以[快速入门中的自定义服务](quickstart.md) `memory` 为例。装配提供方并声明依赖后，调用方才能按契约使用该服务。
+以下以[动态库示例](handbook-runtime.md#动态启停记忆召回)中的 `memory` 服务为例。按需查询或局部挂载时，作用域内可发现的增量服务无需另写依赖声明。
 
 | Cordis 插件 | Rust 插件 | 接口说明 |
 |---|---|---|
 | `ctx.provide('memory', store)` | `ctx.provide::<MemoryService>(Store)?` | 字符串键对应共享契约，需单独撤回时用带句柄版本 |
-| `ctx.memory.search(q)` | `ctx.memory().search(q)?` | Rust 需导入生成的扩展 trait，异步方法加 await |
-| `ctx.get('memory')` | `ctx.get("memory")?` | Rust 返回当前调用的服务代理或 `None`，需要授权，不开放 `strict = false` |
+| `ctx.memory.search(q)` | `ctx.memory().search(q).await?` | 导入 `MemoryExt`，在声明了启动依赖的插件或 `ctx.inject` 回调中调用 |
+| `ctx.get('memory')` | `ctx.get("memory")?` 或 `ctx.get(MemoryService)?` | 前者按名查询，后者返回强类型客户端。不可见时均返回 `None`，不开放 `strict = false` |
 | `ctx.inject(['memory'], apply)` | `ctx.inject::<MemoryService>(apply)?` | 右侧为启动阶段，调用阶段需 await |
 | `ctx.isolate('memory')` | `ctx.isolate::<MemoryService>(None)` | 两端均有独立服务域，标签类型不同 |
 | `ctx.on(name, fn)` | `ctx.on::<E>(handler)?` | Rust 模式由事件契约固定 |

@@ -1,6 +1,8 @@
 # 使用 plugin-sdk 开发 Rust 插件
 
-内置插件与独立交付的 Rust 动态库插件都从 **`plugin-sdk`** 开始。入口文件写 `use plugin_sdk::prelude::*;`。编写插件时只需要定义契约、声明依赖并实现 `apply`。交付时再选择构建模式，插件代码无需导入装载器或手写 ABI 导出函数。
+内置插件与独立交付的 Rust 动态库插件都从 **`plugin-sdk`** 开始。入口文件写 `use plugin_sdk::prelude::*;`，在 `apply` 中登记服务和监听器。插件代码无需导入装载器或手写 ABI 导出函数。
+
+首次编写动态库插件，可用 [`kernel dev` 试运行并热加载](handbook-runtime.md#本地开发与热加载)。在[动态库简写](dylib-api.md#动态库简写)中，宏会根据入口中的 `ctx.provide`、`ctx.on` 和 `ctx.once` 生成对应声明。下表列出两种模式共用的完整写法。
 
 Cargo 依赖名为 `plugin-sdk`，源码中的导入名为 `plugin_sdk`。两者指向 `sdk/Cargo.toml` 定义的同一个包。`plugin-abi` 只供底座与构建工具使用。示例中的 `plugin-contracts` 存放业务接口，实际项目可自行命名。
 
@@ -160,7 +162,7 @@ use api::{EchoExt, EchoService};
 |---|---|---|
 | 无需额外声明 | 动态库查询的增量服务缺失或不可见时返回 `None`。 | `ctx.get(EchoService)?` |
 | `inject(EchoService)` | 宿主等待服务就绪后再启动调用方。 | `ctx.echo()` |
-| `optional(EchoService)` | 调用方仍可启动，自行处理服务缺失的情况。 | `ctx.get(EchoService)` |
+| `optional(EchoService)` | 显式保留可选绑定，缺少服务时调用方仍可启动。 | `ctx.get(EchoService)?` |
 
 ### 在处理函数中发起调用
 

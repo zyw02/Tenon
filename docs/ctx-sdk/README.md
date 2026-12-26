@@ -4,7 +4,7 @@
 
 ## 1. AIOS 插件接口与 DSH 兼容
 
-**Rust 插件统一使用 `plugin-sdk`。** 内置插件和动态库插件均通过 `ctx` 登记、查询和调用服务。以[快速入门](quickstart.md)中自定义的 `memory` 服务为例，按名称查询时使用 `ctx.get("memory")?`，使用强类型接口时可直接调用 `ctx.memory().search(query)`。
+**Rust 插件统一使用 `plugin-sdk`。** 内置插件和动态库插件均通过 `ctx` 登记、查询和调用服务。以[内置示例](quickstart.md)的同步服务为例，按契约查询用 `ctx.get(MemoryService)?`，已声明启动依赖时可直接调用 `ctx.memory().search(query)?`。[动态库按需查询](handbook-runtime.md#按需查询服务)也支持按名称写 `ctx.get("memory")?`。
 
 | 接入方式 | 开发者使用的接口 | 要求 |
 |---|---|---|
@@ -16,7 +16,7 @@
 - **provider 按需声明。** 并发和副本是 AIOS 原生能力。只有安全支持多路执行或副本的插件才声明，队列、预算、超时和副本范围由产品宿主配置。
 - **原生接口和兼容层分别验收。** AIOS 原生插件验证契约、热装和调度；现有 DSH 插件验证结果、错误、Hook 顺序与短路以及撤销是否等价。兼容层不把同步方法或 Hook 悄悄改成异步，也不把跨进程对象身份和借用的 `next` 算作透明兼容。跨进程服务按[通信协议](protocol.md)返回结构化错误。
 
-开发 Rust 插件请从[统一的 plugin-sdk 入口](handbook-plugins.md)开始。可选择[内置构建](quickstart.md)或[动态库构建](handbook-runtime.md)，条件见[接口范围](dylib-api.md)。调用运行期间新增的服务，参见[按名发现示例](handbook-runtime.md#已运行的插件如何调用新服务)。接入已有 DSH/JS 插件时，参见[兼容范围](compatibility.md)与 [@plugin-sdk/cordis 适配层](../../sdk/cordis/README.md)。
+开发 Rust 插件请从[统一的 plugin-sdk 入口](handbook-plugins.md)开始。可选择[内置构建](quickstart.md)或[动态库构建](handbook-runtime.md)，条件见[接口范围](dylib-api.md)。本地试运行动态库插件可用 [`kernel dev`](handbook-runtime.md#本地开发与热加载)。调用运行期间新增的服务，参见[按名发现示例](handbook-runtime.md#已运行的插件如何调用新服务)。接入已有 DSH/JS 插件时，参见[兼容范围](compatibility.md)与 [@plugin-sdk/cordis 适配层](../../sdk/cordis/README.md)。
 
 ## 2. 插件如何使用 ctx
 
@@ -32,7 +32,7 @@
 
 ### 3.1 使用 plugin-sdk 开发原生插件
 
-以下示例使用 `plugin-sdk`。[共享契约包](rust-sdk.md#21-共享契约包)将 TextNormalizerService 绑定到 text.normalize。宿主向处理函数传入本次调用的 ctx。通过该 ctx 取得的客户端已关联本次调用，调用 run 时只传原参数 text。
+以下示例使用 `plugin-sdk` 的内置构建模式。[共享契约包](rust-sdk.md#21-共享契约包)将 TextNormalizerService 绑定到 text.normalize。宿主向处理函数传入本次调用的 ctx。通过该 ctx 取得的客户端已关联本次调用，调用 run 时只传原参数 text。
 
 ```rust
 use plugin_sdk::prelude::*;

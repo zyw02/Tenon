@@ -92,7 +92,7 @@ kernel profile tutorial --file sdk/interop/tutorial/profile.json
 |---|---|
 | `id` | 插件 ID，必须与声明匹配；同一个 profile 不可重复。 |
 | `name` | 启动时选用的制品名；控制台以后可 `load` 同一 ID 的其他已批准制品。 |
-| `config` | 传给动态库的参数。JSON 字符串原样传入，对象、数组等序列化成 JSON 文本；插件在 `apply` 解析并校验。 |
+| `config` | 传给动态库的 JSON 值。用 `apply` 的第二个参数或 `ctx.config_as::<T>()?` 读取，保留原类型。本例通过 `ctx.config_text()` 读取字符串前缀。 |
 | `disabled` | 默认 `false`。`true` 表示启动时不选用，但这个 ID 仍在 profile 的准入列表里，可以手动 `load`。 |
 | `scheduling` | 产品分配的执行预算，不是插件能力声明。示例将报告插件总并发设为 1、等待队列最多 16 项、等待字节预算设为 64 KiB、时限设为 3 秒，固定一个副本。详见[并发配置](dylib.md#sdk-13-scheduling)。 |
 
