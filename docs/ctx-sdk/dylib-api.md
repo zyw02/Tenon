@@ -7,12 +7,12 @@ Rust 插件统一使用 `plugin-sdk`。`kernel build` 生成一个交付目录�
 | 部署流程与 profile 字段 | [构建与安装插件](handbook-runtime.md#6-配置并安装插件) |
 | 清单生成及制品格式 | [构建插件](handbook-runtime.md#5-构建插件) |
 | 运行预算和副本授权 | [插件并发控制](channels.md) |
-| 可选依赖、子插件和资源回收 | [局部挂载与清理](#局部挂载与清理) |
+| 按需使用服务、子插件和资源回收 | [局部挂载与清理](#局部挂载与清理) |
 | 跨进程服务调用、超时与重试 | [跨进程服务调用与错误处理](protocol.md) |
 
 ## 1. 插件入口与声明
 
-`use plugin_sdk::prelude::*;` 导入常用宏和上下文类型。同步入口为 `pub fn apply(ctx: &mut Ctx<'_, Setup>) -> StartResult`。需要在初始化时等待依赖返回结果，使用 `pub async fn apply`。动态库的 `Result<T>` 使用 `String` 传递错误，`StartResult` 等价于 `Result<()>`。
+`use plugin_sdk::prelude::*;` 导入常用宏和上下文类型。用 `#[plugin]` 标注 `fn apply(ctx: _)`。启动时需要等待服务结果，可以写 `async fn apply(ctx: _)`。完整签名为 `pub fn apply(ctx: &mut Ctx<'_, Setup>) -> StartResult`，其中 `StartResult` 等价于 `Result<()>`，错误类型为 `String`。
 
 `ctx.get` 由 SDK 的 `Get` 扩展 trait 提供。使用 `prelude::*` 时可直接调用。按需导入时加上 `use plugin_sdk::Get;`。例如，`ctx.get(MemoryService)?` 返回可选的强类型客户端，`ctx.get("memory")?` 按服务名查找可选的动态客户端。两种查询都遵守作用域和授权规则。
 
@@ -101,7 +101,7 @@ ctx.on::<Request>(move |name| {
 | `#[plugin(...)]` 参数 | 约束与作用 |
 |---|---|
 | `name = "id"` | 覆盖默认插件 ID，须与 profile 的 `id` 一致。 |
-| `provide(S1, S2)` | 声明导出服务，分别在 `apply` 中提供实现或预留服务。同一服务键不能重复登记。 |
+| `provide(S1, S2)` | 在入口直接调用 `ctx.provide` 时可省略。如果提供代码在其他文件或辅助函数中，显式列出导出的服务。 |
 | `inject(S1, S2)` | 声明必需依赖。没有可用实现时插件等待，不调用入口；撤回依赖后重新装配受影响分支。 |
 | `optional(S1, S2)` | 显式保留可选绑定。默认可发现的增量服务可省略。 |
 | `provide_named(S, "a")`、`inject_named(S, "a")`、`optional_named(S, "a")` | 分别声明具名提供、必需依赖和可选依赖。`"a"` 是实现名，服务键仍由 `S` 定义。 |
@@ -111,13 +111,19 @@ ctx.on::<Request>(move |name| {
 | `hooks(E1, E2)`、`hook_phase(E, "before")` | 声明 Hook，后者额外约束阶段，可为不同 Hook 重复声明。物理触发位置由业务调用方负责。 |
 | `scheduling = Scheduling { … }` | 可选。动态库服务和异步监听默认自适应。显式使用 `Scheduling::SINGLE` 可限制单实例一次处理一项。 |
 
-查询[当前作用域内可见的增量服务](handbook-runtime.md#按需查询服务)时，引入共享契约后直接写 `ctx.get(MemoryService)?`，无需声明 `optional(MemoryService)`。服务缺失或不可见时返回 `None`。宿主在装配时核对契约和版本。
+### 服务什么时候需要声明
 
-以下入口在启动时读取已经声明的 `memory` 服务。`MemoryExt` 和 `MemoryService` 来自共享的记忆契约。`SummaryService` 由当前插件提供。
+| 你希望插件怎么运行 | 在动态库里怎么写 |
+|---|---|
+| 有服务就调用，没有就走自己的逻辑 | `if let Some(memory) = ctx.get(MemoryService)? { … }` |
+| 有服务时才启用某一项功能，服务撤下时清理它 | `ctx.inject::<MemoryService>(\|child\| { … })?` |
+| 入口必须等服务可用后才能执行 | `#[plugin(inject(MemoryService))]` |
+
+前两种写法适用于[当前作用域内允许发现的服务](handbook-runtime.md#按需查询服务)，无需再写 `optional(MemoryService)`。宿主在装配时检查契约和版本。第三种写法让整个插件等待。下面的插件要先读取项目信息才能提供 `SummaryService`，因此在入口声明 `inject`。`MemoryExt` 和 `MemoryService` 来自共享的记忆契约。
 
 ```rust
-#[plugin(name = "summary", inject(MemoryService), provide(SummaryService))]
-pub async fn apply(ctx: &mut Ctx<'_, Setup>) -> StartResult {
+#[plugin(name = "summary", inject(MemoryService))]
+async fn apply(ctx: _) {
     let project = ctx.memory().search("project".to_owned()).await?;
     ctx.provide::<SummaryService>(Cached(project))
 }

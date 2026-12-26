@@ -46,13 +46,15 @@ pub trait Report {
 
 ## 2　插件入口与 ctx
 
-每个动态库通过 `#[plugin(...)]` 声明插件 ID 和权限，导出 `pub fn apply(ctx: &mut Ctx<'_, Setup>) -> StartResult` 或同签名的 `pub async fn apply`。宿主每次激活插件时调用 `apply`，插件在此读取配置、初始化实例并登记服务或监听。
+新写的动态库可以从 `#[plugin] fn apply(ctx: _) { … }` 开始。`kernel build NAME` 和 `kernel dev NAME` 默认使用 `NAME` 作为插件 ID。启动要等待服务返回时，写 `async fn apply(ctx: _)`。在入口里直接写 `ctx.provide`、`ctx.on` 和 `ctx.once`，宏会生成相应声明。参见[动态库简写](dylib-api.md#动态库简写)。
+
+下表和示例同时面向内置与动态库构建，保留两种模式通用的完整写法。
 
 | 声明或阶段 | 接口与行为 |
 |---|---|
-| `provide(Service)` | 在 `apply` 中用 `ctx.provide::<Service>(实现)` 登记。 |
+| `provide(Service)` | 在 `apply` 中用 `ctx.provide::<Service>(实现)` 登记。动态库在入口直接提供时可省略这项声明。 |
 | `inject(Service)` | 声明必需依赖。服务就绪后宿主才激活插件。 |
-| `optional(Service)` | 声明可选依赖。用 `ctx.get(Service)?` 区分 `Some` 与 `None`。 |
+| `optional(Service)` | 显式保留一个允许缺席的绑定。动态库按需使用作用域内可发现的服务时，直接写 `ctx.get(Service)?`。 |
 | `emits(Event)` | 在服务方法或接收回调的 `Ctx<Call>` 中按契约触发事件。 |
 | `observes(Event)`、`hooks(Event)`、`hook_phase(Event, "before")` | 声明监听权限。在 `apply` 中用 `ctx.on` 或 `ctx.once` 登记。带阶段的 Hook 需与预登记或首次获准监听声明的阶段一致。 |
 | 启动 `Ctx<Setup>` | `ctx.config_text()` 读取产品配置。异步入口可等待声明依赖的调用结果。服务与监听登记完成后返回 `Ok(())`。返回错误时宿主放弃候选装配。 |

@@ -4980,8 +4980,8 @@ pub fn fiber(&amp;self) -&gt; Option&lt;&amp;Fiber&gt;
 <a id="ctx--ctx.config_text"></a><a class="ctx-back" href="#ctx--ctx-methods">返回方法总表</a><h4 id="ctx--ctxconfig_text">ctx.config_text</h4>
 <p><code>ctx.config_text() -&gt; String</code> 在 <code>Setup</code> 中返回文本配置。动态库构建读取 profile 的 <code>config</code>，内置构建读取宿主传入的 <code>String</code>。未提供文本配置时返回空字符串。</p>
 <a id="ctx--ctx.config_as"></a><a class="ctx-back" href="#ctx--ctx-methods">返回方法总表</a><h4 id="ctx--ctxconfig_as">ctx.config_as</h4>
-<p><code>let config = ctx.config_as::&lt;Config&gt;()?;</code> 将启动配置反序列化为实现了 <code>DeserializeOwned</code> 的类型。类型不匹配时返回错误。动态库使用 profile 的 JSON 值，给 <code>#[plugin]</code> 的入口写上第二个配置参数即可自动读取。</p>
-<p>内置 SDK 启用 <code>wire</code> 后，宿主可以传入 <code>plugin_sdk::Value</code> 或 <code>String</code>。字符串始终按字符串读取，例如 <code>"123"</code> 不会转为数字。显式的 <code>null</code> 也会保留。没有 JSON 或文本配置时默认读取空对象 <code>{}</code>。宿主直接传入的 Rust 结构体和局部插件配置请用 <code>ctx.config_snapshot::&lt;C&gt;()</code>。</p>
+<p><code>let config = ctx.config_as::&lt;Config&gt;()?;</code> 将 JSON 配置读成实现了 <code>DeserializeOwned</code> 的类型。类型不匹配时返回错误。动态库的根插件读取 profile 配置，子插件读取本次挂载时解析出的配置。 使用 <code>#[plugin]</code> 时，也可以把配置类型写在 <code>apply</code> 的第二个参数上。</p>
+<p>内置 SDK 需要启用 <code>wire</code>。两种模式都能读取 <code>plugin_sdk::Value</code> 和 <code>String</code>。字符串 <code>"123"</code> 保持为字符串，数字 <code>123</code> 仍是数字，空字符串和 <code>null</code> 也能区分。没有 JSON 或文本配置时，默认读取空对象 <code>{}</code>。直接传入 Rust 结构体时，用 <code>ctx.config_snapshot::&lt;C&gt;()</code> 取得对应类型的值。</p>
 <a id="ctx--ctx.config_snapshot"></a><a class="ctx-back" href="#ctx--ctx-methods">返回方法总表</a><h4 id="ctx--ctxconfig_snapshot">ctx.config_snapshot</h4>
 <p>两种构建模式均可调用 <code>ctx.config_snapshot::&lt;C&gt;()</code>。<code>Setup</code> 读取本次启动生效的配置，<code>Call</code> 在配置生效后读取相应值，<code>Cleanup</code> 按原挂载记录完成清理。配置不存在或类型不匹配时返回 <code>None</code>。动态库顶层 profile 使用文本，带类型的局部插件配置由 <code>PluginConfig&lt;C&gt;</code> 提供。</p>
 <a id="ctx--ctx.config"></a><a class="ctx-back" href="#ctx--ctx-methods">返回方法总表</a><h4 id="ctx--ctxconfig">ctx.config</h4>
@@ -7562,7 +7562,7 @@ let decision = ctx.bail::&lt;Check&gt;(&amp;text)?;
 <td><a href="#channels">插件并发控制</a></td>
 </tr>
 <tr>
-<td>可选依赖、子插件和资源回收</td>
+<td>按需使用服务、子插件和资源回收</td>
 <td><a href="#dylib-api--局部挂载与清理">局部挂载与清理</a></td>
 </tr>
 <tr>
@@ -7572,7 +7572,7 @@ let decision = ctx.bail::&lt;Check&gt;(&amp;text)?;
 </tbody>
 </table></div>
 <h3 id="dylib-api--1-插件入口与声明">1. 插件入口与声明</h3>
-<p><code>use plugin_sdk::prelude::*;</code> 导入常用宏和上下文类型。同步入口为 <code>pub fn apply(ctx: &amp;mut Ctx&lt;'_, Setup&gt;) -&gt; StartResult</code>。需要在初始化时等待依赖返回结果，使用 <code>pub async fn apply</code>。动态库的 <code>Result&lt;T&gt;</code> 使用 <code>String</code> 传递错误，<code>StartResult</code> 等价于 <code>Result&lt;()&gt;</code>。</p>
+<p><code>use plugin_sdk::prelude::*;</code> 导入常用宏和上下文类型。用 <code>#[plugin]</code> 标注 <code>fn apply(ctx: _)</code>。启动时需要等待服务结果，可以写 <code>async fn apply(ctx: _)</code>。完整签名为 <code>pub fn apply(ctx: &amp;mut Ctx&lt;'_, Setup&gt;) -&gt; StartResult</code>，其中 <code>StartResult</code> 等价于 <code>Result&lt;()&gt;</code>，错误类型为 <code>String</code>。</p>
 <p><code>ctx.get</code> 由 SDK 的 <code>Get</code> 扩展 trait 提供。使用 <code>prelude::*</code> 时可直接调用。按需导入时加上 <code>use plugin_sdk::Get;</code>。例如，<code>ctx.get(MemoryService)?</code> 返回可选的强类型客户端，<code>ctx.get("memory")?</code> 按服务名查找可选的动态客户端。两种查询都遵守作用域和授权规则。</p>
 <div class="table-wrap" tabindex="0"><table>
 <thead>
@@ -7702,7 +7702,7 @@ fn apply(ctx: _, config: Config) {
 </tr>
 <tr>
 <td><code>provide(S1, S2)</code></td>
-<td>声明导出服务，分别在 <code>apply</code> 中提供实现或预留服务。同一服务键不能重复登记。</td>
+<td>在入口直接调用 <code>ctx.provide</code> 时可省略。如果提供代码在其他文件或辅助函数中，显式列出导出的服务。</td>
 </tr>
 <tr>
 <td><code>inject(S1, S2)</code></td>
@@ -7738,10 +7738,32 @@ fn apply(ctx: _, config: Config) {
 </tr>
 </tbody>
 </table></div>
-<p>查询<a href="#handbook-runtime--按需查询服务">当前作用域内可见的增量服务</a>时，引入共享契约后直接写 <code>ctx.get(MemoryService)?</code>，无需声明 <code>optional(MemoryService)</code>。服务缺失或不可见时返回 <code>None</code>。宿主在装配时核对契约和版本。</p>
-<p>以下入口在启动时读取已经声明的 <code>memory</code> 服务。<code>MemoryExt</code> 和 <code>MemoryService</code> 来自共享的记忆契约。<code>SummaryService</code> 由当前插件提供。</p>
-<div class="snippet"><div class="code-head">RUST<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-rust">#[plugin(name = "summary", inject(MemoryService), provide(SummaryService))]
-pub async fn apply(ctx: &amp;mut Ctx&lt;'_, Setup&gt;) -&gt; StartResult {
+<h4 id="dylib-api--服务什么时候需要声明">服务什么时候需要声明</h4>
+<div class="table-wrap" tabindex="0"><table>
+<thead>
+<tr>
+<th>你希望插件怎么运行</th>
+<th>在动态库里怎么写</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>有服务就调用，没有就走自己的逻辑</td>
+<td><code>if let Some(memory) = ctx.get(MemoryService)? { … }</code></td>
+</tr>
+<tr>
+<td>有服务时才启用某一项功能，服务撤下时清理它</td>
+<td><code>ctx.inject::&lt;MemoryService&gt;(|child| { … })?</code></td>
+</tr>
+<tr>
+<td>入口必须等服务可用后才能执行</td>
+<td><code>#[plugin(inject(MemoryService))]</code></td>
+</tr>
+</tbody>
+</table></div>
+<p>前两种写法适用于<a href="#handbook-runtime--按需查询服务">当前作用域内允许发现的服务</a>，无需再写 <code>optional(MemoryService)</code>。宿主在装配时检查契约和版本。第三种写法让整个插件等待。下面的插件要先读取项目信息才能提供 <code>SummaryService</code>，因此在入口声明 <code>inject</code>。<code>MemoryExt</code> 和 <code>MemoryService</code> 来自共享的记忆契约。</p>
+<div class="snippet"><div class="code-head">RUST<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-rust">#[plugin(name = "summary", inject(MemoryService))]
+async fn apply(ctx: _) {
     let project = ctx.memory().search("project".to_owned()).await?;
     ctx.provide::&lt;SummaryService&gt;(Cached(project))
 }

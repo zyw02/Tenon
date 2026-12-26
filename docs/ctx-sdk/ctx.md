@@ -244,9 +244,9 @@ let local = ctx.fiber();
 
 ### ctx.config_as
 
-`let config = ctx.config_as::<Config>()?;` 将启动配置反序列化为实现了 `DeserializeOwned` 的类型。类型不匹配时返回错误。动态库使用 profile 的 JSON 值，给 `#[plugin]` 的入口写上第二个配置参数即可自动读取。
+`let config = ctx.config_as::<Config>()?;` 将 JSON 配置读成实现了 `DeserializeOwned` 的类型。类型不匹配时返回错误。动态库的根插件读取 profile 配置，子插件读取本次挂载时解析出的配置。 使用 `#[plugin]` 时，也可以把配置类型写在 `apply` 的第二个参数上。
 
-内置 SDK 启用 `wire` 后，宿主可以传入 `plugin_sdk::Value` 或 `String`。字符串始终按字符串读取，例如 `"123"` 不会转为数字。显式的 `null` 也会保留。没有 JSON 或文本配置时默认读取空对象 `{}`。宿主直接传入的 Rust 结构体和局部插件配置请用 `ctx.config_snapshot::<C>()`。
+内置 SDK 需要启用 `wire`。两种模式都能读取 `plugin_sdk::Value` 和 `String`。字符串 `"123"` 保持为字符串，数字 `123` 仍是数字，空字符串和 `null` 也能区分。没有 JSON 或文本配置时，默认读取空对象 `{}`。直接传入 Rust 结构体时，用 `ctx.config_snapshot::<C>()` 取得对应类型的值。
 
 <a id="ctx.config_snapshot"></a>
 
