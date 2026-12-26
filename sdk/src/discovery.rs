@@ -35,13 +35,20 @@ enum Binding<'a> {
 // An incremental route encodes a named binding or ordered group as
 // "service#name". It reserves the same public key as a typed import.
 #[cfg(not(plugin_image))]
-fn reserves(route: kernel::ServiceKey, key: &str) -> bool {
+fn family(route: kernel::ServiceKey) -> &'static str {
     use kernel::Service;
-    route.service.name == key
-        || route.service == IncrementalServiceService::ID
-            && route
-                .name
-                .is_some_and(|name| name.split('#').next() == Some(key))
+    if route.service == IncrementalServiceService::ID
+        && let Some(name) = route.name
+    {
+        return name.split_once('#').map_or(name, |(key, _)| key);
+    }
+    route.service.name
+}
+
+#[cfg(not(plugin_image))]
+pub(crate) fn restrict(manifest: crate::Manifest) -> crate::Manifest {
+    manifest
+        .restrict_service_discovery::<IncrementalServiceService>(family, |key| !key.contains('#'))
 }
 
 /// The kernel returns sorted, host-owned names in the invocation snapshot.
@@ -49,17 +56,7 @@ fn reserves(route: kernel::ServiceKey, key: &str) -> bool {
 #[cfg(not(plugin_image))]
 #[doc(hidden)]
 pub fn visible_service_keys(ctx: &Ctx<'_, Call>) -> Result<Vec<&'static str>> {
-    let mut names = ctx.0.discovered_names::<IncrementalServiceService>()?;
-    // A typed import reserves its public key even if the provider is absent.
-    // Keep the catalog consistent with get(name) across the two service types.
-    let imports = ctx.0.declared_imports();
-    let exports = ctx.0.declared_exports();
-    names.retain(|name| {
-        !name.contains('#')
-            && !imports.iter().any(|i| reserves(i.key(), name))
-            && !exports.iter().any(|e| reserves(e.key(), name))
-    });
-    Ok(names)
+    Ok(ctx.0.discovered_names::<IncrementalServiceService>()?)
 }
 
 impl DynamicService<'_> {
@@ -185,7 +182,7 @@ pub(crate) fn resolve<'a>(ctx: &'a Ctx<'_, Call>, key: &str) -> Result<Option<Dy
     }
     // A declared key wins even if it is absent or private. Never try a second
     // path via a wildcard grant. Named/group bindings have their own APIs.
-    let mut declared = imports.iter().filter(|i| reserves(i.key(), key));
+    let mut declared = imports.iter().filter(|i| i.key().service.name == key);
     if let Some(first) = declared.next() {
         let mut defaults = std::iter::once(first)
             .chain(declared)
@@ -206,14 +203,6 @@ pub(crate) fn resolve<'a>(ctx: &'a Ctx<'_, Call>, key: &str) -> Result<Option<Dy
         return Ok(Some(DynamicService {
             inner: Binding::Declared(Ctx(ctx.0.with_payload_floor(0)), codec),
         }));
-    }
-    if ctx
-        .0
-        .declared_exports()
-        .iter()
-        .any(|e| reserves(e.key(), key))
-    {
-        return Ok(None);
     }
     Ok(ctx
         .0

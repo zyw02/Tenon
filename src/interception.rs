@@ -63,6 +63,8 @@ struct Discovery {
     // A missing entry denies discovery. An entry without a list admits
     // the current scope. An explicit list (even empty) restricts it.
     patterns: Option<BTreeSet<String>>,
+    reserved: BTreeSet<&'static str>,
+    public: Option<fn(&str) -> bool>,
 }
 
 #[cfg(feature = "ctx")]
@@ -121,6 +123,32 @@ impl crate::Manifest {
         self
     }
 
+    /// An adapter may multiplex several contracts on one service type. At
+    /// registration, project the final imports and exports onto the names
+    /// they reserve, without teaching the kernel the adapter's encoding.
+    /// This does not grant discovery or change explicit dependency access.
+    #[doc(hidden)]
+    pub fn restrict_service_discovery<S: Service>(
+        mut self,
+        family: fn(ServiceKey) -> &'static str,
+        public: fn(&str) -> bool,
+    ) -> Self {
+        if !self.has_discovery::<S>() {
+            return self;
+        }
+        let data = Arc::make_mut(self.declarations.get_or_insert_default());
+        let policy = data.discovery.entry(TypeId::of::<S>()).or_default();
+        policy.public = Some(public);
+        policy.reserved.extend(
+            self.imports
+                .iter()
+                .map(|i| i.key())
+                .chain(self.exports.iter().map(|e| e.key()))
+                .map(family),
+        );
+        self
+    }
+
     pub(crate) fn has_discovery<S: Service>(&self) -> bool {
         self.declarations
             .as_ref()
@@ -139,6 +167,9 @@ impl crate::Manifest {
         else {
             return false;
         };
+        if policy.public.is_some_and(|public| !public(name)) || policy.reserved.contains(name) {
+            return false;
+        }
         let Some(patterns) = &policy.patterns else {
             return true;
         };

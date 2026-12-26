@@ -117,7 +117,7 @@ fn named_isolation_shadows_only_the_selected_contract_and_reactivates_local_inje
 fn scoped_discovery_excludes_other_scopes_self_and_group_members() {
     use kernel::ComponentSelection;
     let mut builder = KernelBuilder::new();
-    for name in ["same", "other", "member"] {
+    for name in ["same", "same#peer", "other", "member"] {
         builder
             .register(
                 Manifest::new(name).provide_named::<Value>(name, 0),
@@ -146,6 +146,7 @@ fn scoped_discovery_excludes_other_scopes_self_and_group_members() {
                 ComponentSelection::new("reader").bind_group::<Value>("group", &[Some("member")]),
                 ComponentSelection::new("member"),
                 ComponentSelection::new("same"),
+                ComponentSelection::new("same#peer"),
             ]),
         )
         .unwrap();
@@ -153,8 +154,13 @@ fn scoped_discovery_excludes_other_scopes_self_and_group_members() {
         .service_named::<Value>("local", "self")
         .unwrap()
         .call(|_, ctx| {
-            assert_eq!(ctx.discovered_names::<Value>().unwrap(), ["same"]);
+            // Only the incremental adapter encodes families with '#'.
+            assert_eq!(
+                ctx.discovered_names::<Value>().unwrap(),
+                ["same", "same#peer"]
+            );
             assert!(ctx.get_discovered::<Value>("same").unwrap().is_some());
+            assert!(ctx.get_discovered::<Value>("same#peer").unwrap().is_some());
             for hidden in ["self", "other", "member", "group"] {
                 assert!(ctx.get_discovered::<Value>(hidden).unwrap().is_none());
             }
