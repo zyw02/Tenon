@@ -25,6 +25,31 @@ MEMBERS = {
     "plugin-sdk": "sdk/Cargo.toml",
     "plugin-macros": "sdk/macros/Cargo.toml",
 }
+# A complete archive needs both the nested workspaces and their own lockfiles.
+LOCKED = {
+    ".", "bridge", "bridge/compat5", "native", "native/dylib", "sdk/consumer",
+    "verification/concurrency", "verification/native-composition",
+    *(f"sdk/interop/{name}" for name in ("basic", "contracts", "unit-a", "unit-b",
+                                        "unit-b2", "unit-flow", "unit-guard")),
+}
+REQUIRED = BOOTSTRAP | set(MEMBERS.values()) | {
+    "native/sdk/Cargo.toml", "native/dylib/sdk/Cargo.toml",
+    *(f"verification/native-composition/{name}/Cargo.toml"
+      for name in ("contracts", "expanded-source", "formatter")),
+    *((Path(folder) / f).as_posix() for folder in LOCKED for f in ("Cargo.toml", "Cargo.lock")),
+    *(f"{folder}/{f}" for folder in ("sdk/cordis", "verification/concurrency/cordis-sdk")
+      for f in ("package.json", "package-lock.json")),
+    "examples/assembly_order.rs", "tools/check_dylib.py", "verification/package-sdk.py",
+    "host/build.rs", "native/dylib/sdk/build.rs", "sdk/consumer/src/request_example.rs",
+    "sdk/interop/basic/echo.rs", "sdk/interop/basic/builtin.rs",
+    "verification/prove.sh", "verification/check.sh", "verification/runtime_mutations.py",
+    "native/dylib/verification/check.py", "native/dylib/verification/runtime_mutations.py",
+}
+REQUIRED.update({
+    (Path(p).parent / "src/lib.rs").as_posix() for p in REQUIRED
+    if Path(p).name == "Cargo.toml" and Path(p).parent.as_posix() not in
+    {"verification/concurrency", "sdk/interop/basic", "sdk/consumer"}
+})
 
 
 def check_user_paths():
@@ -38,10 +63,13 @@ def check_user_paths():
 
 
 def metadata(manifest):
-    return json.loads(subprocess.check_output([
+    value = json.loads(subprocess.check_output([
         "cargo", "metadata", "--no-deps", "--locked", "--offline",
         "--format-version", "1", "--manifest-path", manifest,
     ], cwd=ROOT))
+    if value.get("build_directory", value["target_directory"]) != value["target_directory"]:
+        raise SystemExit("Use CARGO_TARGET_DIR without a separate build.build-dir")
+    return value
 
 
 def generated_dir(path):
@@ -146,7 +174,7 @@ def project_path(name, mode, roots):
 
 def check_inputs(names, roots):
     paths = set(names)
-    missing = BOOTSTRAP.difference(paths) | set(roots).difference(p.split("/", 1)[0] for p in paths)
+    missing = REQUIRED.difference(paths) | set(roots).difference(p.split("/", 1)[0] for p in paths)
     if missing:
         raise SystemExit("missing project input: " + ", ".join(sorted(missing)))
 

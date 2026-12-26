@@ -228,7 +228,13 @@ snapshot_check() (
             if CARGO_TARGET_DIR=.. ./verify build >"$scratch/parent" 2>&1; then exit 1; fi
             grep -Fq 'separate from the source' "$scratch/parent"
             mkdir "$scratch/elsewhere"
-            for child in kernel dylib-build dylib-build/release dylib-build/portable-v2/release debug/deps/file; do
+            ln -s "$scratch/elsewhere" target
+            if env -u CARGO_TARGET_DIR ./verify build >"$scratch/default-target" 2>&1; then exit 1; fi
+            grep -Fq 'Redirected build directory: target' "$scratch/default-target"
+            unlink target
+            export CARGO_BUILD_TARGET=x86_64-unknown-linux-gnu
+            for child in kernel dylib-build dylib-build/release dylib-build/portable-v2/release \
+                    debug/deps/file "$CARGO_BUILD_TARGET/debug/deps"; do
                 mkdir -p "$(dirname "$scratch/elsewhere/$child")"
                 ln -s "$PWD" "$scratch/elsewhere/$child"
                 if CARGO_TARGET_DIR="$scratch/elsewhere" ./verify build >"$scratch/link" 2>&1; then exit 1; fi
@@ -237,6 +243,8 @@ snapshot_check() (
             done
             [[ ! -e $scratch/cargo-started ]]
         )
+        if CARGO_BUILD_BUILD_DIR="$scratch/separate" ./verify test >"$scratch/build-dir" 2>&1; then exit 1; fi
+        grep -Fq 'without a separate build.build-dir' "$scratch/build-dir"
         # Local replacement refs must not change the tree identified in the receipt.
         local original alternate
         original=$(git rev-parse HEAD)
@@ -257,14 +265,18 @@ snapshot_check() (
         grep -Fq 'examples/extra/main.rs' "$scratch/extra-main"
         tail -1 "$scratch/receipt" | sha256sum -c -
         git rm -q examples/extra/main.rs
-        # Working files cannot substitute for a missing committed bootstrap script.
-        git rm -q --cached verification/suites.sh
-        git commit -qm 'untracked verification suite'
-        if ./verify source >"$scratch/untracked" 2>&1; then exit 1; fi
-        grep -Fq 'missing project input: verification/suites.sh' "$scratch/untracked"
-        tail -1 "$scratch/receipt" | sha256sum -c -
-        git add verification/suites.sh
-        git commit -qm 'restore suite'
+        # Validate the commit, even when omitted inputs are present locally.
+        local omitted
+        for omitted in verification/suites.sh sdk/Cargo.toml native/dylib/Cargo.lock \
+                verification/concurrency/cordis-sdk/package-lock.json; do
+            git rm -q --cached "$omitted"
+            git commit -qm "omit $omitted"
+            if ./verify source >"$scratch/untracked" 2>&1; then exit 1; fi
+            grep -Fq "missing project input: $omitted" "$scratch/untracked"
+            tail -1 "$scratch/receipt" | sha256sum -c -
+            git add "$omitted"
+        done
+        git commit -qm 'restore verification inputs'
         mkdir -p .git/info
         echo 'sdk/src/lib.rs export-ignore' > .git/info/attributes
         if ./verify source >"$scratch/incomplete" 2>&1; then exit 1; fi
