@@ -37,6 +37,13 @@ def check_user_paths():
         path = (ROOT / value).resolve()
         if path.is_relative_to(ROOT) and not path.is_relative_to(ROOT / "target"):
             raise SystemExit(f"Use {key} under target/ or outside the source tree")
+    if "TMPDIR" in os.environ and sys.argv[1:2] != ["--export"]:
+        tmp = Path(os.environ["TMPDIR"]).resolve()
+        home = Path(os.getenv("CARGO_HOME") or Path.home() / ".cargo").resolve()
+        for parent in (tmp, *tmp.parents):
+            config = parent / ".cargo"
+            if config.resolve() != home and any((config / n).exists() for n in ("config", "config.toml")):
+                raise SystemExit(f"Set TMPDIR outside the Cargo project at {parent}")
 
 
 def metadata(manifest):
@@ -310,6 +317,8 @@ def check_manual(name, text):
 def main() -> None:
     files = sorted(sources())
     check_names(files)
+    # Cargo auto-discovers tests. Check the inventory before missing tests can silently disappear.
+    check_inputs(files, (), (ROOT / INPUTS).read_bytes)
     for name in files:
         if is_manual(name):
             check_manual(name, (ROOT / name).read_text(encoding="utf-8"))

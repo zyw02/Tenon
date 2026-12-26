@@ -225,6 +225,18 @@ snapshot_check() (
             cd "$scratch/unpacked/kernel"
             rm -- "$scratch/cargo-started"
             export PATH="$scratch/stop-bin:$PATH"
+            mv tests/extension_contract.rs "$scratch/missing-test"
+            if ./verify test >"$scratch/incomplete-test" 2>&1; then exit 1; fi
+            grep -Fq 'missing project input: tests/extension_contract.rs' "$scratch/incomplete-test"
+            mv "$scratch/missing-test" tests/extension_contract.rs
+            mkdir -p "$scratch/other/.cargo" "$scratch/other/build/tmp"
+            for file in config config.toml; do
+                cfg="$scratch/other/.cargo/$file"
+                printf '[build]\ntarget = "%s"\n' "$(rustc -vV | sed -n 's/^host: //p')" > "$cfg"
+                if TMPDIR="$scratch/other/build/tmp" ./verify dylib >"$scratch/ancestor" 2>&1; then exit 1; fi
+                grep -Fq 'Set TMPDIR outside the Cargo project' "$scratch/ancestor"
+                rm -- "$cfg"
+            done
             if CARGO_TARGET_DIR=.. ./verify build >"$scratch/parent" 2>&1; then exit 1; fi
             grep -Fq 'separate from the source' "$scratch/parent"
             mkdir "$scratch/elsewhere"
