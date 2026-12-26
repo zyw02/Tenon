@@ -189,9 +189,6 @@ impl Session<'_> {
 pub(super) fn run(home: &Path, name: &str, source: &Path, config: Option<Value>) -> Result<()> {
     package::artifact(name)?;
     let source = package::source_path(source)?;
-    let kit = fs::File::open(home)?;
-    kit.try_lock_shared()
-        .map_err(|e| format!("runtime is being prepared: {e}"))?;
     let stage = Stage::new(&home.join("dev"))?;
     let directory = &stage.0;
     let profiles = directory.join("profiles").join(PROFILE);

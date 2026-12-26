@@ -271,6 +271,33 @@ fn invalid_profile_cannot_overwrite_the_active_config() {
 }
 
 #[test]
+fn preparing_a_runtime_excludes_package_operations() {
+    let work =
+        Workspace(std::env::temp_dir().join(format!("kernel-kit-lock-{}", std::process::id())));
+    fs::create_dir(&work.0).unwrap();
+    std::os::unix::fs::symlink(PROGRAM, work.0.join("kernel")).unwrap();
+    let guard = fs::File::open(&work.0).unwrap();
+    guard.try_lock().unwrap();
+    for command in ["build", "dev", "check", "install"] {
+        let mut child = cli(&work.0);
+        child
+            .env("PLUGIN_SDK_HOME", &work.0)
+            .args([command, "demo"]);
+        if matches!(command, "check" | "install") {
+            child.arg("--sha256").arg("0".repeat(64));
+        }
+        let result = child.output().unwrap();
+        let error = String::from_utf8_lossy(&result.stderr);
+        assert!(
+            !result.status.success() && error.contains("is busy"),
+            "{command}: {error}"
+        );
+    }
+    assert!(!work.0.join("dist").exists());
+    assert!(!work.0.join("plugins").exists());
+}
+
+#[test]
 fn dev_rejects_duplicate_config_keys_before_compilation() {
     let result = cli(&std::env::temp_dir())
         .args([

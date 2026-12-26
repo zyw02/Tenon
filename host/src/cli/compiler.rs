@@ -368,7 +368,7 @@ pub(super) fn id(home: &Path) -> Result<String> {
 
 pub(super) fn prepare(home: &Path, examples: bool) -> Result<()> {
     let parent = home.parent().ok_or("expected a private build directory")?;
-    let _current = if home.try_exists()? {
+    let current = if home.try_exists()? {
         if !home.symlink_metadata()?.is_dir()
             || (!home.join("compiler.json").is_file() && fs::read_dir(home)?.next().is_some())
         {
@@ -395,6 +395,12 @@ pub(super) fn prepare(home: &Path, examples: bool) -> Result<()> {
     let _guard = files::lock(parent)?;
     let mut backup = None;
     if home.try_exists()? {
+        // Concurrent first-time prepares may both start with no directory.
+        // Only the first publisher may install without a runtime lock.
+        let locked = current
+            .as_ref()
+            .ok_or("runtime appeared during prepare, retry")?;
+        files::check_directory(locked, home)?;
         if !home.symlink_metadata()?.is_dir()
             || (!home.join("compiler.json").is_file() && fs::read_dir(home)?.next().is_some())
         {
@@ -414,6 +420,8 @@ pub(super) fn prepare(home: &Path, examples: bool) -> Result<()> {
         let dest = previous.join("runtime");
         fs::rename(home, &dest)?;
         backup = Some(dest);
+    } else if current.is_some() {
+        return Err("runtime disappeared during prepare, retry".into());
     }
     if let Err(err) = fs::rename(&kit, home) {
         if let Some(path) = backup {
