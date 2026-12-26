@@ -407,9 +407,6 @@ pub struct Setup {
     config: String,
 }
 impl Setup {
-    pub(crate) fn imports(&self, shape: &Shape) -> bool {
-        self.description.imports(shape) || self.status.discovered.contains(shape)
-    }
     pub(crate) fn new(
         description: Description,
         config: String,
@@ -732,14 +729,12 @@ impl Ctx<'_, Setup> {
         if let Some(path) = &setup.startup {
             return Ok(path.declared(key).unwrap_or(false));
         }
-        // Synchronously opened replicas have no startup port. An assembled
-        // import cannot be treated as absent just because it was implicit.
+        // Preserve the diagnostic for imports without a startup port.
         if setup
             .description
             .inject
             .iter()
             .chain(&setup.description.optional)
-            .chain(setup.status.discovered.iter())
             .any(|s| s.key == key)
         {
             self.startup_path()?;
@@ -955,8 +950,6 @@ impl Table {
         description: Description,
         config: String,
     ) -> Result<Setup> {
-        // The compiled contracts alone do not identify the plugin or its
-        // grants. Check the actual declaration before either form of apply.
         owner.0.check_description(&description)?;
         let mut names = BTreeSet::new();
         if description

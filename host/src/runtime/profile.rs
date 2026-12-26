@@ -1,6 +1,6 @@
 use dylib_loader::{
     Artifact,
-    services::{Contracts, Deployment, Description, Plugin, Shape},
+    services::{Deployment, Description, Shape},
 };
 use plugin_sdk::{Manifest, ManifestExt, Result};
 use serde::Deserialize;
@@ -52,11 +52,13 @@ impl PluginSource {
     ) -> Result<()> {
         let spec = Description::deserialize(declaration)?;
         let (rows, id) = Self::admission_profile(directory, profile, &spec.name)?;
-        super::Host::initial_contracts()?.resolve_with_discovery(
+        super::Host::initial_contracts()?.preview(
             id,
             spec,
             compiled,
             Some(&rows.0[id].discover),
+            id,
+            "0.1.0",
         )?;
         Ok(())
     }
@@ -156,22 +158,6 @@ impl Row {
             plugin_sdk::policy::product(policy)?;
         }
         Ok(())
-    }
-
-    pub(super) fn resolve(
-        &self,
-        catalog: &Contracts,
-        id: &'static str,
-        approval: &Approved,
-    ) -> Result<Plugin> {
-        let spec = approval.description.clone();
-        let grants = &self.discover;
-        match &approval.contracts {
-            Some(compiled) => catalog.resolve_with_discovery(id, spec, compiled, Some(grants)),
-            // Legacy grants authorize name lookup only. Unused client types in
-            // the image must not acquire bindings or invalidate a named grant.
-            None => catalog.resolve(id, spec)?.allow_discovery(grants),
-        }
     }
 
     pub(super) fn apply_groups(&self, mut deployment: Deployment) -> Result<Deployment> {

@@ -218,6 +218,10 @@ impl Host {
                     },
                 },
             )?);
+            #[cfg(feature = "services")]
+            if let Some(source) = &origin {
+                source.factory.check_clients(&image)?;
+            }
             let ready = owner::Status {
                 output,
                 #[cfg(feature = "services")]
@@ -226,12 +230,6 @@ impl Host {
                 replica: origin.as_ref().map_or(0, |o| o.index),
                 #[cfg(feature = "services")]
                 expected: origin.as_ref().map(|o| o.factory.spec.clone()),
-                #[cfg(feature = "services")]
-                discovered: origin
-                    .as_ref()
-                    .map(|o| o.factory.checked_clients(&image))
-                    .transpose()?
-                    .unwrap_or_default(),
                 #[cfg(feature = "services")]
                 identity: origin
                     .map(|o| crate::services::request::identity(o.ctx))
