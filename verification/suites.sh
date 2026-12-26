@@ -114,6 +114,20 @@ snapshot_check() (
     grep -Fq 'unclassified project input: build.rs' "$scratch/unknown-input"
     [[ ! -e $scratch/unknown-tree ]]
     rm -- build.rs
+    local fixture
+    # A partial optional workspace must never produce a successful source snapshot.
+    if [[ ! -e adapter ]]; then
+        mkdir adapter
+        touch adapter/Cargo.lock
+        if copy_project "$scratch/incomplete-adapter" >"$scratch/adapter-layout" 2>&1; then exit 1; fi
+        grep -Fq 'adapter/Cargo.toml' "$scratch/adapter-layout"
+        rm -- adapter/Cargo.lock
+        rmdir adapter
+    else
+        for fixture in adapter/ecosystems/claude-code/tests/fixtures/*/.claude-plugin/plugin.json; do
+            cmp "$fixture" "$root/$fixture"
+        done
+    fi
     # Neither interpreter may run a redirected bootstrap file.
     local script
     for script in verification/suites.sh verification/check_layout.py; do
@@ -279,6 +293,27 @@ snapshot_check() (
            $(git get-tar-commit-id < target/kernel-source.tar) == "$alternate" ]]
         tar -xOf target/kernel-source.tar kernel/README.md | cmp - README.md
         git replace -d "$alternate" >/dev/null
+        # Exercise source export with and without the optional workspace. Only
+        # build a manifest fixture in this disposable Git repo, never compile it.
+        if [[ ! -d adapter ]]; then
+            python3 -IB - <<'PY'
+from pathlib import Path
+from runpy import run_path
+for name in run_path("verification/check_layout.py")["ADAPTER_INPUTS"]:
+    path = Path(name)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(name + "\n")
+PY
+            # Files present only on disk must not affect the archive of HEAD.
+            ./verify source >"$scratch/untracked-adapter"
+            cmp "$scratch/receipt" "$scratch/untracked-adapter"
+            git add -f -- adapter
+            git commit -qm 'include optional adapter inputs'
+        fi
+        ./verify source >"$scratch/receipt"
+        for fixture in adapter/Cargo.lock adapter/ecosystems/claude-code/tests/fixtures/*/.claude-plugin/plugin.json; do
+            tar -xOf target/kernel-source.tar "kernel/$fixture" | cmp - "$fixture"
+        done
         mkdir -p examples/extra
         touch examples/extra/main.rs
         git add examples/extra/main.rs
@@ -374,15 +409,57 @@ fetch_dependencies() (
     cd "$scratch/deps"
     node_dependencies
     npm_ci --prefix verification/concurrency/cordis-sdk
+    if [[ -f adapter/Cargo.toml ]]; then
+        cargo fetch --locked --manifest-path adapter/Cargo.toml
+        adapter_dependencies
+    fi
 )
 
-node_dependencies() {
+node_runtime() {
     export PLUGIN_SDK_NODE
     PLUGIN_SDK_NODE=$(command -v "${PLUGIN_SDK_NODE:-node}")
     "$PLUGIN_SDK_NODE" -e 'if (+process.versions.node.split(".")[0] !== 24) throw Error("Use Node 24")'
     export PATH="$(dirname "$PLUGIN_SDK_NODE"):$PATH"
+}
+
+node_dependencies() {
+    node_runtime
     npm_ci --prefix sdk/cordis
 }
+
+adapter_dependencies() {
+    # The mirror fixture resolves the DSH release next to the source copy.
+    "$PLUGIN_SDK_NODE" -e '
+        const [major, minor, patch] = process.versions.node.split(".").map(Number)
+        if (major !== 24 || minor < 22 || (minor === 22 && patch < 3)) {
+            throw Error("The adapter requires Node.js 24.22.3 or a newer 24.x release")
+        }'
+    local js="$scratch/dsh-releases/0.3.0-rc.4"
+    mkdir -p "$js"
+    cp verification/adapter-env/package{,-lock}.json "$js/"
+    npm_ci --prefix "$js"
+    export AIOS_NODE="$PLUGIN_SDK_NODE" AIOS_DSH_ROOT="$js" AIOS_OPENCLAW_ROOT="$js"
+}
+
+adapter_checks() (
+    [[ -f adapter/Cargo.toml ]] || { echo 'No adapter workspace in this source tree' >&2; exit 1; }
+    echo '==> Adapter workspace: interop, DSH, OpenClaw and Claude Code'
+    unset DEEPSEEK_API_KEY OPENAI_API_KEY ANTHROPIC_API_KEY
+    copy_project "$scratch/adapter-source"
+    cd "$scratch/adapter-source"
+    export CARGO_TARGET_DIR="$targets/adapter"
+    local manifest=adapter/Cargo.toml
+    node_runtime
+    adapter_dependencies
+    cargo fmt --manifest-path "$manifest" --all --check
+    cargo clippy --manifest-path "$manifest" --locked --workspace --all-targets -- -D warnings
+    cargo test --manifest-path "$manifest" --locked --workspace --all-targets --no-fail-fast
+    # Run only this slow scripted case. Other ignored cases require a paid model account.
+    cargo test --manifest-path "$manifest" --locked -p aios-adapter-dsh --test sdk-minimal-tool-bash \
+        -- --ignored --exact scripted_bash_callback_exceeds_thirty_seconds | tee "$scratch/slow-case"
+    grep -Fq 'test result: ok. 1 passed;' "$scratch/slow-case"
+    "$AIOS_NODE" --test adapter/interop/node/test/*.test.mjs adapter/ecosystems/dsh/tests/fixtures/*.test.mjs
+)
 
 cordis() (
     echo '==> Cordis reference, TypeScript and bridge'
@@ -499,6 +576,7 @@ check() (
         exit 1
     fi
     grep -Eq 'ENOTCACHED|only-if-cached' "$scratch/offline-check"
+    if [[ -f adapter/Cargo.toml ]]; then adapter_checks; fi
     offline_recipient
     cordis
     packages

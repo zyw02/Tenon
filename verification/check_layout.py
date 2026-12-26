@@ -29,6 +29,30 @@ MEMBERS = {
     "plugin-sdk": "sdk/Cargo.toml",
     "plugin-macros": "sdk/macros/Cargo.toml",
 }
+ADAPTER_FIXTURES = {
+    f"adapter/ecosystems/claude-code/tests/fixtures/{name}/.claude-plugin/plugin.json"
+    for name in ("dice-tool", "middleware-probe")
+}
+ADAPTER_INPUTS = ADAPTER_FIXTURES | {
+    "adapter/Cargo.toml", "adapter/Cargo.lock", "adapter/interop/Cargo.toml",
+    "adapter/interop/node/test/interop.test.mjs", "adapter/interop/tests/protocol_contract.rs",
+    "adapter/interop/tests/public_api.rs",
+    "adapter/ecosystems/dsh/Cargo.toml", "adapter/ecosystems/openclaw/Cargo.toml",
+    "adapter/ecosystems/claude-code/Cargo.toml",
+    "adapter/ecosystems/dsh/tests/fixtures/service-mirror.test.mjs",
+    "adapter/ecosystems/dsh/tests/fixtures/mock-llm.test.mjs",
+    "adapter/ecosystems/dsh/tests/fixtures/profile-overlay.test.mjs",
+    "adapter/ecosystems/dsh/tests/fixtures/tool-root-sync.test.mjs",
+    "adapter/ecosystems/dsh/tests/fixtures/red-8x8.png",
+    "adapter/ecosystems/dsh/tests/sdk-minimal-fs-local.rs",
+    "adapter/ecosystems/dsh/tests/sdk-minimal-read-image.rs",
+    "adapter/ecosystems/dsh/tests/sdk-minimal-service-sync.rs",
+    "adapter/ecosystems/dsh/tests/sdk-minimal-tool-bash.rs",
+    "adapter/ecosystems/dsh/tests/sdk-minimal-tool-registry-native.rs",
+    "adapter/ecosystems/dsh/tests/sdk-minimal-tool-fs.rs",
+    "adapter/ecosystems/openclaw/tests/correlation-id-generator.rs",
+    "adapter/ecosystems/claude-code/tests/dice-tool.rs",
+}
 
 
 def check_user_paths():
@@ -64,7 +88,7 @@ def generated_dir(path):
     if path.name == ".venv" or (parent == "native" and path.name.startswith(".rust-negative-")):
         return True
     if path.name == "target":
-        return parent in {".", "host", "sdk", "sdk/consumer", "native", "native/dylib",
+        return parent in {".", "adapter", "host", "sdk", "sdk/consumer", "native", "native/dylib",
                           "bridge", "bridge/compat5", "verification/concurrency",
                           "verification/native-composition"} or bool(re.fullmatch("sdk/interop/[^/]+", parent))
     if path.name == "node_modules":
@@ -88,7 +112,7 @@ def snapshot_input(path):
     """Exclude local configuration only when copying, never when counting entries."""
     if path.name in LOCAL_FILES:
         return False
-    if path.as_posix() in HIDDEN_INPUTS:
+    if path.as_posix() in HIDDEN_INPUTS or path.as_posix() in ADAPTER_FIXTURES:
         return True
     return not any(part.startswith(".") for part in path.parts)
 
@@ -150,7 +174,8 @@ def project_path(name, mode, roots):
         raise SystemExit(f"unclassified project input: {name} (update project roots in verify)")
     hidden = any(part.startswith(".") for part in path.parts)
     outputs = {"target", "node_modules", "dist", "__pycache__"}
-    if path.name in LOCAL_FILES or (hidden and name not in HIDDEN_INPUTS) or not outputs.isdisjoint(path.parts):
+    if (path.name in LOCAL_FILES or (hidden and name not in HIDDEN_INPUTS and name not in ADAPTER_FIXTURES)
+            or not outputs.isdisjoint(path.parts)):
         raise SystemExit(f"unexpected project path: {name}")
     return path
 
@@ -161,13 +186,17 @@ def check_inputs(names, roots, read_manifest):
         raise SystemExit(f"missing project input: {INPUTS}")
     manifest = tomllib.loads(read_manifest().decode("utf-8"))
     required = BOOTSTRAP | set(MEMBERS.values())
+    present = {name.split("/", 1)[0] for name in paths}
+    if "adapter" in present:
+        required.update(ADAPTER_INPUTS)
     if not manifest:
         raise SystemExit("empty verification inputs")
     for directory, names in manifest.items():
         if not isinstance(names, list) or not names or not all(isinstance(n, str) and n for n in names):
             raise SystemExit(f"invalid verification inputs for {directory}")
         required.update((Path(directory) / name).as_posix() for name in names)
-    missing = required.difference(paths) | set(roots).difference(p.split("/", 1)[0] for p in paths)
+    # The adapter workspace is optional as a whole, never file by file.
+    missing = required.difference(paths) | (set(roots) - {"adapter"} - present)
     if missing:
         raise SystemExit("missing project input: " + ", ".join(sorted(missing)))
 
@@ -236,6 +265,8 @@ def export_source(roots):
     files = sorted(name.removeprefix("kernel/") for name in expected)
     check_inputs(files, roots, lambda: git("cat-file", "blob", f"{revision}:{INPUTS}"))
     check_names(files)
+    # Use exactly the permitted roots found in this commit, independent of the working tree.
+    archive_roots = sorted({name.split("/", 1)[0] for name in files})
     if not expected["kernel/verify"][1]:
         raise SystemExit("expected executable verify in the commit")
 
@@ -251,7 +282,7 @@ def export_source(roots):
             with os.fdopen(fd, "w+b") as stream:
                 subprocess.run([*command, "-c", "tar.umask=0022", "archive",
                                 "--format=tar", "--prefix=kernel/",
-                                revision, "--", *roots], cwd=ROOT, stdout=stream, check=True)
+                                revision, "--", *archive_roots], cwd=ROOT, stdout=stream, check=True)
                 os.fsync(stream.fileno())
                 stream.seek(0)
                 with tarfile.open(fileobj=stream, mode="r:") as archive:
@@ -349,7 +380,17 @@ def main() -> None:
 
     # Cargo reports every member, including siblings of --manifest-path.
     # Check each workspace once. Attribute every target to its actual owner.
-    for workspace in [root, metadata("native/Cargo.toml"), metadata("native/dylib/Cargo.toml")]:
+    workspaces = [root, metadata("native/Cargo.toml"), metadata("native/dylib/Cargo.toml")]
+    if "adapter/Cargo.toml" in files:
+        adapter = metadata("adapter/Cargo.toml")
+        if Path(adapter["workspace_root"]) != ROOT / "adapter":
+            raise SystemExit("adapter must be an independent workspace")
+        actual = {Path(p["manifest_path"]).relative_to(ROOT).as_posix() for p in adapter["packages"]}
+        for name in ADAPTER_INPUTS:
+            if name.endswith("/Cargo.toml") and name != "adapter/Cargo.toml" and name not in actual:
+                raise SystemExit(f"missing adapter workspace member: {name}")
+        workspaces.append(adapter)
+    for workspace in workspaces:
         for p in workspace["packages"]:
             manifest = Path(p["manifest_path"])
             if "agent" in p["features"] or any(d["name"] == "aios-agent" for d in p["dependencies"]):

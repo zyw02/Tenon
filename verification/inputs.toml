@@ -187,6 +187,7 @@
     "kernel_proof.rs", "model_mutations.py", "native_unload.rs", "ordering.rs", "ownership.rs",
     "package-dylib.py", "package-sdk.py", "proof_mutations.py", "prove.sh", "runtime_mutations.py",
     "scope_proof.rs", "snapshots.rs", "suites.sh"]
+"verification/adapter-env" = ["package.json", "package-lock.json"]
 "verification/concurrency" = ["Cargo.lock", "Cargo.toml", "dsh-contract.test.mjs",
     "envelope.test.mjs", "manifest.test.mjs"]
 "verification/concurrency/cordis-sdk" = ["compare.test.mjs", "contract.test.mjs", "exports.test.mjs",
