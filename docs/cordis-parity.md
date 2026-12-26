@@ -35,7 +35,7 @@ node sdk/cordis/examples/roundtrip.mjs "${CARGO_TARGET_DIR:-target}/debug/exampl
 node sdk/cordis/examples/burst.mjs "${CARGO_TARGET_DIR:-target}/debug/examples/cordis_load" "$AIOS_DSH_ROOT"
 ~~~
 
-带真实 DSH 工具的应用联调单独在 [Tenon/examples](https://git.xiling.dev/Tenon/examples) 仓库运行，需要该仓库的访问权限、完整的 DSH 安装目录和 Node 可执行文件。
+完整的 Agent 联调依赖上层应用。底座的 DSH 插件对照用例见[跨进程验证](../bridge/README.md)。
 
 ### 作用域索引与通道委托
 
@@ -141,4 +141,4 @@ bwrap --unshare-all --die-with-parent --clearenv --uid 65534 --gid 65534 \
   -- /usr/bin/node --test cordis.test.mjs
 ```
 
-跨进程验证另见 [Agent 生态接入记录](https://git.xiling.dev/Tenon/examples/src/branch/main/docs/agent-composition-probe.md)。
+跨进程复测见[节点装配与通信](../bridge/README.md)。

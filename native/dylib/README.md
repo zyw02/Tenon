@@ -82,11 +82,11 @@ python3 -B verification/runtime_mutations.py
 
 ## 验证结果与范围
 
-早期专用线程模式的[验证记录](results/verification.txt)单独保留。下表记录仓库拆分前在 Linux x86_64 环境的验证结果。应用集成测试现由上层工程维护。优化构建和全功能构建包含相同用例，计数不相加。[两种模式的对照数据](https://git.xiling.dev/Tenon/benchmarks/src/branch/main/research/concurrency/async-runtime.md#可信-rust-动态库)仅适用于所述工具链、平台和示例。
+早期专用线程模式的[验证记录](results/verification.txt)单独保留。下表记录仓库拆分前在 Linux x86_64 环境的验证结果。应用集成测试现由上层工程维护。优化构建和全功能构建包含相同用例，计数不相加。两种模式的对照数据仅适用于所述工具链、平台和示例。
 
 | 类型 | 历史结果 | 验证范围 |
 | --- | --- | --- |
-| 源码与归纳证明 | Verus 通过 9 项，检出 12 项违规改动 | 检查[共享线程准入与关闭许可](src/gate.rs)、[三个共享判断](../src/rules.rs)及[卸载协议](verification/unload.rs)。协议允许任意有限计数，清理操作正常完成时存在有限的退出步骤 |
+| 源码与归纳证明 | Verus 通过 9 项，检出 12 项违规改动 | 检查[共享线程准入与关闭许可](src/gate.rs)、[共享卸载条件](../shared/unload.rs)及[卸载协议](verification/unload.rs)。协议允许任意有限计数，清理操作正常完成时存在有限的退出步骤 |
 | 有限状态检查 | 5 个调用方，专用线程 16,550 个状态，共享线程 16,358 个状态，共检出 9 项违规改动 | [时序模型](verification/RustUnload.tla)检查取消、执行方退出、旧版准入、一次关闭、超时和迟到确认。放开未经登记的回调时可构造反例 |
 | 服务与监听联合切换 | 2 个调用方、2 个版本，19,560 个不同状态，检出 7 项违规改动 | [装配切换模型](verification/EventSwitch.tla)检查原子发布、失败保留旧版、回调持有版本、取消回收、拒绝后不执行、next 最多一次及拒绝候选不改写契约 |
 | 局部挂载和换版 | 26 个不同状态，检出 5 项违规改动 | [局部挂载模型](../../verification/ImageBranches.tla)检查首次登记与换版互斥、在途调用和回收顺序。此模型也计入内核的 53 份时序模型 |
@@ -95,4 +95,4 @@ python3 -B verification/runtime_mutations.py
 | [规模验证](tests/scale.rs) | 32 个实例采用专用线程与共享两个线程分别换版 10,000 次，其余 31 个实例未重建 | 逐次核对旧调用和新请求的版本。全部停用后插件映射为零，线程数与文件描述符数恢复到装配前水平 |
 | [并行调用](tests/parallel.rs) | 每批同时提交 1,024 个调用，每项都执行工具和后置 Hook | 逐项校验调用标识、执行实例和返回结果，各实例并发峰值为 1，调用结束后不留排队项 |
 
-源码级检查覆盖调用放行及回收的关键判断，未证明 Rust ABI 稳定性、原生插件行为、系统加载器、全部并发实现或进程权限隔离。对照[轻量化与执行方式](https://git.xiling.dev/Tenon/benchmarks/src/branch/main/research/assembly-budget/README.md)可复核空载产品口径和不同运行环境的成本。
+源码级检查覆盖调用放行及回收的关键判断，未证明 Rust ABI 稳定性、原生插件行为、系统加载器、全部并发实现或进程权限隔离。可在仓库根目录执行 `./verify benchmark` 测量双插件调用的时延与内存占用。
