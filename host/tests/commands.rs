@@ -232,13 +232,13 @@ fn admission_checks_the_locked_profile_and_preserves_compiled_contracts() {
     // Rename the original image's section and approve its new file digest.
     // The manifest still matches, so only the missing metadata can reject it.
     use object::{Object, ObjectSection, read::elf::ElfFile64};
-    use ring::digest::{SHA256, digest};
+    use ring::digest;
     let [mut image, manifest] = good;
     let elf = ElfFile64::<object::LittleEndian, _>::parse(&image[..]).unwrap();
     let section = elf.section_by_name(".aios.contracts").unwrap();
     let offset = section.name_bytes().unwrap().as_ptr() as usize - image.as_ptr() as usize;
     image[offset] = b'_';
-    let sha = digest(&SHA256, &image)
+    let sha = digest::digest(&digest::SHA256, &image)
         .as_ref()
         .iter()
         .map(|b| format!("{b:02x}"))
