@@ -28,8 +28,11 @@ def resident(process, sig, loaded):
         try:
             first = read(proc)
             lab.require(first["pid"] == proc.pid and first["state"] == "started", first)
+            status = Path("/proc/self/status").read_text().splitlines()
+            pids = next((row.split()[1:] for row in status if row.startswith("NSpid:")), [])
+            lab.require(pids, "cannot determine the PID namespace of this procfs mount")
             pid = str(proc.pid)
-            if os.readlink("/proc/self") != str(os.getpid()):
+            if len(pids) > 1:
                 # A pidfd reports the child's PID as seen from this procfs mount.
                 fd = os.pidfd_open(proc.pid)
                 try:
@@ -47,8 +50,15 @@ def resident(process, sig, loaded):
                     lab.require(not (t/"children").read_text().strip(), t)
             if not has_children:
                 # Keep the external check on Linux without CONFIG_PROC_CHILDREN.
-                parents = sp.check_output(["ps", "-e", "-o", "ppid="], text=True).split()
-                lab.require(pid not in parents, pid)
+                mounts = (line.split() for line in Path("/proc/self/mounts").read_text().splitlines())
+                options = [m[3].split(",") for m in mounts if m[1:3] == ["/proc", "proc"]]
+                lab.require(len(options) == 1 and all(
+                    not opt.startswith("hidepid=") or opt in ("hidepid=off", "hidepid=0")
+                    for opt in options[0]), "cannot verify child processes with filtered procfs")
+                rows = sp.check_output(["ps", "-e", "-o", "pid=,ppid="], text=True)
+                parents = dict(row.split() for row in rows.splitlines())
+                lab.require(parents.get(pid) == pids[0], "host missing from process list")
+                lab.require(pid not in parents.values(), pid)
             lab.require(proc.poll() is None, "stdin EOF terminated a resident host")
             proc.send_signal(sig)
             out, err = proc.communicate(timeout=15)
