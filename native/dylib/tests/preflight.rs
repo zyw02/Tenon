@@ -8,7 +8,7 @@ use support::*;
 #[cfg(feature = "services")]
 #[test]
 fn direct_rustc_keeps_unused_contracts_with_linker_gc() {
-    use object::ObjectSymbol;
+    use object::{SectionFlags, elf::SHF_GNU_RETAIN};
     use plugin_dylib_host::services::image_contracts;
 
     let lab = Lab::new();
@@ -30,6 +30,15 @@ fn direct_rustc_keeps_unused_contracts_with_linker_gc() {
                     #[accessor(key = "flag", version = "2.0", value = bool)]
                     pub struct Flag;
                 }}
+                macro_rules! clients {{
+                    ($($scope:ident => $key:literal),*) => {{
+                        $(fn $scope() {{
+                            #[service(key = $key, version = "1.0", wire)]
+                            trait Local {{ async fn ping(&self) -> Result<()>; }}
+                        }})*
+                    }};
+                }}
+                clients!(left => "local.left", right => "local.right");
                 #[plugin(name = "unused")]
                 pub fn apply(_ctx: &mut Ctx<'_, Setup>) -> StartResult {{ Ok(()) }}"#
             ),
@@ -45,24 +54,48 @@ fn direct_rustc_keeps_unused_contracts_with_linker_gc() {
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
-        let bytes = fs::read(&path).unwrap();
-        let elf = ElfFile64::<object::LittleEndian, _>::parse(&bytes[..]).unwrap();
-        let exports = elf.dynamic_symbols().filter(|symbol| {
-            symbol.is_definition()
-                && symbol
-                    .name()
-                    .is_ok_and(|n| n.starts_with("__aios_contract_"))
-        });
-        assert_eq!(exports.count(), 2);
         image_contracts(&path)
     };
     let mut records = compile(1).unwrap();
     records.sort_by(|a, b| a.key.cmp(&b.key));
-    assert_eq!(records.len(), 2);
+    assert_eq!(records.len(), 4);
     assert_eq!(records[0].key, "cache");
     assert_eq!(records[0].methods["read0"], 0);
     assert_eq!(records[1].key, "flag");
     assert_eq!(records[1].methods["get"], 0);
+    assert_eq!(records[2].key, "local.left");
+    assert_eq!(records[3].key, "local.right");
+    for record in &records[2..] {
+        assert_eq!(record.methods["ping"], 0);
+    }
+
+    // Check every input section before the linker coalesces them. A retained
+    // version marker alone could hide an unprotected contract in the output.
+    let (obj, mut cmd) = lab.compiler(source.to_str().unwrap(), "gc-object");
+    assert!(
+        cmd.args(["--emit=obj", "-Ccodegen-units=1"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let bytes = fs::read(obj).unwrap();
+    let elf = ElfFile64::<object::LittleEndian, _>::parse(&bytes[..]).unwrap();
+    let mut retained = Vec::new();
+    for section in elf
+        .sections()
+        .filter(|s| s.name().ok() == Some(".aios.contracts"))
+    {
+        assert!(matches!(section.flags(),
+            SectionFlags::Elf { sh_flags } if sh_flags & u64::from(SHF_GNU_RETAIN) != 0));
+        retained.extend_from_slice(section.data().unwrap());
+    }
+    for record in &records {
+        assert!(
+            retained
+                .split(|b| *b == 0)
+                .any(|field| field == record.key.as_bytes())
+        );
+    }
     assert!(matches!(compile(129), Err(e) if e.to_string().contains("cache exceeds 128 methods")));
 }
 
