@@ -182,7 +182,7 @@ Y = ⌊(H−1 + Σ⌊H xᵢ⌋) / H⌋
 | [service/nodes.rs](../src/scheduling/service/nodes.rs)、[fair.rs](../src/scheduling/service/fair.rs) | 等待记录按位置链接和复用，最后一项离开后释放数组 | 普通队列定位与摘链 O(1)，来源哈希操作均摊 O(1)。保序队首变动另计有序索引开销 |
 | [blocking/pending.rs](../src/scheduling/blocking/pending.rs) | 单任务回执按位置和身份双重校验，分类轮转索引仅包含各来源队首 | 单项定位 O(1)。混合队首变类后的重建、作用域配额逐项筛选最坏 O(S)，批量撤回扫描一次已分配的记录 |
 | src/transport/dispatch.rs | 按就绪顺序、可用目标积压和忙碌目标积压建立索引。按目标组织先进先出队列，队列身份与票号共同校验 | 多目标常规操作 O(log D)，单目标摊销 O(1)。清空时释放突发积压的记录空间 |
-| 应用层通道适配器 | 共享 Worker 按实际可用名额更新目标。清理请求另行登记并优先取得空位 | 同步和异步请求共用等待预算。异步回调沿用父请求的连接名额，目标插件上限仍生效 |
+| 应用层通道适配器（历史示例，见第 4 节） | 共享 Worker 按实际可用名额更新目标。清理请求另行登记并优先取得空位 | 同步和异步请求共用等待预算。异步回调沿用父请求的连接名额，目标插件上限仍生效 |
 
 表中 R 为副本数，S 为活跃来源组数，D 为有等待请求的目标数。复杂度只计对应数据结构的操作，不含唤醒、注销等待关系、释放数组或执行插件析构。归属表另占用与活跃标识数量成正比的空间，宿主负责控制授权数量，结束后释放。等待队列的条数和载荷预算不限制插件自行申请的内存。
 
@@ -192,7 +192,18 @@ Rust 工具与工具目录可以共用调度归属。DSH 工具须显式通过 R
 
 ## 4. 工程验证
 
-本轮 Rust SDK 多插件配对实测覆盖第 1.3 和 1.4 节的实现。下列记录保留早期调度方案的独立对照。
+**当前复测。** 在源码根目录运行 `./verify benchmark`，测量同一宿主内两个动态库插件之间的 1,000 次调用。该命令只测当前版本，不做新旧算法的配对比较。
+
+**历史对照。** 第 1.3 和 1.4 节引用的 Rust SDK 多插件配对实验及本节早期对照均在拆分性能实验目录前完成。保留完整历史的工作区可离线读取当时的报告和复测说明。以下文件不随当前源码包分发。
+
+```sh
+rev=243b4ac6ece0dd677702a7aa40da032ea42a278c
+git show "$rev:research/concurrency/queue-routing.md"
+git show "$rev:verification/concurrency/shared-services/README.md"
+git show "$rev:verification/concurrency/README.md"
+```
+
+同一修订中的 `agent/src/adapter/channel.rs` 是第 3 节的应用层示例，`docs/joint-scheduling-evaluation.md` 记录了第 5 节单独统计的联合准入实验。
 
 ### 4.1 同样的计算量，改变派发顺序能省多少时间
 

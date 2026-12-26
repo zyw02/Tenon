@@ -13,6 +13,17 @@
 | `./verify formal` | Verus 证明、Z3 检查、TLC 模型、内核和动态库的违规改动检出 |
 | `./verify all` | 顺序运行 check、interop、formal 和 benchmark，任一失败即退出 |
 
+### 接入与交付检查
+
+可直接对照 [命令入口](../verify) 和 [验证脚本](suites.sh) 定位失败的环节。
+
+| 入口及脚本函数 | 实际检查 |
+| --- | --- |
+| `check()` → `cordis()` | 用锁定的 Cordis 版本做行为对照，并执行 `sh bridge/verification/check.sh --dsh` 检查跨进程调用。 |
+| `check()` → `packages()` | 生成带动态库的 SDK 源码包，另以 `--source-only --with-compat5 --with-dylib` 打包并在解压后启动宿主帮助命令。 |
+| `check()` → `packages()` | 解压离线 SDK 包。分别使用全新的 `CARGO_HOME`，以 `--offline --locked` 运行独立使用方和 `peer_cycle` 测试。 |
+| `interop --cordis` → `delivery()` | 用 `tools/check_dylib.py --cordis` 验证动态库与 Cordis 行为，再从两个独立源码目录分别构建插件和宿主，验证交付和热替换。 |
+
 ### 环境
 
 - 运行底座使用 64 位 GNU/Linux、Bash、Rustup、[Rust 1.98.1](../rust-toolchain.toml) 和系统链接器。加载动态库需要可用的 procfs 和支持可执行密封 memfd 的内核。构建原生插件不需要 Node.js 或 Python。
