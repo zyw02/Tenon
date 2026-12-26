@@ -49,6 +49,11 @@ fn children_by_parent() -> io::Result<BTreeSet<String>> {
     Ok(children)
 }
 
+fn task_name(comm: &[u8]) -> String {
+    // Linux truncates task names in bytes. Only the final newline belongs to procfs.
+    String::from_utf8_lossy(comm.strip_suffix(b"\n").unwrap_or(comm)).into_owned()
+}
+
 fn process_tasks() -> io::Result<(Vec<String>, BTreeSet<String>)> {
     let has_children = std::path::Path::new("/proc/thread-self/children").try_exists()?;
     let mut children = BTreeSet::new();
@@ -56,8 +61,8 @@ fn process_tasks() -> io::Result<(Vec<String>, BTreeSet<String>)> {
     for task in fs::read_dir("/proc/self/task")? {
         let path = task?.path();
         // A transient dlclose supervisor can exit between readdir and read.
-        match fs::read_to_string(path.join("comm")) {
-            Ok(name) => threads.push(name.trim().to_owned()),
+        match fs::read(path.join("comm")) {
+            Ok(name) => threads.push(task_name(&name)),
             Err(e) if task_gone(&e) => continue,
             Err(e) => return Err(e),
         }
@@ -233,6 +238,13 @@ mod tests {
     use std::process::{Command, Stdio};
 
     #[test]
+    fn task_names_preserve_whitespace_and_tolerate_truncated_utf8() {
+        assert_eq!(task_name(b"worker-\xe4\xb8\n"), "worker-\u{fffd}");
+        assert_eq!(task_name(b" aios-rust-1 \n"), " aios-rust-1 ");
+        assert_eq!(task_name(b"worker\n\n"), "worker\n");
+    }
+
+    #[test]
     fn diagnostics_keep_thread_names_and_find_direct_children() -> io::Result<()> {
         let mut child = Command::new("cat").stdin(Stdio::piped()).spawn()?;
         let pid = child.id().to_string();
@@ -240,8 +252,8 @@ mod tests {
         let tasks = process_tasks();
         child.wait()?;
         let (names, children) = tasks?;
-        let current = fs::read_to_string("/proc/thread-self/comm")?;
-        assert!(names.iter().any(|name| name == current.trim()));
+        let current = fs::read("/proc/thread-self/comm")?;
+        assert!(names.contains(&task_name(&current)));
         assert!(children.contains(&pid));
         assert!(fallback?.contains(&pid));
         Ok(())
