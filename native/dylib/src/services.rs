@@ -302,8 +302,15 @@ impl Contracts {
                     } else {
                         "method signatures differ".into()
                     };
+                    // Keep the existing admission error prefix for operators
+                    // and clients even when the ELF check catches it first.
+                    let kind = if self.2.is_some() && !self.0.contains_key(incremental::base(key)) {
+                        "incremental service"
+                    } else {
+                        "service"
+                    };
                     return Err(format!(
-                        "incompatible compiled service contract {} ({reason})",
+                        "incompatible {kind} contract {} (compiled contract mismatch: {reason})",
                         binding.key
                     )
                     .into());

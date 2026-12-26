@@ -104,7 +104,8 @@ fn declared_bindings_reject_incompatible_compiled_clients_even_with_discovery_cl
                 );
                 assert!(matches!(
                     candidate,
-                    Err(e) if e.to_string().contains("incompatible compiled service contract text")
+                    Err(e) if e.to_string().starts_with("incompatible incremental service contract text")
+                        && e.to_string().contains("compiled contract mismatch")
                 ));
             }
         }
