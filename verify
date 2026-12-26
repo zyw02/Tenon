@@ -43,6 +43,10 @@ if [[ $1 == source ]]; then
     sha256sum target/kernel-source.tar
     exit 0
 fi
+# Disposable builds run outside the checkout. Never copy local registry credentials.
+if [[ $1 == fetch ]]; then
+    echo 'Use Cargo and npm user settings for private mirrors. Temporary builds do not inherit project settings.' >&2
+fi
 # Never replace a separately installed SDK or touch its live plugin directory.
 unset PLUGIN_SDK_HOME PLUGIN_SDK_TARGET
 if [[ $1 == build ]]; then
@@ -59,7 +63,7 @@ targets=$CARGO_TARGET_DIR
 source verification/suites.sh
 case "$1" in
     fetch) fetch_dependencies ;;
-    test) workspace_tests ;;
+    test) CARGO_TARGET_DIR="$targets/workspace-test" workspace_tests ;;
     check) check ;;
     dylib) interop ;;
     interop) interop --cordis ;;

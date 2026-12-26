@@ -25,16 +25,21 @@ def metadata(manifest):
 
 def sources():
     """Check the working files, including new code before it has been committed."""
+    if (ROOT / ".git").exists():
+        paths = subprocess.check_output(
+            ["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z"], cwd=ROOT,
+        )
+        yield from (os.fsdecode(name) for name in paths.split(b"\0") if name)
+        return
+
+    # Exported sources have no index. A directory name alone cannot distinguish
+    # a legitimate source path from generated output, so scan the full tree.
     def fail(error):
         raise error
 
-    for base, dirs, files in os.walk(ROOT, onerror=fail):
-        dirs[:] = [d for d in dirs if d not in {".git", "node_modules", "target", "__pycache__"}
-                   and not d.startswith(".rust-negative-")]
+    for base, _, files in os.walk(ROOT, onerror=fail):
         parent = Path(base).relative_to(ROOT)
-        for file in files:
-            if file != ".git":
-                yield (parent / file).as_posix()
+        yield from ((parent / name).as_posix() for name in files)
 
 
 def main() -> None:
