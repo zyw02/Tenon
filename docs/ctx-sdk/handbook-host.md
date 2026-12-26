@@ -155,7 +155,7 @@ cargo +1.98.1 run --locked --manifest-path sdk/Cargo.toml --example memory
 | `Contracts::add` / `add_event` / `add_hook_phase` | 预先登记服务、事件和 Hook 阶段。 |
 | `with_incremental_services()` / `with_incremental_events()` | 分别允许已批准的插件声明新服务和新事件。 |
 | `Contracts::resolve` / `Plugin::register_async` | 校验插件声明并登记工厂。异步登记允许入口在初始化时调用已装配的服务。 |
-| `Contracts::resolve_with_discovery` | 结合镜像契约与调用方的发现策略校验绑定。`None` 沿用作用域可见性，`Some(&[])` 关闭发现。 |
+| `Contracts::resolve_with_discovery` | 结合镜像契约与调用方的发现策略校验绑定。`None` 沿用作用域可见性，`Some(&[])` 关闭发现。传入编译契约后，修改授权需要重新解析插件。 |
 | `Registered::select` / `Deployment::selection` | 为指定作用域选择插件版本，并生成对应的配置项。 |
 | `Deployment::replace_or_select` | 替换单项服务，或返回需要随完整装配目标提交的新版本。 |
 | `Kernel::set_target_async` | 提交装配目标。初始化成功后发布候选版本，失败则放弃本次变更。 |

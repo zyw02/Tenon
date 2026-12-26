@@ -41,6 +41,7 @@ fn apply(ctx: _, config: plugin_sdk::Value) {
 - `ctx: _` 由宏补全为启动上下文。配置参数可省略。省略返回类型时，末尾带分号的语句、`for`、`while` 或没有 `else` 的 `if` 之后自动补 `Ok(())`。其他尾表达式须返回 `StartResult`。
 - 宏从入口上下文直接调用的 `provide::<S>` 推导公开服务，从 `on`、`once` 等推导监听。根据事件的分发模式区分通知和 Hook。显式阶段保留，重复使用同一契约只生成一条对应方向的声明。隔离视图或子插件中的私有提供不会变成公开导出。
 - 若服务方法中还会 `emit`、`serial`、`bail` 或 `waterfall`，把 `#[plugin]` 放在包含 `apply` 和实现的内联模块上，例如 `#[plugin] mod greeter { … }`。宏可以读取该模块里非泛型函数和方法对 `&Ctx` 参数的直接调用，保留局部 `use`、类型别名和 `#[cfg]` 条件。辅助函数中的公开服务、其他文件、动态别名、`cfg_attr` 或另一个宏生成的调用请显式声明。
+- 在内联模块里可直接使用 `Ctx`、`plugin_sdk::Ctx` 或模块内导入的 SDK 别名。按条件切换上下文时，把声明和调用写在同一个 `#[cfg(...)]` 块内，或使用不同的变量名。这样宏可以区分私有和公开绑定。
 - 上述范围内的监听、异步 Hook 续体、局部挂载和清理回调可以直接返回 `async move { … }`。宏为它们补齐装箱，对 `inject`、`plugin` 和 `defer` 选择对应的异步接口。原有显式声明和 `Box::pin` 写法仍可使用。推导在编译期完成，宿主在启动前检查产物中的声明。
 
 ### 读取配置
@@ -293,7 +294,7 @@ pub struct Deny;
 
 - `with_receiver(value)` 派生携带接收对象的调用上下文，回调通过 `receiver::<T>() -> Option<&T>` 读取。`filter(|identity| …)` 按监听方身份筛选，可查 `component()`、`scope()` 和 `activation_revision()`。这些是事件派发视图，不改变服务访问授权。
 - `ctx.events().dispatch::<E>() -> Result<Vec<Callback<'_, E>>>` 向宿主请求当前回调快照。只读取快照的插件需要显式声明 `emits(E)`。宏不会从快照查询推导发布权限。`Callback::component()` 返回所属插件。宿主在枚举时过滤已撤销和已领取的 `once` 监听。旧快照保留原来的候选项，执行时仍由宿主检查登记是否有效。保存快照不能锁定回调的执行权。
-- `publish::<E>(payload) -> Result<u64>` 与 `subscribe::<E>() -> Result<MessageSubscription<E>>` 只用于 `emit` 契约的有界消息历史。`emit` 自身不向历史写入。订阅者调用 `poll()`、`wait(duration)` 或 `wait_async().await` 得到 `MessageBatch`；处理 `lagged` 标记，不要假定消息历史无损。消息含 `sequence`、`revision`、`publisher`、`payload`。在异步服务或监听中优先使用 `wait_async`。
+- `publish::<E>(payload) -> Result<u64>` 与 `subscribe::<E>() -> Result<MessageSubscription<E>>` 只用于 `emit` 契约的有界消息历史。直接调用 `publish` 会推导发布声明，调用 `subscribe` 会推导监听声明，即使用 `is_ok()` 判断结果也一样。`emit` 自身不向历史写入。订阅者调用 `poll()`、`wait(duration)` 或 `wait_async().await` 得到 `MessageBatch`；处理 `lagged` 标记，不要假定消息历史无损。消息含 `sequence`、`revision`、`publisher`、`payload`。在异步服务或监听中优先使用 `wait_async`。
 
 示例：[事件监听与 Hook 处理](../../sdk/interop/unit-guard/src/lib.rs)。
 

@@ -1489,7 +1489,7 @@ kernel.commit(candidate)?;
 </tr>
 <tr>
 <td><code>Contracts::resolve_with_discovery</code></td>
-<td>结合镜像契约与调用方的发现策略校验绑定。<code>None</code> 沿用作用域可见性，<code>Some(&amp;[])</code> 关闭发现。</td>
+<td>结合镜像契约与调用方的发现策略校验绑定。<code>None</code> 沿用作用域可见性，<code>Some(&amp;[])</code> 关闭发现。传入编译契约后，修改授权需要重新解析插件。</td>
 </tr>
 <tr>
 <td><code>Registered::select</code> / <code>Deployment::selection</code></td>
@@ -7613,6 +7613,7 @@ fn apply(ctx: _, config: plugin_sdk::Value) {
 <li><code>ctx: _</code> 由宏补全为启动上下文。配置参数可省略。省略返回类型时，末尾带分号的语句、<code>for</code>、<code>while</code> 或没有 <code>else</code> 的 <code>if</code> 之后自动补 <code>Ok(())</code>。其他尾表达式须返回 <code>StartResult</code>。</li>
 <li>宏从入口上下文直接调用的 <code>provide::&lt;S&gt;</code> 推导公开服务，从 <code>on</code>、<code>once</code> 等推导监听。根据事件的分发模式区分通知和 Hook。显式阶段保留，重复使用同一契约只生成一条对应方向的声明。隔离视图或子插件中的私有提供不会变成公开导出。</li>
 <li>若服务方法中还会 <code>emit</code>、<code>serial</code>、<code>bail</code> 或 <code>waterfall</code>，把 <code>#[plugin]</code> 放在包含 <code>apply</code> 和实现的内联模块上，例如 <code>#[plugin] mod greeter { … }</code>。宏可以读取该模块里非泛型函数和方法对 <code>&amp;Ctx</code> 参数的直接调用，保留局部 <code>use</code>、类型别名和 <code>#[cfg]</code> 条件。辅助函数中的公开服务、其他文件、动态别名、<code>cfg_attr</code> 或另一个宏生成的调用请显式声明。</li>
+<li>在内联模块里可直接使用 <code>Ctx</code>、<code>plugin_sdk::Ctx</code> 或模块内导入的 SDK 别名。按条件切换上下文时，把声明和调用写在同一个 <code>#[cfg(...)]</code> 块内，或使用不同的变量名。这样宏可以区分私有和公开绑定。</li>
 <li>上述范围内的监听、异步 Hook 续体、局部挂载和清理回调可以直接返回 <code>async move { … }</code>。宏为它们补齐装箱，对 <code>inject</code>、<code>plugin</code> 和 <code>defer</code> 选择对应的异步接口。原有显式声明和 <code>Box::pin</code> 写法仍可使用。推导在编译期完成，宿主在启动前检查产物中的声明。</li>
 </ul>
 <h4 id="dylib-api--读取配置">读取配置</h4>
@@ -8130,7 +8131,7 @@ pub struct Deny;
 <ul>
 <li><code>with_receiver(value)</code> 派生携带接收对象的调用上下文，回调通过 <code>receiver::&lt;T&gt;() -&gt; Option&lt;&amp;T&gt;</code> 读取。<code>filter(|identity| …)</code> 按监听方身份筛选，可查 <code>component()</code>、<code>scope()</code> 和 <code>activation_revision()</code>。这些是事件派发视图，不改变服务访问授权。</li>
 <li><code>ctx.events().dispatch::&lt;E&gt;() -&gt; Result&lt;Vec&lt;Callback&lt;'_, E&gt;&gt;&gt;</code> 向宿主请求当前回调快照。只读取快照的插件需要显式声明 <code>emits(E)</code>。宏不会从快照查询推导发布权限。<code>Callback::component()</code> 返回所属插件。宿主在枚举时过滤已撤销和已领取的 <code>once</code> 监听。旧快照保留原来的候选项，执行时仍由宿主检查登记是否有效。保存快照不能锁定回调的执行权。</li>
-<li><code>publish::&lt;E&gt;(payload) -&gt; Result&lt;u64&gt;</code> 与 <code>subscribe::&lt;E&gt;() -&gt; Result&lt;MessageSubscription&lt;E&gt;&gt;</code> 只用于 <code>emit</code> 契约的有界消息历史。<code>emit</code> 自身不向历史写入。订阅者调用 <code>poll()</code>、<code>wait(duration)</code> 或 <code>wait_async().await</code> 得到 <code>MessageBatch</code>；处理 <code>lagged</code> 标记，不要假定消息历史无损。消息含 <code>sequence</code>、<code>revision</code>、<code>publisher</code>、<code>payload</code>。在异步服务或监听中优先使用 <code>wait_async</code>。</li>
+<li><code>publish::&lt;E&gt;(payload) -&gt; Result&lt;u64&gt;</code> 与 <code>subscribe::&lt;E&gt;() -&gt; Result&lt;MessageSubscription&lt;E&gt;&gt;</code> 只用于 <code>emit</code> 契约的有界消息历史。直接调用 <code>publish</code> 会推导发布声明，调用 <code>subscribe</code> 会推导监听声明，即使用 <code>is_ok()</code> 判断结果也一样。<code>emit</code> 自身不向历史写入。订阅者调用 <code>poll()</code>、<code>wait(duration)</code> 或 <code>wait_async().await</code> 得到 <code>MessageBatch</code>；处理 <code>lagged</code> 标记，不要假定消息历史无损。消息含 <code>sequence</code>、<code>revision</code>、<code>publisher</code>、<code>payload</code>。在异步服务或监听中优先使用 <code>wait_async</code>。</li>
 </ul>
 <p>示例：<span class="repo-ref">事件监听与 Hook 处理（<code>sdk/interop/unit-guard/src/lib.rs</code>）</span>。</p>
 <h4 id="dylib-api--33-用-waterfall-控制后续调用">3.3 用 waterfall 控制后续调用</h4>
