@@ -15,6 +15,8 @@ import tarfile
 ROOT = Path(__file__).resolve().parents[1]
 ENTRY = "host/src/main.rs"
 HIDDEN_INPUTS = {".gitignore", "native/dylib/.gitignore", "native/dylib/.cargo/config.toml"}
+BOOTSTRAP = {"verify", "verification/check_layout.py", "verification/suites.sh",
+             "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ENTRY, "src/lib.rs"} | HIDDEN_INPUTS
 MEMBERS = {
     "kernel": "Cargo.toml",
     "plugin-host": "host/Cargo.toml",
@@ -31,15 +33,28 @@ def metadata(manifest):
     ], cwd=ROOT))
 
 
-def generated(parent, name):
-    # Only prune build products at their known roots in an unpacked tree.
-    return (
-        (name == "target" and (parent / "Cargo.toml").is_file())
-        or (name == "node_modules" and (parent / "package.json").is_file())
-        or (name == "dist" and parent == ROOT)
-        or (name.startswith(".rust-negative-") and parent == ROOT / "native")
-        or name == "__pycache__"
-    )
+def generated_dir(path):
+    # Mirror the checkout's known build directories, not every directory named target.
+    parent = path.parent.as_posix()
+    if path.name == "target":
+        return parent in {".", "host", "sdk", "sdk/consumer", "native", "native/dylib",
+                          "bridge", "bridge/compat5", "verification/concurrency",
+                          "verification/native-composition"} or bool(re.fullmatch("sdk/interop/[^/]+", parent))
+    if path.name == "node_modules":
+        return parent in {"sdk/cordis", "verification/concurrency/cordis-sdk"}
+    if path.name == "__pycache__":
+        return parent in {"verification", "verification/concurrency", "tools"} or any(
+            path.is_relative_to(prefix) for prefix in ("bridge", "sdk/interop", "native/dylib")
+        )
+    return False
+
+
+def generated_file(path):
+    if path.parent == Path("dist"):
+        return path.suffix in {".so", ".json"}
+    if path.parent.parent == Path("dist"):
+        return path.suffix == ".so" or path.name == "plugin.json"
+    return False
 
 
 def visible(path):
@@ -73,12 +88,12 @@ def sources():
 
     for base, dirs, files in os.walk(ROOT, onerror=fail):
         parent = Path(base).relative_to(ROOT)
-        dirs[:] = [d for d in dirs if visible(parent / d) and not generated(Path(base), d)]
+        dirs[:] = [d for d in dirs if visible(parent / d) and not generated_dir(parent / d)]
         for d in dirs:
             if (Path(base) / d).is_symlink():
                 raise SystemExit(f"unexpected source symlink: {parent / d}")
         for name in files:
-            if visible(parent / name):
+            if visible(parent / name) and not generated_file(parent / name):
                 yield regular(parent / name)
 
 
@@ -100,6 +115,13 @@ def project_path(name, mode, roots):
     return path
 
 
+def check_inputs(names, roots):
+    paths = set(names)
+    missing = BOOTSTRAP.difference(paths) | set(roots).difference(p.split("/", 1)[0] for p in paths)
+    if missing:
+        raise SystemExit("missing project input: " + ", ".join(sorted(missing)))
+
+
 def snapshot(roots, destination):
     """Read the current contents of tracked files, never copying local credentials."""
     indexed = (ROOT / ".git").exists()
@@ -119,6 +141,7 @@ def snapshot(roots, destination):
     else:
         files = [Path(name) for name in sources() if Path(name).parts[0] in roots]
 
+    check_inputs((p.as_posix() for p in files), roots)
     destination.mkdir(mode=0o700)
     for path in files:
         # A tracked directory may have been replaced after the index was read.
@@ -159,7 +182,8 @@ def export_source(roots):
         if path is None:
             continue
         expected[f"kernel/{path}"] = (oid.decode("ascii"), mode == b"100755")
-    if "kernel/verify" not in expected or not expected["kernel/verify"][1]:
+    check_inputs((name.removeprefix("kernel/") for name in expected), roots)
+    if not expected["kernel/verify"][1]:
         raise SystemExit("expected executable verify in the commit")
 
     output = ROOT / "target"

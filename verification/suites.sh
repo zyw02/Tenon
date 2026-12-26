@@ -61,6 +61,13 @@ snapshot_check() (
     rm -- target/custom/fixture/main.rs sdk/cordis/.npmrc sdk/.cargo/credentials.toml
 
     cd "$copy"
+    # Only the documented plugin artifacts in dist are generated files.
+    mkdir -p dist/probe
+    touch dist/probe/plugin.json dist/probe/probe.so dist/probe/main.rs
+    if ./verify test >"$scratch/dist-entry" 2>&1; then exit 1; fi
+    grep -Fq 'dist/probe/main.rs' "$scratch/dist-entry"
+    rm -- dist/probe/main.rs
+    python3 -IB verification/check_layout.py
     # Neither interpreter may run a redirected bootstrap file.
     local script
     for script in verification/suites.sh verification/check_layout.py; do
@@ -132,7 +139,15 @@ snapshot_check() (
         mkdir "$scratch/unpacked"
         (umask 022; tar -xf target/kernel-source.tar -C "$scratch/unpacked")
         [[ $(stat -c %a "$scratch/unpacked/kernel/verify") == 755 ]]
-        "$scratch/unpacked/kernel/verify" --help >/dev/null
+        (cd "$scratch/unpacked/kernel"; ./verify --help >/dev/null; python3 -IB verification/check_layout.py)
+        # Working files cannot substitute for a missing committed bootstrap script.
+        git rm -q --cached verification/suites.sh
+        git commit -qm 'untracked verification suite'
+        if ./verify source >"$scratch/untracked" 2>&1; then exit 1; fi
+        grep -Fq 'missing project input: verification/suites.sh' "$scratch/untracked"
+        tail -1 "$scratch/receipt" | sha256sum -c -
+        git add verification/suites.sh
+        git commit -qm 'restore suite'
         mkdir -p .git/info
         echo 'sdk/src/lib.rs export-ignore' > .git/info/attributes
         if ./verify source >"$scratch/incomplete" 2>&1; then exit 1; fi
