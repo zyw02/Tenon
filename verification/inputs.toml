@@ -1,5 +1,10 @@
 # Required build, test and SDK packaging inputs. Other tracked project files are included automatically.
 "." = [".gitignore", "Cargo.lock", "Cargo.toml", "rust-toolchain.toml", "verify"]
+"adapter" = ["Cargo.lock", "Cargo.toml", "README.md"]
+"adapter/interop" = ["Cargo.toml"]
+"adapter/ecosystems/dsh" = ["Cargo.toml"]
+"adapter/ecosystems/openclaw" = ["Cargo.toml"]
+"adapter/ecosystems/claude-code" = ["Cargo.toml"]
 "bridge" = ["Cargo.lock", "Cargo.toml", "README.md"]
 "bridge/compat5" = ["Cargo.lock", "Cargo.toml", "README.md"]
 "bridge/compat5/src" = ["lib.rs", "session.rs", "transport.rs", "values.rs"]

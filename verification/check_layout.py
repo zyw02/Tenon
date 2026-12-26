@@ -16,7 +16,9 @@ import tomllib
 ROOT = Path(__file__).resolve().parents[1]
 ENTRY = "host/src/main.rs"
 LOCAL_FILES = {"credentials", "credentials.toml", "npmrc", ".npmrc"}
-HIDDEN_INPUTS = {".gitignore", "native/dylib/.gitignore", "native/dylib/.cargo/config.toml"}
+HIDDEN_INPUTS = {".gitignore", "native/dylib/.gitignore", "native/dylib/.cargo/config.toml",
+                 "adapter/ecosystems/claude-code/tests/fixtures/dice-tool/.claude-plugin/plugin.json",
+                 "adapter/ecosystems/claude-code/tests/fixtures/middleware-probe/.claude-plugin/plugin.json"}
 INPUTS = "verification/inputs.toml"
 BOOTSTRAP = {INPUTS, "verify", "verification/check_layout.py", "verification/suites.sh",
              "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ENTRY, "src/lib.rs"} | HIDDEN_INPUTS
