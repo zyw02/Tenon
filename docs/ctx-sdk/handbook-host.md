@@ -178,6 +178,10 @@ let contracts = Contracts::new()
 
 **插件如何获得发现权限。** 动态库默认可发现当前作用域内可见的增量服务，profile 的 `discover` 可进一步限制范围。`kernel` 将授权和安装时读取的契约传给 `Contracts::resolve_with_discovery`，同时支持 `ctx.get("example.echo")?` 和 `ctx.get(EchoService)?`。内置模式下，宿主可以在登记入口前对调用方的声明设置相同授权。下面的 `browser` 使用[通用调用方源码](handbook-runtime.md#通用调用方源码)。
 
+显式 profile 中省略 `discover` 会允许发现当前作用域内的增量服务。升级时如需保持关闭，请设置 `"discover": []`。旧式 `allowed-plugins.json` 继续关闭发现。
+
+`kernel check` 与 `kernel install` 按所选 profile 检查镜像中的契约。一个镜像为同一服务编入冲突契约时，安装会在替换旧制品前失败。宿主在装配和热加载时还会校验当前目录中的其他插件，单个包通过校验后仍可能与运行中的服务冲突。
+
 ```rust
 use plugin_sdk::{ManifestExt, host};
 
