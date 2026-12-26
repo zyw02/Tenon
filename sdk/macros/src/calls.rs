@@ -89,8 +89,7 @@ impl Calls<'_> {
                 // Extension and interception preserve the service owner. An
                 // isolated binding must never become a public export.
                 "extend" | "intercept" => self.receiver(&c.receiver),
-                "with_receiver" | "with_timeout" | "isolate" | "filter" | "events"
-                | "with_payload_bytes"
+                "with_receiver" | "with_timeout" | "isolate" | "filter" | "with_payload_bytes"
                     if self.receiver(&c.receiver) != Binding::Other =>
                 {
                     Binding::View
@@ -158,8 +157,10 @@ impl Calls<'_> {
             | "once_with_ctx"
             | "on_with_ctx_options"
             | "subscribe" => quote!(.infer_listener::<#contract>()),
+            // Asking for a callback snapshot via events().dispatch() must
+            // not grant the caller permission to invoke those callbacks.
             "emit" | "serial" | "bail" | "parallel" | "waterfall" | "waterfall_async"
-            | "publish" | "dispatch" => quote!(.infer_emitter::<#contract>()),
+            | "publish" => quote!(.infer_emitter::<#contract>()),
             "provide"
             | "provide_checked"
             | "provide_with_handle"
