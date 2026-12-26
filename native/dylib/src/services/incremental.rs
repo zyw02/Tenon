@@ -32,11 +32,15 @@ pub(super) fn compatible(a: &Shape, b: &Shape) -> bool {
 
 // Only approved descriptors and product-selected addresses may enter this
 // bounded table. A plugin cannot allocate permanent names from a request.
-fn intern(keys: &[&str]) -> Result<Vec<&'static str>> {
+fn intern(keys: &[&str], mode: super::Resolution) -> Result<Vec<&'static str>> {
     let mut names = NAMES.lock().expect("incremental service names");
+    // Callers reject duplicate keys before reaching the process-wide table.
     let needed = keys.iter().filter(|key| !names.contains(key)).count();
     if names.len() + needed > MAX_CONTRACTS {
         return Err("incremental service contract capacity exhausted".into());
+    }
+    if mode == super::Resolution::Preview {
+        return Ok(Vec::new());
     }
     Ok(keys
         .iter()
@@ -104,13 +108,8 @@ impl Catalog {
                 _ => {}
             }
         }
-        if mode == super::Resolution::Preview {
-            if shapes.len() > MAX_CONTRACTS {
-                return Err("incremental service contract capacity exhausted".into());
-            }
-            return Ok(Vec::new());
-        }
-        let names = intern(&shapes.iter().map(|s| s.key.as_str()).collect::<Vec<_>>())?;
+        let keys = shapes.iter().map(|s| s.key.as_str()).collect::<Vec<_>>();
+        let names = intern(&keys, mode)?;
         Ok(shapes
             .iter()
             .zip(names)
@@ -270,7 +269,8 @@ impl super::Deployment {
             }
             addresses.push(format!("{service}#{member}"));
         }
-        let names = intern(&addresses.iter().map(String::as_str).collect::<Vec<_>>())?;
+        let keys = addresses.iter().map(String::as_str).collect::<Vec<_>>();
+        let names = intern(&keys, super::Resolution::Register)?;
         let targets = names.into_iter().map(Some).collect::<Vec<_>>();
         self.selection = self
             .selection
