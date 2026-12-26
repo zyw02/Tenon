@@ -1004,6 +1004,11 @@ impl<'view> CallContext<'view> {
         if key.service != S::ID || !self.owner.dynamic_lookups {
             return false;
         }
+        // A branch may depend on a private service absent from the parent
+        // manifest. Its label shadows the public name only in this view.
+        if self.owner.reserves_service_names::<S>() && self.local.labels.isolates_type(name) {
+            return false;
+        }
         // Explicit imports, including aliases and group targets, keep their
         // own policy. A namespace grant must not manufacture a second path.
         let declared = self.owner.imports.iter().any(|i| i.key() == key)

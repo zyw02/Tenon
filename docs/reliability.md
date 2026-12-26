@@ -389,6 +389,10 @@ GitHub Actions 使用 `sh verification/check.sh --mutations` 执行[模型清单
 
 [装配模型](../verification/extensions.rs)把契约抽象成标识，证明可见集合与允许列表取交集不会扩大范围，导入和导出映射所得的键和类型名不会出现在发现结果中，叠加过滤条件不会扩大可见范围，同一目录接受的两份契约在共同键上一致。模型假设输入已正确编码和筛选。实际授权、作用域和绑定行为分别由[内核测试](../tests/ctx.rs)及[SDK 查询测试](../sdk/tests/lookup.rs)验证。
 
+[宿主追加授权](../src/assembly.rs)时，`Catalog::grant_lookup` 在写入强类型导入的同时保留它的服务名。仅采用共享名称空间的适配器启用此规则。[局部注入](../src/service/scoped.rs)和[运行中挂载](../src/service/scoped/control.rs)都经过 `Registration::create`。依赖必须来自登记清单或当前隔离标签。`activate` 沿用原所有者清单，分支的依赖只用于选择绑定，不会新增公开授权。私有类型的隔离标签只在该视图中遮蔽同名发现，外层权限不变。
+
+回归 `injected_and_mounted_listeners_respect_a_late_typed_grant` 在 SDK 登记后追加强类型 `memory`，并提供同名增量服务。启动时注入和运行时挂载的监听都能使用强类型绑定，枚举只返回另一个获准名称。撤回和恢复提供方后，两处监听仍然遵循原来的限制。
+
 **动态库登记和换版**
 
 [宿主](../host/src/runtime.rs)在启动和首次执行 `load` 时都调用 `Plugin::register_async`。[加载器](../native/dylib/src/services.rs)的 `resolve_description` 先把服务、组和导出写入实际清单，再由 `Plugin::factory` 将这份清单交给 SDK 的 `host::register_with_async`。同步入口 `Plugin::register` 走 `host::register_with`。两者都在 [`prepare`](../sdk/src/resident.rs) 中固定限制。此时尚未打开动态库，也没有选择内联或所有者线程回调。

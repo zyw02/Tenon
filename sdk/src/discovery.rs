@@ -47,14 +47,15 @@ pub(crate) fn restrict(manifest: crate::Manifest) -> crate::Manifest {
         .map(|i| i.key())
         .chain(manifest.exports.iter().map(|e| e.key()))
     {
-        reserved.push(route.service.name);
         if route.service == IncrementalServiceService::ID
             && let Some(name) = route.name
         {
             reserved.push(name.split_once('#').map_or(name, |(key, _)| key));
         }
     }
-    manifest.restrict_service_discovery::<IncrementalServiceService>(reserved, &['#'])
+    manifest
+        .reserve_declared_service_names::<IncrementalServiceService>()
+        .restrict_service_discovery::<IncrementalServiceService>(reserved, &['#'])
 }
 
 /// The kernel returns sorted, host-owned names in the invocation snapshot.

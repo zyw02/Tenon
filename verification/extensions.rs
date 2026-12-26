@@ -108,6 +108,18 @@ pub proof fn cumulative_filters(candidates: Set<nat>, types: Set<nat>,
         !restrict_names(Set::empty(),types,host,adapter).contains(key),
 {}
 
+/// A later typed grant reserves its name in the enclosing manifest. A
+/// private view can hide further names without changing the parent's set.
+pub proof fn derived_discovery(candidates: Set<nat>, types: Set<nat>, late: nat,
+                              local: Set<nat>, host: Set<nat>, adapter: Set<nat>, key: nat)
+    ensures
+        restrict_names(candidates,types.insert(late),host,adapter).contains(key) <==>
+            restrict_names(candidates,types,host,adapter).contains(key) && key != late,
+        restrict_names(candidates,types.insert(late).union(local),host,adapter).contains(key) <==>
+            restrict_names(candidates,types.insert(late),host,adapter).contains(key)
+            && !local.contains(key),
+{}
+
 /// A path starts at a child and follows direct ownership (or required
 /// service) edges towards its ancestors. The path may have any finite depth.
 pub open spec fn follows(edges: Seq<Vec<usize>>, path: Seq<int>) -> bool {

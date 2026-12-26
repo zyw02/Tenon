@@ -64,6 +64,7 @@ struct Discovery {
     // list (even empty) takes precedence over a scope-wide opt-in.
     scoped: bool,
     patterns: Option<BTreeSet<String>>,
+    reserve_types: bool,
     reserved: BTreeSet<&'static str>,
     separators: BTreeSet<char>,
 }
@@ -138,6 +139,41 @@ impl crate::Manifest {
         policy.reserved.extend(reserved);
         policy.separators.extend(separators);
         self
+    }
+
+    /// For adapters that share one namespace across typed and named services.
+    /// Apply this to the final adapter manifest, before handing it to the host.
+    #[doc(hidden)]
+    pub fn reserve_declared_service_names<S: Service>(mut self) -> Self {
+        let data = Arc::make_mut(self.declarations.get_or_insert_default());
+        let policy = data.discovery.entry(TypeId::of::<S>()).or_default();
+        policy.reserve_types = true;
+        policy
+            .reserved
+            .extend(self.imports.iter().map(|i| i.key().service.name));
+        policy
+            .reserved
+            .extend(self.exports.iter().map(|e| e.key().service.name));
+        self
+    }
+
+    pub(crate) fn reserve_added_lookup(&mut self, name: &'static str) {
+        if let Some(data) = &mut self.declarations
+            && data.discovery.values().any(|policy| policy.reserve_types)
+        {
+            for policy in Arc::make_mut(data).discovery.values_mut() {
+                if policy.reserve_types {
+                    policy.reserved.insert(name);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn reserves_service_names<S: Service>(&self) -> bool {
+        self.declarations
+            .as_ref()
+            .and_then(|d| d.discovery.get(&TypeId::of::<S>()))
+            .is_some_and(|policy| policy.reserve_types)
     }
 
     #[doc(hidden)]
