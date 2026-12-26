@@ -723,7 +723,7 @@ done
 </tr>
 <tr>
 <td><code>discover</code></td>
-<td>可选。省略时，动态库可发现当前作用域内可见的增量服务。<code>[]</code> 关闭发现。非空数组限定服务键或命名空间，例如 <code>["example.echo"]</code> 或 <code>["example.*"]</code>。最多 64 项，每项最多 128 字节，不能使用单独的 <code>*</code> 或 <code>null</code>。</td>
+<td>可选。新安装的动态库在 <code>profile.json</code> 中省略此项时可发现当前作用域内可见的增量服务。<code>[]</code> 关闭发现。非空数组限定服务键或命名空间，例如 <code>["example.echo"]</code> 或 <code>["example.*"]</code>。最多 64 项，每项最多 128 字节，不能使用单独的 <code>*</code> 或 <code>null</code>。</td>
 </tr>
 <tr>
 <td><code>groups</code></td>
@@ -752,7 +752,7 @@ done
 <div class="snippet"><div class="code-head">JSON<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-json">{ "id": "reader", "name": "reader-v1" }
 </code></pre></div>
 <p>需要限制调用方时再加 <code>discover</code>。例如，<code>"discover": ["example.echo"]</code> 只允许发现 <code>example.echo</code>。<code>"discover": []</code> 关闭对未声明服务的发现。限制同时适用于按名和强类型查询，已声明的依赖仍沿用原绑定。</p>
-<p><strong>升级提示</strong>　此前省略 <code>discover</code> 会关闭发现。升级后，原有 profile 省略该字段的调用方也会获得作用域内的发现权限。需要保留原限制时，在升级前显式设置空数组，尤其要检查可以转发外部请求的插件。旧版仅有 <code>allowed-plugins.json</code> 的运行目录仍默认关闭发现。</p>
+<p><strong>升级提示</strong>　新版 <code>kernel install</code> 会保存动态库的契约。在 <code>profile.json</code> 中省略 <code>discover</code>，新安装的插件可以发现当前作用域内可见的增量服务。旧批准记录没有 <code>contracts</code> 字段时，省略 <code>discover</code> 仍关闭发现。旧版 <code>cordis.json</code> 省略该项以及仅有 <code>allowed-plugins.json</code> 时也保持关闭。若要在重新安装后保持关闭，请先设置 <code>"discover": []</code>。如需启用新默认，使用 <code>profile.json</code> 并通过新版 <code>kernel install</code> 重新安装。已加载的插件若授权范围改变，须先撤下再加载。</p>
 <p><code>kernel build</code> 将编入动态库的服务契约随镜像打包。<code>kernel install</code> 校验镜像摘要后读取契约。宿主装配时只为授权范围内的增量服务建立默认绑定，并检查版本、方法名、参数个数和签名。宿主会检查发现范围内编入库中的全部契约，即使当前分支没有调用它们。显式声明的同键契约在首次装载和热替换时都要一致，关闭发现也不能跳过校验。已有的显式依赖、具名路由、组和自身导出优先。只声明具名实现时，<code>ctx.get("memory")</code> 和 <code>ctx.get(MemoryService)</code> 都不会从其他提供方补上默认实现。宿主内置服务仍沿用原声明。</p>
 <p>更改授权或已绑定的契约集合时，先撤回调用方，再重新加载。更换动态库 SDK 时，用 <code>kernel sdk-id</code> 核对兼容性并按目标 SDK 重编插件。</p>
 <h4 id="handbook-runtime--校验并安装插件">校验并安装插件</h4>
@@ -1520,7 +1520,8 @@ kernel.commit(candidate)?;
 <p><strong>宿主如何更新插件。</strong> 调用 <code>deployment.replace_or_select(image).await?</code>。返回 <code>Replacement::Applied(changed)</code> 时，服务更新已经结束。返回 <code>Replacement::Target(next)</code> 时，保留其他插件的选择，用 <code>next.selection()</code> 替换目标插件并提交完整 <code>Target</code>。提交成功后保存 <code>next</code>。如果新版新增局部插件或清理动作，<code>next</code> 可能已经完成初始化，重新调用 <code>select</code> 会重复初始化。</p>
 <p><strong>宿主如何调用新服务。</strong> 使用强类型客户端调用 <code>ctx.echo().send(...)</code> 时，需要在编译时引用 <code>Echo</code>。通用管理入口可以使用 <code>contracts.services(&amp;kernel, scope)</code> 查看已就绪的增量服务，再通过 <code>contracts.call(&amp;kernel, scope, key, method, payload).await</code> 调用，无需引入业务契约。</p>
 <p><strong>插件如何获得发现权限。</strong> 动态库默认可发现当前作用域内可见的增量服务，profile 的 <code>discover</code> 可进一步限制范围。<code>kernel</code> 将授权和安装时读取的契约传给 <code>Contracts::resolve_with_discovery</code>，同时支持 <code>ctx.get("example.echo")?</code> 和 <code>ctx.get(EchoService)?</code>。内置模式下，宿主可以在登记入口前对调用方的声明设置相同授权。下面的 <code>browser</code> 使用<a href="#handbook-runtime--通用调用方源码">通用调用方源码</a>。</p>
-<p>显式 profile 中省略 <code>discover</code> 会允许发现当前作用域内的增量服务。升级时如需保持关闭，请设置 <code>"discover": []</code>。旧式 <code>allowed-plugins.json</code> 继续关闭发现。</p>
+<p>新版 <code>kernel install</code> 会保存动态库的契约。在 <code>profile.json</code> 中省略 <code>discover</code>，新安装的插件可以发现当前作用域内可见的增量服务。旧批准记录没有 <code>contracts</code> 字段时，省略 <code>discover</code> 仍关闭发现。旧版 <code>cordis.json</code> 省略该项以及仅有 <code>allowed-plugins.json</code> 时也保持关闭。</p>
+<p>若要在重新安装后保持关闭，请先设置 <code>"discover": []</code>。如需启用新默认，使用 <code>profile.json</code> 并通过新版 <code>kernel install</code> 重新安装。已加载的插件若授权范围改变，须先撤下再加载。</p>
 <p><code>kernel check</code> 与 <code>kernel install</code> 按所选 profile 检查镜像中的契约。一个镜像为同一服务编入冲突契约时，安装会在替换旧制品前失败。宿主在装配和热加载时还会校验当前目录中的其他插件，单个包通过校验后仍可能与运行中的服务冲突。</p>
 <div class="snippet"><div class="code-head">RUST<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-rust">use plugin_sdk::{ManifestExt, host};
 

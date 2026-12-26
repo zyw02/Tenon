@@ -92,6 +92,15 @@ fn admission_respects_discovery_grants_and_legacy_allowlists() {
 
     fs::write(profile.join("allowed-plugins.json"), r#"["reader"]"#).unwrap();
     check(&implicit).unwrap();
+    let legacy = profile.join("cordis.json");
+    fs::write(&legacy, r#"[{"name":"reader","id":"reader"}]"#).unwrap();
+    check(&implicit).unwrap();
+    fs::write(
+        &legacy,
+        r#"[{"name":"reader","id":"reader","discover":["memory"]}]"#,
+    )
+    .unwrap();
+    assert!(check(&implicit).is_err());
     let path = profile.join("profile.json");
     for grant in [r#","discover":[]"#, r#","discover":["other.*"]"#] {
         fs::write(
@@ -115,6 +124,58 @@ fn admission_respects_discovery_grants_and_legacy_allowlists() {
             "{error}"
         );
     }
+}
+
+#[tokio::test]
+async fn reloading_a_legacy_approval_cannot_silently_grant_discovery() -> plugin_host::Result<()> {
+    use plugin_host::{Host, PluginSource};
+    use serde_json::json;
+
+    let root = std::env::temp_dir().join(format!("kernel grants reload {}", std::process::id()));
+    fs::create_dir(&root)?;
+    let work = Workspace(root);
+    let profile = work.0.join("profiles/lab");
+    fs::create_dir_all(&profile)?;
+    // The disabled parent keeps the reader selected without mapping an image.
+    let mut rows = json!([
+        {"id":"parent","name":"parent","disabled":true},
+        {"id":"reader","name":"reader","owner":"parent"}
+    ]);
+    let path = profile.join("profile.json");
+    fs::write(&path, rows.to_string())?;
+    let record = work.0.join("reader.approved.json");
+    let mut approval = json!({
+        "description":{"name":"reader","inject":[],"optional":[],"provide":[]},
+        "digest":"00".repeat(32),"shared":false
+    });
+    fs::write(&record, approval.to_string())?;
+    // SAFETY: this test controls the entire profile and supplies no native code.
+    let source = unsafe { PluginSource::trusted(&work.0, "lab")? };
+    let mut host = Host::start(Some(source)).await?;
+    host.command("manifest reader").await?;
+    assert!(!host.load("reader").await?.replaced);
+
+    // Reinstalling even a contract-free image uses the new default. A
+    // hot swap must compare effective grants before treating it as a no-op.
+    approval["contracts"] = json!([]);
+    fs::write(&record, approval.to_string())?;
+    let error = host.load("reader").await.unwrap_err();
+    assert!(error.to_string().contains("discovery grants changed"));
+    rows[1]["discover"] = json!([]);
+    fs::write(&path, rows.to_string())?;
+    assert!(!host.load("reader").await?.replaced);
+
+    host.remove("reader").await?;
+    rows[1]["discover"] = json!(["memory"]);
+    fs::write(&path, rows.to_string())?;
+    host.load("reader").await?;
+    approval.as_object_mut().unwrap().remove("contracts");
+    fs::write(&record, approval.to_string())?;
+    assert!(!host.load("reader").await?.replaced);
+    approval["contracts"] = Value::Null;
+    fs::write(&record, approval.to_string())?;
+    assert!(host.command("manifest reader").await.is_err());
+    host.shutdown().await
 }
 
 #[test]

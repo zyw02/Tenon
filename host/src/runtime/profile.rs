@@ -111,8 +111,8 @@ impl PluginSource {
 pub(super) struct Approved {
     digest: String,
     pub(super) description: Description,
-    #[serde(default)]
-    pub(super) contracts: Vec<Shape>,
+    #[serde(default, deserialize_with = "present")]
+    contracts: Option<Vec<Shape>>,
     shared: bool,
     #[serde(default)]
     config: String,
@@ -155,6 +155,23 @@ pub(super) struct Row {
 }
 
 impl Row {
+    // Old approvals predate scoped discovery. An empty contracts array is
+    // a current approval, distinct from a missing field in an old record.
+    pub(super) fn bindings(
+        &self,
+        approval: Approved,
+    ) -> (Description, Vec<Shape>, Option<&[String]>) {
+        let discover: Option<&[String]> = match (self.discover.as_deref(), &approval.contracts) {
+            (None, None) => Some(&[]),
+            (grants, _) => grants,
+        };
+        (
+            approval.description,
+            approval.contracts.unwrap_or_default(),
+            discover,
+        )
+    }
+
     pub(super) fn apply_groups(&self, mut deployment: Deployment) -> Result<Deployment> {
         let mut seen = BTreeSet::new();
         for group in &self.groups {
@@ -171,16 +188,20 @@ impl Profile {
     pub(super) fn read(directory: &Path, profile: &str) -> Result<Self> {
         let directory = directory.join("profiles").join(profile);
         let current = directory.join("profile.json");
-        let path = if current.exists() {
-            current
-        } else {
+        let legacy = !current.try_exists()?;
+        let path = if legacy {
             directory.join("cordis.json")
+        } else {
+            current
         };
         match fs::read(path) {
             Ok(bytes) => {
                 let entries: Vec<Row> = serde_json::from_slice(&bytes)?;
                 let mut rows = BTreeMap::new();
-                for row in entries {
+                for mut row in entries {
+                    if legacy && row.discover.is_none() {
+                        row.discover = Some(Vec::new());
+                    }
                     let id = row.id.clone();
                     if !safe_name(&row.name) || rows.insert(id, row).is_some() {
                         return Err("invalid profile entry or duplicate plugin id".into());

@@ -139,30 +139,29 @@ impl Host {
                 let name = &entry.name;
                 let approval = approved(directory, name)?;
                 let image = approval.artifact(directory, name, entry.config.as_ref())?;
+                let (description, compiled, discover) = entry.bindings(approval);
                 let plugin = contracts.resolve_with_discovery(
                     id,
-                    approval.description.clone(),
-                    &approval.contracts,
-                    entry.discover.as_deref(),
+                    description.clone(),
+                    &compiled,
+                    discover,
                 )?;
-                let registration = plugin.register_async(&mut builder, &loader)?;
-                initial.push((id, name.clone(), image, approval.description, registration));
+                let enrollment = Enrollment {
+                    description,
+                    registration: plugin.register_async(&mut builder, &loader)?,
+                    discover: discover.map(<[String]>::to_vec),
+                };
+                initial.push((id, name.clone(), image, enrollment));
             }
         }
         let mut runtime = Self::new(builder.build(), loader, contracts, Some(source));
         let mut next = BTreeMap::new();
-        for (id, name, image, description, registration) in initial {
-            let deployment = Arc::new(
-                profile.0[id].apply_groups(registration.select(runtime.scope(), image.clone()))?,
-            );
-            runtime.registered.insert(
-                id,
-                Enrollment {
-                    description,
-                    registration,
-                    discover: profile.0[id].discover.clone(),
-                },
-            );
+        for (id, name, image, enrollment) in initial {
+            let deployment = enrollment
+                .registration
+                .select(runtime.scope(), image.clone());
+            let deployment = Arc::new(profile.0[id].apply_groups(deployment)?);
+            runtime.registered.insert(id, enrollment);
             next.insert(
                 id,
                 Selected {
@@ -315,15 +314,14 @@ impl Host {
         let approval = approved(&source.directory, name)?;
         let profile = Profile::read(&source.directory, &source.profile)?;
         let id = profile.slot(&approval.description.name)?;
-        let image = approval.artifact(&source.directory, name, profile.0[id].config.as_ref())?;
-        let description = approval.description;
-        let discover = &profile.0[id].discover;
         let row = &profile.0[id];
+        let image = approval.artifact(&source.directory, name, row.config.as_ref())?;
+        let (description, compiled, discover) = row.bindings(approval);
         let owner = row.owner.as_deref().map(|v| profile.slot(v)).transpose()?;
         let mut staged = None;
         let mut first = None;
         if let Some(existing) = self.registered.get(id) {
-            if &existing.discover != discover {
+            if existing.discover.as_deref() != discover {
                 return Err(
                     "discovery grants changed; remove the plugin before reloading it".into(),
                 );
@@ -339,8 +337,8 @@ impl Host {
             let candidate = self.contracts.staged().resolve_with_discovery(
                 id,
                 description,
-                &approval.contracts,
-                discover.as_deref(),
+                &compiled,
+                discover,
             )?;
             if !existing.registration.same_discovery(&candidate) {
                 return Err(
@@ -349,12 +347,8 @@ impl Host {
             }
         } else {
             let catalog = self.contracts.staged();
-            let plugin = catalog.resolve_with_discovery(
-                id,
-                description.clone(),
-                &approval.contracts,
-                discover.as_deref(),
-            )?;
+            let plugin =
+                catalog.resolve_with_discovery(id, description.clone(), &compiled, discover)?;
             let mut batch = PluginBatch::new();
             let registration = plugin.register_async(&mut batch, &self.loader)?;
             first = Some(row.apply_groups(registration.select(scope, image.clone()))?);
@@ -364,7 +358,7 @@ impl Host {
                 Enrollment {
                     description,
                     registration,
-                    discover: discover.clone(),
+                    discover: discover.map(<[String]>::to_vec),
                 },
             );
             staged = Some(catalog);
