@@ -165,9 +165,17 @@ fn declared_bindings_reject_incompatible_compiled_clients_even_with_discovery_cl
     }
 }
 
-fn compile_with_contracts(lab: &Lab, source: &str, name: &str) -> (std::path::PathBuf, Vec<Shape>) {
+fn compile_with_contracts(
+    lab: &Lab,
+    source: &str,
+    name: &str,
+    cfgs: &[&str],
+) -> (std::path::PathBuf, Vec<Shape>) {
     use plugin_dylib_host::services::{CONTRACT_LINKER_SCRIPT, image_contracts};
     let (path, mut compiler) = lab.compiler(source, name);
+    for &cfg in cfgs {
+        compiler.args(["--cfg", cfg]);
+    }
     let script = lab.0.join("contracts.ld");
     std::fs::write(&script, CONTRACT_LINKER_SCRIPT).unwrap();
     assert!(
@@ -183,11 +191,89 @@ fn compile_with_contracts(lab: &Lab, source: &str, name: &str) -> (std::path::Pa
 }
 
 #[tokio::test]
+async fn late_wire_lookup_uses_the_same_binding_inline_and_on_the_owner() {
+    use serde_json::{Value, json};
+
+    struct Resident;
+    impl Text for Resident {
+        async fn read_value(&self, n: u64) -> Result<String> {
+            Ok(format!("resident-{n}"))
+        }
+    }
+
+    let lab = Lab::new();
+    for (mode, cfgs) in [
+        ("inline", ["plugin_image"].as_slice()),
+        ("owner", ["plugin_image", "owner"].as_slice()),
+    ] {
+        let (path, compiled) = compile_with_contracts(&lab, "late_wire.rs", mode, cfgs);
+        let mut spec = Description::new("typed-reader");
+        spec.provide.push(
+            compiled
+                .iter()
+                .find(|s| s.key == "typed.reader")
+                .unwrap()
+                .clone(),
+        );
+        if mode == "owner" {
+            spec.scheduling = Some(Default::default());
+        }
+        assert_eq!(spec.direct_dispatch(), mode == "inline");
+        for granted in [false, true] {
+            let h = Host::new(BUDGET, 4, WAIT).unwrap();
+            let mut builder = host::builder();
+            host::register(
+                &mut builder,
+                Manifest::new("resident").provide::<TextService>(0),
+                |ctx| ctx.provide::<TextService>(Resident),
+            )
+            .unwrap();
+            let mut catalog = Contracts::new().with_incremental_services();
+            catalog.add::<TextService>().unwrap();
+            let reader = catalog
+                .resolve_with_discovery("typed-reader", spec.clone(), &compiled, None)
+                .unwrap()
+                .register_async(&mut builder, &h)
+                .unwrap()
+                .select(SCOPE, artifact(&path, ""));
+            // The loader's image imports have already been fixed at this point.
+            if granted {
+                builder.allow_lookup::<TextService>("typed-reader").unwrap();
+            }
+            let k = builder.build();
+            for present in [false, true, false] {
+                let mut selected = vec![reader.selection()];
+                if present {
+                    selected.push(host::ComponentSelection::new("resident"));
+                }
+                k.set_target_async(SCOPE, Target::new(&selected))
+                    .await
+                    .unwrap();
+                let value = catalog
+                    .call(&k, SCOPE, "typed.reader", "read", json!(7))
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    value,
+                    if granted && present {
+                        json!("resident-7")
+                    } else {
+                        Value::Null
+                    },
+                    "{mode}, granted={granted}, present={present}"
+                );
+            }
+            unload(&k, &h);
+        }
+    }
+}
+
+#[tokio::test]
 async fn property_setter_mismatch_cannot_replace_a_live_property() {
     use serde_json::{Value, json};
 
     let lab = Lab::new();
-    let (path, compiled) = compile_with_contracts(&lab, "typed_property.rs", "property");
+    let (path, compiled) = compile_with_contracts(&lab, "typed_property.rs", "property", &[]);
     let shape = |key: &str| compiled.iter().find(|s| s.key == key).unwrap().clone();
     let mut spec = Description::new("property");
     spec.provide = vec![
@@ -269,7 +355,7 @@ async fn typed_get_uses_the_compiled_contract_without_an_image_import() {
             .map(|&(k, v)| (k.into(), v.into()))
             .collect(),
     });
-    let (path, compiled) = compile_with_contracts(&lab, "typed_lookup.rs", "reader");
+    let (path, compiled) = compile_with_contracts(&lab, "typed_lookup.rs", "reader", &[]);
     let expected = spec().provide.remove(0);
     assert_eq!(compiled.len(), 2);
     assert!(compiled.contains(&expected));

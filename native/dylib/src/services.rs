@@ -17,7 +17,7 @@ use plugin_sdk::{
     Call, Ctx, Get, Manifest, ManifestExt, Provision, ProvisionState, Result, ServiceFuture, Setup,
     StartResult,
     channel::{LocalDispatch, LocalProxy, LocalService},
-    discovery::{IncrementalServiceService, visible_service_keys},
+    discovery::{IncrementalServiceService, default_import_keys, visible_service_keys},
     host::{self, ComponentSelection, PluginRegistry},
 };
 pub use scopes::NeedsTarget;
@@ -1111,7 +1111,17 @@ impl Proxy {
             }
             // Runtime child registration is also possible on a leaf plugin.
             // The admitted caller retains the real ctx while polling a mount.
+            let mut host_lookups = Vec::new();
             let (tx, nested, discovered) = if self.needs_port(service) {
+                // KernelBuilder::allow_lookup can extend the caller after
+                // registration. Snapshot the SDK's answer for string lookups
+                // only. Describe and call still resolve on the real caller.
+                for key in default_import_keys(ctx) {
+                    if !self.imports.contains_key(key) {
+                        let ready = ctx.get(key).map(|v| v.is_some()).map_err(|e| e.to_string());
+                        host_lookups.push((key, ready));
+                    }
+                }
                 let discovered = visible_service_keys(ctx)?;
                 let (tx, rx) = mpsc::channel::<Invocation>(1);
                 (Some(tx), Some((rx, discovered.clone())), discovered)
@@ -1131,6 +1141,7 @@ impl Proxy {
                 path: ReturnPath {
                     bindings,
                     groups,
+                    host_lookups,
                     discovered,
                     control,
                     tx,

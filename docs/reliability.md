@@ -399,6 +399,8 @@ GitHub Actions 使用 `sh verification/check.sh --mutations` 执行[模型清单
 
 [局部隔离](../src/service/scoped.rs)也按 `ServiceKey::reserved_names` 解释地址。组件隔离 `other#local` 后，当前作用域的目录、`get_discovered` 和没有显式声明的 `get_named` 都不会返回公开的 `other`。外层仍可访问它。隔离完整地址时，显式具名查询可以取得私有实现。Rust 测试用 `demo.named2` 核对局部与外层各自返回的值。
 
+自定义宿主可能在注册动态库之后、构建内核之前，调用 `KernelBuilder::allow_lookup` 让插件按名称调用一个带编解码器的内置服务。比如，宿主额外允许了 `text`，那么插件在服务就绪后就能通过 `ctx.get("text")` 取得客户端。内联调用直接查询本次调用的上下文，独立线程从宿主收到相同的查询结果。实际读取服务说明和调用方法时，宿主会再次检查绑定。额外授权不会把服务加入发现目录，也不能替代装配时对动态库强类型契约的检查。两条路径的对照见[动态库服务测试](../native/dylib/tests/services.rs)。
+
 **动态库登记和换版**
 
 [宿主](../host/src/runtime.rs)在启动和首次执行 `load` 时都调用 `Plugin::register_async`。[加载器](../native/dylib/src/services.rs)的 `resolve_description` 先把服务、组和导出写入实际清单，再由 `Plugin::factory` 将这份清单交给 SDK 的 `host::register_with_async`。同步入口 `Plugin::register` 走 `host::register_with`。两者最终都通过 [`Catalog::register`](../src/assembly.rs) 安装组件。宿主和适配器的限制取交集，限制本身不能授予访问权。查询时只读已保存的规则，不会执行宿主回调。此时尚未打开动态库，也没有选择内联或所有者线程回调。

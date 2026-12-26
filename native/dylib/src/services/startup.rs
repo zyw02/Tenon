@@ -35,6 +35,7 @@ impl<'ctx, 'imports> Bootstrap<'ctx, 'imports> {
                 cancellation: None,
                 bindings,
                 groups,
+                host_lookups: vec![],
                 discovered: vec![],
                 tx: Some(tx),
                 control: None,

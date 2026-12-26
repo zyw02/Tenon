@@ -340,6 +340,9 @@ pub struct ReturnPath {
     pub cancellation: Option<Arc<dyn crate::view::Cancel>>,
     pub bindings: Vec<(String, bool)>,
     pub groups: Vec<(&'static str, usize)>,
+    // String lookups added by the host after the image was resolved.
+    // Do not advertise them in the catalog or as typed image contracts.
+    pub host_lookups: Vec<(&'static str, Result<bool>)>,
     // Sorted resident names. Never addresses owned by the plugin image.
     pub discovered: Vec<&'static str>,
     pub tx: Option<mpsc::Sender<Invocation>>,
@@ -575,9 +578,17 @@ impl Ctx<'_, Call> {
     #[doc(hidden)]
     pub fn discovered_client(&self, key: &str) -> Result<Option<NamedClient<'_>>> {
         let present = match &self.0 {
-            View::Owner(path, _, scopes) => path
-                .scoped(scopes, key)?
-                .unwrap_or_else(|| path.discovered.binary_search(&key).is_ok()),
+            View::Owner(path, _, scopes) => {
+                if let Some(ready) = path.scoped(scopes, key)? {
+                    ready
+                } else if let Some((_, ready)) =
+                    path.host_lookups.iter().find(|(name, _)| *name == key)
+                {
+                    ready.clone()?
+                } else {
+                    path.discovered.binary_search(&key).is_ok()
+                }
+            }
             _ => self.portal()?.discoverable(key)?,
         };
         Ok(present.then(|| NamedClient(Source::Call(self), key.to_owned())))

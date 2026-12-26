@@ -40,6 +40,17 @@ pub fn visible_service_keys(ctx: &Ctx<'_, Call>) -> Result<Vec<&'static str>> {
     Ok(ctx.0.discovered_names::<IncrementalServiceService>()?)
 }
 
+/// Default imports of the current component, including extra lookups the
+/// host allowed after registration. These are not discovery grants.
+#[cfg(not(plugin_image))]
+#[doc(hidden)]
+pub fn default_import_keys<'a>(ctx: &'a Ctx<'_, Call>) -> impl Iterator<Item = &'static str> + 'a {
+    ctx.0.declared_imports().iter().filter_map(|import| {
+        let key = import.key();
+        (key.name.is_none() && !import.is_group()).then_some(key.service.name)
+    })
+}
+
 impl DynamicService<'_> {
     /// The contract key, version, per-method arities and signature strings.
     pub async fn describe(&self) -> Result<Value> {
