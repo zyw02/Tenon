@@ -33,13 +33,7 @@ impl PluginSource {
         }
         let rows = Profile::read(directory, profile)?;
         for (id, row) in &rows.0 {
-            let slot = rows.slot(id)?;
-            if let Some(patterns) = &row.discover {
-                Manifest::new(slot).allow_discovery(patterns)?;
-            }
-            if let Some(policy) = &row.scheduling {
-                plugin_sdk::policy::product(policy)?;
-            }
+            row.check_policy(rows.slot(id)?)?;
         }
         Ok(())
     }
@@ -80,6 +74,7 @@ impl PluginSource {
         let id = rows
             .slot(id)
             .map_err(|_| format!("unknown slot {id} in profile {profile}"))?;
+        rows.0[id].check_policy(id)?;
         Ok((rows, id))
     }
 
@@ -155,6 +150,16 @@ pub(super) struct Row {
 }
 
 impl Row {
+    fn check_policy(&self, slot: &'static str) -> Result<()> {
+        if let Some(patterns) = &self.discover {
+            Manifest::new(slot).allow_discovery(patterns)?;
+        }
+        if let Some(policy) = &self.scheduling {
+            plugin_sdk::policy::product(policy)?;
+        }
+        Ok(())
+    }
+
     // Old approvals predate scoped discovery. An empty contracts array is
     // a current approval, distinct from a missing field in an old record.
     pub(super) fn bindings(

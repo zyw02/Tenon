@@ -51,6 +51,21 @@ fn run(dir: &Path, args: &[&str]) -> Value {
     serde_json::from_slice(&result.stdout).unwrap()
 }
 
+fn prepared_kernel() -> Command {
+    // Cargo runs tests from host/ even when invoked at the workspace root.
+    // Resolve the SDK before the subprocess moves to its temporary directory.
+    let path = PathBuf::from(std::env::var_os("PLUGIN_SDK_HOME").unwrap());
+    let home = if path.is_relative() && !path.join("kernel").is_file() {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(path)
+    } else {
+        path
+    };
+    let home = home.canonicalize().unwrap();
+    let mut cmd = Command::new(home.join("kernel"));
+    cmd.env("PLUGIN_SDK_HOME", home);
+    cmd
+}
+
 fn start(dir: &Path, profile: &str) -> Resident {
     start_with(cli(dir), dir, profile)
 }
@@ -188,8 +203,6 @@ async fn reloading_a_legacy_approval_cannot_silently_grant_discovery() -> plugin
 #[test]
 #[ignore = "requires PLUGIN_SDK_HOME from kernel prepare and rustc on PATH"]
 fn admission_rejects_mixed_image_before_replacing_an_approved_package() {
-    let home = PathBuf::from(std::env::var_os("PLUGIN_SDK_HOME").unwrap());
-    let kernel = home.join("kernel");
     let work =
         Workspace(std::env::temp_dir().join(format!("kernel admission {}", std::process::id())));
     let dir = &work.0;
@@ -201,7 +214,7 @@ fn admission_rejects_mixed_image_before_replacing_an_approved_package() {
         run(dir, &["profile", PROFILE, "--file", "profile.json"]);
     };
     let execute = |args: &[&str]| {
-        Command::new(&kernel)
+        prepared_kernel()
             .current_dir(dir)
             .args(args)
             .output()
@@ -310,6 +323,69 @@ fn admission_rejects_mixed_image_before_replacing_an_approved_package() {
     assert_eq!(property("enabled").methods["set"], 1);
     assert_eq!(property("fixed").methods["get"], 0);
     assert!(!property("fixed").methods.contains_key("set"));
+
+    // A plugin with no service traits has a valid, versioned section too.
+    let empty = build(
+        r#"use plugin_sdk::prelude::*;
+        #[plugin(name = "reader")]
+        pub fn apply(_ctx: &mut Ctx<'_, Setup>) -> StartResult { Ok(()) }"#,
+    );
+    assert!(admit("check", &empty).status.success());
+    let unchanged = |sha: &str, expected: &str| {
+        for action in ["check", "install"] {
+            let output = admit(action, sha);
+            let error = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                !output.status.success() && error.contains(expected),
+                "{action}: {error}"
+            );
+            assert!(read() == original, "{action} changed the approved package");
+        }
+    };
+    // Directly deployed profiles bypass the CLI's import validation.
+    fs::write(
+        dir.join("profiles").join(PROFILE).join("profile.json"),
+        r#"[{"id":"reader","name":"reader","discover":["*"]}]"#,
+    )
+    .unwrap();
+    unchanged(&empty, "expected an exact service name");
+    profile(&["cache"]);
+
+    // Keep the manifest valid and approve the changed digest. Only the
+    // retained metadata can reject either of these otherwise valid files.
+    use object::{Object, ObjectSection, read::elf::ElfFile64};
+    use ring::digest;
+    let [image, manifest] = good;
+    let elf = ElfFile64::<object::LittleEndian, _>::parse(&image[..]).unwrap();
+    let section = elf.section_by_name(".aios.contracts").unwrap();
+    let change = |field: &[u8], byte: u8, error: &str| {
+        let offset = field.as_ptr() as usize - image.as_ptr() as usize;
+        let mut changed = image.clone();
+        changed[offset] = byte;
+        let sha = digest::digest(&digest::SHA256, &changed)
+            .as_ref()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
+        let mut doc: Value = serde_json::from_slice(&manifest).unwrap();
+        doc["dylib"]["sha256"] = serde_json::json!(sha);
+        fs::write(dir.join("dist/reader/reader.so"), changed).unwrap();
+        fs::write(dir.join("dist/reader/plugin.json"), doc.to_string()).unwrap();
+        unchanged(&sha, error);
+    };
+    change(
+        section.name_bytes().unwrap(),
+        b'_',
+        "missing service contract section",
+    );
+    let clear = section
+        .data()
+        .unwrap()
+        .windows(6)
+        .find(|s| *s == b"clear\0")
+        .unwrap();
+    change(clear, 0, "invalid compiled service contract cache");
+
     // A local grant authorizes a lookup, not a portable dependency.
     let public: Value = serde_json::from_slice(&original[1]).unwrap();
     let imports = public["contracts"]["inject"].as_array().unwrap();
@@ -383,7 +459,6 @@ fn commands_target_a_specific_running_profile() {
 fn legacy_discovery_stays_closed_until_an_explicit_grant_is_applied() {
     use serde_json::json;
     const PROFILE: &str = "legacy";
-    let kernel = PathBuf::from(std::env::var_os("PLUGIN_SDK_HOME").unwrap()).join("kernel");
     let work =
         Workspace(std::env::temp_dir().join(format!("kernel grants {}", std::process::id())));
     let dir = &work.0;
@@ -397,7 +472,7 @@ fn legacy_discovery_stays_closed_until_an_explicit_grant_is_applied() {
         run(dir, &["profile", PROFILE, "--file", "rows.json"]);
     };
     let package = |args: &[&str]| {
-        let output = Command::new(&kernel)
+        let output = prepared_kernel()
             .current_dir(dir)
             .args(args)
             .output()
@@ -428,12 +503,16 @@ fn legacy_discovery_stays_closed_until_an_explicit_grant_is_applied() {
             sha,
         ]);
     }
-    // Exercise the old approval format using a binary built with this SDK.
+    // Pin the approval to the three fields accepted by the original host.
     let path = dir.join("browser.approved.json");
-    let mut approval: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    approval.as_object_mut().unwrap().remove("contracts");
-    fs::write(&path, approval.to_string()).unwrap();
-    let mut host = start_with(Command::new(&kernel), dir, PROFILE);
+    let approval: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let legacy = json!({
+        "description": approval["description"],
+        "digest": approval["digest"],
+        "shared": approval["shared"],
+    });
+    fs::write(&path, legacy.to_string()).unwrap();
+    let mut host = start_with(prepared_kernel(), dir, PROFILE);
     let request = |cmd: &[&str]| run(dir, &[cmd, &["--profile", PROFILE]].concat());
     let invoke = [
         "call",
@@ -474,8 +553,6 @@ fn legacy_discovery_stays_closed_until_an_explicit_grant_is_applied() {
 fn root_config_reload_distinguishes_types_with_identical_legacy_text() {
     use serde_json::json;
     const PROFILE: &str = "typed";
-    let home = PathBuf::from(std::env::var_os("PLUGIN_SDK_HOME").unwrap());
-    let kernel = home.canonicalize().unwrap().join("kernel");
     let work =
         Workspace(std::env::temp_dir().join(format!("kernel reload {}", std::process::id())));
     let dir = &work.0;
@@ -503,7 +580,7 @@ fn root_config_reload_distinguishes_types_with_identical_legacy_text() {
     )
     .unwrap();
     let package = |args: &[&str]| {
-        let output = Command::new(&kernel)
+        let output = prepared_kernel()
             .current_dir(dir)
             .args(args)
             .output()
@@ -545,7 +622,7 @@ fn root_config_reload_distinguishes_types_with_identical_legacy_text() {
     let fallback = r#"{"fallback":true}"#;
     approval["config"] = json!(fallback);
     fs::write(dir.join(record), approval.to_string()).unwrap();
-    let mut host = start_with(Command::new(kernel), dir, PROFILE);
+    let mut host = start_with(prepared_kernel(), dir, PROFILE);
     let snapshot = |typed: Value, text: &str| {
         let status = run(dir, &["status", "--profile", PROFILE]);
         assert_eq!(status["pid"], host.0.id());
@@ -699,8 +776,6 @@ fn missing_plugin_sources_report_the_path_and_option() {
 #[ignore = "requires PLUGIN_SDK_HOME from kernel prepare and rustc on PATH"]
 fn dev_reloads_dependencies_and_recovers_without_losing_the_last_generation() {
     use std::time::{Duration, Instant};
-    let home = PathBuf::from(std::env::var_os("PLUGIN_SDK_HOME").unwrap());
-    let kernel = home.join("kernel");
     let work = Workspace(std::env::temp_dir().join(format!("kernel dev {}", std::process::id())));
     fs::create_dir(&work.0).unwrap();
     let source = work.0.join("main.rs");
@@ -719,7 +794,7 @@ fn dev_reloads_dependencies_and_recovers_without_losing_the_last_generation() {
     // A parse error can prevent rustc from writing dep-info on the first build.
     fs::write(&body, "pub fn unfinished(").unwrap();
     let launch = || {
-        let mut cmd = Command::new(&kernel);
+        let mut cmd = prepared_kernel();
         cmd.args(["dev", "greeter", "--config", r#"{"prefix":"Hi"}"#, "--src"])
             .arg(&source)
             .stdout(Stdio::piped());
@@ -753,7 +828,7 @@ fn dev_reloads_dependencies_and_recovers_without_losing_the_last_generation() {
     let dir = Path::new(header["plugins"].as_str().unwrap());
     let profile = header["profile"].as_str().unwrap();
     let command = |args: &[&str]| {
-        Command::new(&kernel)
+        prepared_kernel()
             .args(args)
             .args(["--profile", profile])
             .arg("--plugins")
