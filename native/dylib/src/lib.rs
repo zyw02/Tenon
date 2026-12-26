@@ -45,6 +45,8 @@ pub struct Artifact {
     path: PathBuf,
     sha256: [u8; 32],
     config: String,
+    #[cfg(feature = "services")]
+    config_format: plugin_abi::services::ConfigFormat,
     #[cfg(feature = "shared-runtime")]
     shared: bool,
 }
@@ -62,9 +64,32 @@ impl Artifact {
             path,
             sha256,
             config,
+            #[cfg(feature = "services")]
+            config_format: plugin_abi::services::ConfigFormat::Text,
             #[cfg(feature = "shared-runtime")]
             shared: false,
         }
+    }
+
+    /// Apply a profile's JSON value without losing its type at startup.
+    /// Legacy text readers see unquoted strings and retain the approval's
+    /// fallback text for null. Typed readers receive the explicit JSON null.
+    #[cfg(feature = "services")]
+    pub fn with_profile_config(mut self, value: &serde_json::Value) -> Self {
+        use plugin_abi::services::ConfigFormat;
+        use serde_json::Value;
+        self.config_format = match value {
+            Value::String(text) => {
+                self.config.clone_from(text);
+                ConfigFormat::JsonString
+            }
+            Value::Null => ConfigFormat::JsonNull,
+            other => {
+                self.config = other.to_string();
+                ConfigFormat::Text
+            }
+        };
+        self
     }
 
     /// Opt this exact digest in to a shared owner thread. An ordinary

@@ -134,6 +134,27 @@ fn invalid_profile_cannot_overwrite_the_active_config() {
 }
 
 #[test]
+fn dev_rejects_duplicate_config_keys_before_compilation() {
+    let result = cli(&std::env::temp_dir())
+        .args([
+            "dev",
+            "greeter",
+            "--src",
+            "missing.rs",
+            "--config",
+            r#"{"options":{"a":1,"\u0061":2}}"#,
+        ])
+        .output()
+        .unwrap();
+    let error = String::from_utf8_lossy(&result.stderr);
+    assert!(!result.status.success());
+    assert!(
+        error.contains("--config") && error.contains("duplicate JSON field"),
+        "{error}"
+    );
+}
+
+#[test]
 fn missing_plugin_sources_report_the_path_and_option() {
     let work =
         Workspace(std::env::temp_dir().join(format!("kernel missing {}", std::process::id())));

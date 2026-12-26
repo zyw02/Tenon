@@ -54,6 +54,7 @@ impl EffectGroup {
 pub type Prepare = fn(String, Arc<Cleanup>) -> (Token, EffectGroup);
 pub struct Cleanup {
     pub(crate) discovered: Arc<[crate::services::Shape]>,
+    pub(crate) config_format: crate::services::ConfigFormat,
     pub(crate) startup: Mutex<Option<Box<crate::services::ReturnPath>>>,
     pub(crate) identity: crate::InstanceId,
     pub(crate) replica: usize,
@@ -69,10 +70,12 @@ impl Cleanup {
         identity: crate::InstanceId,
         replica: usize,
         discovered: Arc<[crate::services::Shape]>,
+        config_format: crate::services::ConfigFormat,
         startup: Option<Box<crate::services::ReturnPath>>,
     ) -> Arc<Self> {
         Arc::new(Self {
             discovered,
+            config_format,
             startup: Mutex::new(startup),
             failed: OnceLock::new(),
             identity,

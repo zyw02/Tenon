@@ -122,10 +122,11 @@ impl Session<'_> {
             .ok_or("missing build digest")?;
         if manifest::read(&self.profile)? == json!([]) {
             let draft = dist.0.join("profile.json");
-            files::write_json(
-                &draft,
-                &json!([{"id": id, "name": self.name, "disabled": true, "config": self.config}]),
-            )?;
+            let mut row = json!({"id": id, "name": self.name, "disabled": true});
+            if let Some(config) = &self.config {
+                row["config"] = config.clone();
+            }
+            files::write_json(&draft, &Value::Array(vec![row]))?;
             fs::rename(draft, &self.profile)?;
         }
         package::Admission {

@@ -215,6 +215,8 @@ pub(super) struct Declared {
 pub(super) struct Status {
     pub(super) output: Signal,
     #[cfg(feature = "services")]
+    pub(super) config_format: plugin_abi::services::ConfigFormat,
+    #[cfg(feature = "services")]
     pub(super) replica: usize,
     #[cfg(feature = "services")]
     pub(super) discovered: Arc<[plugin_abi::services::Shape]>,
@@ -364,6 +366,7 @@ async fn run(
             ready.identity.clone(),
             ready.replica,
             ready.discovered.clone(),
+            ready.config_format,
             match &mut ready.output {
                 Signal::Async(_, startup) => startup.take(),
                 Signal::Sync(_) => None,

@@ -195,7 +195,9 @@ pub(crate) fn run() -> Result<()> {
             let src = args.option("--src")?.map(PathBuf::from);
             let config = args
                 .option("--config")?
-                .map(|v| serde_json::from_str(&v))
+                .map(|v| {
+                    manifest::parse(v.as_bytes()).map_err(|e| format!("invalid --config JSON: {e}"))
+                })
                 .transpose()?;
             let name = args.name()?;
             require_ready(&home)?;

@@ -217,6 +217,8 @@ impl Host {
         let ready = owner::Status {
             output,
             #[cfg(feature = "services")]
+            config_format: binary.config_format,
+            #[cfg(feature = "services")]
             replica: _origin.as_ref().map_or(0, |o| o.index),
             #[cfg(feature = "services")]
             discovered: _origin
