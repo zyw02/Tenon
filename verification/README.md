@@ -34,7 +34,7 @@ export VERIFY_OFFLINE=1
 
 ### 同步完整源码
 
-在已提交的 Git 工作区执行 `./verify source`，从当前提交导出 `target/kernel-source.tar`，同时输出提交号和 SHA-256。解压后进入 `kernel/`，即可运行上面的命令。未提交文件、构建缓存和本机凭据不随包交付。插件开发者使用的精简 SDK 包另由 [package-sdk.py](package-sdk.py) 生成。
+在已提交的 Git 工作区执行 `./verify source`，从当前提交导出 `target/kernel-source.tar`，同时输出提交号和 SHA-256。解压后进入 `kernel/`，即可运行上面的命令。导出只包含项目目录中的已提交文件。临时构建在 Git 工作区使用已跟踪文件的当前内容，新增文件需先执行 `git add`。解压目录按源码路径检查，排除构建缓存及本机隐藏配置，保留动态库链接配置。插件开发者使用的精简 SDK 包另由 [package-sdk.py](package-sdk.py) 生成。
 
 下面列出单独定位失败项时可用的命令。
 

@@ -40,11 +40,24 @@ benchmark() (
 # disposable tree. Independent authors also build from a second source path.
 copy_project() {
     mkdir -p "$1"
-    tar --exclude=target --exclude=node_modules --exclude=__pycache__ \
-        --exclude='.rust-negative-*' --exclude=.git -cf - \
-        "${project[@]}" |
+    python3 -B verification/check_layout.py --snapshot "${project[@]}" |
+        tar -cf - --no-recursion --null -T - |
         tar -xf - -C "$1"
 }
+
+# Work only inside disposable copies. A second validation after a build must
+# ignore generated source, retain linker settings and exclude local credentials.
+snapshot_check() (
+    local copy="$scratch/snapshot-probe"
+    mkdir -p target/fixture sdk/.cargo
+    touch target/fixture/main.rs sdk/cordis/.npmrc sdk/.cargo/credentials.toml
+    python3 -B verification/check_layout.py
+    copy_project "$copy"
+    cmp native/dylib/.cargo/config.toml "$copy/native/dylib/.cargo/config.toml"
+    [[ ! -e $copy/target/fixture/main.rs && ! -e $copy/sdk/cordis/.npmrc &&
+        ! -e $copy/sdk/.cargo/credentials.toml ]]
+    rm -- target/fixture/main.rs sdk/cordis/.npmrc sdk/.cargo/credentials.toml
+)
 
 fetch_dependencies() (
     for manifest in Cargo.toml sdk/consumer/Cargo.toml sdk/interop/*/Cargo.toml \
@@ -170,6 +183,7 @@ check() (
     native_checks
     copy_project "$scratch/check"
     cd "$scratch/check"
+    snapshot_check
     export CARGO_TARGET_DIR="$targets/sdk-test"
     node_dependencies
     cordis

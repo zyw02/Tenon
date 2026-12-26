@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 ENTRY = "host/src/main.rs"
@@ -23,23 +24,52 @@ def metadata(manifest):
     ], cwd=ROOT))
 
 
-def sources():
+def generated(parent, name):
+    # Only prune build products at their known roots in an unpacked tree.
+    return (
+        (name == "target" and (parent / "Cargo.toml").is_file())
+        or (name == "node_modules" and (parent / "package.json").is_file())
+        or (name == "dist" and parent == ROOT)
+        or (name.startswith(".rust-negative-") and parent == ROOT / "native")
+        or name == "__pycache__"
+    )
+
+
+def sources(*, tracked_only=False):
     """Check the working files, including new code before it has been committed."""
     if (ROOT / ".git").exists():
         paths = subprocess.check_output(
-            ["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z"], cwd=ROOT,
+            ["git", "ls-files", "--cached", "-z",
+             *([] if tracked_only else ["--others", "--exclude-standard"])], cwd=ROOT,
         )
         yield from (os.fsdecode(name) for name in paths.split(b"\0") if name)
         return
 
-    # Exported sources have no index. A directory name alone cannot distinguish
-    # a legitimate source path from generated output, so scan the full tree.
+    # The source exporter rejects tracked files in these output directories.
     def fail(error):
         raise error
 
-    for base, _, files in os.walk(ROOT, onerror=fail):
+    for base, dirs, files in os.walk(ROOT, onerror=fail):
+        dirs[:] = [d for d in dirs if not generated(Path(base), d)]
         parent = Path(base).relative_to(ROOT)
         yield from ((parent / name).as_posix() for name in files)
+
+
+def project_paths(roots, *, exporting):
+    """Use the index in a checkout, never propagate user config or credentials."""
+    allowed = {".gitignore", "native/dylib/.gitignore", "native/dylib/.cargo/config.toml"}
+    for name in sources(tracked_only=True):
+        path = Path(name)
+        if path.parts[0] not in roots:
+            continue
+        hidden = any(part.startswith(".") for part in path.parts)
+        reserved = any(generated((ROOT / p).parent, p.name) for p in path.parents if p != Path("."))
+        if (hidden and name not in allowed) or reserved or (ROOT / name).is_symlink():
+            if exporting:
+                raise SystemExit(f"unexpected path in source export: {name}")
+            continue
+        if not exporting:
+            sys.stdout.buffer.write(os.fsencode(name) + b"\0")
 
 
 def main() -> None:
@@ -107,4 +137,9 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:2] in (["--snapshot"], ["--check-export"]):
+        project_paths(set(sys.argv[2:]), exporting=sys.argv[1] == "--check-export")
+    elif len(sys.argv) == 1:
+        main()
+    else:
+        raise SystemExit("unexpected layout check arguments")
