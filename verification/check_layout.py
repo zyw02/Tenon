@@ -42,26 +42,45 @@ def generated(parent, name):
     )
 
 
+def visible(path):
+    if path.as_posix() in HIDDEN_INPUTS or path == Path("native/dylib/.cargo"):
+        return True
+    return not any(part.startswith(".") for part in path.parts)
+
+
+def regular(path):
+    file = ROOT / path
+    if file.is_symlink() or file.resolve() != file:
+        raise SystemExit(f"unexpected source symlink: {path}")
+    if not file.is_file():
+        raise SystemExit(f"expected a regular source file: {path}")
+    return path.as_posix()
+
+
 def sources():
-    """Check the working files, including new code before it has been committed."""
+    """Inspect all tracked files. Ignore local hidden tool directories in loose sources."""
     if (ROOT / ".git").exists():
-        paths = subprocess.check_output(
-            ["git", "ls-files", "--cached", "-z", "--others", "--exclude-standard"], cwd=ROOT,
-        )
-        yield from (os.fsdecode(name) for name in paths.split(b"\0") if name)
+        for flags in (["--cached"], ["--others", "--exclude-standard"]):
+            data = subprocess.check_output(["git", "ls-files", "-z", *flags], cwd=ROOT)
+            for name in data.split(b"\0")[:-1]:
+                path = Path(os.fsdecode(name))
+                if flags == ["--cached"] or visible(path):
+                    yield regular(path)
         return
 
-    # The source exporter rejects tracked files in these output directories.
+    # Filter tools and build outputs before inspecting or descending into them.
     def fail(error):
         raise error
 
     for base, dirs, files in os.walk(ROOT, onerror=fail):
-        dirs[:] = [d for d in dirs if not generated(Path(base), d)]
+        parent = Path(base).relative_to(ROOT)
+        dirs[:] = [d for d in dirs if visible(parent / d) and not generated(Path(base), d)]
         for d in dirs:
             if (Path(base) / d).is_symlink():
-                raise SystemExit(f"unexpected source symlink: {Path(base) / d}")
-        parent = Path(base).relative_to(ROOT)
-        yield from ((parent / name).as_posix() for name in files)
+                raise SystemExit(f"unexpected source symlink: {parent / d}")
+        for name in files:
+            if visible(parent / name):
+                yield regular(parent / name)
 
 
 def project_path(name, mode):
@@ -92,9 +111,7 @@ def snapshot(roots, destination):
                 raise SystemExit("resolve conflicting files before verification")
             files.append(project_path(os.fsdecode(name), mode))
     else:
-        files = [Path(name) for name in sources() if Path(name).parts[0] in roots
-                 and (not any(part.startswith(".") for part in Path(name).parts)
-                      or name in HIDDEN_INPUTS)]
+        files = [Path(name) for name in sources() if Path(name).parts[0] in roots]
 
     destination.mkdir(mode=0o700)
     for path in files:

@@ -57,6 +57,8 @@ scratch=$(mktemp -d)
 trap 'rm -r -- "$scratch"' EXIT
 scratch=$(cd "$scratch" && pwd -P)
 source verification/suites.sh
+# Validate the checkout before compiling any test fixtures.
+python3 -B verification/check_layout.py
 case "$1" in
     fetch) fetch_dependencies ;;
     test) CARGO_TARGET_DIR="$targets/workspace-test" workspace_tests ;;

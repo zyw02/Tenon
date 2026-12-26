@@ -1,6 +1,5 @@
 # Loaded by ./verify from the repository root. Each suite isolates its environment.
 workspace_tests() (
-    python3 -B verification/check_layout.py
     cargo test --locked --workspace --all-targets
     cargo run --locked --example assembly_order -- --check
 )
@@ -46,7 +45,9 @@ copy_project() {
 # ignore generated source, retain linker settings and exclude local credentials.
 snapshot_check() (
     local copy="$scratch/snapshot-probe"
-    mkdir -p target/custom/fixture sdk/.cargo
+    mkdir -p target/custom/fixture sdk/.cargo .venv/lib
+    ln -s lib .venv/lib64
+    touch .venv/lib/main.rs
     touch target/custom/fixture/main.rs sdk/cordis/.npmrc sdk/.cargo/credentials.toml
     CARGO_TARGET_DIR=target/custom python3 -B verification/check_layout.py
     if CARGO_TARGET_DIR=out ./verify test >"$scratch/target-check" 2>&1; then
@@ -59,8 +60,16 @@ snapshot_check() (
     [[ ! -e $copy/target && ! -e $copy/sdk/cordis/.npmrc && ! -e $copy/sdk/.cargo/credentials.toml ]]
     rm -- target/custom/fixture/main.rs sdk/cordis/.npmrc sdk/.cargo/credentials.toml
 
-    # The unpacked tree and the index-backed tree both reject directory links.
+    # Reject a linked source file before Cargo reads the unpacked project.
     cd "$copy"
+    mv sdk/src/lib.rs "$scratch/external.rs"
+    ln -s "$scratch/external.rs" sdk/src/lib.rs
+    if ./verify test >"$scratch/linked-file" 2>&1; then exit 1; fi
+    grep -q 'unexpected source symlink: sdk/src/lib.rs' "$scratch/linked-file"
+    unlink sdk/src/lib.rs
+    mv "$scratch/external.rs" sdk/src/lib.rs
+
+    # The unpacked tree and the index-backed tree both reject directory links.
     mv sdk/src "$scratch/external"
     ln -s "$scratch/external" sdk/src
     if copy_project "$scratch/invalid-copy" >"$scratch/symlink-check" 2>&1; then
