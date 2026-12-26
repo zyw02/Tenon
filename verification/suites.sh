@@ -109,10 +109,18 @@ snapshot_check() (
         git config core.hooksPath /dev/null
         git config tar.umask 0100
         git config core.filemode true
+        git config core.excludesFile /dev/null
         git config user.name Verification
         git config user.email verification@example.invalid
         git add -- .
         git commit -qm 'source archive fixture'
+        mkdir -p .venv/lib .unexpected
+        ln -s lib .venv/lib64
+        touch .venv/lib/main.rs .unexpected/main.rs
+        if python3 -IB verification/check_layout.py >"$scratch/hidden" 2>&1; then exit 1; fi
+        grep -Fq '.unexpected/main.rs' "$scratch/hidden"
+        rm -- .unexpected/main.rs
+        python3 -IB verification/check_layout.py
         mkdir -p target
         printf 'untouched' > "$scratch/sentinel"
         ln -s "$scratch/sentinel" target/kernel-source.tar
@@ -130,6 +138,17 @@ snapshot_check() (
         if ./verify source >"$scratch/incomplete" 2>&1; then exit 1; fi
         grep -q 'missing archive entry' "$scratch/incomplete"
         rm -- .git/info/attributes
+        # A new top-level build input must never disappear from a successful export.
+        mkdir extra
+        touch extra/required.rs
+        git add extra/required.rs
+        git commit -qm 'new build input'
+        if ./verify source >"$scratch/unknown" 2>&1; then exit 1; fi
+        grep -Fq 'unclassified project input: extra/required.rs' "$scratch/unknown"
+        if copy_project "$scratch/no-partial" >"$scratch/unknown-copy" 2>&1; then exit 1; fi
+        grep -Fq 'unclassified project input: extra/required.rs' "$scratch/unknown-copy"
+        tail -1 "$scratch/receipt" | sha256sum -c -
+        git rm -q extra/required.rs
         chmod -x verify
         git add --chmod=-x verify
         git commit -qm 'non-executable entry'

@@ -58,14 +58,13 @@ def regular(path):
 
 
 def sources():
-    """Inspect all tracked files. Ignore local hidden tool directories in loose sources."""
+    """Use Git's own ignore rules in a checkout, and filter local caches in loose sources."""
     if (ROOT / ".git").exists():
-        for flags in (["--cached"], ["--others", "--exclude-standard"]):
-            data = subprocess.check_output(["git", "ls-files", "-z", *flags], cwd=ROOT)
-            for name in data.split(b"\0")[:-1]:
-                path = Path(os.fsdecode(name))
-                if flags == ["--cached"] or visible(path):
-                    yield regular(path)
+        data = subprocess.check_output(
+            ["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z"], cwd=ROOT,
+        )
+        for name in data.split(b"\0")[:-1]:
+            yield regular(Path(os.fsdecode(name)))
         return
 
     # Filter tools and build outputs before inspecting or descending into them.
@@ -83,12 +82,17 @@ def sources():
                 yield regular(parent / name)
 
 
-def project_path(name, mode):
+def project_path(name, mode, roots):
     path = Path(name)
     if not path.parts or path.is_absolute() or ".." in path.parts:
         raise SystemExit(f"invalid project path: {name}")
     if mode not in (b"100644", b"100755"):
         raise SystemExit(f"not a regular Git file: {name}")
+    # Exclude only the existing hosted job until the controller cutover.
+    if name == ".github/workflows/ci.yml":
+        return None
+    if path.parts[0] not in roots:
+        raise SystemExit(f"unclassified project input: {name} (update project roots in verify)")
     hidden = any(part.startswith(".") for part in path.parts)
     outputs = {"target", "node_modules", "dist", "__pycache__"}
     if (hidden and name not in HIDDEN_INPUTS) or not outputs.isdisjoint(path.parts):
@@ -101,7 +105,7 @@ def snapshot(roots, destination):
     indexed = (ROOT / ".git").exists()
     if indexed:
         records = subprocess.check_output(
-            ["git", "ls-files", "--stage", "-z", "--", *roots], cwd=ROOT,
+            ["git", "ls-files", "--stage", "-z"], cwd=ROOT,
         )
         files = []
         for row in records.split(b"\0")[:-1]:
@@ -109,7 +113,9 @@ def snapshot(roots, destination):
             mode, _, stage = meta.split()
             if stage != b"0":
                 raise SystemExit("resolve conflicting files before verification")
-            files.append(project_path(os.fsdecode(name), mode))
+            path = project_path(os.fsdecode(name), mode, roots)
+            if path is not None:
+                files.append(path)
     else:
         files = [Path(name) for name in sources() if Path(name).parts[0] in roots]
 
@@ -146,10 +152,12 @@ def export_source(roots):
     if subprocess.call(["git", "diff", "--no-ext-diff", "--quiet", revision, "--"], cwd=ROOT):
         raise SystemExit("commit tracked changes before exporting")
     expected = {}
-    for row in git("ls-tree", "-rz", revision, "--", *roots).split(b"\0")[:-1]:
+    for row in git("ls-tree", "-rz", revision).split(b"\0")[:-1]:
         meta, name = row.split(b"\t", 1)
         mode, _, oid = meta.split()
-        path = project_path(os.fsdecode(name), mode)
+        path = project_path(os.fsdecode(name), mode, roots)
+        if path is None:
+            continue
         expected[f"kernel/{path}"] = (oid.decode("ascii"), mode == b"100755")
     if "kernel/verify" not in expected or not expected["kernel/verify"][1]:
         raise SystemExit("expected executable verify in the commit")
