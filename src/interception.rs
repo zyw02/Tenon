@@ -60,8 +60,9 @@ type Layers = BTreeMap<Key, Vec<Layer>>;
 #[cfg(feature = "ctx")]
 #[derive(Clone, Debug, Default)]
 struct Discovery {
-    scope: bool,
-    patterns: BTreeSet<String>,
+    // A missing entry denies discovery. An entry without a list admits
+    // the current scope. An explicit list (even empty) restricts it.
+    patterns: Option<BTreeSet<String>>,
 }
 
 #[cfg(feature = "ctx")]
@@ -78,19 +79,22 @@ impl crate::Manifest {
     /// Host-approved *optional* named lookups. No activation edge, no grant
     /// on the unnamed interface, and no implicit access to other types.
     /// 'a.b' names a single service; 'a.*' requires the literal 'a.' boundary.
+    /// Nonempty lists add grants. An empty list clears them. A scoped
+    /// opt-in never overrides an explicit list, regardless of call order.
     pub fn allow_service_discovery<S: Service>(
         mut self,
         patterns: &[String],
     ) -> Result<Self, &'static str> {
-        if patterns.is_empty() {
-            return Ok(self);
-        }
         let data = Arc::make_mut(self.declarations.get_or_insert_default());
-        let allowed = &mut data
+        let allowed = data
             .discovery
             .entry(TypeId::of::<S>())
             .or_default()
-            .patterns;
+            .patterns
+            .get_or_insert_default();
+        if patterns.is_empty() {
+            allowed.clear();
+        }
         for pattern in patterns {
             let name = pattern.strip_suffix(".*").unwrap_or(pattern);
             if name.is_empty()
@@ -113,14 +117,15 @@ impl crate::Manifest {
     #[doc(hidden)]
     pub fn allow_scoped_service_discovery<S: Service>(mut self) -> Self {
         let data = Arc::make_mut(self.declarations.get_or_insert_default());
-        data.discovery.entry(TypeId::of::<S>()).or_default().scope = true;
+        data.discovery.entry(TypeId::of::<S>()).or_default();
         self
     }
 
     pub(crate) fn has_discovery<S: Service>(&self) -> bool {
         self.declarations
             .as_ref()
-            .is_some_and(|d| d.discovery.contains_key(&TypeId::of::<S>()))
+            .and_then(|d| d.discovery.get(&TypeId::of::<S>()))
+            .is_some_and(|policy| policy.patterns.as_ref().is_none_or(|p| !p.is_empty()))
     }
 
     /// Inspect the configured grant during host assembly. This alone does
@@ -134,9 +139,11 @@ impl crate::Manifest {
         else {
             return false;
         };
-        policy.scope
-            || policy.patterns.contains(name)
-            || policy.patterns.iter().any(|p| {
+        let Some(patterns) = &policy.patterns else {
+            return true;
+        };
+        patterns.contains(name)
+            || patterns.iter().any(|p| {
                 p.strip_suffix('*')
                     .is_some_and(|prefix| name.len() > prefix.len() && name.starts_with(prefix))
             })
