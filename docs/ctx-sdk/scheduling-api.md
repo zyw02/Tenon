@@ -198,7 +198,7 @@ Rust 服务可按需实现 `AsyncTool`。自定义异步 Hook 通过 `HookProvid
 
 **核对执行路径。** 提交任务后，查看 `inspect_scheduling` 返回的 `execution`。`active_async` 和 `active_blocking` 是两类执行中的任务数，`queued_async` 和 `queued_blocking` 是等待数，`peak_async` 和 `peak_blocking` 是执行峰值。`blocking_threads` 只统计按需启动的阻塞工作线程，不含 Tokio 线程。
 
-上例用于说明字段。跨生态组合的完整验证见[混合插件对照](https://git.xiling.dev/Tenon/benchmarks/src/branch/main/research/concurrency/async-ecosystem.md)。复现原生[千会话对照](https://git.xiling.dev/Tenon/benchmarks/src/branch/main/research/concurrency/async-runtime.md)时，等待预算为 4,096 条、32 MiB，无额外的任务超时限制。该测试固定在途上限，单独对照 1、2、4、8 个 Tokio 线程。选择线程数时应同时核对本机时延、CPU 时间和 provider 的承载能力。
+上例用于说明字段。执行 `./verify benchmark` 可查看两个动态库插件间的完成时延。早期应用层千会话对照的等待预算为 4,096 条、32 MiB，无额外的任务超时限制。该测试固定在途上限，单独对照 1、2、4、8 个 Tokio 线程。选择线程数时应同时核对本机时延、CPU 时间和 provider 的承载能力。
 
 ## 5. 服务容器
 

@@ -167,7 +167,7 @@ fn main() {
 cargo run --locked --example scheduled
 ```
 
-上例只执行一次同步调用。可运行的[并发示例](https://git.xiling.dev/Tenon/benchmarks/src/branch/main/verification/concurrency/src/scale.rs)会在同一服务已有请求排队时扩容，完成后缩回一个副本。每次进入服务时由宿主选择可用副本。业务代码不需要按用户数量创建线程。
+上例只执行一次同步调用。[并发测试](../../verification/concurrency/tests/residency.rs)中的 `elastic` 会在同一服务已有请求排队时扩容，完成后缩回一个副本。每次进入服务时由宿主选择可用副本。业务代码不需要按用户数量创建线程。
 
 | 开发需求 | 使用方式 |
 |---|---|

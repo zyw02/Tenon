@@ -1,0 +1,202 @@
+# Required build, test and SDK packaging inputs. Other tracked project files are included automatically.
+"." = [".gitignore", "Cargo.lock", "Cargo.toml", "rust-toolchain.toml", "verify"]
+"bridge" = ["Cargo.lock", "Cargo.toml", "README.md"]
+"bridge/compat5" = ["Cargo.lock", "Cargo.toml", "README.md"]
+"bridge/compat5/src" = ["lib.rs", "session.rs", "transport.rs", "values.rs"]
+"bridge/compat5/src/session" = ["pump.rs", "rows.rs", "services.rs"]
+"bridge/compat5/tests" = ["peer.rs"]
+"bridge/cordis" = ["events.mjs", "index.d.mts", "index.mjs", "stream.mjs"]
+"bridge/examples" = ["assembly.json", "node.rs"]
+"bridge/examples/lang" = ["Worker.swift", "lookup.mjs", "lookup.py", "worker.mjs", "worker.py"]
+"bridge/examples/node" = ["burst.rs", "events.rs"]
+"bridge/go" = ["bridge.go", "go.mod"]
+"bridge/go/cmd/worker" = ["main.go"]
+"bridge/python" = ["aios_bridge.py"]
+"bridge/src" = ["assembly.rs", "catalog.rs", "channel.rs", "events.rs", "lib.rs", "link.rs",
+    "policy.rs", "product.rs", "protocol.rs", "relay.rs", "rules.rs", "transport.rs"]
+"bridge/src/bin" = ["aios-node.rs", "aios-worker.rs"]
+"bridge/src/events" = ["continuation.rs", "paths.rs"]
+"bridge/src/link" = ["coordinator.rs"]
+"bridge/src/product" = ["connectors.rs", "spawn.rs", "worker.rs"]
+"bridge/src/protocol" = ["tests.rs"]
+"bridge/swift" = ["AIOSBridge.swift"]
+"bridge/tests" = ["assembly.rs", "events.rs", "host.rs", "languages.rs", "mesh_events.rs",
+    "network.rs", "pressure.rs", "product.rs", "synchronous.rs"]
+"bridge/verification" = ["check.sh", "cordis-peer.mjs", "events.mjs", "events.test.mjs",
+    "identities.sh", "languages.sh", "mesh-peer.mjs", "mutations.py", "processes.py", "two_guests.py",
+    "types.mts", "worker.py"]
+"docs/ctx-sdk" = ["bridge-guide.md", "channels.md", "compatibility.md", "ctx.md", "developer.html",
+    "dylib-api.md", "dylib.md", "envelope.schema.json", "handbook-host.md", "handbook-plugins.md",
+    "handbook-runtime.md", "manifest.md", "manifest.schema.json", "manifest.v0.1.schema.json",
+    "node-link.md", "plugin-tutorial.md", "protocol.md", "quickstart.md", "release-api.md",
+    "scheduling.schema.json", "sdk.md"]
+"docs/ctx-sdk/examples" = ["consumer.json", "envelopes.json", "plugin.json",
+    "product-scheduling.json", "replicated-plugin.json"]
+"examples" = ["README.md", "assembly_order.rs"]
+"examples/dynamic-assembly" = ["README.md", "commands.txt", "greeting_v2.rs", "profile.json",
+    "welcome.rs"]
+"examples/greeting-plugin" = ["Cargo.toml", "README.md"]
+"examples/greeting-plugin/src" = ["api.rs", "lib.rs"]
+"examples/greeting-plugin/tests" = ["greeting.rs"]
+"host" = ["Cargo.toml", "build.rs"]
+"host/src" = ["console.rs", "control.rs", "lib.rs", "main.rs", "process.rs", "runtime.rs"]
+"host/src/cli" = ["compiler.rs", "files.rs", "manifest.rs", "mod.rs", "package.rs"]
+"host/src/runtime" = ["control.rs", "profile.rs"]
+"host/tests" = ["commands.rs", "embedding.rs"]
+"native" = ["Cargo.lock", "Cargo.toml"]
+"native/dylib" = [".gitignore", "Cargo.lock", "Cargo.toml"]
+"native/dylib/.cargo" = ["config.toml"]
+"native/dylib/sdk" = ["Cargo.toml", "build.rs"]
+"native/dylib/sdk/src" = ["accessor.rs", "alarm.rs", "child.rs", "cleanup.rs", "config.rs",
+    "effects.rs", "events.rs", "lib.rs", "provision.rs", "scope.rs", "services.rs", "task.rs",
+    "view.rs"]
+"native/dylib/src" = ["events.rs", "gate.rs", "host.rs", "image.rs", "lib.rs", "owner.rs",
+    "services.rs", "shared.rs", "supervisor.rs"]
+"native/dylib/src/events" = ["incremental.rs"]
+"native/dylib/src/services" = ["alarm.rs", "child.rs", "effects.rs", "incremental.rs", "metadata.rs",
+    "provision.rs", "request.rs", "returns.rs", "scopes.rs", "startup.rs", "task.rs"]
+"native/dylib/tests" = ["events.rs", "failures.rs", "incremental_events.rs", "late_close.rs",
+    "lifecycle.rs", "parallel.rs", "preflight.rs", "scale.rs", "scheduled.rs", "services.rs",
+    "shared.rs"]
+"native/dylib/tests/fixtures" = ["bad.rs", "cooperative.rs", "echo.rs", "event_contracts.rs",
+    "event_image.rs", "failed_undo.rs", "handoff.rs", "incremental_emitter.rs", "incremental_gate.rs",
+    "incremental_listener.rs", "late.rs", "raw.rs", "scheduled.rs", "scheduled_service.rs",
+    "startup_load.rs", "text_service.rs", "text_service_ctx.rs", "traced.rs", "typed.rs",
+    "typed_async.rs", "typed_factory.rs", "typed_lifetime.rs", "typed_observer.rs", "typed_tasks.rs"]
+"native/dylib/tests/measure" = ["burst.rs", "swap.rs"]
+"native/dylib/tests/support" = ["mod.rs"]
+"native/dylib/verification" = ["EventSwitch.cfg", "EventSwitch.tla", "RustUnload.cfg",
+    "RustUnload.tla", "check.py", "late_listener.py", "late_listener.rs", "runtime_mutations.py",
+    "unload.rs"]
+"native/sdk" = ["Cargo.toml"]
+"native/sdk/src" = ["lib.rs"]
+"native/shared" = ["unload.rs"]
+"native/src" = ["lib.rs", "linux.rs", "runtime.rs"]
+"native/tests" = ["lifecycle.rs"]
+"native/tests/fixtures" = ["lifecycle.rs"]
+"sdk" = ["Cargo.toml", "README.md"]
+"sdk/consumer" = ["Cargo.lock", "Cargo.toml"]
+"sdk/consumer/src" = ["request.json", "request_example.rs"]
+"sdk/cordis" = ["README.md", "channel.d.mts", "channel.mjs", "host.mjs", "index.d.mts", "index.mjs",
+    "local.mjs", "package-lock.json", "package.json", "plugin-manifest.mjs", "scoped-events.mjs"]
+"sdk/cordis/examples" = ["burst.mjs", "roundtrip.mjs"]
+"sdk/cordis/tests" = ["channel.test.mjs", "delegated.test.mjs", "host.test.mjs", "local.test.mjs",
+    "types.mts"]
+"sdk/examples" = ["channel.rs", "contract_trace.rs", "control_trace.rs", "cordis_bridge.rs",
+    "cordis_load.rs", "injection_trace.rs", "memory.rs"]
+"sdk/interop" = ["README.md", "allowed-plugins.json"]
+"sdk/interop/basic" = ["Cargo.lock", "Cargo.toml", "api.rs", "browser.rs", "builtin.rs", "caller.rs",
+    "children.rs", "echo.rs", "events.rs", "listener.rs", "memory.rs", "memory_api.rs", "reader.rs",
+    "replicas.rs", "scoped_reader.rs"]
+"sdk/interop/contracts" = ["Cargo.lock", "Cargo.toml"]
+"sdk/interop/contracts/src" = ["lib.rs"]
+"sdk/interop/profiles/basic" = ["profile.json"]
+"sdk/interop/profiles/discovery" = ["profile.json"]
+"sdk/interop/profiles/lab" = ["profile.json"]
+"sdk/interop/profiles/reports" = ["profile.json"]
+"sdk/interop/tests" = ["addons.py", "addons_api.rs", "addons_consumer.rs", "addons_provider.rs",
+    "async_feature.rs", "async_features.py", "backpressure.py", "children.py",
+    "combined_admission.py", "combined_api.rs", "combined_caller.rs", "combined_provider.rs",
+    "commands.py", "context_surface.py", "cordis.mjs", "default_admission.py", "delivery.py",
+    "discovery.py", "dynamic_assembly.py", "embedded_host.py", "group_api.rs", "group_consumer.rs",
+    "group_provider.rs", "groups.py", "guard2.rs", "host_entry.py", "host_upgrade.py", "lab.py",
+    "late_init.py", "late_init.rs", "late_memory.py", "listeners.rs", "lookup.rs", "new_provider.rs",
+    "optional_init.py", "optional_init.rs", "portable.rs", "pressure_api.rs", "pressure_caller.rs",
+    "pressure_provider.rs", "process.py", "project_name.py", "provision.py", "provision.rs",
+    "public_hooks.py", "rejected.rs", "rejected_guard.rs", "replicas.py", "scoped_feature.rs",
+    "scoped_memory.py", "scoped_reference.mjs", "scopes.py", "site_consumer.rs", "site_contract.rs",
+    "site_event_contract.rs", "site_event_listener.rs", "site_event_publisher.rs", "site_provider.rs"]
+"sdk/interop/tutorial" = ["contract.rs", "directory.rs", "labels.rs", "preview.rs", "profile.json",
+    "reporter.rs"]
+"sdk/interop/unit-a" = ["Cargo.lock", "Cargo.toml"]
+"sdk/interop/unit-a/src" = ["lib.rs"]
+"sdk/interop/unit-b" = ["Cargo.lock", "Cargo.toml"]
+"sdk/interop/unit-b/src" = ["lib.rs"]
+"sdk/interop/unit-b2" = ["Cargo.lock", "Cargo.toml"]
+"sdk/interop/unit-b2/src" = ["lib.rs"]
+"sdk/interop/unit-flow" = ["Cargo.lock", "Cargo.toml"]
+"sdk/interop/unit-flow/src" = ["lib.rs"]
+"sdk/interop/unit-guard" = ["Cargo.lock", "Cargo.toml"]
+"sdk/interop/unit-guard/src" = ["lib.rs", "rules.rs"]
+"sdk/macros" = ["Cargo.toml"]
+"sdk/macros/src" = ["image.rs", "lib.rs", "plugin.rs"]
+"sdk/src" = ["accessor.rs", "channel.rs", "ctx.rs", "discovery.rs", "envelope.rs", "events.rs",
+    "image.rs", "lib.rs", "logging.rs", "lookup.rs", "manifest.rs", "mixin.rs", "policy.rs",
+    "property.rs", "registration.rs", "registry.rs", "resident.rs", "timer.rs"]
+"sdk/src/channel" = ["codec.rs", "events.rs", "local.rs"]
+"sdk/tests" = ["accessors.rs", "auto_admission.rs", "channels.rs", "contexts.rs", "dispatch.rs",
+    "effects.rs", "entry.rs", "envelope.rs", "events.rs", "fiber_control.rs", "groups.rs",
+    "lifecycle.rs", "live_registry.rs", "local_channel.rs", "logger.rs", "lookup.rs", "peer_cycle.rs",
+    "plugin_assembly.rs", "provisions.rs", "proxy.rs", "public.rs", "receivers.rs",
+    "reverse_identity.rs", "scopes.rs", "timers.rs", "waterfall_control.rs", "wire_services.rs"]
+"src" = ["assembly.rs", "availability.rs", "channel.rs", "component_batch.rs", "configuration.rs",
+    "context.rs", "effect.rs", "event.rs", "exclusive.rs", "inline_event.rs", "interception.rs",
+    "lib.rs", "message.rs", "preparation_cancellation.rs", "quota.rs", "registry.rs", "resource.rs",
+    "rules.rs", "runtime.rs", "scheduling.rs", "service.rs", "task.rs", "transport.rs"]
+"src/effect" = ["group.rs"]
+"src/runtime" = ["composition.rs", "reaper.rs"]
+"src/runtime/composition" = ["children.rs"]
+"src/scheduling" = ["blocking.rs", "joint.rs", "levels.rs", "loan.rs", "receipt.rs", "routing.rs",
+    "scope.rs", "service.rs", "timer.rs", "waits.rs"]
+"src/scheduling/blocking" = ["pending.rs"]
+"src/scheduling/service" = ["capacity.rs", "fair.rs", "local.rs", "memory.rs", "nodes.rs", "ready.rs",
+    "shards.rs", "window.rs"]
+"src/service" = ["client.rs", "continuation.rs", "dispatch.rs", "imports.rs", "local.rs",
+    "replicas.rs", "scoped.rs"]
+"src/service/scoped" = ["control.rs", "edits.rs", "provision.rs"]
+"src/transport" = ["dispatch.rs"]
+"src/transport/dispatch" = ["balance.rs", "fifo.rs"]
+"tests" = ["assembly.rs", "assembly_exhaustive.rs", "behavior_compare.rs", "composability.rs",
+    "ctx.rs", "dispatch.rs", "dispatch_refill.rs", "events.rs", "extension_contract.rs",
+    "inline_events.rs", "joint_scheduling.rs", "local_channel.rs", "replica_routing.rs", "runtime.rs",
+    "scheduling.rs", "target_overlay.rs", "task_scope.rs", "transport.rs"]
+"tests/behavior_compare" = ["cordis.test.mjs"]
+"tools" = ["cargo_workspace.py", "check_dylib.py"]
+"verification" = ["Assembly.cfg", "Assembly.tla", "AsyncAdmission.cfg", "AsyncAdmission.tla",
+    "AsyncCallback.cfg", "AsyncCallback.tla", "Availability.cfg", "Availability.tla",
+    "CallbackQueue.cfg", "CallbackQueue.tla", "CapacityResume.cfg", "CapacityResume.tla",
+    "CapacityWaits.cfg", "CapacityWaits.tla", "CatalogWake.cfg", "CatalogWake.tla", "CodeUpdate.cfg",
+    "CodeUpdate.tla", "CollectorHandoff.cfg", "CollectorHandoff.tla", "ComponentRegistry.cfg",
+    "ComponentRegistry.tla", "ComposedLifecycle.cfg", "ComposedLifecycle.tla", "Continuation.cfg",
+    "Continuation.tla", "CreditHandoff.cfg", "CreditHandoff.tla", "EffectCleanup.cfg",
+    "EffectCleanup.tla", "EffectSlots.cfg", "EffectSlots.tla", "ExclusiveResources.cfg",
+    "ExclusiveResources.tla", "FailureRecovery.cfg", "FailureRecovery.tla", "FiberControl.cfg",
+    "FiberControl.tla", "FiniteDispatch.cfg", "FiniteDispatch.tla", "GateDrain.cfg", "GateDrain.tla",
+    "GrantDrain.cfg", "GrantDrain.tla", "ImageBranches.cfg", "ImageBranches.tla", "ImageImports.cfg",
+    "ImageImports.tla", "InboxOrder.cfg", "InboxOrder.tla", "InstanceCapacity.cfg",
+    "InstanceCapacity.tla", "InstanceReuse.cfg", "InstanceReuse.tla", "JointAdmission.cfg",
+    "JointAdmission.tla", "LinkSuspend.cfg", "LinkSuspend.tla", "ListenerMesh.cfg",
+    "ListenerMesh.tla", "LocalChannel.cfg", "LocalChannel.tla", "ManagedAssembly.cfg",
+    "ManagedAssembly.tla", "MessageRetention.cfg", "MessageRetention.tla", "NativeAdmission.cfg",
+    "NativeAdmission.tla", "NativeUnload.cfg", "NativeUnload.tla", "NodeLink.cfg", "NodeLink.tla",
+    "Notifications.cfg", "Notifications.tla", "OwnedPlugins.cfg", "OwnedPlugins.tla", "README.md",
+    "ReplicaRouting.cfg", "ReplicaRouting.tla", "RequestChannel.cfg", "RequestChannel.tla",
+    "RetirementWake.cfg", "RetirementWake.tla", "RuntimeRestore.cfg", "RuntimeRestore.tla",
+    "Scheduling.cfg", "Scheduling.tla", "ScopeLifetime.cfg", "ScopeLifetime.tla",
+    "ScopedBindings.cfg", "ScopedBindings.tla", "ScopedCalls.cfg", "ScopedCalls.tla",
+    "ScopedFibers.cfg", "ScopedFibers.tla", "SenderBackpressure.cfg", "SenderBackpressure.tla",
+    "SerialWaits.cfg", "SerialWaits.tla", "SlotReplacement.cfg", "SlotReplacement.tla",
+    "StartupWake.cfg", "StartupWake.tla", "TaskActivation.cfg", "TaskActivation.tla", "TaskScope.cfg",
+    "TaskScope.tla", "TreeHandoff.cfg", "TreeHandoff.tla", "admissions.rs", "check.sh",
+    "check_git_consumer.py", "check_layout.py", "cleanup_order.rs", "extensions.rs",
+    "kernel_proof.rs", "model_mutations.py", "native_unload.rs", "ordering.rs", "ownership.rs",
+    "package-dylib.py", "package-sdk.py", "proof_mutations.py", "prove.sh", "runtime_mutations.py",
+    "scope_proof.rs", "snapshots.rs", "suites.sh"]
+"verification/concurrency" = ["Cargo.lock", "Cargo.toml", "dsh-contract.test.mjs",
+    "envelope.test.mjs", "manifest.test.mjs"]
+"verification/concurrency/cordis-sdk" = ["compare.test.mjs", "contract.test.mjs", "exports.test.mjs",
+    "package-lock.json", "package.json", "scoped-events.test.mjs"]
+"verification/concurrency/tests" = ["residency.rs", "sdk_manifest.rs"]
+"verification/concurrency/theory" = ["README.md", "balanced_dispatch.smt2", "channel_bounds.smt2",
+    "check_bounds.py", "credit_return.smt2", "dispatch.smt2", "early_prefix.smt2",
+    "joint_scheduling.smt2", "replica_routing.smt2", "route_optimum.smt2", "stream_admission.smt2",
+    "stream_pacing.smt2"]
+"verification/native-composition" = ["Cargo.lock", "Cargo.toml"]
+"verification/native-composition/contracts" = ["Cargo.toml"]
+"verification/native-composition/contracts/src" = ["lib.rs"]
+"verification/native-composition/expanded-source" = ["Cargo.toml"]
+"verification/native-composition/expanded-source/src" = ["lib.rs"]
+"verification/native-composition/formatter" = ["Cargo.toml"]
+"verification/native-composition/formatter/src" = ["lib.rs"]
+"verification/native-composition/src" = ["lib.rs"]
+"verification/native-composition/tests" = ["product_profiles.rs"]
