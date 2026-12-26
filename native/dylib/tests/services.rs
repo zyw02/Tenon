@@ -17,6 +17,11 @@ use support::*;
 
 include!("fixtures/text_service.rs");
 
+mod reader_contract {
+    use plugin_sdk::prelude::*;
+    include!("fixtures/typed_reader_contract.rs");
+}
+
 fn spec() -> Description {
     let mut d = Description::new("text-provider");
     d.provide.push(Shape {
@@ -51,6 +56,201 @@ fn loader() -> (
     batch.install(&k).unwrap();
     (k, host, binding)
 }
+
+#[tokio::test]
+async fn typed_get_uses_the_compiled_contract_without_an_image_import() {
+    use serde_json::{Value, json};
+
+    let lab = Lab::new();
+    let h = Host::new(BUDGET, 4, WAIT).unwrap();
+    let k = host::builder().build();
+    let catalog = Contracts::new().with_incremental_services();
+    use reader_contract::ReaderService;
+    let mut reader = Description::new("typed-reader");
+    reader.provide.push(Shape {
+        key: ReaderService::KEY.into(),
+        version: ReaderService::VERSION.into(),
+        methods: ReaderService::ARITIES
+            .iter()
+            .map(|&(k, v)| (k.into(), v))
+            .collect(),
+        signatures: ReaderService::SIGNATURES
+            .iter()
+            .map(|&(k, v)| (k.into(), v.into()))
+            .collect(),
+    });
+    let (path, mut compiler) = lab.compiler("typed_lookup.rs", "reader");
+    let script = lab.0.join("contracts.ld");
+    use plugin_dylib_host::services::{CONTRACT_LINKER_SCRIPT, image_contracts};
+    std::fs::write(&script, CONTRACT_LINKER_SCRIPT).unwrap();
+    assert!(
+        compiler
+            .arg("-Clink-arg=-T")
+            .arg(format!("-Clink-arg={}", script.display()))
+            .status()
+            .unwrap()
+            .success()
+    );
+    let compiled = image_contracts(&path).unwrap();
+    let expected = spec().provide.remove(0);
+    assert_eq!(compiled.len(), 2);
+    assert!(compiled.contains(&expected));
+    assert!(compiled.contains(&reader.provide[0]));
+    let grants = ["text".into(), "typed.*".into()];
+    let mut ambiguous = compiled.clone();
+    ambiguous.push(Shape {
+        version: "2.0".into(),
+        ..expected.clone()
+    });
+    assert!(
+        catalog
+            .resolve_with_discovery("typed-reader", reader.clone(), &ambiguous, Some(&grants))
+            .is_err()
+    );
+    let denied = catalog
+        .staged()
+        .resolve_with_discovery(
+            "typed-reader",
+            reader.clone(),
+            &ambiguous,
+            Some(&["text.*".into()]),
+        )
+        .unwrap();
+    // A named route reserves the family, even under an exact grant.
+    let mut routed = reader.clone();
+    routed.optional.push(Shape {
+        key: "text#private".into(),
+        ..expected.clone()
+    });
+    catalog
+        .staged()
+        .resolve_with_discovery("typed-reader", routed, &ambiguous, Some(&grants))
+        .unwrap();
+    let closed = catalog
+        .staged()
+        .resolve_with_discovery("typed-reader", reader.clone(), &compiled, Some(&[]))
+        .unwrap();
+    let exact = catalog
+        .staged()
+        .resolve_with_discovery("typed-reader", reader.clone(), &compiled, Some(&grants))
+        .unwrap();
+    let mut repeated = compiled.clone();
+    repeated.push(expected.clone());
+    let plugin = catalog
+        .resolve_with_discovery("typed-reader", reader, &repeated, None)
+        .unwrap();
+    let public = plugin.plugin_json("reader", "1.0.0").unwrap();
+    for entry in [&public["inject"], &public["contracts"]["inject"]] {
+        assert!(entry.is_null() || entry == &json!([]));
+    }
+
+    for shape in [
+        Shape {
+            version: "2.0".into(),
+            ..expected.clone()
+        },
+        Shape {
+            signatures: [("readValue".into(), "String -> Result<String>".into())].into(),
+            ..expected.clone()
+        },
+    ] {
+        let mut wrong = Description::new("text-provider");
+        wrong.provide.push(shape);
+        assert!(matches!(
+            catalog.resolve("text-provider", wrong),
+            Err(e) if e.to_string().contains("incompatible incremental service contract")
+        ));
+    }
+
+    let mut batch = host::PluginBatch::new();
+    let reader = plugin.register_async(&mut batch, &h).unwrap();
+    assert!(!reader.same_discovery(&denied));
+    assert!(!reader.same_discovery(&closed));
+    assert!(reader.same_discovery(&exact));
+    let provider = catalog
+        .resolve("text-provider", spec())
+        .unwrap()
+        .register_async(&mut batch, &h)
+        .unwrap();
+    batch.install_async(&k).await.unwrap();
+    let reader = reader.select(SCOPE, artifact(&path, ""));
+    let provider_path = lab.build("typed.rs", "v1");
+    let provider = provider.select(SCOPE, artifact(&provider_path, ""));
+    let read = || catalog.call(&k, SCOPE, "typed.reader", "read", json!(3));
+    let initial = || catalog.call(&k, SCOPE, "typed.reader", "at_start", Value::Null);
+    for available in [false, true, false, true] {
+        let mut selected = vec![reader.selection()];
+        if available {
+            selected.push(provider.selection());
+        }
+        k.set_target_async(SCOPE, Target::new(&selected))
+            .await
+            .unwrap();
+        assert_eq!(initial().await.unwrap(), Value::Null);
+        assert_eq!(
+            catalog
+                .call(&k, SCOPE, "typed.reader", "read", json!(42))
+                .await
+                .unwrap(),
+            json!("private-42")
+        );
+        assert_eq!(
+            read().await.unwrap(),
+            if available {
+                json!("v1-3")
+            } else {
+                Value::Null
+            }
+        );
+    }
+
+    k.set_target_async(SCOPE, Target::new(&[provider.selection()]))
+        .await
+        .unwrap();
+    k.set_target_async(
+        SCOPE,
+        Target::new(&[reader.selection(), provider.selection()]),
+    )
+    .await
+    .unwrap();
+    assert_eq!(initial().await.unwrap(), "v1-7");
+    unload(&k, &h);
+
+    // Same artifacts, provider already active, no grant for the exact key.
+    let k = host::builder().build();
+    let mut batch = host::PluginBatch::new();
+    let reader = denied
+        .register_async(&mut batch, &h)
+        .unwrap()
+        .select(SCOPE, artifact(&path, "deny"));
+    let provider = catalog
+        .resolve("text-provider", spec())
+        .unwrap()
+        .register_async(&mut batch, &h)
+        .unwrap()
+        .select(SCOPE, artifact(&provider_path, ""));
+    batch.install_async(&k).await.unwrap();
+    k.set_target_async(SCOPE, Target::new(&[provider.selection()]))
+        .await
+        .unwrap();
+    k.set_target_async(
+        SCOPE,
+        Target::new(&[reader.selection(), provider.selection()]),
+    )
+    .await
+    .unwrap();
+    for (method, input) in [("at_start", Value::Null), ("read", json!(3))] {
+        assert_eq!(
+            catalog
+                .call(&k, SCOPE, "typed.reader", method, input)
+                .await
+                .unwrap(),
+            Value::Null
+        );
+    }
+    unload(&k, &h);
+}
+
 #[tokio::test]
 async fn resident_consumer_discovers_and_releases_an_independent_dylib() {
     let lab = Lab::new();

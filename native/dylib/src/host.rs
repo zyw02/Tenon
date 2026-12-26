@@ -13,6 +13,15 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(feature = "services")]
+pub(super) struct Origin<'a> {
+    pub ctx: &'a kernel::Context,
+    pub index: usize,
+    pub discovered: Arc<[plugin_abi::services::Shape]>,
+}
+#[cfg(not(feature = "services"))]
+type Origin<'a> = &'a kernel::Context;
+
 const POLL: Duration = Duration::from_millis(4);
 /// Do not recycle the /proc/self/fd/N loader name, even if the user replaces
 /// the entire Host. A quarantined id stays blocked for this process.
@@ -147,7 +156,7 @@ impl Host {
         name: &'static str,
         binary: &Artifact,
         direct_dispatch: bool,
-        origin: Option<(&kernel::Context, usize)>,
+        origin: Option<Origin<'_>>,
     ) -> Result<(Arc<Instance>, Declared)> {
         let (ready, status) = mpsc::sync_channel(1);
         let instance = self.begin_image(
@@ -167,13 +176,13 @@ impl Host {
         &self,
         name: &'static str,
         binary: &Artifact,
-        origin: &kernel::Context,
+        origin: Origin<'_>,
         startup: Option<Box<plugin_abi::services::ReturnPath>>,
     ) -> Result<(Arc<Instance>, Declared)> {
         // A host may poll a replacement future on a non-Tokio executor.
         // Preserve its original synchronous path and deadline in that case.
         if tokio::runtime::Handle::try_current().is_err() {
-            return self.load_image(name, binary, true, Some((origin, 0)));
+            return self.load_image(name, binary, true, Some(origin));
         }
         let (ready, status) = tokio::sync::oneshot::channel();
         let instance = self.begin_image(
@@ -181,7 +190,7 @@ impl Host {
             binary,
             true,
             owner::Signal::Async(Some(ready), startup),
-            Some((origin, 0)),
+            Some(origin),
         )?;
         let result = match tokio::time::timeout(self.timeout, status).await {
             Ok(Ok(result)) => result,
@@ -196,7 +205,7 @@ impl Host {
         binary: &Artifact,
         direct_dispatch: bool,
         output: owner::Signal,
-        _origin: Option<(&kernel::Context, usize)>,
+        _origin: Option<Origin<'_>>,
     ) -> Result<Arc<Instance>> {
         let file = File::open(&binary.path).map_err(|e| e.to_string())?;
         let meta = file.metadata().map_err(|e| e.to_string())?;
@@ -208,10 +217,15 @@ impl Host {
         let ready = owner::Status {
             output,
             #[cfg(feature = "services")]
-            replica: _origin.map_or(0, |(_, index)| index),
+            replica: _origin.as_ref().map_or(0, |o| o.index),
+            #[cfg(feature = "services")]
+            discovered: _origin
+                .as_ref()
+                .map(|o| o.discovered.clone())
+                .unwrap_or_default(),
             #[cfg(feature = "services")]
             identity: _origin
-                .map(|(origin, _)| crate::services::request::identity(origin))
+                .map(|o| crate::services::request::identity(o.ctx))
                 .unwrap_or_else(|| plugin_abi::InstanceId {
                     owner: name,
                     scope: Arc::from(""),

@@ -185,10 +185,10 @@ def exercise(folder, direct):
                 lab.write_profile(directory, rows, profile)
                 command("load browser-v1", "expected an exact service name")
                 command('call demo.browser list null', 'service unavailable')
-                rows[0].pop("discover")
+                rows[0]["discover"] = []
                 lab.write_profile(directory, rows, profile)
                 command("load browser-v1")
-                check(call("list") == [], "discovery should be closed by default")
+                check(call("list") == [], "an empty allowlist must disable discovery")
                 call("invoke", [key, method, "no"], "service unavailable")
                 check(len(compiles()) == count, "runtime operations triggered a rebuild")
                 check(not command("stop")["mapped"], "retired libraries still mapped")

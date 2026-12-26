@@ -492,7 +492,7 @@ impl Ctx<'_, Setup> {
             unreachable!()
         };
         for shape in &required {
-            if !state.description.imports(shape) {
+            if !state.imports(shape) {
                 return Err(format!(
                     "undeclared or incompatible dependency {}",
                     shape.key
@@ -549,7 +549,7 @@ impl Ctx<'_, Setup> {
         };
         let key = shape.key.as_str();
         if let Some((spec, label)) = scopes.iter().find(|(s, _)| s.key == key) {
-            if *spec != shape || !state.description.imports(&shape) {
+            if *spec != shape || !state.imports(&shape) {
                 return Err(format!("undeclared private service {}", key));
             }
             let previous = state.batch.0.iter_mut().find_map(|(path, action)| {

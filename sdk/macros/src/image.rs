@@ -6,6 +6,7 @@ use syn::{Ident, ItemTrait, LitStr};
 
 #[derive(Default)]
 pub(super) struct Methods {
+    pub metadata: Vec<TokenStream>,
     pub receive: Vec<TokenStream>,
     pub send: Vec<TokenStream>,
     pub uses_ctx: bool,
@@ -30,6 +31,7 @@ impl Methods {
         let client = format_ident!("{name}Client");
         let ext = format_ident!("{name}Ext");
         let Self {
+            metadata,
             receive,
             send,
             uses_ctx,
@@ -39,6 +41,18 @@ impl Methods {
         quote! {
             #contract
             #vis struct #marker;
+            // Pointer-free records can be read from an approved ELF without
+            // mapping the image. An empty method name terminates each record.
+            const _: () = {
+                const RECORD: &str = concat!(#key, "\0", #version, "\0", #(#metadata)* "\0");
+                #[used]
+                #[unsafe(link_section = ".aios.contracts")]
+                static CONTRACT: [u8; RECORD.len()] = {
+                    let mut bytes = [0; RECORD.len()];
+                    bytes.copy_from_slice(RECORD.as_bytes());
+                    bytes
+                };
+            };
             struct #entry<T>(T);
             impl<T: #name + Send + Sync + 'static> ::#sdk::services::Dispatch for #entry<T>{
                 fn needs_port(&self) -> bool { #uses_ctx }

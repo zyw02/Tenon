@@ -532,12 +532,11 @@ impl<'c, C: Borrow<CallCtx<'c>> + Send + Sync> Portal for Frame<'_, 'c, C> {
         self.view().plugin_instance().scope()
     }
     fn visible(&self, key: &str) -> Guest<bool> {
-        let dep = self
-            .owner
-            .imports
-            .get(key)
-            .ok_or_else(|| format!("undeclared service {key}"))?;
-        dep.present(self.view()).map_err(err)
+        match self.owner.imports.get(key) {
+            Some(dep) => dep.present(self.view()).map_err(err),
+            None if key.contains('#') => Err(format!("undeclared service {key}")),
+            None => Ok(false),
+        }
     }
 
     fn group(&self, key: &str) -> Guest<(&'static str, usize)> {

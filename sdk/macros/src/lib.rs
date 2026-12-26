@@ -385,6 +385,10 @@ fn expand(
                 }
             });
             if image {
+                let count = arity.to_string();
+                image_methods.metadata.push(quote! {
+                    #external, "\0", #count, "\0", stringify!(#types -> #output), "\0",
+                });
                 // Crossing the image boundary is always awaitable, including
                 // admission and cancellation. A short synchronous provider
                 // method runs directly inside the existing dispatch future.

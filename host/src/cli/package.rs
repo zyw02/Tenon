@@ -67,6 +67,16 @@ fn describe(home: &Path, image: &Path) -> Result<Value> {
 }
 
 pub(super) fn build(home: &Path, name: &str, source: &Path, dist: &Path) -> Result<()> {
+    compile(home, name, source, dist, None)
+}
+
+pub(super) fn compile(
+    home: &Path,
+    name: &str,
+    source: &Path,
+    dist: &Path,
+    dependencies: Option<&Path>,
+) -> Result<()> {
     artifact(name)?;
     let source = source.canonicalize().map_err(|e| {
         format!(
@@ -81,7 +91,16 @@ pub(super) fn build(home: &Path, name: &str, source: &Path, dist: &Path) -> Resu
     let output = dist.join(name);
     let filename = format!("{name}.so");
     let image = stage.0.join(&filename);
+    let script = stage.0.join("contracts.ld");
+    fs::write(&script, dylib_loader::services::CONTRACT_LINKER_SCRIPT)?;
     let mut rustc = compiler::rustc(home, false);
+    rustc
+        .env("PLUGIN_BUILD_NAME", name)
+        .arg("-Clink-arg=-T")
+        .arg(format!("-Clink-arg={}", script.display()));
+    if let Some(path) = dependencies {
+        rustc.arg(format!("--emit=link,dep-info={}", path.display()));
+    }
     if !spec["contract"].is_null() {
         rustc.arg("--extern").arg(format!(
             "plugin_contracts={}",
@@ -100,6 +119,7 @@ pub(super) fn build(home: &Path, name: &str, source: &Path, dist: &Path) -> Resu
             .arg("-o")
             .arg(&image),
     )?;
+    fs::remove_file(script)?;
     let declaration = describe(home, &image)?;
     let mut doc = Host::package_manifest(name, declaration.clone())?;
     doc["dylib"] =
@@ -249,6 +269,7 @@ impl Admission<'_> {
             return Err("unapproved artifact digest".into());
         }
         manifest::verify(&image, &manifest::binding(&doc)?)?;
+        let contracts = dylib_loader::services::image_contracts(&image)?;
         doc.as_object_mut().unwrap().remove("dylib");
         let public = Host::package_manifest(name, description.clone())?;
         if public != doc {
@@ -260,7 +281,7 @@ impl Admission<'_> {
             write_json(&stage.0.join(&catalog), &public)?;
             write_json(
                 &stage.0.join(&record),
-                &json!({"description":description,"digest":self.sha,"shared":self.shared}),
+                &json!({"description":description,"digest":self.sha,"shared":self.shared,"contracts":contracts}),
             )?;
             let _guard = files::lock(self.dest)?;
             PluginSource::check_slot(self.dest, self.profile, id)?;

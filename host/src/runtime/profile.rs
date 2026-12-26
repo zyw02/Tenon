@@ -1,8 +1,8 @@
 use dylib_loader::{
     Artifact,
-    services::{Deployment, Description},
+    services::{Deployment, Description, Shape},
 };
-use plugin_sdk::Result;
+use plugin_sdk::{Manifest, ManifestExt, Result};
 use serde::Deserialize;
 use serde_json::Value;
 use std::{
@@ -33,7 +33,10 @@ impl PluginSource {
         }
         let rows = Profile::read(directory, profile)?;
         for (id, row) in &rows.0 {
-            rows.slot(id)?;
+            let slot = rows.slot(id)?;
+            if let Some(patterns) = &row.discover {
+                Manifest::new(slot).allow_discovery(patterns)?;
+            }
             if let Some(policy) = &row.scheduling {
                 plugin_sdk::policy::product(policy)?;
             }
@@ -80,6 +83,8 @@ impl PluginSource {
 pub(super) struct Approved {
     digest: String,
     pub(super) description: Description,
+    #[serde(default)]
+    pub(super) contracts: Vec<Shape>,
     shared: bool,
     #[serde(default)]
     config: String,
@@ -96,6 +101,14 @@ pub(super) struct GroupBinding {
     members: Vec<String>,
 }
 
+// Only omission selects scope visibility. Reject null and malformed values
+// so a broken restriction cannot silently enable discovery.
+fn discovery_list<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Option<Vec<String>>, D::Error> {
+    Vec::<String>::deserialize(deserializer).map(Some)
+}
+
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Row {
@@ -105,8 +118,8 @@ pub(super) struct Row {
     pub(super) config: Option<Value>,
     #[serde(default)]
     pub(super) disabled: bool,
-    #[serde(default)]
-    pub(super) discover: Vec<String>,
+    #[serde(default, deserialize_with = "discovery_list")]
+    pub(super) discover: Option<Vec<String>>,
     #[serde(default)]
     pub(super) groups: Vec<GroupBinding>,
     #[serde(default)]
@@ -178,6 +191,8 @@ impl Profile {
                     id,
                     Row {
                         disabled: true,
+                        // Legacy admission lists have no way to express restrictions.
+                        discover: Some(Vec::new()),
                         ..Row::default()
                     },
                 )
@@ -276,6 +291,28 @@ impl Approved {
 mod tests {
     use super::slot;
     use std::{sync::Barrier, thread};
+
+    #[test]
+    fn only_an_omitted_discover_uses_scope_visibility() {
+        let parse = |extra: &str| {
+            serde_json::from_str::<super::Row>(&format!(
+                r#"{{"id":"reader","name":"reader"{extra}}}"#
+            ))
+        };
+        assert_eq!(parse("").unwrap().discover, None);
+        assert_eq!(parse(r#","discover":[]"#).unwrap().discover, Some(vec![]));
+        assert_eq!(
+            parse(r#","discover":["echo"]"#).unwrap().discover,
+            Some(vec!["echo".into()])
+        );
+        for bad in [
+            r#","discover":null"#,
+            r#","discover":false"#,
+            r#","discover":"echo""#,
+        ] {
+            assert!(parse(bad).is_err());
+        }
+    }
 
     #[test]
     fn concurrent_hosts_never_get_another_profiles_component_id() {

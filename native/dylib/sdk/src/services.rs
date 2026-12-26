@@ -138,6 +138,43 @@ impl Description {
             scheduling: None,
         }
     }
+    // Inference runs after explicit declarations. Keep phases, and leave
+    // conflicting versions/signatures visible to host validation.
+    #[doc(hidden)]
+    pub fn infer_listener<E: Event>(mut self) -> Self {
+        let shape = EventShape::of::<E>();
+        if !self
+            .hooks
+            .iter()
+            .chain(&self.observes)
+            .any(|e| e.compatible(&shape))
+        {
+            match shape.mode.as_str() {
+                "emit" | "parallel" => self.observes.push(shape),
+                _ => self.hooks.push(shape),
+            }
+        }
+        self
+    }
+    #[doc(hidden)]
+    pub fn infer_emitter<E: Event>(mut self) -> Self {
+        let shape = EventShape::of::<E>();
+        if !self.emits.contains(&shape) {
+            self.emits.push(shape);
+        }
+        self
+    }
+    #[doc(hidden)]
+    pub fn infer_provider<S: Contract>(mut self, name: Option<&'static str>) -> Self {
+        let shape = match name {
+            Some(name) => Shape::binding::<S>(name).expect("invalid service binding"),
+            None => Shape::of::<S>(),
+        };
+        if !self.provide.contains(&shape) {
+            self.provide.push(shape);
+        }
+        self
+    }
     pub fn provide<S: Contract>(mut self) -> Self {
         self.provide.push(Shape::of::<S>());
         self
@@ -370,6 +407,9 @@ pub struct Setup {
     config: String,
 }
 impl Setup {
+    pub(crate) fn imports(&self, shape: &Shape) -> bool {
+        self.description.imports(shape) || self.status.discovered.contains(shape)
+    }
     pub(crate) fn new(
         description: Description,
         config: String,
@@ -581,7 +621,7 @@ pub trait TypedGet {
 impl TypedGet for Ctx<'_, Call> {
     fn get<S: Contract>(&self) -> Result<Option<S::Client<'_>>> {
         let present = match &self.0 {
-            View::Owner(path, _, scopes) => path.visible(scopes, S::KEY)?,
+            View::Owner(path, _, scopes) => path.scoped(scopes, S::KEY)?.unwrap_or(false),
             _ => self.portal()?.visible(S::KEY)?,
         };
         Ok(present.then(|| self.service::<S>()))
@@ -589,6 +629,9 @@ impl TypedGet for Ctx<'_, Call> {
 }
 impl TypedGet for Ctx<'_, Setup> {
     fn get<S: Contract>(&self) -> Result<Option<S::Client<'_>>> {
+        if !self.has_binding(S::KEY) {
+            return Ok(None);
+        }
         let (path, scopes) = self.startup_path()?;
         Ok(path.visible(scopes, S::KEY)?.then(|| self.service::<S>()))
     }
@@ -598,7 +641,10 @@ impl TypedGet for Ctx<'_, crate::Cleanup> {
         let Some(path) = self.retiring() else {
             return Ok(None);
         };
-        Ok(path.visible(&vec![], S::KEY)?.then(|| self.service::<S>()))
+        Ok(path
+            .scoped(&vec![], S::KEY)?
+            .unwrap_or(false)
+            .then(|| self.service::<S>()))
     }
 }
 impl Ctx<'_, crate::Cleanup> {
@@ -667,19 +713,24 @@ impl Ctx<'_, Setup> {
     pub fn service<S: Contract>(&self) -> S::Client<'_> {
         S::client(Client(Source::Setup(self), Cow::Borrowed(S::KEY), None))
     }
-    #[doc(hidden)]
-    pub fn discovered_client(&self, key: &str) -> Result<Option<NamedClient<'_>>> {
+    fn has_binding(&self, key: &str) -> bool {
         let View::Setup(setup, _) = &self.0 else {
             unreachable!()
         };
-        let description = &setup.description;
-        if key.contains('#')
-            || !description
-                .inject
-                .iter()
-                .chain(&description.optional)
-                .any(|s| s.key == key)
-        {
+        if let Some(path) = &setup.startup {
+            return path.declared(key).is_some();
+        }
+        // Preserve the diagnostic for declared imports without a startup port.
+        setup
+            .description
+            .inject
+            .iter()
+            .chain(&setup.description.optional)
+            .any(|s| s.key == key)
+    }
+    #[doc(hidden)]
+    pub fn discovered_client(&self, key: &str) -> Result<Option<NamedClient<'_>>> {
+        if key.contains('#') || !self.has_binding(key) {
             return Ok(None);
         }
         let (path, scopes) = self.startup_path()?;
@@ -708,6 +759,13 @@ impl Ctx<'_, Setup> {
     }
     pub fn config_text(&self) -> String {
         self.config().to_owned()
+    }
+
+    /// Read the JSON configuration supplied by the host. Empty input is {}.
+    pub fn config_as<T: DeserializeOwned>(&self) -> Result<T> {
+        let text = self.config().trim();
+        serde_json::from_str(if text.is_empty() { "{}" } else { text })
+            .map_err(|e| format!("invalid plugin configuration: {e}"))
     }
 
     pub fn config(&self) -> &str {

@@ -5,6 +5,8 @@
 #[path = "events.rs"]
 pub mod events;
 mod incremental;
+mod metadata;
+pub use metadata::{CONTRACT_LINKER_SCRIPT, image_contracts};
 mod scopes;
 use crate::{Artifact, Host, host::Instance, owner::Op};
 use events::{EventCatalog, Grants};
@@ -12,9 +14,10 @@ use kernel::{ReplacementBase, ReplacementView};
 pub use plugin_abi::services::{Description, Shape};
 use plugin_abi::services::{Dispatch, Invocation, Operation, ReturnPath, Value};
 use plugin_sdk::{
-    Call, Ctx, Get, Manifest, Provision, ProvisionState, Result, ServiceFuture, Setup, StartResult,
+    Call, Ctx, Get, Manifest, ManifestExt, Provision, ProvisionState, Result, ServiceFuture, Setup,
+    StartResult,
     channel::{LocalDispatch, LocalProxy, LocalService},
-    discovery::visible_service_keys,
+    discovery::{IncrementalServiceService, visible_service_keys},
     host::{self, ComponentSelection, PluginRegistry},
 };
 pub use scopes::NeedsTarget;
@@ -256,28 +259,73 @@ impl Contracts {
     /// Read the generated metadata without opening the library. A slot is a
     /// product-approved plugin id, not an arbitrary name supplied by a peer.
     pub fn resolve(&self, id: &'static str, spec: Description) -> Result<Plugin> {
-        self.resolve_description(id, spec, true)
+        self.resolve_with_discovery(id, spec, &[], Some(&[]))
+    }
+
+    /// None follows scope visibility. Some restricts discovery to the listed
+    /// names and namespaces, including an empty list for no discovery.
+    /// Explicit declarations (including named routes) retain priority.
+    pub fn resolve_with_discovery(
+        &self,
+        id: &'static str,
+        spec: Description,
+        compiled: &[Shape],
+        grants: Option<&[String]>,
+    ) -> Result<Plugin> {
+        let manifest = Manifest::new(id);
+        let manifest = match grants {
+            Some(patterns) => manifest.allow_discovery(patterns)?,
+            None => manifest.allow_scoped_service_discovery::<IncrementalServiceService>(),
+        };
+        let mut selected = BTreeMap::new();
+        for shape in compiled {
+            let key = shape.key.as_str();
+            if self.2.is_none()
+                || self.0.contains_key(key)
+                || key.contains('#')
+                || !manifest.discovery_granted::<IncrementalServiceService>(key)
+                || spec
+                    .provide
+                    .iter()
+                    .chain(&spec.inject)
+                    .chain(&spec.optional)
+                    .any(|decl| decl.key.split('#').next() == Some(key))
+            {
+                continue;
+            }
+            if selected
+                .insert(key, shape)
+                .is_some_and(|prior| prior != shape)
+            {
+                return Err(format!("ambiguous service contract {key}").into());
+            }
+        }
+        let lookup = selected.into_values().collect();
+        self.resolve_description(manifest, spec, lookup, true)
     }
 
     /// Check a candidate for an existing slot without introducing contracts
     /// for a replacement which may change the slot's approved interface.
     pub fn validate_replacement(&self, id: &'static str, spec: Description) -> Result<()> {
-        self.resolve_description(id, spec, false).map(|_| ())
+        self.resolve_description(Manifest::new(id), spec, vec![], false)
+            .map(|_| ())
     }
 
     fn resolve_description(
         &self,
-        id: &'static str,
+        mut manifest: Manifest,
         spec: Description,
+        lookup: Vec<&Shape>,
         allow_new: bool,
     ) -> Result<Plugin> {
+        let id = manifest.id;
         if id.is_empty() || id != spec.name {
             return Err(format!("expected service or event declarations for {id}").into());
         }
+        let discovered: Arc<[Shape]> = lookup.iter().copied().cloned().collect();
         let mut imports = BTreeMap::new();
         let mut exports = Vec::new();
         let mut keys = BTreeSet::new();
-        let mut manifest = Manifest::new(id);
         let mut replicated = false;
         if let Some(declaration) = spec.scheduling {
             let json = serde_json::to_value(declaration)?;
@@ -325,6 +373,7 @@ impl Contracts {
                 )
             }))
             .chain(spec.optional.iter().map(|s| (s, Kind::Optional)))
+            .chain(lookup.into_iter().map(|s| (s, Kind::Optional)))
         {
             if !keys.insert(s.key.as_str()) {
                 return Err(format!("duplicate service contract {}", s.key).into());
@@ -385,6 +434,7 @@ impl Contracts {
             replicated,
             events,
             spec,
+            discovered,
             imports: Arc::new(imports),
             exports,
         })
@@ -400,6 +450,7 @@ pub struct Plugin {
     replicated: bool,
     events: Arc<Grants>,
     spec: Description,
+    discovered: Arc<[Shape]>,
     imports: Arc<Imports>,
     exports: Vec<Export>,
 }
@@ -516,6 +567,7 @@ impl Plugin {
             replicated,
             events,
             spec,
+            discovered,
             imports,
             exports,
             portable: _,
@@ -527,6 +579,7 @@ impl Plugin {
             id,
             replicated,
             spec: Arc::new(spec),
+            discovered,
             addresses,
             events,
             imports,
@@ -548,6 +601,7 @@ struct Factory {
     id: &'static str,
     replicated: bool,
     spec: Arc<Description>,
+    discovered: Arc<[Shape]>,
     addresses: Arc<scopes::Addresses>,
     events: Arc<Grants>,
     imports: Arc<Imports>,
@@ -629,10 +683,17 @@ impl Factory {
         });
         Ok(())
     }
+    fn origin<'a>(&self, ctx: &'a kernel::Context, index: usize) -> crate::host::Origin<'a> {
+        crate::host::Origin {
+            ctx,
+            index,
+            discovered: self.discovered.clone(),
+        }
+    }
     fn open(&self, image: &Artifact, origin: &kernel::Context, index: usize) -> Result<Arc<Proxy>> {
         let (instance, declared) =
             self.loader
-                .load_image(self.id, image, true, Some((origin, index)))?;
+                .load_image(self.id, image, true, Some(self.origin(origin, index)))?;
         self.validate(image, instance, declared)
     }
     async fn open_async(
@@ -643,7 +704,7 @@ impl Factory {
     ) -> Result<Arc<Proxy>> {
         let (instance, declared) = self
             .loader
-            .load_image_async(self.id, image, origin, startup)
+            .load_image_async(self.id, image, self.origin(origin, 0), startup)
             .await?;
         self.validate(image, instance, declared)
     }
@@ -750,6 +811,13 @@ pub struct Deployment {
     selection: ComponentSelection<'static>,
 }
 impl Registered {
+    /// Replacing code in-place must preserve the slot's approved bindings.
+    pub fn same_discovery(&self, candidate: &Plugin) -> bool {
+        // Both plans have already passed exact shape validation against the
+        // same catalog. Only additions or removals can differ at this point.
+        self.0.imports.keys().eq(candidate.imports.keys())
+    }
+
     /// Listeners and service exports must become visible in one kernel commit.
     pub fn requires_target(&self) -> bool {
         // Required imports are activation edges. Optional callbacks alone
@@ -1002,12 +1070,12 @@ impl Proxy {
             }
             // Runtime child registration is also possible on a leaf plugin.
             // The admitted caller retains the real ctx while polling a mount.
-            let discovered = visible_service_keys(ctx)?;
-            let (tx, nested) = if self.needs_port(service) {
+            let (tx, nested, discovered) = if self.needs_port(service) {
+                let discovered = visible_service_keys(ctx)?;
                 let (tx, rx) = mpsc::channel::<Invocation>(1);
-                (Some(tx), Some((rx, discovered.clone())))
+                (Some(tx), Some((rx, discovered.clone())), discovered)
             } else {
-                (None, None)
+                (None, None, Vec::new())
             };
             let (lease, control) = match tx.as_ref().and_then(|_| ctx.invocation_edits()) {
                 Some((valid, edits)) => (Some(valid), Some(self.owner_control(edits))),

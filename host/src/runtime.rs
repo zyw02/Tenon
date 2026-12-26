@@ -28,7 +28,7 @@ struct Selected {
 struct Enrollment {
     description: Description,
     registration: Registered,
-    discover: Vec<String>,
+    discover: Option<Vec<String>>,
 }
 
 /// Snapshot for embedders. Selection does not imply dependency readiness.
@@ -139,9 +139,12 @@ impl Host {
                 let name = &entry.name;
                 let approval = approved(directory, name)?;
                 let image = approval.artifact(directory, name, entry.config.as_ref())?;
-                let plugin = contracts
-                    .resolve(id, approval.description.clone())?
-                    .allow_discovery(&entry.discover)?;
+                let plugin = contracts.resolve_with_discovery(
+                    id,
+                    approval.description.clone(),
+                    &approval.contracts,
+                    entry.discover.as_deref(),
+                )?;
                 let registration = plugin.register_async(&mut builder, &loader)?;
                 initial.push((id, name.clone(), image, approval.description, registration));
             }
@@ -331,11 +334,27 @@ impl Host {
                     "incompatible plugin interface; review the new declaration first".into(),
                 );
             }
+            if discover.as_ref().is_none_or(|list| !list.is_empty()) {
+                let candidate = self.contracts.staged().resolve_with_discovery(
+                    id,
+                    description,
+                    &approval.contracts,
+                    discover.as_deref(),
+                )?;
+                if !existing.registration.same_discovery(&candidate) {
+                    return Err(
+                        "service contracts changed; remove the plugin before reloading it".into(),
+                    );
+                }
+            }
         } else {
             let catalog = self.contracts.staged();
-            let plugin = catalog
-                .resolve(id, description.clone())?
-                .allow_discovery(discover)?;
+            let plugin = catalog.resolve_with_discovery(
+                id,
+                description.clone(),
+                &approval.contracts,
+                discover.as_deref(),
+            )?;
             let mut batch = PluginBatch::new();
             let registration = plugin.register_async(&mut batch, &self.loader)?;
             first = Some(row.apply_groups(registration.select(scope, image.clone()))?);
