@@ -219,11 +219,20 @@ async fn injected_and_mounted_listeners_respect_a_late_typed_grant() {
         }
     }
     let mut builder = host::builder();
+    // The listener calls the default MemoryService synchronously. Emit from
+    // a different instance so it also works with one available CPU.
+    host::register(
+        &mut builder,
+        Manifest::new("publisher")
+            .provide_named::<MemoryService>("publisher", 2)
+            .emits::<Check>(),
+        |ctx| ctx.provide_named::<MemoryService>("publisher", Store("publisher")),
+    )
+    .unwrap();
     host::register(
         &mut builder,
         Manifest::new("provider")
             .provide::<MemoryService>(2)
-            .emits::<Check>()
             .provide_named::<Slot>("memory", 0)
             .provide_named::<Slot>("other", 0),
         |ctx| {
@@ -248,7 +257,7 @@ async fn injected_and_mounted_listeners_respect_a_late_typed_grant() {
     // This inserts a typed import *after* SDK registration.
     builder.allow_lookup::<MemoryService>("reader").unwrap();
     let kernel = builder.build();
-    let all = || host::Target::from_ids(&["reader", "provider"]);
+    let all = || host::Target::from_ids(&["reader", "provider", "publisher"]);
     kernel.set_target("main", all()).unwrap();
     let handle = kernel.service::<ProbeService>("main").unwrap();
     let check = |expected| {
@@ -260,7 +269,7 @@ async fn injected_and_mounted_listeners_respect_a_late_typed_grant() {
             .unwrap();
         let calls = AtomicUsize::new(0);
         kernel
-            .service::<MemoryService>("main")
+            .service_named::<MemoryService>("main", "publisher")
             .unwrap()
             .call(|_, raw| raw.emit::<Check>(&calls))
             .unwrap()
