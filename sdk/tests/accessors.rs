@@ -11,6 +11,29 @@ use std::sync::{
 struct Greeting;
 #[accessor(key="amount",version="1.0",value=u32,writable)]
 struct Amount;
+
+#[test]
+fn accessor_names_keep_the_namespace_and_preserve_the_wire_key() {
+    #[accessor(key="site.config/current-value", version="1.0", value=String)]
+    struct SiteName;
+    #[service(key = "demo.search-items", version = "1.0")]
+    trait Search {
+        fn query(&self) -> Result<String>;
+    }
+    assert_eq!(SiteName::KEY, "site.config/current-value");
+    assert_eq!(SearchService::KEY, "demo.search-items");
+    let mut b = host::builder();
+    host::register(&mut b, Manifest::new("reader"), |ctx| {
+        assert!(ctx.site_config_current_value().get().is_err());
+        assert!(ctx.demo_search_items().query().is_err());
+        Ok(())
+    })
+    .unwrap();
+    b.build()
+        .set_target("s", Target::from_ids(&["reader"]))
+        .unwrap();
+}
+
 #[service(key = "sample", version = "1.0")]
 trait Sample {
     #[method(name = "timesTwo", mixin = "double_sample")]

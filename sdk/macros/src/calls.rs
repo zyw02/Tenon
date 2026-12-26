@@ -160,7 +160,14 @@ impl Calls<'_> {
             | "subscribe" => quote!(.infer_listener::<#contract>()),
             "emit" | "serial" | "bail" | "parallel" | "waterfall" | "waterfall_async"
             | "publish" | "dispatch" => quote!(.infer_emitter::<#contract>()),
-            "provide" | "provide_checked" | "provide_with_handle" | "reserve_service" if root => {
+            "provide"
+            | "provide_checked"
+            | "provide_with_handle"
+            | "reserve_service"
+            | "accessor"
+            | "accessor_with_handle"
+                if root =>
+            {
                 quote!(.infer_provider::<#contract>(None))
             }
             "provide_named" | "provide_named_with_handle" if root => {

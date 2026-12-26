@@ -315,6 +315,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn infer_properties_only_on_the_public_entry_context() {
+        let mut block = parse_quote!({
+            ctx.accessor::<Public>(read)?;
+            ctx.accessor_with_handle::<Writable>(write)?;
+            let mut local = ctx.isolate::<Private>(Some(label));
+            local.accessor::<Private>(read)?;
+            ctx.plugin(|child| child.accessor::<Nested>(read))?;
+        });
+        let ctx: Ident = parse_quote!(ctx);
+        let mut inferred = vec![];
+        calls::expand(&mut block, [&ctx], true, &mut inferred);
+        assert_eq!(inferred.len(), 2);
+        for (item, name) in inferred.iter().zip(["Public", "Writable"]) {
+            let item = item.to_string();
+            assert!(
+                item.contains("infer_provider") && item.contains(name),
+                "{item}"
+            );
+        }
+    }
+
+    #[test]
     fn invalid_inferred_names_fail_at_the_literal_before_describing_an_image() {
         for call in [
             quote!(ctx.provide_named::<Api>("bad name", value)),
