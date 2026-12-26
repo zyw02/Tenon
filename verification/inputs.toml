@@ -1,22 +1,35 @@
-# Required build inputs, verification cases and fixtures. Extra tracked files are included automatically.
+# Required build, test and SDK packaging inputs. Other tracked project files are included automatically.
 "." = [".gitignore", "Cargo.lock", "Cargo.toml", "rust-toolchain.toml", "verify"]
 "bridge" = ["Cargo.lock", "Cargo.toml", "README.md"]
 "bridge/compat5" = ["Cargo.lock", "Cargo.toml", "README.md"]
-"bridge/compat5/src" = ["lib.rs"]
+"bridge/compat5/src" = ["lib.rs", "session.rs", "transport.rs", "values.rs"]
+"bridge/compat5/src/session" = ["pump.rs", "rows.rs", "services.rs"]
 "bridge/compat5/tests" = ["peer.rs"]
 "bridge/cordis" = ["events.mjs", "index.d.mts", "index.mjs", "stream.mjs"]
 "bridge/examples" = ["assembly.json", "node.rs"]
 "bridge/examples/lang" = ["Worker.swift", "lookup.mjs", "lookup.py", "worker.mjs", "worker.py"]
 "bridge/examples/node" = ["burst.rs", "events.rs"]
-"bridge/src" = ["lib.rs"]
+"bridge/go" = ["bridge.go", "go.mod"]
+"bridge/go/cmd/worker" = ["main.go"]
+"bridge/python" = ["aios_bridge.py"]
+"bridge/src" = ["assembly.rs", "catalog.rs", "channel.rs", "events.rs", "lib.rs", "link.rs",
+    "policy.rs", "product.rs", "protocol.rs", "relay.rs", "rules.rs", "transport.rs"]
 "bridge/src/bin" = ["aios-node.rs", "aios-worker.rs"]
+"bridge/src/events" = ["continuation.rs", "paths.rs"]
+"bridge/src/link" = ["coordinator.rs"]
+"bridge/src/product" = ["connectors.rs", "spawn.rs", "worker.rs"]
+"bridge/src/protocol" = ["tests.rs"]
+"bridge/swift" = ["AIOSBridge.swift"]
 "bridge/tests" = ["assembly.rs", "events.rs", "host.rs", "languages.rs", "mesh_events.rs",
     "network.rs", "pressure.rs", "product.rs", "synchronous.rs"]
 "bridge/verification" = ["check.sh", "cordis-peer.mjs", "events.mjs", "events.test.mjs",
     "identities.sh", "languages.sh", "mesh-peer.mjs", "mutations.py", "processes.py", "two_guests.py",
     "types.mts", "worker.py"]
-"docs/ctx-sdk" = ["envelope.schema.json", "manifest.schema.json", "manifest.v0.1.schema.json",
-    "scheduling.schema.json"]
+"docs/ctx-sdk" = ["bridge-guide.md", "channels.md", "compatibility.md", "ctx.md", "developer.html",
+    "dylib-api.md", "dylib.md", "envelope.schema.json", "handbook-host.md", "handbook-plugins.md",
+    "handbook-runtime.md", "manifest.md", "manifest.schema.json", "manifest.v0.1.schema.json",
+    "node-link.md", "plugin-tutorial.md", "protocol.md", "quickstart.md", "release-api.md",
+    "scheduling.schema.json", "sdk.md"]
 "docs/ctx-sdk/examples" = ["consumer.json", "envelopes.json", "plugin.json",
     "product-scheduling.json", "replicated-plugin.json"]
 "examples" = ["README.md", "assembly_order.rs"]
@@ -26,14 +39,22 @@
 "examples/greeting-plugin/src" = ["api.rs", "lib.rs"]
 "examples/greeting-plugin/tests" = ["greeting.rs"]
 "host" = ["Cargo.toml", "build.rs"]
-"host/src" = ["lib.rs", "main.rs"]
+"host/src" = ["console.rs", "control.rs", "lib.rs", "main.rs", "process.rs", "runtime.rs"]
+"host/src/cli" = ["compiler.rs", "files.rs", "manifest.rs", "mod.rs", "package.rs"]
+"host/src/runtime" = ["control.rs", "profile.rs"]
 "host/tests" = ["commands.rs", "embedding.rs"]
 "native" = ["Cargo.lock", "Cargo.toml"]
 "native/dylib" = [".gitignore", "Cargo.lock", "Cargo.toml"]
 "native/dylib/.cargo" = ["config.toml"]
 "native/dylib/sdk" = ["Cargo.toml", "build.rs"]
-"native/dylib/sdk/src" = ["lib.rs"]
-"native/dylib/src" = ["lib.rs"]
+"native/dylib/sdk/src" = ["accessor.rs", "alarm.rs", "child.rs", "cleanup.rs", "config.rs",
+    "effects.rs", "events.rs", "lib.rs", "provision.rs", "scope.rs", "services.rs", "task.rs",
+    "view.rs"]
+"native/dylib/src" = ["events.rs", "gate.rs", "host.rs", "image.rs", "lib.rs", "owner.rs",
+    "services.rs", "shared.rs", "supervisor.rs"]
+"native/dylib/src/events" = ["incremental.rs"]
+"native/dylib/src/services" = ["alarm.rs", "child.rs", "effects.rs", "incremental.rs", "metadata.rs",
+    "provision.rs", "request.rs", "returns.rs", "scopes.rs", "startup.rs", "task.rs"]
 "native/dylib/tests" = ["events.rs", "failures.rs", "incremental_events.rs", "late_close.rs",
     "lifecycle.rs", "parallel.rs", "preflight.rs", "scale.rs", "scheduled.rs", "services.rs",
     "shared.rs"]
@@ -50,7 +71,7 @@
 "native/sdk" = ["Cargo.toml"]
 "native/sdk/src" = ["lib.rs"]
 "native/shared" = ["unload.rs"]
-"native/src" = ["lib.rs"]
+"native/src" = ["lib.rs", "linux.rs", "runtime.rs"]
 "native/tests" = ["lifecycle.rs"]
 "native/tests/fixtures" = ["lifecycle.rs"]
 "sdk" = ["Cargo.toml", "README.md"]
@@ -98,14 +119,33 @@
 "sdk/interop/unit-guard" = ["Cargo.lock", "Cargo.toml"]
 "sdk/interop/unit-guard/src" = ["lib.rs", "rules.rs"]
 "sdk/macros" = ["Cargo.toml"]
-"sdk/macros/src" = ["lib.rs"]
-"sdk/src" = ["lib.rs"]
+"sdk/macros/src" = ["image.rs", "lib.rs", "plugin.rs"]
+"sdk/src" = ["accessor.rs", "channel.rs", "ctx.rs", "discovery.rs", "envelope.rs", "events.rs",
+    "image.rs", "lib.rs", "logging.rs", "lookup.rs", "manifest.rs", "mixin.rs", "policy.rs",
+    "property.rs", "registration.rs", "registry.rs", "resident.rs", "timer.rs"]
+"sdk/src/channel" = ["codec.rs", "events.rs", "local.rs"]
 "sdk/tests" = ["accessors.rs", "auto_admission.rs", "channels.rs", "contexts.rs", "dispatch.rs",
     "effects.rs", "entry.rs", "envelope.rs", "events.rs", "fiber_control.rs", "groups.rs",
     "lifecycle.rs", "live_registry.rs", "local_channel.rs", "logger.rs", "lookup.rs", "peer_cycle.rs",
     "plugin_assembly.rs", "provisions.rs", "proxy.rs", "public.rs", "receivers.rs",
     "reverse_identity.rs", "scopes.rs", "timers.rs", "waterfall_control.rs", "wire_services.rs"]
-"src" = ["lib.rs"]
+"src" = ["assembly.rs", "availability.rs", "channel.rs", "component_batch.rs", "configuration.rs",
+    "context.rs", "effect.rs", "event.rs", "exclusive.rs", "inline_event.rs", "interception.rs",
+    "lib.rs", "message.rs", "preparation_cancellation.rs", "quota.rs", "registry.rs", "resource.rs",
+    "rules.rs", "runtime.rs", "scheduling.rs", "service.rs", "task.rs", "transport.rs"]
+"src/effect" = ["group.rs"]
+"src/runtime" = ["composition.rs", "reaper.rs"]
+"src/runtime/composition" = ["children.rs"]
+"src/scheduling" = ["blocking.rs", "joint.rs", "levels.rs", "loan.rs", "receipt.rs", "routing.rs",
+    "scope.rs", "service.rs", "timer.rs", "waits.rs"]
+"src/scheduling/blocking" = ["pending.rs"]
+"src/scheduling/service" = ["capacity.rs", "fair.rs", "local.rs", "memory.rs", "nodes.rs", "ready.rs",
+    "shards.rs", "window.rs"]
+"src/service" = ["client.rs", "continuation.rs", "dispatch.rs", "imports.rs", "local.rs",
+    "replicas.rs", "scoped.rs"]
+"src/service/scoped" = ["control.rs", "edits.rs", "provision.rs"]
+"src/transport" = ["dispatch.rs"]
+"src/transport/dispatch" = ["balance.rs", "fifo.rs"]
 "tests" = ["assembly.rs", "assembly_exhaustive.rs", "behavior_compare.rs", "composability.rs",
     "ctx.rs", "dispatch.rs", "dispatch_refill.rs", "events.rs", "extension_contract.rs",
     "inline_events.rs", "joint_scheduling.rs", "local_channel.rs", "replica_routing.rs", "runtime.rs",

@@ -279,6 +279,7 @@ snapshot_check() (
         local omitted
         for omitted in verification/suites.sh verification/inputs.toml sdk/Cargo.toml native/dylib/Cargo.lock \
                 sdk/interop/tests/discovery.py examples/dynamic-assembly/commands.txt \
+                bridge/go/go.mod docs/ctx-sdk/developer.html \
                 verification/concurrency/cordis-sdk/package-lock.json; do
             git rm -q --cached "$omitted"
             git commit -qm "omit $omitted"
