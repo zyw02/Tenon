@@ -171,13 +171,13 @@ fn compile_with_contracts(
     name: &str,
     cfgs: &[&str],
 ) -> (std::path::PathBuf, Vec<Shape>) {
-    use plugin_dylib_host::services::image_contracts;
+    use plugin_dylib_host::services::check_image;
     let (path, mut compiler) = lab.compiler(source, name);
     for &cfg in cfgs {
         compiler.args(["--cfg", cfg]);
     }
     assert!(compiler.status().unwrap().success());
-    let compiled = image_contracts(&path, false).unwrap();
+    let compiled = check_image(&path).unwrap();
     (path, compiled)
 }
 

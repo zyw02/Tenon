@@ -6,8 +6,7 @@
 pub mod events;
 mod incremental;
 mod metadata;
-pub(super) use metadata::file_contracts;
-pub use metadata::image_contracts;
+pub use metadata::{check_image, read_contracts};
 mod scopes;
 use crate::{Artifact, Host, host::Instance, owner::Op};
 use events::{EventCatalog, Grants};
@@ -786,7 +785,7 @@ impl Factory {
     fn open(&self, image: &Artifact, origin: &kernel::Context, index: usize) -> Result<Arc<Proxy>> {
         let (instance, declared) =
             self.loader
-                .load_image(self.id, image, true, Some(self.origin(origin, index)))?;
+                .load_image(self.id, image, Some(self.origin(origin, index)))?;
         self.validate(image, instance, declared)
     }
     // Async activation and Deployment::replace_or_select both enter here.

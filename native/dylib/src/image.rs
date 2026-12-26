@@ -30,14 +30,18 @@ pub(super) struct Image {
     pub inode: u64,
 }
 
+pub(super) enum Entry {
+    Service,
+    Tool { shared: bool },
+}
+
 impl Image {
     pub fn prepare(
         source: File,
         length: u64,
         sha256: &[u8; 32],
         serial: u64,
-        shared: bool,
-        service: bool,
+        entry: Entry,
     ) -> Result<Self> {
         let name = CString::new(format!("aios-rust-{serial}")).unwrap();
         // SAFETY: NUL-terminated name. Only a successful descriptor is adopted.
@@ -74,7 +78,7 @@ impl Image {
         }
         // Only construct an Image after checking the sealed copy's SDK.
         // Handle::open needs this Image, including on the reload path.
-        preflight(&file, shared, service)?;
+        preflight(&file, entry)?;
         let stat = file.metadata().map_err(err)?;
         let image = Self {
             file,
@@ -90,7 +94,7 @@ impl Image {
     // Inspect the same sealed, digest-verified bytes that dlopen will receive.
     #[cfg(feature = "services")]
     pub(super) fn contracts(&self) -> Result<Vec<plugin_abi::services::Shape>> {
-        crate::services::file_contracts(&self.file).map_err(err)
+        crate::services::read_contracts(&self.file).map_err(err)
     }
 
     fn path(&self) -> CString {
@@ -138,7 +142,10 @@ impl Image {
     }
 }
 
-pub(super) fn preflight(file: &File, shared: bool, service: bool) -> Result<()> {
+pub(super) fn preflight(file: &File, entry: Entry) -> Result<()> {
+    // Service callbacks can run on caller threads even with a dedicated owner.
+    let shared = !matches!(entry, Entry::Tool { shared: false });
+    let service = matches!(entry, Entry::Service);
     let data = ReadCache::new(file);
     let obj = ElfFile64::<object::LittleEndian, _>::parse(&data).map_err(err)?;
     let endian = obj.endian();
@@ -196,7 +203,7 @@ pub(super) fn preflight(file: &File, shared: bool, service: bool) -> Result<()> 
         }
     }
     if !crate::gate::owner_allowed(shared, tls, callbacks) {
-        return Err("shared owner forbids plugin TLS, private threads and exit callbacks".into());
+        return Err("service dispatch and shared owners forbid plugin TLS, private threads and exit callbacks".into());
     }
     if !factory {
         return Err("missing Rust factory".into());

@@ -1,6 +1,6 @@
 use crate::{
     Artifact, Result,
-    image::Image,
+    image::{Entry, Image},
     native_rules,
     owner::{self, Cancellation, Command, Counts, Declared, Op, ReplyTo, Root},
     supervisor::{self, Lane, Sender, Worker},
@@ -149,23 +149,16 @@ impl Host {
         name: &'static str,
         binary: &Artifact,
     ) -> Result<(Arc<Instance>, Declared)> {
-        self.load_image(name, binary, false, None)
+        self.load_image(name, binary, None)
     }
     pub(super) fn load_image(
         &self,
         name: &'static str,
         binary: &Artifact,
-        direct_dispatch: bool,
         origin: Option<Origin<'_>>,
     ) -> Result<(Arc<Instance>, Declared)> {
         let (ready, status) = mpsc::sync_channel(1);
-        let instance = self.begin_image(
-            name,
-            binary,
-            direct_dispatch,
-            owner::Signal::Sync(ready),
-            origin,
-        )?;
+        let instance = self.begin_image(name, binary, owner::Signal::Sync(ready), origin)?;
         let result = status
             .recv_timeout(self.timeout)
             .unwrap_or_else(|_| Err("Rust plugin startup timeout or failure".into()));
@@ -182,13 +175,12 @@ impl Host {
         // A host may poll a replacement future on a non-Tokio executor.
         // Preserve its original synchronous path and deadline in that case.
         if tokio::runtime::Handle::try_current().is_err() {
-            return self.load_image(name, binary, true, Some(origin));
+            return self.load_image(name, binary, Some(origin));
         }
         let (ready, status) = tokio::sync::oneshot::channel();
         let instance = self.begin_image(
             name,
             binary,
-            true,
             owner::Signal::Async(Some(ready), startup),
             Some(origin),
         )?;
@@ -203,9 +195,8 @@ impl Host {
         &self,
         name: &'static str,
         binary: &Artifact,
-        direct_dispatch: bool,
         output: owner::Signal,
-        _origin: Option<Origin<'_>>,
+        origin: Option<Origin<'_>>,
     ) -> Result<Arc<Instance>> {
         let file = File::open(&binary.path).map_err(|e| e.to_string())?;
         let meta = file.metadata().map_err(|e| e.to_string())?;
@@ -220,25 +211,29 @@ impl Host {
                 meta.len(),
                 &binary.sha256,
                 serial,
-                binary.shared() || direct_dispatch,
-                _origin.is_some(),
+                match origin {
+                    Some(_) => Entry::Service,
+                    None => Entry::Tool {
+                        shared: binary.shared(),
+                    },
+                },
             )?);
             let ready = owner::Status {
                 output,
                 #[cfg(feature = "services")]
                 config_format: binary.config_format,
                 #[cfg(feature = "services")]
-                replica: _origin.as_ref().map_or(0, |o| o.index),
+                replica: origin.as_ref().map_or(0, |o| o.index),
                 #[cfg(feature = "services")]
-                expected: _origin.as_ref().map(|o| o.factory.spec.clone()),
+                expected: origin.as_ref().map(|o| o.factory.spec.clone()),
                 #[cfg(feature = "services")]
-                discovered: _origin
+                discovered: origin
                     .as_ref()
                     .map(|o| o.factory.checked_clients(&image))
                     .transpose()?
                     .unwrap_or_default(),
                 #[cfg(feature = "services")]
-                identity: _origin
+                identity: origin
                     .map(|o| crate::services::request::identity(o.ctx))
                     .unwrap_or_else(|| plugin_abi::InstanceId {
                         owner: name,
