@@ -202,6 +202,21 @@ snapshot_check() (
         (umask 022; tar -xf target/kernel-source.tar -C "$scratch/unpacked")
         [[ $(stat -c %a "$scratch/unpacked/kernel/verify") == 755 ]]
         (cd "$scratch/unpacked/kernel"; ./verify --help >/dev/null; python3 -IB verification/check_layout.py)
+        (
+            cd "$scratch/unpacked/kernel"
+            rm -- "$scratch/cargo-started"
+            export PATH="$scratch/stop-bin:$PATH"
+            if CARGO_TARGET_DIR=.. ./verify build >"$scratch/parent" 2>&1; then exit 1; fi
+            grep -Fq 'separate from the source' "$scratch/parent"
+            mkdir "$scratch/elsewhere"
+            for child in kernel dylib-build; do
+                ln -s "$PWD" "$scratch/elsewhere/$child"
+                if CARGO_TARGET_DIR="$scratch/elsewhere" ./verify build >"$scratch/link" 2>&1; then exit 1; fi
+                grep -Fq "Redirected build directory: $child" "$scratch/link"
+                unlink "$scratch/elsewhere/$child"
+            done
+            [[ ! -e $scratch/cargo-started ]]
+        )
         # Local replacement refs must not change the tree identified in the receipt.
         local original alternate
         original=$(git rev-parse HEAD)
