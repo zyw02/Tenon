@@ -809,12 +809,25 @@ impl Ctx<'_, Setup> {
         self.config().to_owned()
     }
 
-    /// Read the profile's JSON value. An omitted config with no fallback is {}.
+    /// Decode the root profile or this child's resolved JSON value or String.
+    /// An activation without JSON or text defaults to {}.
     pub fn config_as<T: DeserializeOwned>(&self) -> Result<T> {
         let View::Setup(setup, _) = &self.0 else {
             unreachable!()
         };
-        setup.status.config_format.decode(&setup.config)
+        if !setup.child {
+            return setup.status.config_format.decode(&setup.config);
+        }
+        // The legacy text on a child still belongs to the root profile.
+        let value = if let Some(json) = self.config_snapshot::<Value>() {
+            Arc::unwrap_or_clone(json)
+        } else if let Some(text) = self.config_snapshot::<String>() {
+            Value::String(Arc::unwrap_or_clone(text))
+        } else {
+            Value::Object(Default::default())
+        };
+        serde_json::from_value(value)
+            .map_err(|error| format!("invalid plugin configuration: {error}"))
     }
 
     pub fn config(&self) -> &str {
