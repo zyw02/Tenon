@@ -635,12 +635,14 @@ impl Factory {
         });
         Ok(())
     }
+    // Initial activation and each ReplicaImages::get share this service entry.
     fn open(&self, image: &Artifact, origin: &kernel::Context, index: usize) -> Result<Arc<Proxy>> {
         let (instance, declared) =
             self.loader
                 .load_image(self.id, image, true, Some((origin, index)))?;
         self.validate(image, instance, declared)
     }
+    // Async activation and Deployment::replace_or_select both enter here.
     async fn open_async(
         &self,
         image: &Artifact,

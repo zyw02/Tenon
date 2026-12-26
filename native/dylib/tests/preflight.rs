@@ -114,6 +114,62 @@ fn rejected(path: &Path, needle: &str) {
     assert!(k.service_named::<Tool>(SCOPE, "preflight").is_none());
 }
 
+#[cfg(feature = "services")]
+#[tokio::test]
+async fn service_start_and_replacement_require_contracts_before_mapping() {
+    use plugin_dylib_host::services::{Contracts, Description, image_contracts};
+    use plugin_sdk::host;
+
+    let lab = Lab::new();
+    let good = lab.build("typed.rs", "v1");
+    rejected(&good, "cannot bind a service image as a text tool");
+    let bad = lab.0.join("missing.so");
+    let mut bytes = fs::read(&good).unwrap();
+    let name = b".aios.contracts\0";
+    let offset = bytes.windows(name.len()).position(|s| s == name).unwrap();
+    bytes[offset] = b'_';
+    fs::write(&bad, bytes).unwrap();
+    // Approve the modified digest directly, without going through the CLI.
+    let mut spec = Description::new("text-provider");
+    spec.provide = image_contracts(&good).unwrap();
+    let contracts = Contracts::new().with_incremental_services();
+    let h = Host::new(BUDGET, 4, WAIT).unwrap();
+    let mut builder = host::builder();
+    let slot = contracts
+        .resolve("text-provider", spec)
+        .unwrap()
+        .register(&mut builder, &h)
+        .unwrap();
+    let k = builder.build();
+    let broken = slot.select(SCOPE, artifact(&bad, ""));
+    let error = k
+        .set_target(SCOPE, Target::new(&[broken.selection()]))
+        .unwrap_err();
+    assert!(format!("{error:?}").contains("missing service contract section"));
+    assert_eq!((h.report().bytes, h.report().unmapped), (0, 0));
+    let live = slot.select(SCOPE, artifact(&good, ""));
+    k.set_target(SCOPE, Target::new(&[live.selection()]))
+        .unwrap();
+    let before = h.report();
+    let error = live.replace(artifact(&bad, "")).await.unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("missing service contract section")
+    );
+    let after = h.report();
+    assert_eq!((after.bytes, after.unmapped), (before.bytes, 0));
+    assert_eq!(after.live[0].inode, before.live[0].inode);
+    assert_eq!(
+        contracts
+            .call(&k, SCOPE, "text", "readValue", 1.into())
+            .await
+            .unwrap(),
+        "v1-1"
+    );
+    unload(&k, &h);
+}
+
 #[test]
 fn refuses_sticky_images_wrong_sdk_and_replaced_bytes_before_execution() {
     let lab = Lab::new();

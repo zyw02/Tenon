@@ -37,6 +37,7 @@ impl Image {
         sha256: &[u8; 32],
         serial: u64,
         shared: bool,
+        service: bool,
     ) -> Result<Self> {
         let name = CString::new(format!("aios-rust-{serial}")).unwrap();
         // SAFETY: NUL-terminated name. Only a successful descriptor is adopted.
@@ -73,7 +74,7 @@ impl Image {
         }
         // Only construct an Image after checking the sealed copy's SDK.
         // Handle::open needs this Image, including on the reload path.
-        preflight(&file, shared)?;
+        preflight(&file, shared, service)?;
         let stat = file.metadata().map_err(err)?;
         let image = Self {
             file,
@@ -137,7 +138,7 @@ impl Image {
     }
 }
 
-fn preflight(file: &File, shared: bool) -> Result<()> {
+fn preflight(file: &File, shared: bool, service: bool) -> Result<()> {
     let data = ReadCache::new(file);
     let obj = ElfFile64::<object::LittleEndian, _>::parse(&data).map_err(err)?;
     let endian = obj.endian();
@@ -164,6 +165,7 @@ fn preflight(file: &File, shared: bool) -> Result<()> {
             .any(|p| p.p_type(endian) == elf::PT_TLS);
     let mut callbacks = false;
     let mut factory = false;
+    let mut describes_services = false;
     for symbol in table.iter() {
         if shared {
             tls |= symbol.st_type() == elf::STT_TLS;
@@ -180,13 +182,10 @@ fn preflight(file: &File, shared: bool) -> Result<()> {
         if symbol.st_bind() == elf::STB_GNU_UNIQUE {
             return Err("unloadable symbols required".into());
         }
-        if symbol.st_shndx(endian) != elf::SHN_UNDEF
-            && symbol.st_type() == elf::STT_FUNC
-            && table
-                .symbol_name(endian, symbol)
-                .is_ok_and(|s| s == b"aios_rust_factory")
-        {
-            factory = true;
+        if symbol.st_shndx(endian) != elf::SHN_UNDEF && symbol.st_type() == elf::STT_FUNC {
+            let name = table.symbol_name(endian, symbol).map_err(err)?;
+            factory |= name == b"aios_rust_factory";
+            describes_services |= name == b"aios_describe_v1";
         }
     }
     if !crate::gate::owner_allowed(shared, tls, callbacks) {
@@ -194,6 +193,16 @@ fn preflight(file: &File, shared: bool) -> Result<()> {
     }
     if !factory {
         return Err("missing Rust factory".into());
+    }
+    // export_services! emits aios_describe_v1 even for an empty service
+    // list. Reject a mismatched entry path before dlopen or the factory.
+    if service != describes_services {
+        return Err(if service {
+            "expected a service image, got a text tool"
+        } else {
+            "cannot bind a service image as a text tool"
+        }
+        .into());
     }
     let mut sdk = false;
     let mut std_lib = false;
