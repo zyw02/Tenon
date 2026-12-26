@@ -9,21 +9,22 @@ use syn::{
     visit_mut::{self, VisitMut},
 };
 
-pub fn expand<'a>(
+pub(super) fn expand(
     block: &mut syn::Block,
-    contexts: impl IntoIterator<Item = &'a Ident>,
-    root: bool,
+    arguments: impl IntoIterator<Item = (Ident, Binding)>,
     inferred: &mut Vec<TokenStream>,
 ) {
-    let binding = if root { Binding::Root } else { Binding::View };
-    let bindings: Vec<_> = contexts
-        .into_iter()
-        .map(|id| (id.clone(), binding))
-        .collect();
-    if bindings.is_empty() {
+    let bindings: Vec<_> = arguments.into_iter().collect();
+    if !bindings.iter().any(|(_, kind)| *kind != Binding::Other) {
         return;
     }
     Calls { bindings, inferred }.visit_block_mut(block);
+}
+
+pub(super) fn conditional(attrs: &[syn::Attribute]) -> bool {
+    attrs
+        .iter()
+        .any(|a| a.path().is_ident("cfg") || a.path().is_ident("cfg_attr"))
 }
 
 // Keep generated statements under the source item's cfg, evaluated by
@@ -65,10 +66,11 @@ fn attributes(expr: &Expr) -> &[syn::Attribute] {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Binding {
+pub(super) enum Binding {
     Root,
     View,
     Other,
+    Conditional,
 }
 
 struct Calls<'a> {
@@ -89,10 +91,11 @@ impl Calls<'_> {
                 // Extension and interception preserve the service owner. An
                 // isolated binding must never become a public export.
                 "extend" | "intercept" => self.receiver(&c.receiver),
-                "with_receiver" | "with_timeout" | "isolate" | "filter" | "with_payload_bytes"
-                    if self.receiver(&c.receiver) != Binding::Other =>
-                {
-                    Binding::View
+                "with_receiver" | "with_timeout" | "isolate" | "filter" | "with_payload_bytes" => {
+                    match self.receiver(&c.receiver) {
+                        Binding::Root | Binding::View => Binding::View,
+                        other => other,
+                    }
                 }
                 _ => Binding::Other,
             },
@@ -211,6 +214,11 @@ impl VisitMut for Calls<'_> {
         guard(self.inferred, start, &arm.attrs);
         self.bindings.truncate(saved);
     }
+    fn visit_field_value_mut(&mut self, field: &mut syn::FieldValue) {
+        let start = self.inferred.len();
+        visit_mut::visit_field_value_mut(self, field);
+        guard(self.inferred, start, &field.attrs);
+    }
     fn visit_expr_for_loop_mut(&mut self, expr: &mut syn::ExprForLoop) {
         self.visit_expr_mut(&mut expr.expr);
         let saved = self.bindings.len();
@@ -250,7 +258,20 @@ impl VisitMut for Calls<'_> {
                 } else {
                     Binding::Other
                 };
+                let before = self.bindings.len();
                 self.bind(&mut local.pat, kind);
+                if conditional(&local.attrs) {
+                    // The proc macro cannot evaluate the plugin's cfg. Never
+                    // choose between two different receivers by source order.
+                    let (outer, inner) = self.bindings.split_at_mut(before);
+                    for (name, kind) in inner {
+                        if let Some((_, previous)) = outer.iter().rev().find(|(id, _)| id == &*name)
+                            && *previous != *kind
+                        {
+                            *kind = Binding::Conditional;
+                        }
+                    }
+                }
                 guard(self.inferred, start, &local.attrs);
             } else {
                 self.visit_stmt_mut(statement);
@@ -288,6 +309,14 @@ impl VisitMut for Calls<'_> {
     }
     fn visit_expr_method_call_mut(&mut self, call: &mut ExprMethodCall) {
         let kind = self.receiver(&call.receiver);
+        if kind == Binding::Conditional {
+            let error = syn::Error::new_spanned(
+                &call.receiver,
+                "a conditional binding shadows a plugin context or changes its scope; use a distinct name or put the binding and its calls together in a #[cfg(...)] block",
+            ).into_compile_error();
+            self.inferred.push(error);
+            return;
+        }
         if kind == Binding::Other {
             return visit_mut::visit_expr_method_call_mut(self, call);
         }

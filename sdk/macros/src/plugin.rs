@@ -1,4 +1,4 @@
-use crate::calls;
+use crate::calls::{self, Binding};
 use proc_macro2::TokenStream;
 use quote::quote;
 use syn::{
@@ -41,6 +41,7 @@ pub fn expand(
             let Item::Fn(entry) = items.remove(index) else {
                 unreachable!()
             };
+            let roots = sdk_roots(items, sdk);
             let mut extra = Vec::new();
             for item in items.iter_mut() {
                 match item {
@@ -48,12 +49,12 @@ pub fn expand(
                         let start = extra.len();
                         for method in &mut block.items {
                             if let syn::ImplItem::Fn(f) = method {
-                                scan_helper(&f.sig, &mut f.block, &f.attrs, &mut extra);
+                                scan_helper(&f.sig, &mut f.block, &f.attrs, &roots, &mut extra);
                             }
                         }
                         calls::guard(&mut extra, start, &block.attrs);
                     }
-                    Item::Fn(f) => scan_helper(&f.sig, &mut f.block, &f.attrs, &mut extra),
+                    Item::Fn(f) => scan_helper(&f.sig, &mut f.block, &f.attrs, &roots, &mut extra),
                     _ => {}
                 }
             }
@@ -251,13 +252,13 @@ fn prepare(entry: &mut ItemFn, sdk: &Ident, inferred: &mut Vec<TokenStream>) -> 
     }
     if let Pat::Ident(ctx) = &*input.pat {
         let ident = &ctx.ident;
-        calls::expand(&mut entry.block, [ident], true, inferred);
         if let Some(FnArg::Typed(config)) = config {
             entry
                 .block
                 .stmts
                 .insert(0, parse_quote!(let #config = #ident.config_as()?;));
         }
+        calls::expand(&mut entry.block, [(ident.clone(), Binding::Root)], inferred);
     } else if config.is_some() {
         return Err(Error::new_spanned(
             input,
@@ -284,35 +285,160 @@ fn prepare(entry: &mut ItemFn, sdk: &Ident, inferred: &mut Vec<TokenStream>) -> 
     Ok(())
 }
 
+// Only aliases visible in the annotated module can identify a qualified
+// SDK path. An unrelated crate can export a type named Ctx too.
+fn sdk_roots(items: &[Item], sdk: &Ident) -> Vec<Ident> {
+    fn aliases(tree: &syn::UseTree, source: &str, roots: &mut Vec<Ident>) {
+        match tree {
+            syn::UseTree::Group(g) => {
+                for item in &g.items {
+                    aliases(item, source, roots);
+                }
+            }
+            syn::UseTree::Path(p) if p.ident == source => aliases(&p.tree, "self", roots),
+            syn::UseTree::Rename(r) if r.ident == source => roots.push(r.rename.clone()),
+            _ => {}
+        }
+    }
+    let mut roots = vec![sdk.clone()];
+    let name = sdk.to_string();
+    for item in items {
+        match item {
+            Item::Use(import) if !calls::conditional(&import.attrs) => {
+                aliases(&import.tree, &name, &mut roots);
+            }
+            Item::ExternCrate(import)
+                if import.ident == *sdk && !calls::conditional(&import.attrs) =>
+            {
+                if let Some((_, name)) = &import.rename {
+                    roots.push(name.clone());
+                }
+            }
+            _ => {}
+        }
+    }
+    roots
+}
+
+fn is_context(ty: &Type, roots: &[Ident]) -> bool {
+    let Type::Reference(r) = ty else { return false };
+    let Type::Path(p) = &*r.elem else {
+        return false;
+    };
+    if p.qself.is_some() || !p.path.segments.last().is_some_and(|s| s.ident == "Ctx") {
+        return false;
+    }
+    let path = &p.path.segments;
+    path.len() == 1 || roots.contains(&path[0].ident)
+}
+
 fn scan_helper(
     sig: &syn::Signature,
     body: &mut syn::Block,
     attrs: &[syn::Attribute],
+    roots: &[Ident],
     inferred: &mut Vec<TokenStream>,
 ) {
     if !sig.generics.params.is_empty() {
         return;
     }
-    let contexts = sig.inputs.iter().filter_map(|input| {
+    let arguments = sig.inputs.iter().filter_map(|input| {
         if let FnArg::Typed(arg) = input
             && let Pat::Ident(ctx) = &*arg.pat
-            && let Type::Reference(r) = &*arg.ty
-            && let Type::Path(p) = &*r.elem
-            && p.path.segments.last().is_some_and(|s| s.ident == "Ctx")
         {
-            Some(&ctx.ident)
+            let kind = if is_context(&arg.ty, roots) {
+                Binding::View
+            } else {
+                Binding::Other
+            };
+            Some((ctx.ident.clone(), kind))
         } else {
             None
         }
     });
     let start = inferred.len();
-    calls::expand(body, contexts, false, inferred);
+    calls::expand(body, arguments, inferred);
     calls::guard(inferred, start, attrs);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn conditional_locals_cannot_change_the_grant_by_source_order() {
+        let mut block = parse_quote!({
+            let bus = Local;
+            #[cfg(any())]
+            let bus = ctx;
+            bus.emit::<Hidden>(&id);
+            #[cfg(all())]
+            let (ctx, _) = (Local, 0);
+            ctx.on::<Hidden>(|_| Ok(()));
+        });
+        let mut inferred = vec![];
+        calls::expand(
+            &mut block,
+            [(parse_quote!(ctx), Binding::Root)],
+            &mut inferred,
+        );
+        assert_eq!(inferred.len(), 2);
+        for entry in inferred {
+            let entry = entry.to_string();
+            assert!(entry.contains("conditional binding"), "{entry}");
+            assert!(!entry.contains("infer_"), "{entry}");
+        }
+    }
+
+    #[test]
+    fn cfg_scoped_binding_and_fields_keep_their_own_declarations() {
+        let mut block = parse_quote!({
+            let _ = State {
+                #[cfg(any())]
+                active: ctx.emit::<Hidden>(&id)?,
+            };
+            #[cfg(all())]
+            {
+                let ctx = Local;
+                ctx.on::<NotAnEvent>(|_, _| ());
+            }
+            ctx.on::<Visible>(|| Ok(()))?;
+        });
+        let mut inferred = vec![];
+        calls::expand(
+            &mut block,
+            [(parse_quote!(ctx), Binding::Root)],
+            &mut inferred,
+        );
+        assert_eq!(inferred.len(), 2);
+        assert!(inferred[0].to_string().contains("cfg (any ())"));
+        assert!(inferred[1].to_string().contains("Visible"));
+    }
+
+    #[test]
+    fn a_qualified_ctx_must_come_from_the_sdk_or_its_visible_alias() {
+        let module = parse_quote! {
+            mod plugin {
+                use plugin_sdk::{self as api, prelude::*};
+                fn apply(ctx: _) {}
+                fn helper(ctx: &api::Ctx<'_, Call>, other: &other::Ctx) {
+                    ctx.on::<Visible>(|ctx, id| ctx.emit::<Reply>(id));
+                    other.on::<Hidden>(|_, _| ());
+                    other.subscribe::<Hidden>();
+                    other.emit::<Hidden>(&0);
+                }
+                fn register(ctx: &plugin_sdk::prelude::Ctx<'_, Call>) {
+                    ctx.on::<Other>(|| Ok(()));
+                }
+            }
+        };
+        let expanded = expand(quote!(), module, true, &parse_quote!(plugin_sdk))
+            .unwrap()
+            .to_string();
+        assert_eq!(expanded.matches("infer_listener").count(), 2);
+        assert_eq!(expanded.matches("infer_emitter").count(), 1);
+        assert_eq!(expanded.matches("on_with_ctx").count(), 1);
+    }
 
     #[test]
     fn infer_properties_only_on_the_public_entry_context() {
@@ -325,7 +451,7 @@ mod tests {
         });
         let ctx: Ident = parse_quote!(ctx);
         let mut inferred = vec![];
-        calls::expand(&mut block, [&ctx], true, &mut inferred);
+        calls::expand(&mut block, [(ctx, Binding::Root)], &mut inferred);
         assert_eq!(inferred.len(), 2);
         for (item, name) in inferred.iter().zip(["Public", "Writable"]) {
             let item = item.to_string();
@@ -346,7 +472,7 @@ mod tests {
             let mut block = parse_quote!({ #call?; });
             let ctx: Ident = parse_quote!(ctx);
             let mut inferred = vec![];
-            calls::expand(&mut block, [&ctx], true, &mut inferred);
+            calls::expand(&mut block, [(ctx, Binding::Root)], &mut inferred);
             assert_eq!(inferred.len(), 1);
             assert!(
                 inferred[0]
