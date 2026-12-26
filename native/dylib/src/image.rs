@@ -41,8 +41,7 @@ impl Image {
         length: u64,
         sha256: &[u8; 32],
         serial: u64,
-        shared: bool,
-        service: bool,
+        entry: Entry,
     ) -> Result<Self> {
         let name = CString::new(format!("aios-rust-{serial}")).unwrap();
         // SAFETY: NUL-terminated name. Only a successful descriptor is adopted.
@@ -79,11 +78,6 @@ impl Image {
         }
         // Only construct an Image after checking the sealed copy's SDK.
         // Handle::open needs this Image, including on the reload path.
-        let entry = if service {
-            Entry::Service
-        } else {
-            Entry::Tool { shared }
-        };
         preflight(&file, entry)?;
         let stat = file.metadata().map_err(err)?;
         let image = Self {

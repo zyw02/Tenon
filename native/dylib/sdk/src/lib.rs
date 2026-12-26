@@ -182,6 +182,10 @@ pub mod bridge {
         fn timer(&self) -> Option<Sleep> {
             None
         }
+        #[cfg(feature = "services")]
+        fn check_description(&self, _: &crate::services::Description) -> Result<()> {
+            Ok(())
+        }
     }
     pub type Pending<'a> = Pin<Box<dyn Future<Output = Result<Reply>> + 'a>>;
     /// These objects never leave the generation's owner thread.

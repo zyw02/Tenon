@@ -152,6 +152,7 @@ const UPDATING: u8 = 2;
 
 pub(super) struct Layout {
     spec: Arc<Description>,
+    discovered: Arc<[Shape]>,
     config: String,
     addresses: Arc<Addresses>,
     labels: Mutex<BTreeMap<Label, (ScopeLabel, usize)>>,
@@ -196,6 +197,7 @@ impl Layout {
     pub(super) fn new(factory: &Factory, config: &str) -> Self {
         Self {
             spec: factory.spec.clone(),
+            discovered: factory.discovered.clone(),
             config: config.to_owned(),
             addresses: factory.addresses.clone(),
             labels: Default::default(),
@@ -219,7 +221,10 @@ impl Layout {
         }
     }
     fn import(&self, shape: &Shape) -> Result<&Slot> {
-        if !self.spec.inject.contains(shape) && !self.spec.optional.contains(shape) {
+        if !self.spec.inject.contains(shape)
+            && !self.spec.optional.contains(shape)
+            && !self.discovered.contains(shape)
+        {
             return Err(format!("undeclared or incompatible dependency {}", shape.key).into());
         }
         self.slot(&shape.key)
@@ -809,6 +814,7 @@ mod tests {
     fn layout() -> Arc<Layout> {
         Arc::new(Layout {
             spec: Arc::new(Description::new("reader")),
+            discovered: Arc::default(),
             config: String::new(),
             addresses: Arc::new(Addresses::new(&Imports::new(), &[])),
             labels: Default::default(),
