@@ -28,9 +28,18 @@ def resident(process, sig, loaded):
         try:
             first = read(proc)
             lab.require(first["pid"] == proc.pid and first["state"] == "started", first)
-            lab.require(Path("/proc", str(proc.pid), "exe").samefile(lab.PROGRAM), first)
+            pid = str(proc.pid)
+            if os.readlink("/proc/self") != str(os.getpid()):
+                # A pidfd reports the child's PID as seen from this procfs mount.
+                fd = os.pidfd_open(proc.pid)
+                try:
+                    fields = Path(f"/proc/self/fdinfo/{fd}").read_text().splitlines()
+                    pid = next(row.split()[1] for row in fields if row.startswith("Pid:"))
+                finally:
+                    os.close(fd)
+            lab.require(Path("/proc", pid, "exe").samefile(lab.PROGRAM), first)
             lab.require(first["loaded"] == loaded and len(first["selected"]) == loaded, first)
-            tasks = Path("/proc", str(proc.pid), "task")
+            tasks = Path("/proc", pid, "task")
             has_children = Path("/proc/thread-self/children").exists()
             for t in tasks.iterdir():
                 lab.require((t/"comm").read_text().strip() != "plugin-stdin", t)
@@ -39,7 +48,7 @@ def resident(process, sig, loaded):
             if not has_children:
                 # Keep the external check on Linux without CONFIG_PROC_CHILDREN.
                 parents = sp.check_output(["ps", "-e", "-o", "ppid="], text=True).split()
-                lab.require(str(proc.pid) not in parents, proc.pid)
+                lab.require(pid not in parents, pid)
             lab.require(proc.poll() is None, "stdin EOF terminated a resident host")
             proc.send_signal(sig)
             out, err = proc.communicate(timeout=15)

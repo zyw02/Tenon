@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs, io,
+    path::Path,
 };
 
 fn task_gone(error: &io::Error) -> bool {
@@ -23,10 +24,13 @@ fn task_gone(error: &io::Error) -> bool {
 
 // Linux can expose task names without CONFIG_PROC_CHILDREN. In that case
 // find direct children by PPid once per diagnostic request.
-fn children_by_parent() -> io::Result<BTreeSet<String>> {
+fn children_by_parent(procfs: &Path) -> io::Result<BTreeSet<String>> {
     let mut children = BTreeSet::new();
-    let parent = std::process::id().to_string();
-    for entry in fs::read_dir("/proc")? {
+    // The mount may belong to an ancestor PID namespace. Its PPid values
+    // use the same numbering as its own self link, not necessarily getpid().
+    let parent = fs::read_link(procfs.join("self"))?;
+    let parent = parent.to_str().ok_or(io::ErrorKind::InvalidData)?;
+    for entry in fs::read_dir(procfs)? {
         let entry = entry?;
         let name = entry.file_name();
         let Some(pid) = name.to_str().filter(|s| s.parse::<u32>().is_ok()) else {
@@ -41,7 +45,7 @@ fn children_by_parent() -> io::Result<BTreeSet<String>> {
         if String::from_utf8_lossy(&stat)
             .rsplit_once(") ")
             .and_then(|(_, tail)| tail.split_whitespace().nth(1))
-            == Some(parent.as_str())
+            == Some(parent)
         {
             children.insert(pid.to_owned());
         }
@@ -55,7 +59,7 @@ fn task_name(comm: &[u8]) -> String {
 }
 
 fn process_tasks() -> io::Result<(Vec<String>, BTreeSet<String>)> {
-    let has_children = std::path::Path::new("/proc/thread-self/children").try_exists()?;
+    let has_children = Path::new("/proc/thread-self/children").try_exists()?;
     let mut children = BTreeSet::new();
     let mut threads = Vec::new();
     for task in fs::read_dir("/proc/self/task")? {
@@ -75,7 +79,7 @@ fn process_tasks() -> io::Result<(Vec<String>, BTreeSet<String>)> {
         }
     }
     if !has_children {
-        children = children_by_parent()?;
+        children = children_by_parent(Path::new("/proc"))?;
     }
     Ok((threads, children))
 }
@@ -243,17 +247,48 @@ mod tests {
     }
 
     #[test]
+    fn procfs_parent_can_differ_from_local_pid() -> io::Result<()> {
+        use std::os::unix::fs::symlink;
+        let local = std::process::id();
+        let outer = local + 1000;
+        let root = std::env::temp_dir().join(format!("kernel-proc-{local}"));
+        fs::create_dir(&root)?;
+        let result = (|| -> io::Result<_> {
+            symlink(outer.to_string(), root.join("self"))?;
+            for (pid, parent) in [(outer + 1, outer), (outer + 2, local)] {
+                let proc = root.join(pid.to_string());
+                fs::create_dir(&proc)?;
+                fs::write(
+                    proc.join("stat"),
+                    format!("{pid} (worker ) name) S {parent} 0"),
+                )?;
+            }
+            children_by_parent(&root)
+        })();
+        fs::remove_dir_all(root)?;
+        assert_eq!(result?, BTreeSet::from([(outer + 1).to_string()]));
+        Ok(())
+    }
+
+    #[test]
     fn diagnostics_keep_thread_names_and_find_direct_children() -> io::Result<()> {
-        let mut child = Command::new("cat").stdin(Stdio::piped()).spawn()?;
-        let pid = child.id().to_string();
-        let fallback = children_by_parent();
+        // The child reports its PID from the same procfs mount as diagnostics.
+        let child = Command::new("cat")
+            .args(["/proc/self/stat", "-"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()?;
+        let fallback = children_by_parent(Path::new("/proc"));
         let tasks = process_tasks();
-        child.wait()?;
+        let output = child.wait_with_output()?;
+        assert!(output.status.success());
+        let stat = String::from_utf8_lossy(&output.stdout);
+        let pid = stat.split_whitespace().next().unwrap();
         let (names, children) = tasks?;
         let current = fs::read("/proc/thread-self/comm")?;
         assert!(names.contains(&task_name(&current)));
-        assert!(children.contains(&pid));
-        assert!(fallback?.contains(&pid));
+        assert!(children.contains(pid));
+        assert!(fallback?.contains(pid));
         Ok(())
     }
 }
