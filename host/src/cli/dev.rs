@@ -1,6 +1,7 @@
 //! A local development session owns a disposable approval directory. Only
 //! its own compiler output is auto-approved, never a caller-supplied package.
 use super::{
+    compiler,
     files::{self, Stage},
     manifest, package,
 };
@@ -38,6 +39,13 @@ fn dependencies(info: &str) -> impl Iterator<Item = PathBuf> + '_ {
 }
 
 type Inputs = BTreeMap<PathBuf, Option<String>>;
+type LocalSources = BTreeMap<PathBuf, Option<std::time::SystemTime>>;
+
+struct Watch {
+    inputs: Inputs,
+    fallback: Option<LocalSources>,
+}
+
 fn snapshot(paths: impl IntoIterator<Item = PathBuf>) -> Inputs {
     paths
         .into_iter()
@@ -48,22 +56,50 @@ fn snapshot(paths: impl IntoIterator<Item = PathBuf>) -> Inputs {
         .collect()
 }
 
-// A digest obtained *after* rustc exits cannot prove which bytes rustc read.
-// A new dependency therefore needs one confirming build with a known input
-// digest. Keep failed attempts' paths too, so a stable error cannot spin.
-fn needs_confirmation(inputs: &mut Inputs, next: Inputs, complete: bool) -> bool {
-    let changed = next
-        .iter()
-        .any(|(path, hash)| inputs.get(path) != Some(hash));
-    if complete {
-        *inputs = next;
-    } else {
-        inputs.extend(next);
+impl Watch {
+    fn new(source: &Path) -> Self {
+        Self {
+            inputs: snapshot([source.to_owned()]),
+            fallback: None,
+        }
     }
-    changed
+
+    // A digest obtained *after* rustc exits cannot prove which bytes rustc read.
+    // A new dependency therefore needs one confirming build with a known input
+    // digest. Keep failed attempts' paths too, so a stable error cannot spin.
+    fn needs_confirmation(&mut self, next: Inputs, complete: bool) -> bool {
+        let changed = next
+            .iter()
+            .any(|(path, hash)| self.inputs.get(path) != Some(hash));
+        if complete {
+            self.inputs = next;
+        } else {
+            self.inputs.extend(next);
+        }
+        // After compilation only tracked inputs can trigger a retry. In
+        // particular, a failed apply may itself have created new log files.
+        if complete || changed {
+            self.fallback = None;
+        }
+        changed
+    }
+
+    fn changed(&mut self, source: &Path) -> bool {
+        let current = snapshot(self.inputs.keys().cloned());
+        let changed = self.inputs != current;
+        self.inputs = current;
+        if let Some(previous) = &mut self.fallback {
+            let files = local_sources(source);
+            if *previous != files {
+                *previous = files;
+                return true;
+            }
+        }
+        changed
+    }
 }
 
-fn local_sources(source: &Path) -> BTreeMap<PathBuf, Option<std::time::SystemTime>> {
+fn local_sources(source: &Path) -> LocalSources {
     let mut files = BTreeMap::new();
     let Some(parent) = source.parent() else {
         return files;
@@ -113,7 +149,7 @@ fn local_sources(source: &Path) -> BTreeMap<PathBuf, Option<std::time::SystemTim
 }
 
 impl Session<'_> {
-    fn rebuild(&self, inputs: &mut Inputs) -> Result<bool> {
+    fn rebuild(&self, watch: &mut Watch) -> Result<bool> {
         let dist = Stage::new(self.directory)?;
         let dep = dist.0.join("inputs.d");
         let build = package::compile(self.home, self.name, &self.source, &dist.0, Some(&dep));
@@ -123,7 +159,7 @@ impl Session<'_> {
             Err(e) => return Err(e.into()),
         };
         let next = snapshot(dependencies(&info).chain([self.source.clone()]));
-        if needs_confirmation(inputs, next, build.is_ok()) {
+        if watch.needs_confirmation(next, build.is_ok()) {
             // Do not approve, publish or run a possibly stale first version.
             return Ok(true);
         }
@@ -156,18 +192,15 @@ impl Session<'_> {
     }
 
     fn watch(&self, stop: mpsc::Receiver<()>) {
-        let mut inputs = snapshot([self.source.clone()]);
+        let mut watch = Watch::new(&self.source);
         loop {
             // A syntax error can prevent dep-info. Start the fallback before
             // compiling so a fix saved during that failed attempt is visible.
-            let before = local_sources(&self.source);
-            let (mut dirty, mut local) = match self.rebuild(&mut inputs) {
-                Ok(confirm) => (confirm, None),
-                Err(e) => {
-                    eprintln!("dev: {e}; waiting for changes");
-                    (false, Some(before))
-                }
-            };
+            watch.fallback = Some(local_sources(&self.source));
+            let mut dirty = self.rebuild(&mut watch).unwrap_or_else(|e| {
+                eprintln!("dev: {e}; waiting for changes");
+                false
+            });
             loop {
                 if !matches!(
                     stop.recv_timeout(POLL),
@@ -175,18 +208,7 @@ impl Session<'_> {
                 ) {
                     return;
                 }
-                let current = snapshot(inputs.keys().cloned());
-                if let Some(previous) = &mut local {
-                    let files = local_sources(&self.source);
-                    if *previous != files {
-                        *previous = files;
-                        dirty = true;
-                        inputs = current;
-                        continue;
-                    }
-                }
-                if current != inputs {
-                    inputs = current;
+                if watch.changed(&self.source) {
                     dirty = true;
                 } else if dirty {
                     break;
@@ -199,6 +221,7 @@ impl Session<'_> {
 pub(super) fn run(home: &Path, name: &str, source: &Path, config: Option<Value>) -> Result<()> {
     package::artifact(name)?;
     let source = package::source_path(source)?;
+    compiler::check(home, true)?;
     let stage = Stage::new(&home.join("dev"))?;
     let directory = &stage.0;
     let profiles = directory.join("profiles").join(PROFILE);
@@ -239,31 +262,31 @@ mod tests {
         let text = temp.0.join("message.txt");
         fs::write(&source, "const _: &str = include_str!(\"message.txt\");").unwrap();
         fs::write(&text, "old").unwrap();
-        let mut inputs = snapshot([source.clone()]);
+        let mut watch = Watch::new(&source);
         let dependencies = || snapshot([source.clone(), text.clone()]);
         // Model the precise race without sleeping or comparing timestamps.
         assert_eq!(fs::read_to_string(&text).unwrap(), "old");
         fs::write(&text, "new").unwrap();
-        assert!(needs_confirmation(&mut inputs, dependencies(), true));
-        assert!(!needs_confirmation(&mut inputs, dependencies(), true));
+        assert!(watch.needs_confirmation(dependencies(), true));
+        assert!(!watch.needs_confirmation(dependencies(), true));
 
         // The watcher already knows the next edit before starting rustc.
         // It should take just one build if nothing changes while compiling.
         fs::write(&text, "third").unwrap();
-        inputs = dependencies();
-        assert!(!needs_confirmation(&mut inputs, dependencies(), true));
+        watch.inputs = dependencies();
+        assert!(!watch.needs_confirmation(dependencies(), true));
     }
 
     #[test]
     fn failed_compilation_keeps_old_inputs_without_retrying_stable_errors() {
         let old = PathBuf::from("old.rs");
-        let mut inputs = Inputs::from([(old.clone(), Some("old".to_owned()))]);
+        let mut watch = Watch::new(&old);
         let partial = Inputs::from([(PathBuf::from("new.rs"), Some("new".to_owned()))]);
-        assert!(needs_confirmation(&mut inputs, partial.clone(), false));
-        assert!(inputs.contains_key(&old));
-        assert!(!needs_confirmation(&mut inputs, partial.clone(), false));
-        assert!(!needs_confirmation(&mut inputs, partial, true));
-        assert!(!inputs.contains_key(&old));
+        assert!(watch.needs_confirmation(partial.clone(), false));
+        assert!(watch.inputs.contains_key(&old));
+        assert!(!watch.needs_confirmation(partial.clone(), false));
+        assert!(!watch.needs_confirmation(partial, true));
+        assert!(!watch.inputs.contains_key(&old));
     }
 
     #[test]
@@ -271,13 +294,23 @@ mod tests {
         let temp = Stage::new(&std::env::temp_dir()).unwrap();
         let source = temp.0.join("lib.rs");
         let log = temp.0.join("dev.log");
+        fs::write(&source, "").unwrap();
         fs::write(&log, "").unwrap();
-        let before = local_sources(&source);
+        let mut watch = Watch::new(&source);
+        watch.fallback = Some(local_sources(&source));
+        assert!(!watch.needs_confirmation(snapshot([source.clone()]), false));
         drop(Stage::new(&temp.0).unwrap());
         fs::write(&log, "failed").unwrap();
-        assert_eq!(local_sources(&source), before);
+        assert!(!watch.changed(&source));
         fs::write(temp.0.join("message.txt"), "ready").unwrap();
-        assert_ne!(local_sources(&source), before);
+        assert!(watch.changed(&source));
+        // A rejected activation should wait for a source edit, even when
+        // the rejected plugin creates a new file on every attempt.
+        assert!(!watch.needs_confirmation(snapshot([source.clone()]), true));
+        fs::write(temp.0.join("attempt-1.log"), "rejected").unwrap();
+        assert!(!watch.changed(&source));
+        fs::write(&source, "// fixed").unwrap();
+        assert!(watch.changed(&source));
     }
 
     #[test]

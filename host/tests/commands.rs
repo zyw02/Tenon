@@ -418,12 +418,31 @@ fn dev_reloads_dependencies_and_recovers_without_losing_the_last_generation() {
     let example = example.lines().skip(1).collect::<Vec<_>>().join("\n");
     // A parse error can prevent rustc from writing dep-info on the first build.
     fs::write(&body, "pub fn unfinished(").unwrap();
-    let mut server = Resident(
-        Command::new(&kernel)
-            .args(["dev", "greeter", "--config", r#"{"prefix":"Hi"}"#, "--src"])
+    let launch = || {
+        let mut cmd = Command::new(&kernel);
+        cmd.args(["dev", "greeter", "--config", r#"{"prefix":"Hi"}"#, "--src"])
             .arg(&source)
+            .stdout(Stdio::piped());
+        cmd
+    };
+    // Missing rustc cannot be fixed by editing a source file. Read the first
+    // line before waiting so a regression that starts the server cannot hang.
+    let mut missing = Resident(
+        launch()
+            .env("PATH", &work.0)
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let mut out = BufReader::new(missing.0.stdout.take().unwrap());
+    assert!(out.fill_buf().unwrap().is_empty());
+    assert!(!missing.0.wait().unwrap().success());
+    let err = BufReader::new(missing.0.stderr.take().unwrap());
+    assert!(err.lines().any(|line| line.unwrap().contains("rustc")));
+
+    let mut server = Resident(
+        launch()
             .stderr(fs::File::create(&errors).unwrap())
-            .stdout(Stdio::piped())
             .spawn()
             .unwrap(),
     );
