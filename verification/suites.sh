@@ -56,12 +56,23 @@ snapshot_check() (
         exit 1
     fi
     grep -q 'Use CARGO_TARGET_DIR' "$scratch/target-check"
+    # Non-hidden cache paths must not carry credentials into a second build.
+    local cache
+    mkdir tools/local-cache
+    touch tools/local-cache/credentials.toml tools/local-cache/npmrc
+    for cache in CARGO_HOME npm_config_cache NPM_CONFIG_CACHE; do
+        if env "$cache=tools/local-cache" ./verify fetch >"$scratch/cache-check" 2>&1; then exit 1; fi
+        grep -Fq "Use $cache under target/ or outside" "$scratch/cache-check"
+    done
     ln -s "$PWD/target" "$scratch/linked-tmp"
     for location in target "$scratch/linked-tmp"; do
         if TMPDIR="$location" ./verify fetch >"$scratch/tmp-check" 2>&1; then exit 1; fi
         grep -Fq 'Set TMPDIR outside the source tree' "$scratch/tmp-check"
     done
     copy_project "$copy"
+    [[ ! -e $copy/tools/local-cache ]]
+    rm -- tools/local-cache/credentials.toml tools/local-cache/npmrc
+    rmdir tools/local-cache
     cmp native/dylib/.cargo/config.toml "$copy/native/dylib/.cargo/config.toml"
     [[ ! -e $copy/target && ! -e $copy/sdk/cordis/.npmrc && ! -e $copy/sdk/.cargo/credentials.toml ]]
     rm -- target/custom/fixture/main.rs sdk/cordis/.npmrc sdk/.cargo/credentials.toml

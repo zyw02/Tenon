@@ -14,6 +14,7 @@ import tarfile
 
 ROOT = Path(__file__).resolve().parents[1]
 ENTRY = "host/src/main.rs"
+LOCAL_FILES = {"credentials", "credentials.toml", "npmrc", ".npmrc"}
 HIDDEN_INPUTS = {".gitignore", "native/dylib/.gitignore", "native/dylib/.cargo/config.toml"}
 BOOTSTRAP = {"verify", "verification/check_layout.py", "verification/suites.sh",
              "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ENTRY, "src/lib.rs"} | HIDDEN_INPUTS
@@ -24,6 +25,16 @@ MEMBERS = {
     "plugin-sdk": "sdk/Cargo.toml",
     "plugin-macros": "sdk/macros/Cargo.toml",
 }
+
+
+def check_user_paths():
+    for key, value in os.environ.items():
+        if not value or key.lower() not in {"cargo_home", "rustup_home", "npm_config_cache",
+                                           "npm_config_userconfig", "npm_config_globalconfig"}:
+            continue
+        path = (ROOT / value).resolve()
+        if path.is_relative_to(ROOT) and not path.is_relative_to(ROOT / "target"):
+            raise SystemExit(f"Use {key} under target/ or outside the source tree")
 
 
 def metadata(manifest):
@@ -61,6 +72,8 @@ def generated_file(path):
 
 def snapshot_input(path):
     """Exclude local configuration only when copying, never when counting entries."""
+    if path.name in LOCAL_FILES:
+        return False
     if path.as_posix() in HIDDEN_INPUTS:
         return True
     return not any(part.startswith(".") for part in path.parts)
@@ -126,7 +139,7 @@ def project_path(name, mode, roots):
         raise SystemExit(f"unclassified project input: {name} (update project roots in verify)")
     hidden = any(part.startswith(".") for part in path.parts)
     outputs = {"target", "node_modules", "dist", "__pycache__"}
-    if (hidden and name not in HIDDEN_INPUTS) or not outputs.isdisjoint(path.parts):
+    if path.name in LOCAL_FILES or (hidden and name not in HIDDEN_INPUTS) or not outputs.isdisjoint(path.parts):
         raise SystemExit(f"unexpected project path: {name}")
     return path
 
@@ -330,6 +343,7 @@ def main() -> None:
 
 
 if __name__ == "__main__":
+    check_user_paths()
     if sys.argv[1:2] == ["--snapshot"] and len(sys.argv) >= 4:
         snapshot(sys.argv[3:], Path(sys.argv[2]))
     elif sys.argv[1:2] == ["--export"] and len(sys.argv) >= 3:

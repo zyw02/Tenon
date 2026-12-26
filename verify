@@ -48,7 +48,7 @@ if [[ $1 == source ]]; then
     exec python3 -IB verification/check_layout.py --export "${project[@]}"
 fi
 # Resolve user paths once, before commands enter independent workspaces.
-for name in CARGO_HOME RUSTUP_HOME npm_config_cache NPM_CONFIG_CACHE npm_config_userconfig NPM_CONFIG_USERCONFIG; do
+for name in CARGO_HOME RUSTUP_HOME npm_config_{cache,userconfig,globalconfig} NPM_CONFIG_{CACHE,USERCONFIG,GLOBALCONFIG}; do
     if [[ -n ${!name:-} ]]; then
         absolute=$(realpath -m -- "${!name}")
         export "$name=$absolute"
