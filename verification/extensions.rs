@@ -7,6 +7,61 @@ use vstd::prelude::*;
 
 verus! {
 
+/// A key denotes a default service family. Reserved families include own
+/// exports, explicit imports, groups and resident contracts. A shape id
+/// represents the complete version, arity and signature tuple.
+pub open spec fn projected(compiled: Map<nat,nat>, grants: Set<nat>, reserved: Set<nat>)
+    -> Map<nat,nat>
+{
+    Map::new(compiled.dom().intersect(grants).difference(reserved),
+             |k:nat| compiled[k])
+}
+
+pub open spec fn accepted(shapes: Map<nat,nat>, catalog: Map<nat,nat>) -> bool {
+    forall|k:nat| #[trigger] shapes.dom().contains(k) ==>
+        catalog.dom().contains(k) && shapes[k] == catalog[k]
+}
+
+/// Adding compiled interfaces cannot widen the grants or override a route.
+/// Once the catalog accepts both sides, every selected live provider agrees
+/// with the consumer, regardless of which side registered first.
+pub proof fn typed_discovery(compiled: Map<nat,nat>, grants: Set<nat>, reserved: Set<nat>,
+                             catalog: Map<nat,nat>, providers: Map<nat,nat>, key: nat)
+    requires
+        accepted(projected(compiled,grants,reserved),catalog),
+        accepted(providers,catalog),
+    ensures
+        projected(compiled,grants,reserved).dom().contains(key) <==>
+            compiled.dom().contains(key) && grants.contains(key) && !reserved.contains(key),
+        projected(compiled,grants,reserved).dom().contains(key) && providers.dom().contains(key)
+            ==> compiled[key] == providers[key],
+{
+    let selected = projected(compiled,grants,reserved);
+    if selected.dom().contains(key) && providers.dom().contains(key) {
+        assert(selected[key] == compiled[key]);
+        assert(selected[key] == catalog[key]);
+        assert(providers[key] == catalog[key]);
+    }
+}
+
+/// A missing list leaves scope visibility unchanged. An explicit list
+/// can only restrict it, including the empty list.
+pub open spec fn discovery_view(visible: Set<nat>, allow: Option<Set<nat>>) -> Set<nat> {
+    match allow {
+        None => visible,
+        Some(names) => visible.intersect(names),
+    }
+}
+
+pub proof fn scoped_discovery(visible: Set<nat>, allow: Option<Set<nat>>, key: nat)
+    ensures
+        discovery_view(visible,allow).contains(key) ==> visible.contains(key),
+        discovery_view(visible,None).contains(key) == visible.contains(key),
+        !discovery_view(visible,Some(Set::empty())).contains(key),
+        allow.is_some() ==> (discovery_view(visible,allow).contains(key)
+            <==> visible.contains(key) && allow.unwrap().contains(key)),
+{}
+
 /// A path starts at a child and follows direct ownership (or required
 /// service) edges towards its ancestors. The path may have any finite depth.
 pub open spec fn follows(edges: Seq<Vec<usize>>, path: Seq<int>) -> bool {
