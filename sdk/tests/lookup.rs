@@ -332,6 +332,13 @@ async fn check_incremental_families(scoped: bool) {
     let services = keys.iter().fold(Manifest::new("provider"), |m, key| {
         m.provide_named::<IncrementalServiceService>(key, 0)
     });
+    let address = services
+        .exports
+        .iter()
+        .map(|e| e.key())
+        .find(|key| key.name == Some("demo.named2"))
+        .unwrap();
+    let scope = [(address, ScopeLabel::new())];
     host::register(&mut builder, services, move |ctx| {
         for key in keys {
             ctx.provide_named::<IncrementalServiceService>(key, Endpoint(key))?;
@@ -366,7 +373,9 @@ async fn check_incremental_families(scoped: bool) {
             .uses_group::<IncrementalServiceService>("demo.group#steps", 0)
             .uses_optional_named::<IncrementalServiceService>("demo.both#private", 0)
             .uses_optional_named::<IncrementalServiceService>("demo.both", 0),
-        |ctx| {
+        move |ctx| {
+            ctx.isolate_keys(&scope)
+                .provide_named::<IncrementalServiceService>("demo.named2", Endpoint("private"))?;
             ctx.provide_named::<IncrementalServiceService>(
                 "demo.exported#alternate",
                 Endpoint("alternate"),
@@ -381,6 +390,30 @@ async fn check_incremental_families(scoped: bool) {
         .unwrap();
     let handle = kernel.service::<ProbeService>("main").unwrap();
     assert_eq!(ProbeService::bind(&handle).inspect().await.unwrap(), "ok");
+    handle
+        .call_async(move |_, raw| {
+            Box::pin(async move {
+                let outer = Ctx::from_invocation(raw);
+                let local = outer.isolate_keys(&scope);
+                assert_eq!(
+                    plugin_sdk::discovery::keys(&local).unwrap(),
+                    ["demo.named.extra", "memory"]
+                );
+                assert!(local.get("demo.named2").unwrap().is_none());
+                let explicit = local
+                    .get_named::<IncrementalServiceService>("demo.named2")
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(
+                    explicit.request("id".into(), Value::Null).await.unwrap(),
+                    "private"
+                );
+                let public = outer.get("demo.named2").unwrap().unwrap();
+                assert_eq!(public.call("id", Value::Null).await.unwrap(), "demo.named2");
+            })
+        })
+        .await
+        .unwrap();
     handle
         .call(|_, raw| {
             for key in [

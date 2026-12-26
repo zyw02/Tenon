@@ -165,9 +165,13 @@ impl Labels {
         }
         into[start..].reverse();
     }
-    pub(super) fn isolates_type(&self, name: &str) -> bool {
-        self.iter()
-            .any(|entry| matches!(entry, Attribute::Isolation(key, _) if key.service.name == name))
+    pub(super) fn shadows_discovery(&self, key: ServiceKey, reserve_types: bool) -> bool {
+        self.iter().any(|entry| match entry {
+            Attribute::Isolation(local, _) => {
+                *local == key || (reserve_types && key.name == Some(local.service.name))
+            }
+            _ => false,
+        })
     }
     pub(super) fn lookup(&self, key: ServiceKey) -> Option<ScopeLabel> {
         self.iter().find_map(|entry| match entry {

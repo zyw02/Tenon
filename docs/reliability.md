@@ -393,6 +393,8 @@ GitHub Actions 使用 `sh verification/check.sh --mutations` 执行[模型清单
 
 回归 `injected_and_mounted_listeners_respect_a_late_typed_grant` 在 SDK 登记后追加强类型 `memory`，并提供同名增量服务。启动时注入和运行时挂载的监听都能使用强类型绑定，枚举只返回另一个获准名称。撤回和恢复提供方后，两处监听仍然遵循原来的限制。
 
+私有标签遮蔽对应的完整地址，即使公开绑定已经就绪也不参与发现。显式具名查询仍可访问私有绑定。同一回归组用 `demo.named2` 同时提供公开和私有实现，核对局部枚举与按名查询不暴露该地址，显式具名调用得到私有值，外层调用得到公开值。
+
 **动态库登记和换版**
 
 [宿主](../host/src/runtime.rs)在启动和首次执行 `load` 时都调用 `Plugin::register_async`。[加载器](../native/dylib/src/services.rs)的 `resolve_description` 先把服务、组和导出写入实际清单，再由 `Plugin::factory` 将这份清单交给 SDK 的 `host::register_with_async`。同步入口 `Plugin::register` 走 `host::register_with`。两者都在 [`prepare`](../sdk/src/resident.rs) 中固定限制。此时尚未打开动态库，也没有选择内联或所有者线程回调。
