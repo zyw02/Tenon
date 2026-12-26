@@ -7,6 +7,7 @@
 | `./verify build` | 从锁定依赖构建底座与 SDK，默认生成 `target/kernel/kernel` |
 | `./verify test` | 入口与依赖边界、工作区测试、装配顺序对照 |
 | `./verify check` | 包含 test，另查格式、Clippy、全功能构建、文档测试、独立 SDK 使用方、Cordis、Bridge、离线交付和原生加载器 |
+| `./verify adapter` | 单独构建和测试可选的插件适配层，覆盖进程通信、DSH、OpenClaw 和 Claude Code |
 | `./verify dylib` | 用 Rust 插件验证热替换、卸载、回退、服务、事件、Hook 和独立交付 |
 | `./verify interop` | 在 dylib 基础上增加与原版 Cordis 的行为对照 |
 | `./verify benchmark` | 在同一进程内通过两个动态库插件发起 1,000 次服务调用 |
@@ -58,11 +59,19 @@ export VERIFY_OFFLINE=1
 
 `./verify check` 还会模拟接收方联调。装有 Git 时，脚本在临时仓库打包并解压当前源码。没有 Git 时，使用独立源码副本。预取依赖后，脚本在新目录中离线构建底座和 SDK，运行动态装配示例，检查插件替换时调用方实例是否保持不变，以及卸载后是否仍有插件占用内存。
 
+### 插件适配层
+
+包含 `adapter/` 时，`./verify check` 会自动检查这个独立的 Cargo 工作区。单独验证时运行 `./verify adapter`。底座的默认构建不依赖适配层。未包含适配层的源码仍可运行底座的全部检查，单独指定 `adapter` 会明确提示缺少工作区。
+
+适配层测试需要 Node.js 24.22.3 或更新的 24.x 版本及 npm。脚本在临时目录安装 [锁定的依赖](adapter-env/package.json)，使用 DSH 0.3.0-rc.4 和 OpenClaw 2026.11.1。无需配置个人工作目录。运行 `./verify fetch` 可预取 Rust 和 npm 依赖，之后可用 `VERIFY_OFFLINE=1 ./verify adapter` 离线验证。
+
+检查包括 Rust 格式、Clippy、工作区测试、超过 30 秒的脚本回调及 Node.js 测试。常规验证使用脚本模拟的模型响应，不提供模型密钥，不调用付费模型。新增适配组件时，应同步维护 `verification/check_layout.py` 中的必需文件和测试清单。
+
 ### 同步完整源码
 
 在已提交的 Git 工作区用 Git 和 Python 3.11+ 执行 `./verify source`，从当前提交导出 `target/kernel-source.tar`，逐文件核对提交内容和可执行权限后替换旧包，并输出提交号和 SHA-256。请解压到空目录，进入 `kernel/` 后运行上面的命令。导出只包含项目目录中的已提交文件。临时构建在 Git 工作区使用已跟踪文件的当前内容，新增文件需先执行 `git add`。解压目录按源码路径检查，排除构建缓存及本机隐藏配置，保留动态库链接配置。源码文件和父目录不允许使用符号链接。插件开发者使用的精简 SDK 包另由 [package-sdk.py](package-sdk.py) 生成。
 
-新增顶层源码路径时，同步更新 `verify` 中的 `project` 清单。导出前会核对完整提交树，发现未归类的路径就停止并保留上次的源码包。Git 工作区按 Git 的忽略规则检查未跟踪文件，包括隐藏目录中的额外入口。
+可选的 `adapter/` 目录按源码清单单独校验。其他新增顶层路径需同步更新 `verify` 中的 `project` 清单。导出前会核对完整提交树，发现未归类的路径就停止并保留上次的源码包。Git 工作区按 Git 的忽略规则检查未跟踪文件，包括隐藏目录中的额外入口。
 
 构建、测试和 SDK 打包的必需文件列在 [inputs.toml](inputs.toml)。增删或重命名必需文件时同步更新这份清单。导出时从同一提交读取清单和源码，缺少必需文件就停止。清单只用于检查完整性，其他已跟踪的项目文件也会一并导出。
 

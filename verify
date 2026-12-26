@@ -12,6 +12,7 @@ Usage: ./verify COMMAND
   build       Build the runtime and SDK in target/kernel
   test        Run workspace tests and check assembly order
   check       Rust, SDK, Cordis, bridge, packaging and native checks
+  adapter     Build and test the optional adapter workspace with pinned JS dependencies
   dylib       Rust plugin loading, replacement and independent delivery
   interop     Run dylib with the Cordis reference checks
   benchmark   Measure 1,000 requests between two dynamic plugins
@@ -23,7 +24,7 @@ HELP
 }
 case "$#:${1:-}" in
     0:|1:-h|1:--help) usage; exit 0 ;;
-    1:fetch|1:build|1:test|1:check|1:dylib|1:interop|1:benchmark|1:formal|1:all|1:source) ;;
+    1:fetch|1:build|1:test|1:check|1:adapter|1:dylib|1:interop|1:benchmark|1:formal|1:all|1:source) ;;
     *) usage >&2; exit 2 ;;
 esac
 case "${VERIFY_OFFLINE:-0}" in
@@ -117,6 +118,7 @@ case "$1" in
     fetch) fetch_dependencies ;;
     test) CARGO_TARGET_DIR="$targets/workspace-test" workspace_tests ;;
     check) check ;;
+    adapter) adapter_checks ;;
     dylib) interop ;;
     interop) interop --cordis ;;
     benchmark) benchmark ;;
