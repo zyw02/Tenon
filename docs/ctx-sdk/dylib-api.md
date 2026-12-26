@@ -145,7 +145,8 @@ pub trait Catalog {
 | 接口 | 阶段、返回与注意事项 |
 |---|---|
 | `ctx.config_text() -> String` | `Setup`。两种构建模式共用。动态库读取 profile 的文本配置，内置模式读取宿主提供的 `String`，未设置时返回空字符串。 |
-| `ctx.config_snapshot::<C>()` | `Setup`、`Call`、`Cleanup`。读取当前实例的配置快照。局部挂载使用 `PluginConfig<C>` 解析后的值。顶层 profile 配置以 `String` 提供，JSON 须由插件解析。 |
+| `ctx.config_as::<C>()?` | `Setup`。按指定类型读取 JSON 配置，保留字符串、数字和 `null` 的区别。内置 SDK 需启用 `wire`。 |
+| `ctx.config_snapshot::<C>()` | `Setup`、`Call`、`Cleanup`。读取当前实例的配置快照。局部挂载使用 `PluginConfig<C>` 解析后的值。 |
 | `ctx.config() -> &str` | 动态库的 `Setup` 提供原始文本。调用和清理阶段可用 `ctx.config::<C>()` 读取类型化配置。 |
 | `ctx.provide::<S>(implementation) -> StartResult` | `Setup`。入口根上下文的直接提供可自动推导。私有实现在 `isolate` 返回的视图中登记。重复登记会返回错误。 |
 | `ctx.<accessor>() -> S::Client<'_>` | `Setup`、`Call`、`Cleanup`。按声明生成借用客户端，如 `ctx.memory()`。不要把它缓存到下次调用中。 |
@@ -233,7 +234,7 @@ ctx.provide_factory::<WorkerService>(None, |index| Ok(Replica(index).into()))
 |---|---|
 | 暂停或恢复单项服务 | `provision.state()` 查询状态。`set(value).await` 发布或替换，`unset().await` 暂停，`notify().await` 重新判断条件，`dispose().await` 永久撤销本次登记。 |
 | 多个实现 | `ctx.set_named::<S>("a", value)` 只更新本挂载的指定实现。profile 的 `groups` 可以包含 `{"service":"format","name":"steps","members":["b","a"]}`，按 b、a 的次序返回客户端。 |
-| 计算属性 | 用 `#[accessor(key="counter", version="1.0", value=u32, writable)]` 声明可写属性。两种模式均可用 `get_async().await` 与 `set_async(value).await`。只读属性不提供写接口。 |
+| 计算属性 | 用 `#[accessor(key="counter", version="1.0", value=u32, writable)]` 声明可写属性。动态库入口直接调用 `ctx.accessor::<Counter>(…)` 或 `ctx.accessor_with_handle::<Counter>(…)` 会推导公开提供。调用方可用 `ctx.get(Counter)?` 或 `ctx.inject::<Counter>(…)`，发现范围和契约检查与普通服务一致。只读属性不提供写接口。 |
 | 本地信息与服务策略 | 用 `ctx.extend(value)` 派生视图，`ctx.meta::<T>()` 读取本地信息。`ctx.intercept::<P>(value)` 指定服务策略，服务方通过 `ctx.resolve_intercept::<P>()` 获取合并值。跨库策略应使用明确的 `ServicePolicy::KEY` 和可序列化的值。 |
 | 方法别名 | `#[method(mixin = "say")]` 生成快捷调用。`#[method(scoped_mixin = "short")]` 还须通过 `ctx.mixin` 启用。撤销别名不影响原有方法。 |
 | 局部挂载及资源 | `ctx.fiber()` 查看当前挂载，`ctx.registry()` 查询局部登记。`ctx.effect_group`、`ctx.effect_async`、`ctx.get_effects` 管理成组清理。`ctx.defer` 和 `ctx.defer_async` 在启动阶段登记退出回调。 |
@@ -386,7 +387,7 @@ let output = ctx.waterfall::<Execute>(&id, || async {
 两种构建模式共享 `#[plugin]`、`#[service]`、`#[event]`、`#[accessor]` 和本页列出的插件操作。动态库具有以下约束。
 
 - 服务使用异步、可编解码的方法。同步服务、借用返回值和 Rust 进程内类型不能直接跨库传递。
-- 按名发现 `ctx.get("memory")` 仅在启动和调用阶段可用。`Cleanup` 允许查询原实例的类型化依赖，禁止发现新服务。顶层配置用 `config_text()` 读取，局部插件通过 `config_snapshot::<C>()` 读取配置。清理时按登记时的配置释放原资源。
+- 按名发现 `ctx.get("memory")` 仅在启动和调用阶段可用。`Cleanup` 允许查询原实例的类型化依赖，禁止发现新服务。顶层配置用 `config_as::<T>()?` 或 `config_text()` 读取，局部插件通过 `config_snapshot::<C>()` 读取配置。清理时按登记时的配置释放原资源。
 - 插件可在自己的权限范围内挂载子插件。独立制品的准入、跨作用域授权、实例数与执行预算由宿主管理。依赖发生变化或需要更新监听、清理登记时，宿主提交完整装配目标。
 - `plugin_sdk` 是稳定的源码导入名。宿主与插件仍需匹配 Rust 工具链、目标平台和 SDK 构建标识。更新底层 ABI 后需要重编动态库。仅新增业务契约且 ABI 未变时，仅构建引入该契约的新插件。
 

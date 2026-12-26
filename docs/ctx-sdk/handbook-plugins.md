@@ -61,7 +61,7 @@ plugin-sdk.workspace = true
 |---|---|
 | `key = "example.echo"` | 服务键。宿主用它查找 provider，并核对双方的接口声明。 |
 | `version = "1.0"` | 服务契约版本，与插件的构建版本无关。 |
-| `accessor = "echo"` | 指定 Rust 访问器名称。服务键含点号、斜杠等无法用于 Rust 方法名的字符时必须指定。`ctx.echo()` 对应的服务键仍为 `example.echo`。 |
+| `accessor = "echo"` | 可选。省略时把键中的 `.`、`/`、`-` 换成 `_`，例如 `ctx.example_echo()`。显式写 `"echo"` 后调用 `ctx.echo()`。两者对应的服务键均为 `example.echo`。 |
 | `wire` | 显式生成参数和返回值的编解码函数。dylib 构建会自动生成所需代码，保留此标记便于同一契约在内置模式下使用。 |
 
 同一服务可以同时定义同步方法 `fn` 和异步方法 `async fn`。动态库调用的参数和返回值必须支持序列化与反序列化。跨动态库时，调用方统一用 `.await?` 等待名额和结果。内置模式直接调用同步方法时用 `?`。

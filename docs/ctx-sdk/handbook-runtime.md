@@ -129,7 +129,7 @@ echo-v1/
 | `id` | 必填。与显式插件 ID 或默认构建名一致，在同一个 profile 中不能重复。 |
 | `name` | 必填。使用 `build` 指定的构建名称，不含 `.so` 后缀。 |
 | `disabled` | 默认为 `false`。设为 `true` 时，宿主启动时跳过该插件，仍允许手动加载。 |
-| `config` | 传给插件的配置。`ctx.config_text()` 读取文本，对象和数组以 JSON 文本传入。 |
+| `config` | 传给插件的 JSON 值。用入口第二个参数或 `ctx.config_as::<T>()?` 读取指定类型。`ctx.config_text()` 仍可读取文本。 |
 | `discover` | 可选。省略时，动态库可发现当前作用域内可见的增量服务。`[]` 关闭发现。非空数组限定服务键或命名空间，例如 `["example.echo"]` 或 `["example.*"]`。最多 64 项，每项最多 128 字节，不能使用单独的 `*` 或 `null`。 |
 | `groups` | 调用方声明的服务组。示例 `[{"service":"format","name":"steps","members":["b","a"]}]` 指定按 b、a 的顺序取得客户端。 |
 | `owner` | 独立子插件的父插件 ID。须指向同一 profile 中的插件，禁止循环归属。省略时该插件为根插件。 |
@@ -280,7 +280,35 @@ kernel console --profile memory
 
 ### 动态启停记忆召回
 
-沿用 `memory` 配置，将调用方改为含可选依赖的 `scoped_reader.rs`。
+如果只在某次调用中使用记忆服务，直接写 `if let Some(memory) = ctx.get(MemoryService)? { … }`。如果希望记忆服务上线时挂载召回 Hook，撤下时自动清理，用 `ctx.inject`。这两种写法都不需要为作用域内允许发现的增量服务再写 `optional`。
+
+沿用 [scoped_reader.rs](../../sdk/interop/basic/scoped_reader.rs) 开头的导入、`Recall` 和 `Reader` 定义。只构建动态库时，从 `struct Lookup;` 起可以改写成下面的模块。宏会从 `ctx.provide`、`child.on` 和 `ctx.serial` 推导清单。
+
+~~~rust
+#[plugin(name = "reader")]
+mod reader {
+    use super::*;
+
+    fn apply(ctx: _) {
+        ctx.provide::<ReaderService>(Lookup)?;
+        ctx.inject::<MemoryService>(|child| {
+            child.on::<Recall>(|ctx, query| async move {
+                Ok(Some(ctx.memory().search(query.clone()).await?))
+            })?;
+            Ok(())
+        })?;
+    }
+
+    struct Lookup;
+    impl Reader for Lookup {
+        async fn run(&self, ctx: &Ctx<'_, Call>, query: String) -> Result<String> {
+            Ok(ctx.serial::<Recall>(&query).await?.unwrap_or_else(|| "basic".into()))
+        }
+    }
+}
+~~~
+
+仓库中的原文件同时用于内置构建，因此保留显式声明。两种写法都可沿用 `memory` 配置和下面的构建命令。
 
 ~~~sh
 kernel build scoped-reader --src sdk/interop/basic/scoped_reader.rs
