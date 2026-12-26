@@ -140,6 +140,9 @@ fn root_config_reload_distinguishes_types_with_identical_legacy_text() {
         #[plugin(name = "settings", provide(SettingsService))]
         pub fn apply(ctx: &mut Ctx<'_, Setup>) -> StartResult {
             let value = ctx.config_as::<Value>()?;
+            if value.is_array() {
+                return Err("settings reject arrays".into());
+            }
             let text = Value::String(ctx.config_text());
             ctx.provide::<SettingsService>(Snapshot(Value::Array(vec![value, text])))
         }
@@ -184,25 +187,47 @@ fn root_config_reload_distinguishes_types_with_identical_legacy_text() {
     let snapshot = |typed: Value, text: &str| {
         let status = run(dir, &["status"]);
         assert_eq!(status["pid"], host.0.id());
+        assert_eq!(status["selected"], json!({"settings":"settings"}));
+        // This singleton has no in-flight calls. After load returns, verify
+        // retirement before treating a mapping's serial as the current one.
+        let [current] = status["mapped"].as_array().unwrap().as_slice() else {
+            panic!("expected exactly one live settings image: {status}");
+        };
+        assert_eq!(current["id"], "settings");
+        assert_eq!(current.get("quarantine"), Some(&Value::Null));
         assert_eq!(
             run(dir, &["call", "settings", "read", "null"])["result"],
             json!([typed, text])
         );
-        status["mapped"][0]["serial"].as_u64().unwrap()
+        current["serial"].as_u64().unwrap()
     };
     let mut serial = snapshot(json!("123"), "123");
     for (input, typed, text) in [
         (Some(json!(123)), json!(123), "123"),
+        (Some(json!("")), json!(""), ""),
         (Some(Value::Null), Value::Null, fallback),
         (None, json!({"fallback": true}), fallback),
     ] {
         profile(input);
-        run(dir, &["load", "settings"]);
+        assert_eq!(run(dir, &["load", "settings"])["replaced"], true);
         let next = snapshot(typed, text);
         assert_ne!(serial, next);
         serial = next;
     }
-    run(dir, &["load", "settings"]);
+    // A candidate that fails during apply must leave the previous image
+    // callable. Restoring its configuration must then be a no-op.
+    profile(Some(json!([])));
+    let rejected = cli(dir)
+        .args(["load", "settings", "--plugins"])
+        .arg(dir)
+        .output()
+        .unwrap();
+    assert!(!rejected.status.success());
+    let error = String::from_utf8_lossy(&rejected.stderr);
+    assert!(error.contains("settings reject arrays"), "{error}");
+    assert_eq!(serial, snapshot(json!({"fallback": true}), fallback));
+    profile(None);
+    assert_eq!(run(dir, &["load", "settings"])["replaced"], false);
     assert_eq!(serial, snapshot(json!({"fallback": true}), fallback));
     run(dir, &["stop"]);
     assert!(host.0.wait().unwrap().success());
