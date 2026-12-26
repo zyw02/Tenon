@@ -25,44 +25,50 @@ fn task_gone(error: &io::Error) -> bool {
 
 // A filtered procfs can omit an entire PID directory, without returning
 // EACCES for any of the entries we can see. Only trust an unfiltered mount.
-fn proc_options(mounts: &str) -> Option<&str> {
-    let mut options = mounts.lines().filter_map(|line| {
-        let mut fields = line.split_ascii_whitespace();
-        if fields.nth(1)? == "/proc" && fields.next()? == "proc" {
-            fields.next()
-        } else {
-            None
-        }
-    });
-    let opts = options.next()?;
-    (options.next().is_none()
-        && opts
-            .split(',')
-            .all(|opt| !opt.starts_with("hidepid=") || matches!(opt, "hidepid=off" | "hidepid=0")))
-    .then_some(opts)
+fn proc_options(mountinfo: &str, id: u64) -> Option<&str> {
+    // A container may have several mounts stacked at /proc. Only the
+    // record for the fd we opened describes the processes we can see.
+    let line = mountinfo.lines().find(|line| {
+        line.split_ascii_whitespace()
+            .next()
+            .and_then(|s| s.parse().ok())
+            == Some(id)
+    })?;
+    let (mount, fs) = line.split_once(" - ")?;
+    let mut fields = mount.split_ascii_whitespace();
+    let mut info = fs.split_ascii_whitespace();
+    if fields.nth(3)? != "/" || fields.next()? != "/proc" || info.next()? != "proc" {
+        return None;
+    }
+    let opts = info.nth(1)?;
+    opts.split(',')
+        .all(|opt| !opt.starts_with("hidepid=") || matches!(opt, "hidepid=off" | "hidepid=0"))
+        .then_some(opts)
 }
 
-// /proc/self/fd/N keeps directory lookups relative to the open mount,
-// including on hosts where /proc shows an ancestor PID namespace.
+// Embedded hosts can call us from a thread with a private fd table.
 fn pinned(dir: &fs::File) -> std::path::PathBuf {
-    format!("/proc/self/fd/{}", dir.as_raw_fd()).into()
+    format!("/proc/thread-self/fd/{}", dir.as_raw_fd()).into()
+}
+
+fn mount_id(dir: &fs::File) -> io::Result<u64> {
+    fs::read_to_string(format!("/proc/thread-self/fdinfo/{}", dir.as_raw_fd()))?
+        .lines()
+        .find_map(|s| s.strip_prefix("mnt_id:")?.trim().parse().ok())
+        .ok_or_else(|| io::ErrorKind::InvalidData.into())
 }
 
 fn proc_view(dir: &fs::File) -> io::Result<(u64, u64, String)> {
-    let fdinfo = fs::read_to_string(format!("/proc/self/fdinfo/{}", dir.as_raw_fd()))?;
-    let id = fdinfo
-        .lines()
-        .find_map(|s| s.strip_prefix("mnt_id:")?.trim().parse().ok())
-        .ok_or(io::ErrorKind::InvalidData)?;
-    let mounts = fs::read(pinned(dir).join("self/mounts"))?;
-    let opts = proc_options(&String::from_utf8_lossy(&mounts))
+    let id = mount_id(dir)?;
+    let mounts = fs::read(pinned(dir).join("thread-self/mountinfo"))?;
+    let opts = proc_options(&String::from_utf8_lossy(&mounts), id)
         .ok_or(io::ErrorKind::PermissionDenied)?
         .to_owned();
     Ok((id, dir.metadata()?.ino(), opts))
 }
 
-// Completeness assumes stable visibility throughout sampling. These
-// checks catch a changed mount or policy, not a change undone mid-scan.
+// These checks catch a changed mount or policy, not a change undone mid-scan.
+// The scan is non-atomic: processes can enter or leave while we walk /proc.
 fn sample_children(
     procfs: &Path,
     scan: impl FnOnce(&Path) -> io::Result<BTreeSet<String>>,
@@ -122,8 +128,7 @@ fn task_name(comm: &[u8]) -> String {
 
 struct ProcessTasks {
     threads: Vec<String>,
-    // None means the list could not be verified. An empty set is evidence
-    // that the snapshot contained no children.
+    // None means the scan failed. An empty set means no children were observed.
     children: Option<BTreeSet<String>>,
 }
 
@@ -164,8 +169,11 @@ pub(super) fn with_example_contracts(mut contracts: Contracts) -> Result<Contrac
 impl Host {
     /// Detailed Linux diagnostics for trusted operators. Includes process-wide
     /// worker and mapping evidence in addition to this host's own selections.
-    /// A snapshot assumes stable procfs visibility while sampling. If that
-    /// cannot be verified, `children_complete` is false and `children` is null.
+    /// `children_scan_ok` reports whether we could scan unfiltered procfs.
+    /// A failed scan returns `children: null`. The scan is not atomic. Only
+    /// infer absence from an empty list if visibility and child membership
+    /// stayed stable for the entire scan. Trace process creation to catch
+    /// short-lived children or concurrent replacements.
     pub fn diagnostics(&self) -> Result<Value> {
         let stats = self.loader.report();
         let maps = fs::read_to_string("/proc/self/maps")?;
@@ -200,7 +208,7 @@ impl Host {
             })
             .count();
         let workers = shared_workers + dedicated_workers;
-        let status = json!({"pid":std::process::id(),"children":children,"children_complete":children.is_some(),
+        let status = json!({"pid":std::process::id(),"children":children,"children_scan_ok":children.is_some(),
             "threads":threads,"workers":workers,"selected":selected,
             "shared_workers":shared_workers,"dedicated_workers":dedicated_workers,
             "mapped":mapped,"proc_inodes":inodes,"unmapped":stats.unmapped,"bytes":stats.bytes});
@@ -310,16 +318,47 @@ mod tests {
     }
 
     #[test]
-    fn procfs_filters_prevent_an_empty_child_assertion() {
-        assert!(proc_options("").is_none());
-        for setting in ["1", "2", "4", "invisible", "ptraceable", "unknown"] {
-            assert!(
-                proc_options(&format!("proc /proc proc rw,hidepid={setting},nodev 0 0\n"))
-                    .is_none()
-            );
+    fn sampling_uses_the_calling_threads_fd_table() -> io::Result<()> {
+        std::thread::spawn(|| {
+            // SAFETY: only this temporary thread gets a private copy of the fd table.
+            if unsafe { libc::unshare(libc::CLONE_FILES) } != 0 {
+                let error = io::Error::last_os_error();
+                if error.kind() == io::ErrorKind::PermissionDenied {
+                    // Some container runtimes block unshare via seccomp.
+                    return Ok(());
+                }
+                return Err(error);
+            }
+            let dir = fs::File::open("/proc")?;
+            assert_eq!(fs::metadata(pinned(&dir))?.ino(), dir.metadata()?.ino());
+            assert!(mount_id(&dir)? > 0);
+            Ok(())
+        })
+        .join()
+        .unwrap()
+    }
+
+    #[test]
+    fn use_the_open_mount_even_if_another_proc_is_stacked_below_it() {
+        let mounts = "13 1 0:3 / /proc rw - proc proc rw,hidepid=2\n\
+                      14 13 0:6 / /proc rw shared:7 - proc proc rw,hidepid=0\n\
+                      15 14 0:8 / /proc rw - tmpfs tmpfs rw";
+        assert_eq!(proc_options(mounts, 14), Some("rw,hidepid=0"));
+        for id in [1, 13, 15] {
+            assert!(proc_options(mounts, id).is_none());
         }
-        assert!(proc_options("proc /proc proc rw,hidepid=0 0 0\n").is_some());
-        assert!(proc_options("proc /proc proc rw,nodev 0 0\n").is_some());
+        for setting in ["1", "2", "4", "invisible", "ptraceable", "unknown"] {
+            let line = format!("7 1 0:3 / /proc rw - proc proc rw,hidepid={setting},nodev");
+            assert!(proc_options(&line, 7).is_none());
+        }
+    }
+
+    fn set_mount(root: &Path, options: &str) -> io::Result<()> {
+        let id = mount_id(&fs::File::open(root)?)?;
+        fs::write(
+            root.join("thread-self/mountinfo"),
+            format!("{id} 1 0:3 / /proc rw - proc proc {options}\n"),
+        )
     }
 
     #[test]
@@ -329,9 +368,9 @@ mod tests {
         fs::create_dir(&root)?;
         let result = (|| -> io::Result<_> {
             for name in ["first", "second"] {
-                let me = root.join(name).join("self");
-                fs::create_dir_all(&me)?;
-                fs::write(me.join("mounts"), "proc /proc proc rw 0 0\n")?;
+                let mount = root.join(name);
+                fs::create_dir_all(mount.join("thread-self"))?;
+                set_mount(&mount, "rw")?;
             }
             let current = root.join("active");
             symlink("first", &current)?;
@@ -342,10 +381,7 @@ mod tests {
                 Ok(BTreeSet::new())
             });
             let filtered = sample_children(&current, |held| {
-                fs::write(
-                    held.join("self/mounts"),
-                    "proc /proc proc rw,hidepid=2 0 0\n",
-                )?;
+                set_mount(held, "rw,hidepid=2")?;
                 Ok(BTreeSet::new())
             });
             Ok((replaced, filtered))
@@ -375,8 +411,6 @@ mod tests {
             fs::write(thread.join("comm"), "aios-dylib-1\n")?;
             fs::write(parent.join("stat"), format!("{outer} (host) S 1 0"))?;
             symlink(outer.to_string(), root.join("self"))?;
-            let mounts = parent.join("mounts");
-            fs::write(&mounts, "proc /proc proc rw,hidepid=off 0 0\n")?;
             for (pid, parent) in [(outer + 1, outer), (outer + 2, local)] {
                 let proc = root.join(pid.to_string());
                 fs::create_dir(&proc)?;
@@ -388,12 +422,13 @@ mod tests {
             // If the creating thread exits, another thread can have been
             // sampled before it inherited the child. The group PPid stays put.
             symlink(&thread, root.join("thread-self"))?;
+            set_mount(&root, "rw,hidepid=off")?;
             fs::write(thread.join("children"), "")?;
             let visible = process_tasks(&root)?;
             fs::remove_file(thread.join("children"))?;
-            fs::write(&mounts, "proc /proc proc rw,hidepid=2 0 0\n")?;
+            set_mount(&root, "rw,hidepid=2")?;
             let filtered = process_tasks(&root)?;
-            fs::write(&mounts, "proc /proc proc rw 0 0\n")?;
+            set_mount(&root, "rw")?;
             let child_stat = root.join((outer + 1).to_string()).join("stat");
             fs::remove_file(&child_stat)?;
             let masked = process_tasks(&root)?;
@@ -435,7 +470,9 @@ mod tests {
         let ProcessTasks { threads, children } = tasks?;
         let current = fs::read("/proc/thread-self/comm")?;
         assert!(threads.contains(&task_name(&current)));
-        if proc_options(&String::from_utf8_lossy(&fs::read("/proc/self/mounts")?)).is_some() {
+        let mount = mount_id(&fs::File::open("/proc")?)?;
+        let info = fs::read("/proc/thread-self/mountinfo")?;
+        if proc_options(&String::from_utf8_lossy(&info), mount).is_some() {
             assert!(children.unwrap().contains(pid));
         } else {
             assert!(children.is_none());

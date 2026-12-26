@@ -75,7 +75,7 @@ def exercise(work):
                 lab.require(send("manifest", name)["package"] == name, name)
                 reply = send("load", name)
                 state = send("status")
-                lab.require(state["pid"] == host.pid and state["children_complete"] and state["children"] == [], state)
+                lab.require(state["pid"] == host.pid and state["children_scan_ok"] and state["children"] == [], state)
                 if name == "welcome":
                     lab.require(send("services")["services"] == [], state)
                 else:

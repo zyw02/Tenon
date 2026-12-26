@@ -48,7 +48,7 @@ def run(root):
             lab.require(error in row.get("error", "") if error else "error" not in row, (line, row))
             state = row.get("state", row)
             if "pid" in state:
-                lab.require(state["pid"] == host.pid and state["children_complete"] and state["children"] == [], state)
+                lab.require(state["pid"] == host.pid and state["children_scan_ok"] and state["children"] == [], state)
             return row
 
         def services():
