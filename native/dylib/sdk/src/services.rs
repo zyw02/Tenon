@@ -222,6 +222,11 @@ impl Description {
 
 #[doc(hidden)]
 pub trait Dispatch: Send + Sync {
+    // Validate implementation-dependent capabilities before binding a service.
+    // Ordinary service implementations have their methods checked by Rust.
+    fn check_contract(&self, _methods: &[(&str, u8)]) -> StartResult {
+        Ok(())
+    }
     fn needs_port(&self) -> bool {
         true
     }
@@ -238,6 +243,12 @@ pub trait Contract {
     type Client<'a>;
     fn erase(value: Self::Implementation) -> Box<dyn Dispatch>;
     fn client(client: Client<'_>) -> Self::Client<'_>;
+}
+
+pub(crate) fn checked_dispatch<S: Contract>(value: S::Implementation) -> Result<Box<dyn Dispatch>> {
+    let dispatch = S::erase(value);
+    dispatch.check_contract(S::METHODS)?;
+    Ok(dispatch)
 }
 
 #[doc(hidden)]
@@ -1028,6 +1039,12 @@ macro_rules! export_services {
         $crate::export_services!(@create $description, start, $apply);
     };
     (@create $description:path,$start:ident,$apply:expr) => {
+        // One exported record per service image, even with no service traits.
+        // An empty key is reserved for the contract format version.
+        #[used]
+        #[unsafe(link_section = ".aios.contracts")]
+        #[unsafe(no_mangle)]
+        pub static AIOS_SERVICE_CONTRACTS: [u8; 9] = *b"\0aios.v1\0";
         #[used]
         #[unsafe(link_section = ".aios.rustabi")]
         #[unsafe(no_mangle)]

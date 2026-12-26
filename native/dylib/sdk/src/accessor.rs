@@ -15,6 +15,9 @@ pub trait Property: Contract<Implementation = Accessor<Self::Value>> {
 pub trait Writable: Property {}
 
 impl<T: Serialize + DeserializeOwned + Send + Sync + 'static> Dispatch for Accessor<T> {
+    fn check_contract(&self, methods: &[(&str, u8)]) -> Result<()> {
+        self.check_setter(methods.contains(&("set", 1)))
+    }
     fn invoke<'a>(&'a self, ctx: &'a Ctx<'_, Call>, method: &'a str, value: Value) -> Pending<'a> {
         Box::pin(async move {
             match method {

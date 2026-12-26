@@ -194,27 +194,33 @@ fn identifier(value: &str, service: bool) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b) || (service && b == b'/'))
 }
 
-fn validate(shape: &Shape) -> Result<()> {
+// Compiled traits and declared incremental bindings share the same method
+// and version format. Namespace and named-binding policy belong to the host.
+pub(super) fn valid_interface(shape: &Shape) -> bool {
     let version = shape
         .version
         .split_once('.')
         .and_then(|(a, b)| a.parse::<u16>().ok().zip(b.parse::<u16>().ok()));
+    version.is_some_and(|(a, b)| shape.version == format!("{a}.{b}"))
+        && (1..=128).contains(&shape.methods.len())
+        && shape.methods.len() == shape.signatures.len()
+        && shape.methods.keys().all(|method| {
+            identifier(method, false)
+                && shape
+                    .signatures
+                    .get(method)
+                    .is_some_and(|s| !s.trim().is_empty() && s.len() <= 4096)
+        })
+}
+
+fn validate(shape: &Shape) -> Result<()> {
     if !identifier(base(&shape.key), true)
         || shape
             .key
             .split_once('#')
             .is_some_and(|(_, n)| !identifier(n, false))
         || shape.key.starts_with("aios.")
-        || !version.is_some_and(|(a, b)| shape.version == format!("{a}.{b}"))
-        || !(1..=128).contains(&shape.methods.len())
-        || shape.methods.len() != shape.signatures.len()
-        || shape.methods.keys().any(|method| {
-            !identifier(method, false)
-                || !shape
-                    .signatures
-                    .get(method)
-                    .is_some_and(|s| !s.trim().is_empty() && s.len() <= 4096)
-        })
+        || !valid_interface(shape)
     {
         return Err(format!("invalid incremental service contract {}", shape.key).into());
     }
