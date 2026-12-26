@@ -226,15 +226,30 @@ fn admission_rejects_mixed_image_before_replacing_an_approved_package() {
         pub trait Memory { async fn search(&self, query: String) -> Result<String>; }
         #[service(key = "cache", version = "1.0", wire)]
         pub trait Cache { async fn clear(&self) -> Result<()>; }
+        #[accessor(key = "enabled", version = "2.0", value = bool, writable)]
+        pub struct Enabled;
+        #[accessor(key = "fixed", version = "1.0", value = bool)]
+        pub struct Fixed;
         #[plugin(name = "reader", optional(MemoryService))]
         pub fn apply(_ctx: &mut Ctx<'_, Setup>) -> StartResult { Ok(()) }
     "#;
     profile(&["cache"]);
     let digest = build(source);
     let reader = fs::File::open(dir).unwrap();
+    reader.try_lock().unwrap();
+    for action in ["check", "install"] {
+        let rejected = admit(action, &digest);
+        let err = String::from_utf8_lossy(&rejected.stderr);
+        assert!(
+            !rejected.status.success() && err.contains("busy"),
+            "{action}: {err}"
+        );
+    }
+    reader.unlock().unwrap();
     reader.try_lock_shared().unwrap();
     assert!(admit("check", &digest).status.success());
     assert!(!admit("install", &digest).status.success());
+    assert!(!dir.join("reader.approved.json").exists());
     drop(reader);
     let ok = admit("install", &digest);
     assert!(
@@ -247,6 +262,17 @@ fn admission_rejects_mixed_image_before_replacing_an_approved_package() {
             .map(|name| fs::read(dir.join(name)).unwrap())
     };
     let original = read();
+    // Even an unused service must survive linker garbage collection. Reading
+    // its contract must not add it to the portable list of dependencies.
+    let compiled = dylib_loader::services::image_contracts(&dir.join("reader.so")).unwrap();
+    let mut keys: Vec<_> = compiled.iter().map(|shape| shape.key.as_str()).collect();
+    keys.sort_unstable();
+    assert_eq!(keys, ["cache", "enabled", "fixed", "memory"]);
+    let property = |key: &str| compiled.iter().find(|s| s.key == key).unwrap();
+    assert_eq!(property("enabled").version, "2.0");
+    assert_eq!(property("enabled").methods["set"], 1);
+    assert_eq!(property("fixed").methods["get"], 0);
+    assert!(!property("fixed").methods.contains_key("set"));
     // A local grant authorizes a lookup, not a portable dependency.
     let public: Value = serde_json::from_slice(&original[1]).unwrap();
     let imports = public["contracts"]["inject"].as_array().unwrap();
