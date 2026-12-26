@@ -96,12 +96,19 @@ pub(super) struct GroupBinding {
     members: Vec<String>,
 }
 
+// Only omission selects the default. Preserve an explicit JSON null.
+fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    deserializer: D,
+) -> std::result::Result<Option<T>, D::Error> {
+    T::deserialize(deserializer).map(Some)
+}
+
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Row {
     pub(super) id: String,
     pub(super) name: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "present")]
     pub(super) config: Option<Value>,
     #[serde(default)]
     pub(super) disabled: bool,
@@ -258,12 +265,14 @@ impl Approved {
         // SAFETY: the operator exclusively controls the approval directory and
         // has reviewed the approved plugins for this SDK, build and allocator.
         // Third-party uploads must never be allowed to write approval records.
-        let config = match config {
-            Some(Value::String(text)) => text.clone(),
-            Some(value) => serde_json::to_string(value)?,
-            None => self.config.clone(),
+        let mut image = unsafe {
+            Artifact::approved_with_profile(
+                dir.join(format!("{name}.so")),
+                hash,
+                &self.config,
+                config,
+            )
         };
-        let mut image = unsafe { Artifact::approved(dir.join(format!("{name}.so")), hash, config) };
         if self.shared {
             // SAFETY: the extra approval covers cooperative work, no TLS or jobs.
             image = unsafe { image.allow_shared() };
@@ -276,6 +285,16 @@ impl Approved {
 mod tests {
     use super::slot;
     use std::{sync::Barrier, thread};
+
+    #[test]
+    fn a_null_profile_config_is_an_explicit_override() {
+        let config = |json: &str| serde_json::from_str::<super::Row>(json).unwrap().config;
+        assert_eq!(config(r#"{"id":"a","name":"a"}"#), None);
+        assert_eq!(
+            config(r#"{"id":"a","name":"a","config":null}"#),
+            Some(serde_json::Value::Null)
+        );
+    }
 
     #[test]
     fn concurrent_hosts_never_get_another_profiles_component_id() {
