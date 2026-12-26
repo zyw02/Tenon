@@ -48,7 +48,22 @@ fn snapshot(paths: impl IntoIterator<Item = PathBuf>) -> Inputs {
         .collect()
 }
 
-fn local_sources(source: &Path) -> BTreeMap<PathBuf, std::time::SystemTime> {
+// A digest obtained *after* rustc exits cannot prove which bytes rustc read.
+// A new dependency therefore needs one confirming build with a known input
+// digest. Keep failed attempts' paths too, so a stable error cannot spin.
+fn needs_confirmation(inputs: &mut Inputs, next: Inputs, complete: bool) -> bool {
+    let changed = next
+        .iter()
+        .any(|(path, hash)| inputs.get(path) != Some(hash));
+    if complete {
+        *inputs = next;
+    } else {
+        inputs.extend(next);
+    }
+    changed
+}
+
+fn local_sources(source: &Path) -> BTreeMap<PathBuf, Option<std::time::SystemTime>> {
     let mut files = BTreeMap::new();
     let Some(parent) = source.parent() else {
         return files;
@@ -58,12 +73,9 @@ fn local_sources(source: &Path) -> BTreeMap<PathBuf, std::time::SystemTime> {
     let mut budget = 4096;
     let mut pending = vec![parent.to_owned()];
     while let Some(dir) = pending.pop() {
-        // A missing include_str! or include_bytes! input may not have an
-        // entry in dep-info yet. Watch directory membership for creations
-        // without reacting to writes to unrelated files such as build logs.
-        if let Ok(modified) = dir.metadata().and_then(|m| m.modified()) {
-            files.insert(dir.clone(), modified);
-        }
+        // Compare directory membership rather than directory mtimes. A
+        // failed rustc invocation can create and remove its own temp files.
+        files.insert(dir.clone(), None);
         let Ok(entries) = fs::read_dir(dir) else {
             continue;
         };
@@ -84,11 +96,16 @@ fn local_sources(source: &Path) -> BTreeMap<PathBuf, std::time::SystemTime> {
                 {
                     pending.push(entry.path());
                 }
-            } else if kind.is_file()
-                && entry.path().extension().is_some_and(|ext| ext == "rs")
-                && let Ok(modified) = entry.metadata().and_then(|m| m.modified())
-            {
-                files.insert(entry.path(), modified);
+            } else if kind.is_file() {
+                // Creating a missing include_str! input must be visible, but
+                // appending to a build log must not trigger another attempt.
+                let path = entry.path();
+                let modified = if path.extension().is_some_and(|ext| ext == "rs") {
+                    entry.metadata().and_then(|m| m.modified()).ok()
+                } else {
+                    None
+                };
+                files.insert(path, modified);
             }
         }
     }
@@ -96,31 +113,21 @@ fn local_sources(source: &Path) -> BTreeMap<PathBuf, std::time::SystemTime> {
 }
 
 impl Session<'_> {
-    fn rebuild(&self, inputs: &mut Inputs) -> Result<()> {
+    fn rebuild(&self, inputs: &mut Inputs) -> Result<bool> {
         let dist = Stage::new(self.directory)?;
         let dep = dist.0.join("inputs.d");
         let build = package::compile(self.home, self.name, &self.source, &dist.0, Some(&dep));
-        if let Err(error) = build {
-            // Even a failed type check may emit dep-info. Keep previous paths
-            // as well, so fixing a broken module can recover the session.
-            let info = fs::read_to_string(dep).unwrap_or_default();
-            for path in dependencies(&info) {
-                inputs
-                    .entry(path.clone())
-                    .or_insert_with(|| files::sha(&path).ok());
-            }
-            return Err(error);
+        let info = match fs::read_to_string(dep) {
+            Ok(info) => info,
+            Err(_) if build.is_err() => String::new(),
+            Err(e) => return Err(e.into()),
+        };
+        let next = snapshot(dependencies(&info).chain([self.source.clone()]));
+        if needs_confirmation(inputs, next, build.is_ok()) {
+            // Do not approve, publish or run a possibly stale first version.
+            return Ok(true);
         }
-        let info = fs::read_to_string(dep)?;
-        // Preserve pre-build digests so edits made during compilation trigger
-        // a second build, even if rustc already read the previous contents.
-        let mut next = snapshot(dependencies(&info).chain([self.source.clone()]));
-        for (path, old) in inputs.iter() {
-            if let Some(current) = next.get_mut(path) {
-                *current = old.clone();
-            }
-        }
-        *inputs = next;
+        build?;
         let doc = manifest::read(&dist.0.join(self.name).join("plugin.json"))?;
         let id = doc["id"].as_str().ok_or("missing plugin id")?;
         let sha = doc["dylib"]["sha256"]
@@ -144,20 +151,23 @@ impl Session<'_> {
             shared: false,
         }
         .verify(self.name, true)?;
-        control::request(self.directory, PROFILE, &format!("load {}", self.name))
+        control::request(self.directory, PROFILE, &format!("load {}", self.name))?;
+        Ok(false)
     }
 
     fn watch(&self, stop: mpsc::Receiver<()>) {
         let mut inputs = snapshot([self.source.clone()]);
         loop {
-            // Syntax errors can prevent rustc from listing a new module.
-            // Track local source edits until it can provide a complete list.
-            let mut local = self.rebuild(&mut inputs).err().map(|e| {
-                let files = local_sources(&self.source);
-                eprintln!("dev: {e}; waiting for changes");
-                files
-            });
-            let mut dirty = false;
+            // A syntax error can prevent dep-info. Start the fallback before
+            // compiling so a fix saved during that failed attempt is visible.
+            let before = local_sources(&self.source);
+            let (mut dirty, mut local) = match self.rebuild(&mut inputs) {
+                Ok(confirm) => (confirm, None),
+                Err(e) => {
+                    eprintln!("dev: {e}; waiting for changes");
+                    (false, Some(before))
+                }
+            };
             loop {
                 if !matches!(
                     stop.recv_timeout(POLL),
@@ -221,6 +231,54 @@ pub(super) fn run(home: &Path, name: &str, source: &Path, config: Option<Value>)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_input_edited_after_the_compiler_read_it_is_confirmed_once() {
+        let temp = Stage::new(&std::env::temp_dir()).unwrap();
+        let source = temp.0.join("lib.rs");
+        let text = temp.0.join("message.txt");
+        fs::write(&source, "const _: &str = include_str!(\"message.txt\");").unwrap();
+        fs::write(&text, "old").unwrap();
+        let mut inputs = snapshot([source.clone()]);
+        let dependencies = || snapshot([source.clone(), text.clone()]);
+        // Model the precise race without sleeping or comparing timestamps.
+        assert_eq!(fs::read_to_string(&text).unwrap(), "old");
+        fs::write(&text, "new").unwrap();
+        assert!(needs_confirmation(&mut inputs, dependencies(), true));
+        assert!(!needs_confirmation(&mut inputs, dependencies(), true));
+
+        // The watcher already knows the next edit before starting rustc.
+        // It should take just one build if nothing changes while compiling.
+        fs::write(&text, "third").unwrap();
+        inputs = dependencies();
+        assert!(!needs_confirmation(&mut inputs, dependencies(), true));
+    }
+
+    #[test]
+    fn failed_compilation_keeps_old_inputs_without_retrying_stable_errors() {
+        let old = PathBuf::from("old.rs");
+        let mut inputs = Inputs::from([(old.clone(), Some("old".to_owned()))]);
+        let partial = Inputs::from([(PathBuf::from("new.rs"), Some("new".to_owned()))]);
+        assert!(needs_confirmation(&mut inputs, partial.clone(), false));
+        assert!(inputs.contains_key(&old));
+        assert!(!needs_confirmation(&mut inputs, partial.clone(), false));
+        assert!(!needs_confirmation(&mut inputs, partial, true));
+        assert!(!inputs.contains_key(&old));
+    }
+
+    #[test]
+    fn failure_fallback_notices_new_resources_but_ignores_compiler_churn() {
+        let temp = Stage::new(&std::env::temp_dir()).unwrap();
+        let source = temp.0.join("lib.rs");
+        let log = temp.0.join("dev.log");
+        fs::write(&log, "").unwrap();
+        let before = local_sources(&source);
+        drop(Stage::new(&temp.0).unwrap());
+        fs::write(&log, "failed").unwrap();
+        assert_eq!(local_sources(&source), before);
+        fs::write(temp.0.join("message.txt"), "ready").unwrap();
+        assert_ne!(local_sources(&source), before);
+    }
 
     #[test]
     fn syntax_error_fallback_finds_nested_sources_without_following_links() {
