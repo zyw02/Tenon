@@ -377,6 +377,30 @@ GitHub Actions 使用 `sh verification/check.sh --mutations` 执行[模型清单
 
 ### 运行时与跨包验证
 
+**作用域与按名称查询**
+
+作用域发现只查询本次调用的已提交绑定。[父作用域导出](../src/runtime/composition.rs)在生成子作用域绑定前排除未就绪、已撤回及被隔离的键。[名称索引](../src/service/imports.rs)从这些绑定构建。[枚举与单键查询](../src/service/client.rs)共用[调用方权限检查](../src/service.rs)，继续检查就绪状态，并沿正常依赖路径进入服务。[父子作用域回归](../tests/ctx.rs)检查继承、按名隔离、兄弟作用域、父级撤回和恢复。
+
+动态库有两条路径。[内联回调](../native/dylib/src/events.rs)的 `Frame` 在调用方视图上执行 `get` 和 `discovery::keys`。[所有者线程](../native/dylib/src/services.rs)的 `Proxy` 用 `visible_service_keys` 生成本次调用的名称快照，描述和调用仍由宿主在同一调用方视图执行 `ctx.get(key)`。[跨库用例](../sdk/interop/tests/discovery.py)分别构建两类调用方，验证相邻命名空间、调用自身、提供方撤回和运行中变更授权等边界。
+
+[宿主发现授权](../src/interception.rs)允许宿主为一种服务显式选择作用域内发现。没有授权时仍关闭发现。作用域授权和显式允许列表可以按任意顺序配置，最终只允许发现当前作用域内命中列表的服务。多次传入非空列表会累加允许项，空列表清空允许项并关闭发现。授权判断后还要经过[当前调用的可见性检查](../src/service/client.rs)。
+
+[增量服务适配器](../sdk/src/discovery.rs)用 `#` 区分同一服务的多个实现。[内核](../src/assembly.rs)在 `Catalog::register` 收到完整清单时，按这个约定保留显式依赖、具名绑定、服务组和自身导出的类型名与服务名。比如，`text#blue` 占用 `text`，不影响 `text2`。普通服务名中的 `#` 保持字面含义。直接使用内核注册的组件和通过 SDK 安装的组件遵守同一套规则。
+
+[装配模型](../verification/extensions.rs)把契约抽象成标识，证明可见集合与允许列表取交集不会扩大范围，导入和导出映射所得的键和类型名不会出现在发现结果中，叠加过滤条件不会扩大可见范围，同一目录接受的两份契约在共同键上一致。模型假设输入已正确编码和筛选。实际授权、作用域和绑定行为分别由[内核测试](../tests/ctx.rs)及[SDK 查询测试](../sdk/tests/lookup.rs)验证。
+
+[宿主追加授权](../src/assembly.rs)时，`Catalog::grant_lookup` 在写入强类型导入的同时保留它的服务名。仅采用共享名称空间的适配器启用此规则。[局部注入](../src/service/scoped.rs)和[运行中挂载](../src/service/scoped/control.rs)都经过 `Registration::create`。依赖必须来自登记清单或当前隔离标签。`activate` 沿用原所有者清单，分支的依赖只用于选择绑定，不会新增公开授权。私有类型的隔离标签只在该视图中遮蔽同名发现，外层权限不变。
+
+回归 `injected_and_mounted_listeners_respect_a_late_typed_grant` 在 SDK 登记后追加强类型 `memory`，并提供同名增量服务。启动时注入和运行时挂载的监听都能使用强类型绑定，枚举只返回另一个获准名称。撤回和恢复提供方后，两处监听仍然遵循原来的限制。
+
+[局部隔离](../src/service/scoped.rs)也按 `ServiceKey::reserved_names` 解释地址。组件隔离 `other#local` 后，当前作用域的目录、`get_discovered` 和没有显式声明的 `get_named` 都不会返回公开的 `other`。外层仍可访问它。隔离完整地址时，显式具名查询可以取得私有实现。Rust 测试用 `demo.named2` 核对局部与外层各自返回的值。
+
+**动态库登记和换版**
+
+[宿主](../host/src/runtime.rs)在启动和首次执行 `load` 时都调用 `Plugin::register_async`。[加载器](../native/dylib/src/services.rs)的 `resolve_description` 先把服务、组和导出写入实际清单，再由 `Plugin::factory` 将这份清单交给 SDK 的 `host::register_with_async`。同步入口 `Plugin::register` 走 `host::register_with`。两者最终都通过 [`Catalog::register`](../src/assembly.rs) 安装组件。宿主和适配器的限制取交集，限制本身不能授予访问权。查询时只读已保存的规则，不会执行宿主回调。此时尚未打开动态库，也没有选择内联或所有者线程回调。
+
+换版时，宿主先比对登记的接口和授权。授权变更必须先移除再登记。`Deployment::replace_or_select` 只替换原服务的实现，或使用原工厂生成新的选择，两条路径都沿用已登记清单。[跨库回归](../sdk/interop/tests/discovery.py)在允许列表中显式加入调用者导出的 `demo.browser`，用同一份源文件和新配置替换调用者，分别验证两种回调的枚举、按名调用、自身排除和其他服务的正常访问。测试还验证修改授权不会改变当前实例，移除后重新装载才采用新授权。
+
 **宿主如何处理监听快照**
 
 获取快照和实际执行是两个时点。以下链接固定在 `4ca0ca6`，可对照手册中的动态库行为。

@@ -996,9 +996,17 @@ impl<'view> CallContext<'view> {
     }
 
     #[cfg(feature = "ctx")]
+    // Permission for one key, shared by enumeration, lookup and invocation.
+    // A grant cannot create a binding. Resolution still uses the caller's
+    // committed generation, including its filtered parent exports.
     fn discoverable<S: Service>(&self, key: ServiceKey) -> bool {
         let Some(name) = key.name else { return false };
         if key.service != S::ID || !self.owner.dynamic_lookups {
+            return false;
+        }
+        // A public binding's readiness says nothing about a local override.
+        // Exact private addresses stay available through explicit get_named.
+        if self.local.labels.shadows_discovery::<S>(key) {
             return false;
         }
         // Explicit imports, including aliases and group targets, keep their

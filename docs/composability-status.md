@@ -128,6 +128,7 @@
 
 ### 统一 SDK 与运行期间新增契约
 
+- [作用域内发现](../tests/ctx.rs)验证当前调用不能跨作用域解析服务、枚举自身或读取组成员。[按名称查询](../sdk/tests/lookup.rs)对照 SDK 和内核命名客户端，验证具名依赖、服务组和自身导出都能阻止作用域或通配授权下的回退，同时保留显式默认绑定和其他名称。
 - [相同源码验证](../sdk/interop/tests/portable.rs)和[动态库验证](../sdk/interop/tests/lab.py)共用插件入口、服务、事件和 Hook 定义。内置和动态库两种构建下均验证审批拒绝与正常执行。新增主题、阶段化 Hook 和服务随批准的插件交付。[Echo](../sdk/interop/basic/echo.rs) 在内置测试宿主和未预编译业务契约的动态库宿主均返回 `hello`。
 - [按名发现验证](../sdk/interop/tests/discovery.py)在调用方启动后生成随机契约。提供方调用一次编译器，宿主、SDK 和原调用方的文件摘要、修改时间与 inode 均不变。覆盖专用回调通道、直接调用、同一服务换版、撤回、恢复和默认拒绝。[混合装配](../native/dylib/tests/services.rs)覆盖内置调用方发现及撤回动态库服务。
 - [SDK 服务查询](../sdk/tests/lookup.rs)和[动态库查询](../sdk/interop/tests/lookup.rs)对照 `ctx.get(name)` 与 `ctx.get(Service)`。已声明的依赖使用声明的绑定，隔离、缺失或撤回时不会绕过原绑定查询其他提供方。通用调用方可以直接按名查询获准的增量服务，无需先列目录。

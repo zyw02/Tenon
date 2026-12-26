@@ -111,6 +111,18 @@ fn expand(
     target: Backend,
 ) -> syn::Result<Tokens> {
     let Backend { image, sdk } = target;
+    // Private to the resident service adapter. Images cannot define how
+    // names in a host namespace are interpreted.
+    let mut slots = Tokens::new();
+    if !image
+        && let Some(i) = input
+            .attrs
+            .iter()
+            .position(|a| a.path().is_ident("__slot_separator"))
+    {
+        let sep = input.attrs.remove(i).parse_args::<syn::LitChar>()?;
+        slots = quote!(const SLOT_SEPARATOR: ::core::option::Option<char> = ::core::option::Option::Some(#sep););
+    }
     let name = &input.ident;
     let vis = &input.vis;
     let key = key.ok_or_else(|| Error::new(name.span(), "missing service key"))?;
@@ -692,6 +704,7 @@ fn expand(
             pub const METHODS: &'static [&'static str] = &[#(#methods),*];
         }
         impl ::#sdk::__private::Service for #marker {
+            #slots
             #codec
             const ASYNC_ONLY: bool = #async_only;
             const HAS_ASYNC_METHODS: ::core::option::Option<bool> = ::core::option::Option::Some(#has_async);

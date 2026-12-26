@@ -7,6 +7,119 @@ use vstd::prelude::*;
 
 verus! {
 
+/// A key denotes a default service family. Reserved families include own
+/// exports, explicit imports, groups and resident contracts. A shape id
+/// represents the complete version, arity and signature tuple.
+pub open spec fn projected(compiled: Map<nat,nat>, grants: Set<nat>, reserved: Set<nat>)
+    -> Map<nat,nat>
+{
+    compiled.restrict(grants.difference(reserved))
+}
+
+pub open spec fn accepted(shapes: Map<nat,nat>, catalog: Map<nat,nat>) -> bool {
+    forall|k:nat| #[trigger] shapes.dom().contains(k) ==>
+        catalog.dom().contains(k) && shapes[k] == catalog[k]
+}
+
+/// Adding compiled interfaces cannot widen the grants or override a route.
+/// Once the catalog accepts both sides, every selected live provider agrees
+/// with the consumer, regardless of which side registered first.
+pub proof fn typed_discovery(compiled: Map<nat,nat>, grants: Set<nat>, reserved: Set<nat>,
+                             catalog: Map<nat,nat>, providers: Map<nat,nat>, key: nat)
+    requires
+        accepted(projected(compiled,grants,reserved),catalog),
+        accepted(providers,catalog),
+    ensures
+        projected(compiled,grants,reserved).dom().contains(key) <==>
+            compiled.dom().contains(key) && grants.contains(key) && !reserved.contains(key),
+        projected(compiled,grants,reserved).dom().contains(key) && providers.dom().contains(key)
+            ==> compiled[key] == providers[key],
+{
+    let selected = projected(compiled,grants,reserved);
+    if selected.dom().contains(key) && providers.dom().contains(key) {
+        assert(selected[key] == compiled[key]);
+        assert(selected[key] == catalog[key]);
+        assert(providers[key] == catalog[key]);
+    }
+}
+
+/// A missing list leaves scope visibility unchanged. An explicit list
+/// can only restrict it, including the empty list.
+pub open spec fn discovery_view(visible: Set<nat>, allow: Option<Set<nat>>) -> Set<nat> {
+    match allow {
+        None => visible,
+        Some(names) => visible.intersect(names),
+    }
+}
+
+pub proof fn scoped_discovery(visible: Set<nat>, allow: Option<Set<nat>>, key: nat)
+    ensures
+        discovery_view(visible,allow).contains(key) ==> visible.contains(key),
+        discovery_view(visible,None).contains(key) == visible.contains(key),
+        !discovery_view(visible,Some(Set::empty())).contains(key),
+        allow.is_some() ==> (discovery_view(visible,allow).contains(key)
+            <==> visible.contains(key) && allow.unwrap().contains(key)),
+{}
+
+/// The adapter projects complete import and export addresses onto public
+/// families before registration. Distinct addresses can reserve the same key.
+/// Rust tests cover the actual name encoding and the adapter entry points.
+pub open spec fn fallback_names(visible: Set<nat>, allow: Option<Set<nat>>,
+                               imports: Map<nat,nat>, exports: Map<nat,nat>) -> Set<nat> {
+    discovery_view(visible,allow).difference(imports.values().union(exports.values()))
+}
+
+pub proof fn reserved_families(visible: Set<nat>, allow: Option<Set<nat>>,
+                               imports: Map<nat,nat>, exports: Map<nat,nat>,
+                               slot: nat, key: nat)
+    ensures
+        imports.dom().contains(slot) ==>
+            !fallback_names(visible,allow,imports,exports).contains(imports[slot]),
+        exports.dom().contains(slot) ==>
+            !fallback_names(visible,allow,imports,exports).contains(exports[slot]),
+        fallback_names(visible,allow,imports,exports).contains(key) <==>
+            discovery_view(visible,allow).contains(key)
+            && !imports.values().contains(key) && !exports.values().contains(key),
+{
+    if imports.dom().contains(slot) {
+        assert(imports.values().contains(imports[slot]));
+    }
+    if exports.dom().contains(slot) {
+        assert(exports.values().contains(exports[slot]));
+    }
+}
+
+/// Each filter is represented by the names it accepts. The host set can
+/// itself be the result of previous filters. A later adapter can only narrow
+/// it, and names of adapter types stay reserved alongside family names.
+pub open spec fn restrict_names(candidates: Set<nat>, types: Set<nat>,
+                               host: Set<nat>, adapter: Set<nat>) -> Set<nat> {
+    candidates.difference(types).intersect(host).intersect(adapter)
+}
+
+pub proof fn cumulative_filters(candidates: Set<nat>, types: Set<nat>,
+                                host: Set<nat>, adapter: Set<nat>, key: nat)
+    ensures
+        restrict_names(candidates,types,host,adapter).contains(key) <==>
+            candidates.contains(key) && !types.contains(key)
+            && host.contains(key) && adapter.contains(key),
+        restrict_names(candidates,types,host,adapter).contains(key) ==
+            restrict_names(candidates,types,adapter,host).contains(key),
+        !restrict_names(Set::empty(),types,host,adapter).contains(key),
+{}
+
+/// A later typed grant reserves its name in the enclosing manifest. A
+/// private view can hide further names without changing the parent's set.
+pub proof fn derived_discovery(candidates: Set<nat>, types: Set<nat>, late: nat,
+                              local: Set<nat>, host: Set<nat>, adapter: Set<nat>, key: nat)
+    ensures
+        restrict_names(candidates,types.insert(late),host,adapter).contains(key) <==>
+            restrict_names(candidates,types,host,adapter).contains(key) && key != late,
+        restrict_names(candidates,types.insert(late).union(local),host,adapter).contains(key) <==>
+            restrict_names(candidates,types.insert(late),host,adapter).contains(key)
+            && !local.contains(key),
+{}
+
 /// A path starts at a child and follows direct ownership (or required
 /// service) edges towards its ancestors. The path may have any finite depth.
 pub open spec fn follows(edges: Seq<Vec<usize>>, path: Seq<int>) -> bool {

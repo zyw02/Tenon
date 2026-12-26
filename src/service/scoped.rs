@@ -165,6 +165,19 @@ impl Labels {
         }
         into[start..].reverse();
     }
+    pub(super) fn shadows_discovery<S: Service>(&self, key: ServiceKey) -> bool {
+        self.iter().any(|entry| match entry {
+            Attribute::Isolation(local, _) => {
+                *local == key
+                    || S::SLOT_SEPARATOR.is_some_and(|sep| {
+                        local
+                            .reserved_names(S::ID, sep)
+                            .any(|name| key.name == Some(name))
+                    })
+            }
+            _ => false,
+        })
+    }
     pub(super) fn lookup(&self, key: ServiceKey) -> Option<ScopeLabel> {
         self.iter().find_map(|entry| match entry {
             Attribute::Isolation(k, label) if *k == key => Some(*label),
@@ -538,6 +551,8 @@ impl Registration {
         config: ConfigSpec,
         apply: Body,
     ) -> Result<Arc<Self>, CallError> {
+        // Both setup-time inject and CallContext::mount use this check.
+        // Required keys select dependencies, never additional public imports.
         for dep in &required {
             let key = dep.key();
             if labels.lookup(key).is_none()
@@ -784,6 +799,8 @@ impl Activations {
             let active = if let Some(active) = reused.filter(|_| reuse) {
                 active
             } else {
+                // Branches retain the same manifest, including typed name
+                // reservations. Private routes remain in the inherited labels.
                 let mut part = Started::new(owner.manifest.clone());
                 self.journal
                     .get_or_insert_default()

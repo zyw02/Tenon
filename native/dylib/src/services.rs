@@ -467,6 +467,9 @@ impl Plugin {
         }
         Ok(doc)
     }
+    // Both entry points pass the complete manifest from resolve_description
+    // to plugin_sdk::host::register_with[_async]. Catalog::register reserves
+    // names before the loader opens an image and chooses its callback mode.
     pub fn register(self, target: &mut impl PluginRegistry, host: &Host) -> Result<Registered> {
         let (manifest, factory) = self.factory(host);
         let f = factory.clone();
@@ -812,6 +815,8 @@ impl Deployment {
     /// If a candidate adds local children, effects or private bindings, its
     /// setup is consumed once by the returned target, never run twice.
     pub async fn replace_or_select(&self, image: Artifact) -> Result<Replacement> {
+        // Neither the edit below nor a target built with this slot's factory
+        // registers a new manifest. Both keep the enrolled discovery policy.
         let mut state = self
             .slot
             .state
@@ -951,6 +956,8 @@ impl Proxy {
                     .ok_or_else(|| format!("plugin did not declare {key}"))?;
                 dependency.invoke(ctx, method, payload).await
             }
+            // An owner-thread snapshot is for lookup only. Resolve again
+            // on the admitted caller's SDK view for each nested operation.
             Operation::Describe => ctx.get(key)?.ok_or("service unavailable")?.describe().await,
             Operation::Call(method) => {
                 ctx.get(key)?

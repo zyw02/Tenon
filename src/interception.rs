@@ -59,27 +59,52 @@ type Layers = BTreeMap<Key, Vec<Layer>>;
 
 #[cfg(feature = "ctx")]
 #[derive(Clone, Debug, Default)]
+struct Discovery {
+    // Restrictions alone never grant discovery. Once supplied, an explicit
+    // list (even empty) takes precedence over a scope-wide opt-in.
+    scoped: bool,
+    patterns: Option<BTreeSet<String>>,
+    slots: Option<(crate::ServiceId, char)>,
+    reserved: BTreeSet<&'static str>,
+    separators: BTreeSet<char>,
+}
+
+#[cfg(feature = "ctx")]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct Declarations {
     injection: Layers,
-    discovery: BTreeMap<TypeId, BTreeSet<String>>,
+    discovery: BTreeMap<TypeId, Discovery>,
     #[cfg(feature = "contract-metadata")]
     descriptor: Option<Arc<dyn std::any::Any + Send + Sync>>,
 }
 
 #[cfg(feature = "ctx")]
 impl crate::Manifest {
+    fn discovery_mut<S: Service>(&mut self) -> &mut Discovery {
+        let data = Arc::make_mut(self.declarations.get_or_insert_default());
+        data.discovery.entry(TypeId::of::<S>()).or_insert_with(|| {
+            let mut policy = Discovery::default();
+            if let Some(sep) = S::SLOT_SEPARATOR {
+                policy.slots = Some((S::ID, sep));
+                policy.separators.insert(sep);
+            }
+            policy
+        })
+    }
+
     /// Host-approved *optional* named lookups. No activation edge, no grant
     /// on the unnamed interface, and no implicit access to other types.
     /// 'a.b' names a single service; 'a.*' requires the literal 'a.' boundary.
+    /// Nonempty lists add grants. An empty list clears them. A scoped
+    /// opt-in never overrides an explicit list, regardless of call order.
     pub fn allow_service_discovery<S: Service>(
         mut self,
         patterns: &[String],
     ) -> Result<Self, &'static str> {
+        let allowed = self.discovery_mut::<S>().patterns.get_or_insert_default();
         if patterns.is_empty() {
-            return Ok(self);
+            allowed.clear();
         }
-        let data = Arc::make_mut(self.declarations.get_or_insert_default());
-        let allowed = data.discovery.entry(TypeId::of::<S>()).or_default();
         for pattern in patterns {
             let name = pattern.strip_suffix(".*").unwrap_or(pattern);
             if name.is_empty()
@@ -97,25 +122,86 @@ impl crate::Manifest {
         Ok(self)
     }
 
-    pub(crate) fn has_discovery<S: Service>(&self) -> bool {
-        self.declarations
-            .as_ref()
-            .is_some_and(|d| d.discovery.contains_key(&TypeId::of::<S>()))
+    /// Host opt-in for named services of one type in the current scope.
+    /// Invocation visibility, route exclusions and readiness still apply.
+    #[doc(hidden)]
+    pub fn allow_scoped_service_discovery<S: Service>(mut self) -> Self {
+        self.discovery_mut::<S>().scoped = true;
+        self
     }
 
-    pub(crate) fn discovery_granted<S: Service>(&self, name: &str) -> bool {
-        let Some(patterns) = self
+    /// Combine exact reservations and adapter-private separators at assembly.
+    /// No host callback runs during lookup. Changing a draft cannot affect
+    /// the policy of an already registered component.
+    #[doc(hidden)]
+    pub fn restrict_service_discovery<S: Service>(
+        mut self,
+        reserved: impl IntoIterator<Item = &'static str>,
+        separators: &[char],
+    ) -> Self {
+        let policy = self.discovery_mut::<S>();
+        policy.reserved.extend(reserved);
+        policy.separators.extend(separators);
+        self
+    }
+
+    // Compute reservations once at registration. A later typed lookup
+    // grant can only add to them, never remove host restrictions.
+    pub(crate) fn reserve_slot_names(&mut self) {
+        let Some(data) = &mut self.declarations else {
+            return;
+        };
+        if !data.discovery.values().any(|p| p.slots.is_some()) {
+            return;
+        }
+        for policy in Arc::make_mut(data).discovery.values_mut() {
+            if let Some((adapter, sep)) = policy.slots {
+                let keys = self
+                    .imports
+                    .iter()
+                    .map(|i| i.key())
+                    .chain(self.exports.iter().map(|e| e.key()));
+                policy
+                    .reserved
+                    .extend(keys.flat_map(|key| key.reserved_names(adapter, sep)));
+            }
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn has_discovery<S: Service>(&self) -> bool {
+        self.declarations
+            .as_ref()
+            .and_then(|d| d.discovery.get(&TypeId::of::<S>()))
+            .is_some_and(|policy| {
+                policy
+                    .patterns
+                    .as_ref()
+                    .map_or(policy.scoped, |p| !p.is_empty())
+            })
+    }
+
+    /// Inspect the configured grant during host assembly. This alone does
+    /// not establish that a service is visible in an invocation.
+    #[doc(hidden)]
+    pub fn discovery_granted<S: Service>(&self, name: &str) -> bool {
+        let Some(policy) = self
             .declarations
             .as_ref()
             .and_then(|d| d.discovery.get(&TypeId::of::<S>()))
         else {
             return false;
         };
-        patterns.contains(name)
-            || patterns.iter().any(|p| {
-                p.strip_suffix('*')
-                    .is_some_and(|prefix| name.len() > prefix.len() && name.starts_with(prefix))
-            })
+        let granted = policy.patterns.as_ref().map_or(policy.scoped, |patterns| {
+            patterns.contains(name)
+                || patterns.iter().any(|p| {
+                    p.strip_suffix('*')
+                        .is_some_and(|prefix| name.len() > prefix.len() && name.starts_with(prefix))
+                })
+        });
+        granted
+            && !policy.reserved.contains(name)
+            && !policy.separators.iter().any(|&sep| name.contains(sep))
     }
 
     /// Declare the required service associated with a policy. The supplied

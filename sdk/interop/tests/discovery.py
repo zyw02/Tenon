@@ -22,7 +22,8 @@ def exercise(folder, direct):
     directory = folder / "plugins"
     stage = folder / "stage"
     profile = "discovery"
-    rows = [{"id": "browser", "name": "browser-v1", "discover": ["example.*"]}]
+    # Match the caller's own export. The allowlist must not mask a missing exclusion.
+    rows = [{"id": "browser", "name": "browser-v1", "discover": ["example.*", "demo.browser"]}]
     lab.write_profile(directory, rows, profile)
     source = lab.HERE / "basic/browser.rs"
     if direct:
@@ -34,6 +35,13 @@ def exercise(folder, direct):
             'pub struct List;\n#[plugin(name = "browser", provide(BrowserService), emits(List))]'
         ).replace('plugin_sdk::discovery::keys(ctx)', 'ctx.emit::<List>(&1)?; plugin_sdk::discovery::keys(ctx)')
         source = folder / "direct.rs"
+        source.write_text(text)
+    else:
+        # An unconfigured provider also dispatches inline. Select Local
+        # only for the owner-thread fixture, leaving the SDK default intact.
+        text = source.read_text().replace(
+            'provide(BrowserService))]', 'provide(BrowserService), scheduling = Scheduling::default())]')
+        source = folder / "owner.rs"
         source.write_text(text)
     # Record the real compiler invocations, including any accidental rebuild
     # of a consumer. Ignore version and target-directory queries.
@@ -63,6 +71,10 @@ def exercise(folder, direct):
 
     try:
         install("browser-v1", source)
+        spec = lab.package_manifest(stage, "browser-v1")["dylib"]["description"]
+        check(bool(spec.get("emits")) == direct, spec)
+        if not direct:
+            check(spec["scheduling"]["execution"] == "local", spec)
         stable = [lab.PROGRAM, lab.ABI, lab.SDK, directory / "browser-v1.so"]
         def fingerprint():
             return [(lab.sha(p), p.stat().st_ino, p.stat().st_mtime_ns) for p in stable]
@@ -169,6 +181,15 @@ def exercise(folder, direct):
                 check_caller(client)
                 check(fingerprint() == frozen, "host, SDK or original caller changed")
                 count = len(compiles())
+                # A new configuration replaces the caller without recompilation.
+                # Both inline and owner callbacks retain the registered policy.
+                rows[0]["config"] = "second activation"
+                lab.write_profile(directory, rows, profile)
+                check(command("load browser-v1")["replaced"], "caller was not replaced")
+                check(call("list") == [key], "replacement changed the authorized catalog")
+                call("describe", "demo.browser", "service unavailable")
+                call("invoke", ["demo.browser", "list", None], "service unavailable")
+                check(call("invoke", [key, method, "ok"]) == "ok", "lost the approved provider")
                 # A profile edit must not silently transfer new authority to
                 # an existing activation. Rebinding only the caller is enough.
                 rows[0]["discover"] = [private_key, key]

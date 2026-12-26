@@ -37,14 +37,7 @@ enum Binding<'a> {
 #[cfg(not(plugin_image))]
 #[doc(hidden)]
 pub fn visible_service_keys(ctx: &Ctx<'_, Call>) -> Result<Vec<&'static str>> {
-    let mut names = ctx.0.discovered_names::<IncrementalServiceService>()?;
-    // A typed import reserves its public key even if the provider is absent.
-    // Keep the catalog consistent with get(name) across the two service types.
-    let imports = ctx.0.declared_imports();
-    names.retain(|name| {
-        !name.contains('#') && !imports.iter().any(|i| i.key().service.name == *name)
-    });
-    Ok(names)
+    Ok(ctx.0.discovered_names::<IncrementalServiceService>()?)
 }
 
 impl DynamicService<'_> {
@@ -209,6 +202,7 @@ pub(crate) fn resolve<'a>(ctx: &'a Ctx<'_, Call>, key: &str) -> Result<Option<Dy
     version = "1.0",
     accessor = "incremental_service"
 )]
+#[__slot_separator('#')]
 pub trait IncrementalService {
     async fn request(&self, ctx: &Ctx<'_, Call>, method: String, payload: Value) -> Result<Value>;
     async fn describe(&self) -> Result<Value>;

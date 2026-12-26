@@ -114,6 +114,296 @@ fn named_isolation_shadows_only_the_selected_contract_and_reactivates_local_inje
 }
 
 #[test]
+fn scoped_discovery_excludes_other_scopes_self_and_group_members() {
+    use kernel::{ComponentSelection, ScopeLabel, ServiceKey};
+    let shadow = [(ServiceKey::named(Value::ID, "same"), ScopeLabel::new())];
+    let mut builder = KernelBuilder::new();
+    for name in ["same", "same#peer", "other", "member"] {
+        builder
+            .register(
+                Manifest::new(name).provide_named::<Value>(name, 0),
+                move |ctx| ctx.provide_named::<Value>(name, Box::new(1)),
+            )
+            .unwrap();
+    }
+    let reader = Manifest::new("reader")
+        .with_dynamic_lookups()
+        .allow_scoped_service_discovery::<Value>()
+        .uses_group::<Value>("group", 0)
+        .provide_named::<Value>("self", 0);
+    builder
+        .register(reader, move |ctx| {
+            ctx.isolate_keys(&shadow)
+                .provide_named::<Value>("same", Box::new(9))?;
+            ctx.provide_named::<Value>("self", Box::new(0))
+        })
+        .unwrap();
+    let kernel = builder.build();
+    kernel
+        .set_target("remote", Target::from_ids(&["other"]))
+        .unwrap();
+    kernel
+        .set_target(
+            "local",
+            Target::new(&[
+                ComponentSelection::new("reader").bind_group::<Value>("group", &[Some("member")]),
+                ComponentSelection::new("member"),
+                ComponentSelection::new("same"),
+                ComponentSelection::new("same#peer"),
+            ]),
+        )
+        .unwrap();
+    kernel
+        .service_named::<Value>("local", "self")
+        .unwrap()
+        .call(|_, ctx| {
+            // Only the incremental adapter encodes families with '#'.
+            assert_eq!(
+                ctx.discovered_names::<Value>().unwrap(),
+                ["same", "same#peer"]
+            );
+            let local = ctx.isolate_keys(&shadow);
+            assert_eq!(local.discovered_names::<Value>().unwrap(), ["same#peer"]);
+            assert!(local.get_discovered::<Value>("same").unwrap().is_none());
+            let private = local.get_named::<Value>("same").unwrap().unwrap();
+            assert_eq!(private.invoke(|v, _| *v).unwrap(), 9);
+            let public = ctx.get_discovered::<Value>("same").unwrap().unwrap();
+            assert_eq!(public.invoke(|v, _| *v).unwrap(), 1);
+            assert!(ctx.get_discovered::<Value>("same#peer").unwrap().is_some());
+            let peer =
+                ctx.isolate_keys(&[(ServiceKey::named(Value::ID, "same#peer"), ScopeLabel::new())]);
+            assert_eq!(peer.discovered_names::<Value>().unwrap(), ["same"]);
+            assert!(peer.get_discovered::<Value>("same").unwrap().is_some());
+            assert!(peer.get_named::<Value>("same").unwrap().is_some());
+            for hidden in ["self", "other", "member", "group"] {
+                assert!(ctx.get_discovered::<Value>(hidden).unwrap().is_none());
+            }
+        })
+        .unwrap();
+}
+
+#[test]
+fn scoped_discovery_inherits_only_visible_parent_bindings() {
+    let mut builder = KernelBuilder::new();
+    for (name, value) in [("inherited", 1), ("blocked", 2), ("local", 3), ("other", 4)] {
+        builder
+            .register(
+                Manifest::new(name).provide_named::<Value>(name, 0),
+                move |ctx| ctx.provide_named::<Value>(name, Box::new(value)),
+            )
+            .unwrap();
+    }
+    builder
+        .register(
+            Manifest::new("reader")
+                .with_dynamic_lookups()
+                .allow_scoped_service_discovery::<Value>()
+                .provide_named::<Value>("self", 0),
+            |ctx| ctx.provide_named::<Value>("self", Box::new(0)),
+        )
+        .unwrap();
+    let kernel = builder.build();
+    kernel
+        .set_target("root", Target::from_ids(&["inherited", "blocked"]))
+        .unwrap();
+    kernel
+        .set_target("sibling", Target::from_ids(&["other"]))
+        .unwrap();
+    kernel
+        .set_target(
+            "child",
+            Target::from_ids(&["reader", "local"])
+                .inherit(&kernel.registry("root").unwrap())
+                .isolate::<Value>(Some("blocked")),
+        )
+        .unwrap();
+    let check = |visible: &[&str]| {
+        kernel
+            .service_named::<Value>("child", "self")
+            .unwrap()
+            .call(|_, ctx| {
+                assert_eq!(ctx.discovered_names::<Value>().unwrap(), visible);
+                for name in ["inherited", "blocked", "other", "local"] {
+                    let expected = visible.contains(&name);
+                    assert_eq!(
+                        ctx.get_discovered::<Value>(name).unwrap().is_some(),
+                        expected
+                    );
+                    if expected {
+                        assert!(ctx.get_named::<Value>(name).unwrap().is_some());
+                    } else {
+                        assert!(ctx.get_named::<Value>(name).is_err());
+                    }
+                }
+                if let Some(parent) = ctx.get_discovered::<Value>("inherited").unwrap() {
+                    assert_eq!(parent.invoke(|v, _| *v), Ok(1));
+                }
+            })
+            .unwrap();
+    };
+    check(&["inherited", "local"]);
+    kernel
+        .set_target("root", Target::from_ids(&["blocked"]))
+        .unwrap();
+    check(&["local"]);
+    kernel
+        .set_target("root", Target::from_ids(&["inherited", "blocked"]))
+        .unwrap();
+    check(&["inherited", "local"]);
+}
+
+#[test]
+fn discovery_restrictions_never_grant_access_and_compose_across_grants() {
+    let reader =
+        Manifest::new("reader").restrict_service_discovery::<Value>(["reserved", "first"], &['/']);
+    assert!(!reader.has_discovery::<Value>());
+    assert!(!reader.discovery_granted::<Value>("visible"));
+    let reader = reader
+        .allow_scoped_service_discovery::<Value>()
+        .restrict_service_discovery::<Value>(["second#slot", "second"], &[':']);
+    for name in ["first", "second", "reserved", "second#slot", "a/b", "c:d"] {
+        assert!(!reader.discovery_granted::<Value>(name));
+    }
+    assert!(reader.discovery_granted::<Value>("visible"));
+    assert!(reader.discovery_granted::<Value>("visible#slot"));
+}
+
+#[test]
+fn registered_discovery_keeps_the_same_rules_for_lookup_enumeration_and_call() {
+    let mut builder = KernelBuilder::new();
+    for name in ["visible", "hidden", "hidden/alias"] {
+        builder
+            .register(
+                Manifest::new(name).provide_named::<Value>(name, 0),
+                move |ctx| ctx.provide_named::<Value>(name, Box::new(7)),
+            )
+            .unwrap();
+    }
+    let mut excluded = ["hidden"];
+    let mut separators = ['/'];
+    let draft = Manifest::new("reader")
+        .with_dynamic_lookups()
+        .allow_scoped_service_discovery::<Value>()
+        .restrict_service_discovery::<Value>(excluded.iter().copied(), &separators)
+        .provide_named::<Value>("self", 0);
+    builder
+        .register(draft.clone(), |ctx| {
+            ctx.provide_named::<Value>("self", Box::new(0))
+        })
+        .unwrap();
+    let kernel = builder.build();
+    kernel
+        .set_target(
+            "local",
+            Target::from_ids(&["reader", "visible", "hidden", "hidden/alias"]),
+        )
+        .unwrap();
+    kernel
+        .service_named::<Value>("local", "self")
+        .unwrap()
+        .call(|_, ctx| {
+            let visible = ctx.get_discovered::<Value>("visible").unwrap().unwrap();
+            excluded[0] = "visible";
+            separators[0] = 'i';
+            let changed = draft.restrict_service_discovery::<Value>(excluded, &separators);
+            assert!(!changed.discovery_granted::<Value>("visible"));
+            for _ in 0..2 {
+                assert_eq!(ctx.discovered_names::<Value>().unwrap(), ["visible"]);
+                for key in ["hidden", "hidden/alias"] {
+                    assert!(ctx.get_discovered::<Value>(key).unwrap().is_none());
+                }
+                assert!(ctx.get_discovered::<Value>("visible").unwrap().is_some());
+                assert_eq!(visible.invoke(|value, _| *value), Ok(7));
+            }
+        })
+        .unwrap();
+}
+
+#[test]
+fn an_empty_list_clears_previous_discovery_grants() {
+    let reader = Manifest::new("reader")
+        .allow_service_discovery::<Value>(&["one".into()])
+        .unwrap()
+        .allow_service_discovery::<Value>(&["two".into()])
+        .unwrap();
+    assert!(reader.discovery_granted::<Value>("one"));
+    assert!(reader.discovery_granted::<Value>("two"));
+    let reader = reader
+        .allow_service_discovery::<Value>(&[])
+        .unwrap()
+        .allow_scoped_service_discovery::<Value>();
+    assert!(!reader.discovery_granted::<Value>("one"));
+    assert!(!reader.discovery_granted::<Value>("two"));
+}
+
+#[test]
+fn explicit_discovery_lists_narrow_scoped_grants_in_both_orders() {
+    for scope_first in [true, false] {
+        for grants in [vec!["site.*".into(), "one".into()], vec![]] {
+            let mut builder = KernelBuilder::new();
+            for name in ["site.first", "one", "sites.private"] {
+                builder
+                    .register(
+                        Manifest::new(name).provide_named::<Value>(name, 0),
+                        move |ctx| ctx.provide_named::<Value>(name, Box::new(1)),
+                    )
+                    .unwrap();
+            }
+            let reader = Manifest::new("reader")
+                .with_dynamic_lookups()
+                .provide_named::<Value>("self", 0);
+            let reader = if scope_first {
+                reader
+                    .allow_scoped_service_discovery::<Value>()
+                    .allow_service_discovery::<Value>(&grants)
+                    .unwrap()
+            } else {
+                reader
+                    .allow_service_discovery::<Value>(&grants)
+                    .unwrap()
+                    .allow_scoped_service_discovery::<Value>()
+            };
+            builder
+                .register(reader, |ctx| {
+                    ctx.provide_named::<Value>("self", Box::new(0))
+                })
+                .unwrap();
+            let kernel = builder.build();
+            kernel
+                .set_target(
+                    "local",
+                    Target::from_ids(&["reader", "site.first", "one", "sites.private"]),
+                )
+                .unwrap();
+            let expected: &[&str] = if grants.is_empty() {
+                &[]
+            } else {
+                &["one", "site.first"]
+            };
+            kernel
+                .service_named::<Value>("local", "self")
+                .unwrap()
+                .call(|_, ctx| {
+                    assert_eq!(ctx.discovered_names::<Value>().unwrap(), expected);
+                    for name in ["site.first", "one", "sites.private"] {
+                        let allowed = expected.contains(&name);
+                        assert_eq!(
+                            ctx.get_discovered::<Value>(name).unwrap().is_some(),
+                            allowed
+                        );
+                        if allowed {
+                            assert!(ctx.get_named::<Value>(name).unwrap().is_some());
+                        } else {
+                            assert!(ctx.get_named::<Value>(name).is_err());
+                        }
+                    }
+                })
+                .unwrap();
+        }
+    }
+}
+
+#[test]
 fn discovery_is_granted_per_caller_and_bound_to_one_invocation() {
     use kernel::ComponentSelection;
     let mut builder = KernelBuilder::new();
