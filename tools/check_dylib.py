@@ -35,6 +35,8 @@ def verify(tmp: Path, repeat: int, cordis: bool) -> None:
 
     env["PLUGIN_SDK_HOME"] = str(tmp / "minimal")
     prepare()
+    run("cargo", "test", "--locked", "--offline", "-p", "plugin-host", "--test", "commands",
+        "--", "--ignored", "--test-threads=1")
     check("dynamic_assembly")
     check("commands")
     for name in ("host_entry", "host_upgrade", "embedded_host", "delivery", "discovery"):
