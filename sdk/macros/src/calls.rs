@@ -13,18 +13,35 @@ use syn::{
 pub(super) fn expand(
     block: &mut syn::Block,
     arguments: impl IntoIterator<Item = (Ident, Binding)>,
+    owner: Option<&Type>,
     inferred: &mut Vec<TokenStream>,
 ) {
     let bindings: Vec<_> = arguments.into_iter().collect();
     if !bindings.iter().any(|(_, kind)| *kind != Binding::Other) {
         return;
     }
-    Calls {
+    let start = inferred.len();
+    let mut calls = Calls {
         bindings,
         inferred,
         names: ContractNames::default(),
+    };
+    calls.visit_block_mut(block);
+    if let Some(ty) = owner
+        && calls.names.0.iter().any(|name| name == "Self")
+    {
+        // Resolve the impl type outside the method's local imports. One of
+        // them may shadow the name of the type that Self refers to.
+        let body = inferred.split_off(start);
+        inferred.push(quote! {
+            let __sdk_manifest = {
+                #[allow(dead_code)]
+                type __SdkSelf = #ty;
+                #(#body)*
+                __sdk_manifest
+            };
+        });
     }
-    .visit_block_mut(block);
 }
 
 pub(super) fn conditional(attrs: &[syn::Attribute]) -> bool {
@@ -149,6 +166,9 @@ impl Calls<'_> {
         }) else {
             return;
         };
+        let mut contract = contract.clone();
+        let mut needed = ContractNames::default();
+        needed.visit_type_path_mut(&mut contract);
         let named_provider = |name: &syn::ExprLit| {
             let argument = if let syn::Lit::Str(alias) = &name.lit
                 && let Err(error) = check_binding(alias)
@@ -202,7 +222,7 @@ impl Calls<'_> {
             },
             _ => return,
         };
-        self.names.visit_type_path_mut(&mut contract.clone());
+        self.names.0.append(&mut needed.0);
         self.inferred
             .push(quote!(let __sdk_manifest = __sdk_manifest #declaration;));
     }
@@ -361,6 +381,9 @@ impl VisitMut for ContractNames {
     fn visit_path_mut(&mut self, path: &mut syn::Path) {
         if path.leading_colon.is_none() {
             self.0.insert(path.segments[0].ident.clone());
+            if path.segments[0].ident == "Self" {
+                path.segments[0].ident = parse_quote!(__SdkSelf);
+            }
         }
         visit_mut::visit_path_mut(self, path);
     }

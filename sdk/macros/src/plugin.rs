@@ -1,6 +1,7 @@
 use crate::calls::{self, Binding};
 use proc_macro2::TokenStream;
 use quote::quote;
+use std::collections::BTreeSet;
 use syn::{
     Error, FnArg, Ident, Item, ItemFn, LitStr, Pat, Path, Token, Type, parenthesized, parse_quote,
     punctuated::Punctuated,
@@ -41,7 +42,7 @@ pub fn expand(
             let Item::Fn(entry) = items.remove(index) else {
                 unreachable!()
             };
-            let roots = sdk_roots(items, sdk);
+            let contexts = Contexts::new(items, sdk);
             let mut extra = Vec::new();
             for item in items.iter_mut() {
                 match item {
@@ -49,12 +50,21 @@ pub fn expand(
                         let start = extra.len();
                         for method in &mut block.items {
                             if let syn::ImplItem::Fn(f) = method {
-                                scan_helper(&f.sig, &mut f.block, &f.attrs, &roots, &mut extra);
+                                scan_helper(
+                                    &f.sig,
+                                    &mut f.block,
+                                    &f.attrs,
+                                    &contexts,
+                                    Some(&block.self_ty),
+                                    &mut extra,
+                                );
                             }
                         }
                         calls::guard(&mut extra, start, &block.attrs);
                     }
-                    Item::Fn(f) => scan_helper(&f.sig, &mut f.block, &f.attrs, &roots, &mut extra),
+                    Item::Fn(f) => {
+                        scan_helper(&f.sig, &mut f.block, &f.attrs, &contexts, None, &mut extra)
+                    }
                     _ => {}
                 }
             }
@@ -198,17 +208,20 @@ fn expand_entry(
         } else {
             quote!(::#sdk::export_services!(plugin_manifest, apply);)
         };
-        // Reload compares descriptors exactly. Sort only inferred topics,
-        // preserving the explicit prefix and the callback order in apply.
+        // Reload compares descriptors exactly. Preserve explicit declarations
+        // and execution order in apply, sorting only the inferred suffixes.
         return Ok(quote! {
             #entry
             pub fn plugin_manifest() -> ::#sdk::services::Description {
                 let __sdk_manifest = ::#sdk::services::Description::new(#name) #(#declarations)*;
+                let __sdk_providers = __sdk_manifest.provide.len();
                 let __sdk_emits = __sdk_manifest.emits.len();
                 let __sdk_observes = __sdk_manifest.observes.len();
                 let __sdk_hooks = __sdk_manifest.hooks.len();
                 #(#inferred)*
                 let mut __sdk_manifest = __sdk_manifest;
+                __sdk_manifest.provide[__sdk_providers..]
+                    .sort_by(|a, b| a.key.cmp(&b.key));
                 for __sdk_events in [
                     &mut __sdk_manifest.emits[__sdk_emits..],
                     &mut __sdk_manifest.observes[__sdk_observes..],
@@ -271,7 +284,12 @@ fn prepare(entry: &mut ItemFn, sdk: &Ident, inferred: &mut Vec<TokenStream>) -> 
                 .stmts
                 .insert(0, parse_quote!(let #config = #ident.config_as()?;));
         }
-        calls::expand(&mut entry.block, [(ident.clone(), Binding::Root)], inferred);
+        calls::expand(
+            &mut entry.block,
+            [(ident.clone(), Binding::Root)],
+            None,
+            inferred,
+        );
     } else if config.is_some() {
         return Err(Error::new_spanned(
             input,
@@ -346,23 +364,101 @@ fn sdk_roots(items: &[Item], sdk: &Ident) -> Vec<Ident> {
     roots
 }
 
-fn is_context(ty: &Type, roots: &[Ident]) -> bool {
-    let Type::Reference(r) = ty else { return false };
-    let Type::Path(p) = &*r.elem else {
-        return false;
-    };
-    if p.qself.is_some() || !p.path.segments.last().is_some_and(|s| s.ident == "Ctx") {
-        return false;
+struct Contexts {
+    roots: Vec<Ident>,
+    names: BTreeSet<Ident>,
+}
+
+impl Contexts {
+    fn new(items: &[Item], sdk: &Ident) -> Self {
+        let mut contexts = Self {
+            roots: sdk_roots(items, sdk),
+            // Keep the normal prelude and use super::* spellings. Explicit
+            // imports and module items take precedence over wildcard imports.
+            names: BTreeSet::from([parse_quote!(Ctx)]),
+        };
+        let mut other = BTreeSet::new();
+        for item in items {
+            let name = match item {
+                Item::Use(u) => {
+                    contexts.import(&u.tree, None, calls::conditional(&u.attrs), &mut other);
+                    continue;
+                }
+                Item::Struct(i) => &i.ident,
+                Item::Enum(i) => &i.ident,
+                Item::Union(i) => &i.ident,
+                Item::Type(i) if matches!(&*i.ty, Type::Path(p) if contexts.qualified(p)) => {
+                    if !calls::conditional(&i.attrs) {
+                        contexts.names.insert(i.ident.clone());
+                    }
+                    continue;
+                }
+                Item::Type(i) => &i.ident,
+                _ => continue,
+            };
+            other.insert(name.clone());
+        }
+        contexts.names.retain(|name| !other.contains(name));
+        contexts
     }
-    let path = &p.path.segments;
-    path.len() == 1 || roots.contains(&path[0].ident)
+
+    fn import(
+        &mut self,
+        tree: &syn::UseTree,
+        root: Option<&Ident>,
+        conditional: bool,
+        other: &mut BTreeSet<Ident>,
+    ) {
+        use syn::UseTree;
+        let (source, local) = match tree {
+            UseTree::Name(n) => (&n.ident, &n.ident),
+            UseTree::Rename(r) => (&r.ident, &r.rename),
+            UseTree::Path(p) => {
+                return self.import(&p.tree, root.or(Some(&p.ident)), conditional, other);
+            }
+            UseTree::Group(g) => {
+                for item in &g.items {
+                    self.import(item, root, conditional, other);
+                }
+                return;
+            }
+            UseTree::Glob(_) => return,
+        };
+        if source == "Ctx" && root.is_some_and(|r| self.roots.contains(r)) {
+            if !conditional {
+                self.names.insert(local.clone());
+            }
+        } else {
+            other.insert(local.clone());
+        }
+    }
+
+    fn qualified(&self, p: &syn::TypePath) -> bool {
+        let path = &p.path.segments;
+        p.qself.is_none()
+            && path.len() > 1
+            && self.roots.contains(&path[0].ident)
+            && path.last().is_some_and(|s| s.ident == "Ctx")
+    }
+
+    fn recognizes(&self, ty: &Type) -> bool {
+        let Type::Reference(r) = ty else { return false };
+        let Type::Path(p) = &*r.elem else {
+            return false;
+        };
+        self.qualified(p)
+            || (p.qself.is_none()
+                && p.path.segments.len() == 1
+                && self.names.contains(&p.path.segments[0].ident))
+    }
 }
 
 fn scan_helper(
     sig: &syn::Signature,
     body: &mut syn::Block,
     attrs: &[syn::Attribute],
-    roots: &[Ident],
+    contexts: &Contexts,
+    owner: Option<&Type>,
     inferred: &mut Vec<TokenStream>,
 ) {
     if !sig.generics.params.is_empty() {
@@ -372,7 +468,7 @@ fn scan_helper(
         if let FnArg::Typed(arg) = input
             && let Pat::Ident(ctx) = &*arg.pat
         {
-            let kind = if is_context(&arg.ty, roots) {
+            let kind = if contexts.recognizes(&arg.ty) {
                 Binding::View
             } else {
                 Binding::Other
@@ -383,7 +479,7 @@ fn scan_helper(
         }
     });
     let start = inferred.len();
-    calls::expand(body, arguments, inferred);
+    calls::expand(body, arguments, owner, inferred);
     calls::guard(inferred, start, attrs);
 }
 
@@ -440,6 +536,7 @@ mod tests {
         calls::expand(
             &mut block,
             [(parse_quote!(ctx), Binding::Root)],
+            None,
             &mut inferred,
         );
         assert_eq!(inferred.len(), 2);
@@ -468,6 +565,7 @@ mod tests {
         calls::expand(
             &mut block,
             [(parse_quote!(ctx), Binding::Root)],
+            None,
             &mut inferred,
         );
         assert_eq!(inferred.len(), 2);
@@ -501,6 +599,28 @@ mod tests {
     }
 
     #[test]
+    fn explicit_context_names_override_the_prelude() {
+        let items = [
+            parse_quote!(
+                use plugin_sdk::{self as api, prelude::*};
+            ),
+            parse_quote!(
+                struct Ctx;
+            ),
+            parse_quote!(
+                use api::{Ctx as CallCtx, Setup};
+            ),
+            parse_quote!(
+                type SetupCtx<'a> = api::Ctx<'a, Setup>;
+            ),
+        ];
+        let contexts = Contexts::new(&items, &parse_quote!(plugin_sdk));
+        assert!(!contexts.recognizes(&parse_quote!(&Ctx)));
+        assert!(contexts.recognizes(&parse_quote!(&CallCtx<'_, Call>)));
+        assert!(contexts.recognizes(&parse_quote!(&mut SetupCtx<'_>)));
+    }
+
+    #[test]
     fn infer_properties_only_on_the_public_entry_context() {
         let mut block = parse_quote!({
             ctx.accessor::<Public>(read)?;
@@ -511,7 +631,7 @@ mod tests {
         });
         let ctx: Ident = parse_quote!(ctx);
         let mut inferred = vec![];
-        calls::expand(&mut block, [(ctx, Binding::Root)], &mut inferred);
+        calls::expand(&mut block, [(ctx, Binding::Root)], None, &mut inferred);
         assert_eq!(inferred.len(), 2);
         for (item, name) in inferred.iter().zip(["Public", "Writable"]) {
             let item = item.to_string();
@@ -532,7 +652,7 @@ mod tests {
             let mut block = parse_quote!({ #call?; });
             let ctx: Ident = parse_quote!(ctx);
             let mut inferred = vec![];
-            calls::expand(&mut block, [(ctx, Binding::Root)], &mut inferred);
+            calls::expand(&mut block, [(ctx, Binding::Root)], None, &mut inferred);
             assert_eq!(inferred.len(), 1);
             assert!(
                 inferred[0]

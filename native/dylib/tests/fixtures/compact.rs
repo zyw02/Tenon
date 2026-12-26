@@ -1,15 +1,33 @@
 extern crate plugin_abi as plugin_sdk;
 include!("event_contracts.rs");
 
+mod business {
+    pub struct Ctx;
+    impl Ctx {
+        pub fn emit<E>(&self, _: &u64) {}
+    }
+}
+
 #[plugin(name = "bridge", observes(Notify), hook_phase(Around, "around"))]
 mod compact {
     use super::*;
+    use crate::business::Ctx;
+    use plugin_sdk::prelude::Ctx as CallCtx;
     use std::sync::{
         Arc,
         atomic::{AtomicUsize, Ordering::SeqCst},
     };
 
     struct Image(Arc<AtomicUsize>);
+
+    fn log(bus: &Ctx) {
+        bus.emit::<Secret>(&0);
+    }
+    impl Audit {
+        fn send(ctx: &CallCtx<'_, Call>, id: &u64) -> StartResult {
+            ctx.emit::<Self>(id)
+        }
+    }
 
     // Provider metadata must still use Option::None.
     enum Selection {
@@ -25,6 +43,7 @@ mod compact {
     }
 
     async fn apply(ctx: _) {
+        log(&Ctx);
         // These items only exist during setup, outside plugin_manifest.
         enum State {
             Ready,
@@ -136,10 +155,10 @@ mod compact {
     }
 
     impl Port for Image {
-        async fn attempt(&self, ctx: &Ctx<'_, Call>, id: u64) -> Result<String> {
+        async fn attempt(&self, ctx: &CallCtx<'_, Call>, id: u64) -> Result<String> {
             let filtered = ctx.filter(|_| true);
             let view = filtered.with_receiver(id);
-            view.emit::<Audit>(&id)?;
+            Audit::send(&view, &id)?;
             let group = ctx.effect(|| async { Ok(|| async { Ok(()) }) }).await?;
             assert!(group.dispose().await?);
             let value = self.0.load(SeqCst);
