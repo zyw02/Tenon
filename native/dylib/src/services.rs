@@ -164,13 +164,6 @@ enum Kind {
     Optional,
     Group,
 }
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Resolution {
-    Register,
-    Replacement,
-    Preview,
-}
-
 /// Product service and event catalog. Native bindings may be compiled into
 /// the host or discovered from approved plugin declarations.
 #[derive(Default)]
@@ -279,29 +272,13 @@ impl Contracts {
         compiled: &[Shape],
         grants: Option<&[String]>,
     ) -> Result<Plugin> {
-        self.resolve_description(id, spec, compiled, grants, Resolution::Register)
-    }
-
-    /// Check a candidate against the current catalog and render its portable
-    /// declarations without reserving process-wide service names.
-    pub fn preview(
-        &self,
-        id: &'static str,
-        spec: Description,
-        compiled: &[Shape],
-        grants: Option<&[String]>,
-        package: &str,
-        version: &str,
-    ) -> Result<Value> {
-        self.staged()
-            .resolve_description(id, spec, compiled, grants, Resolution::Preview)?
-            .plugin_json(package, version)
+        self.resolve_description(id, spec, compiled, grants, true)
     }
 
     /// Check a candidate for an existing slot without introducing contracts
     /// for a replacement which may change the slot's approved interface.
     pub fn validate_replacement(&self, id: &'static str, spec: Description) -> Result<()> {
-        self.resolve_description(id, spec, &[], Some(&[]), Resolution::Replacement)
+        self.resolve_description(id, spec, &[], Some(&[]), false)
             .map(|_| ())
     }
 
@@ -311,7 +288,7 @@ impl Contracts {
         spec: Description,
         compiled: &[Shape],
         grants: Option<&[String]>,
-        mode: Resolution,
+        allow_new: bool,
     ) -> Result<Plugin> {
         let mut manifest = match grants {
             Some(patterns) => Manifest::new(id).allow_discovery(patterns)?,
@@ -411,34 +388,22 @@ impl Contracts {
             manifest = (b.declare)(manifest, kind);
         }
         let (mut manifest, events, resolved) =
-            self.1
-                .resolve(manifest, &spec, mode != Resolution::Replacement, || {
-                    if additions.is_empty() {
-                        return Ok(Vec::new());
-                    }
-                    let shapes = additions
-                        .iter()
-                        .map(|(shape, _)| *shape)
-                        .collect::<Vec<_>>();
-                    self.2
-                        .as_ref()
-                        .expect("incremental services enabled")
-                        .resolve(&shapes, mode)
-                })?;
+            self.1.resolve(manifest, &spec, allow_new, || {
+                if additions.is_empty() {
+                    return Ok(Vec::new());
+                }
+                let shapes = additions
+                    .iter()
+                    .map(|(shape, _)| *shape)
+                    .collect::<Vec<_>>();
+                self.2
+                    .as_ref()
+                    .expect("incremental services enabled")
+                    .resolve(&shapes, allow_new)
+            })?;
         let mut portable = manifest.clone();
-        if mode == Resolution::Preview {
-            // All incremental exports use the same async adapter. Include it
-            // only for scheduling inference, never in the portable document.
-            if additions
-                .iter()
-                .any(|(_, kind)| matches!(kind, Kind::Provide))
-            {
-                manifest = manifest.provide::<IncrementalServiceService>(0);
-            }
-        } else {
-            for (contract, (_, kind)) in resolved.into_iter().zip(additions) {
-                manifest = contract.declare(manifest, kind, &mut imports, &mut exports);
-            }
+        for (contract, (_, kind)) in resolved.into_iter().zip(additions) {
+            manifest = contract.declare(manifest, kind, &mut imports, &mut exports);
         }
         // Late-bound exports are rendered separately in plugin.json. Infer
         // the policy only after they have joined the real host manifest.

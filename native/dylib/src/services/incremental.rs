@@ -69,11 +69,7 @@ impl Catalog {
             .any(|name| base(name) == key)
     }
 
-    pub(super) fn resolve(
-        &self,
-        shapes: &[&Shape],
-        mode: super::Resolution,
-    ) -> Result<Vec<Arc<Contract>>> {
+    pub(super) fn resolve(&self, shapes: &[&Shape], allow_new: bool) -> Result<Vec<Arc<Contract>>> {
         let mut known = self.0.lock().expect("incremental contracts");
         let mut seen = BTreeMap::new();
         for shape in shapes {
@@ -96,19 +92,13 @@ impl Catalog {
                         format!("incompatible incremental service contract {}", shape.key).into(),
                     );
                 }
-                None if mode == super::Resolution::Replacement => {
+                None if !allow_new => {
                     return Err(
                         format!("unapproved incremental service contract {}", shape.key).into(),
                     );
                 }
                 _ => {}
             }
-        }
-        if mode == super::Resolution::Preview {
-            if shapes.len() > MAX_CONTRACTS {
-                return Err("incremental service contract capacity exhausted".into());
-            }
-            return Ok(Vec::new());
         }
         let names = intern(&shapes.iter().map(|s| s.key.as_str()).collect::<Vec<_>>())?;
         Ok(shapes
