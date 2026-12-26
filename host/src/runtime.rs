@@ -108,7 +108,9 @@ impl Host {
     pub fn package_manifest(package: &str, declaration: Value) -> Result<Value> {
         let description: Description = serde_json::from_value(declaration)?;
         let id = profile::slot(&description.name)?;
-        Self::initial_contracts()?.preview(id, description, &[], Some(&[]), package, "0.1.0")
+        Self::initial_contracts()?
+            .resolve(id, description)?
+            .plugin_json(package, "0.1.0")
     }
 
     async fn initialize(source: Option<PluginSource>) -> Result<Self> {

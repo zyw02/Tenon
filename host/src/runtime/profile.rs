@@ -1,6 +1,6 @@
 use dylib_loader::{
     Artifact,
-    services::{Deployment, Description, Shape},
+    services::{Deployment, Description},
 };
 use plugin_sdk::{Manifest, ManifestExt, Result};
 use serde::Deserialize;
@@ -40,27 +40,6 @@ impl PluginSource {
     /// Check the operator's admission list without opening any plugin.
     pub fn check_slot(directory: &Path, profile: &str, id: &str) -> Result<()> {
         Self::admission_profile(directory, profile, id).map(drop)
-    }
-
-    /// Validate an image's contracts against the selected profile without
-    /// loading it or publishing anything into a running host's catalog.
-    pub fn check_contracts(
-        directory: &Path,
-        profile: &str,
-        declaration: &Value,
-        compiled: &[Shape],
-    ) -> Result<()> {
-        let spec = Description::deserialize(declaration)?;
-        let (rows, id) = Self::admission_profile(directory, profile, &spec.name)?;
-        super::Host::initial_contracts()?.preview(
-            id,
-            spec,
-            compiled,
-            Some(&rows.0[id].discover),
-            id,
-            "0.1.0",
-        )?;
-        Ok(())
     }
 
     fn admission_profile(
@@ -108,8 +87,6 @@ impl PluginSource {
 pub(super) struct Approved {
     digest: String,
     pub(super) description: Description,
-    #[serde(default, deserialize_with = "present")]
-    pub(super) contracts: Option<Vec<Shape>>,
     shared: bool,
     #[serde(default)]
     config: String,

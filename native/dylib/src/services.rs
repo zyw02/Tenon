@@ -265,7 +265,21 @@ impl Contracts {
     /// Read the generated metadata without opening the library. A slot is a
     /// product-approved plugin id, not an arbitrary name supplied by a peer.
     pub fn resolve(&self, id: &'static str, spec: Description) -> Result<Plugin> {
-        self.resolve_description(id, spec, &[], Some(&[]), Resolution::Register)
+        self.resolve_with_discovery(id, spec, &[], Some(&[]))
+    }
+
+    /// None follows scope visibility. Some restricts discovery to the listed
+    /// names and namespaces, including an empty list for no discovery.
+    /// Explicit declarations (including named routes) retain priority.
+    /// When compiled contracts are supplied, resolve again to change grants.
+    pub fn resolve_with_discovery(
+        &self,
+        id: &'static str,
+        spec: Description,
+        compiled: &[Shape],
+        grants: Option<&[String]>,
+    ) -> Result<Plugin> {
+        self.resolve_description(id, spec, compiled, grants, Resolution::Register)
     }
 
     /// Check a candidate against the current catalog and render its portable
@@ -310,7 +324,10 @@ impl Contracts {
             grants: manifest.clone(),
             resident: self.2.as_ref().map(|_| self.0.keys().copied().collect()),
         };
-        let lookup = policy.select(&spec, compiled)?;
+        let selected = policy.select(&spec, compiled)?;
+        let compiled_discovery: Option<Arc<[Shape]>> =
+            (!compiled.is_empty()).then(|| selected.into_iter().cloned().collect());
+        let lookup = compiled_discovery.as_deref().unwrap_or_default();
         let mut imports = BTreeMap::new();
         let mut exports = Vec::new();
         let mut keys = BTreeSet::new();
@@ -361,7 +378,7 @@ impl Contracts {
                 )
             }))
             .chain(spec.optional.iter().map(|s| (s, Kind::Optional)))
-            .chain(lookup.into_iter().map(|s| (s, Kind::Optional)))
+            .chain(lookup.iter().map(|s| (s, Kind::Optional)))
         {
             if !keys.insert(s.key.as_str()) {
                 return Err(format!("duplicate service contract {}", s.key).into());
@@ -434,6 +451,7 @@ impl Contracts {
             replicated,
             events,
             spec,
+            compiled_discovery,
             policy,
             imports: Arc::new(imports),
             exports,
@@ -441,8 +459,9 @@ impl Contracts {
     }
 }
 
-// A portable preview must check approved client types without reserving
-// permanent service names or publishing those imports in plugin.json.
+// A deployment can select a fresh artifact without another catalog lookup.
+// Freeze the original grant and resident names, before adding implicit imports.
+// Reuse the same projection when checking the exact bytes about to be loaded.
 struct ClientPolicy {
     grants: Manifest,
     resident: Option<BTreeSet<&'static str>>,
@@ -526,6 +545,9 @@ pub struct Plugin {
     replicated: bool,
     events: Arc<Grants>,
     spec: Description,
+    // Some(empty) is a resolved policy too. Widening it could admit a
+    // compiled client whose shape was never checked against the catalog.
+    compiled_discovery: Option<Arc<[Shape]>>,
     policy: ClientPolicy,
     imports: Arc<Imports>,
     exports: Vec<Export>,
@@ -645,6 +667,7 @@ impl Plugin {
             replicated,
             events,
             spec,
+            compiled_discovery,
             policy,
             imports,
             exports,
@@ -657,6 +680,7 @@ impl Plugin {
             id,
             replicated,
             spec: Arc::new(spec),
+            discovered: compiled_discovery.unwrap_or_default(),
             policy,
             addresses,
             events,
@@ -680,6 +704,7 @@ pub(super) struct Factory {
     id: &'static str,
     replicated: bool,
     pub(super) spec: Arc<Description>,
+    discovered: Arc<[Shape]>,
     addresses: Arc<scopes::Addresses>,
     events: Arc<Grants>,
     imports: Arc<Imports>,
@@ -761,11 +786,24 @@ impl Factory {
         });
         Ok(())
     }
-    pub(super) fn check_clients(&self, image: &crate::image::Image) -> crate::Result<()> {
-        self.policy
-            .select(&self.spec, &image.contracts()?)
-            .map(drop)
-            .map_err(|e| e.to_string())
+    pub(super) fn checked_clients(
+        &self,
+        image: &crate::image::Image,
+    ) -> crate::Result<Arc<[Shape]>> {
+        self.validate_clients(&image.contracts()?)
+            .map_err(|e| e.to_string())?;
+        Ok(self.discovered.clone())
+    }
+    fn validate_clients(&self, compiled: &[Shape]) -> Result<()> {
+        let selected = self.policy.select(&self.spec, compiled)?;
+        if !selected.into_iter().eq(self.discovered.iter()) {
+            return Err(format!(
+                "compiled service bindings changed for {}: remove the plugin before reloading it",
+                self.id
+            )
+            .into());
+        }
+        Ok(())
     }
 
     fn origin<'a>(&'a self, ctx: &'a kernel::Context, index: usize) -> crate::host::Origin<'a> {

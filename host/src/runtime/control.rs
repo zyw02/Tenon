@@ -261,14 +261,8 @@ impl Host {
                 let approval = approved(&source.directory, name)?;
                 let profile = Profile::read(&source.directory, &source.profile)?;
                 let id = profile.slot(&approval.description.name)?;
-                self.contracts.preview(
-                    id,
-                    approval.description,
-                    approval.contracts.as_deref().unwrap_or_default(),
-                    Some(&profile.0[id].discover),
-                    name,
-                    "0.1.0",
-                )
+                let plugin = self.contracts.staged().resolve(id, approval.description)?;
+                plugin.plugin_json(name, "0.1.0")
             }
             #[cfg(feature = "examples")]
             ["render", id] => {
