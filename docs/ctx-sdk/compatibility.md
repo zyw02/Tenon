@@ -4,7 +4,7 @@ AIOS 通过适配层接入 Cordis 插件。Rust 和 JS/TS 插件共享服务与�
 
 ## 1. 接口对应关系
 
-下表以[动态库示例](handbook-runtime.md#新插件如何调用后装入的服务)中的 `memory` 服务为例。它的 `search` 方法接收 `String`，调用时使用 `.await?`。[内置快速入门](quickstart.md)中的同名方法接收 `&str`，同步调用写作 `ctx.memory().search(query)?`。
+下表以[动态库示例](developer.html#handbook-runtime--新插件如何调用后装入的服务)中的 `memory` 服务为例。它的 `search` 方法接收 `String`，调用时使用 `.await?`。[内置快速入门](quickstart.md)中的同名方法接收 `&str`，同步调用写作 `ctx.memory().search(query)?`。
 
 | 操作 | Cordis 插件 | Rust 插件 |
 |---|---|---|
