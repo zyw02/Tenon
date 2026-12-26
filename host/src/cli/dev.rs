@@ -1,7 +1,7 @@
 //! A local development session owns a disposable approval directory. Only
 //! its own compiler output is auto-approved, never a caller-supplied package.
 use super::{
-    compiler,
+    BIN, compiler,
     files::{self, Stage},
     manifest, package,
 };
@@ -38,7 +38,8 @@ fn dependencies(info: &str) -> impl Iterator<Item = PathBuf> + '_ {
         .map(|path| PathBuf::from(path.replace("\\ ", " ")))
 }
 
-type Inputs = BTreeMap<PathBuf, Option<String>>;
+// Identical source text in another directory may import different modules.
+type Inputs = BTreeMap<PathBuf, Option<(PathBuf, String)>>;
 type LocalSources = BTreeMap<PathBuf, Option<std::time::SystemTime>>;
 
 struct Watch {
@@ -50,8 +51,12 @@ fn snapshot(paths: impl IntoIterator<Item = PathBuf>) -> Inputs {
     paths
         .into_iter()
         .map(|path| {
-            let digest = files::sha(&path).ok();
-            (path, digest)
+            let input = path
+                .canonicalize()
+                .ok()
+                .filter(|p| p.is_file())
+                .and_then(|p| files::sha(&p).ok().map(|digest| (p, digest)));
+            (path, input)
         })
         .collect()
 }
@@ -101,6 +106,8 @@ impl Watch {
 
 fn local_sources(source: &Path) -> LocalSources {
     let mut files = BTreeMap::new();
+    let resolved = source.canonicalize().ok();
+    let source = resolved.as_deref().unwrap_or(source);
     let Some(parent) = source.parent() else {
         return files;
     };
@@ -169,7 +176,8 @@ impl Session<'_> {
         let sha = doc["dylib"]["sha256"]
             .as_str()
             .ok_or("missing build digest")?;
-        if manifest::read(&self.profile)? == json!([]) {
+        let profile = manifest::read(&self.profile)?;
+        if profile == json!([]) {
             let draft = dist.0.join("profile.json");
             let mut row = json!({"id": id, "name": self.name, "disabled": true});
             if let Some(config) = &self.config {
@@ -177,6 +185,15 @@ impl Session<'_> {
             }
             files::write_json(&draft, &Value::Array(vec![row]))?;
             fs::rename(draft, &self.profile)?;
+        } else if let Some([row]) = profile.as_array().map(Vec::as_slice)
+            && let Some(previous) = row["id"].as_str()
+            && previous != id
+        {
+            return Err(format!(
+                "plugin ID changed from {previous:?} to {id:?}. No instance was replaced. \
+                 Restore {previous:?} or restart {BIN} dev"
+            )
+            .into());
         }
         package::Admission {
             home: self.home,
@@ -220,7 +237,9 @@ impl Session<'_> {
 
 pub(super) fn run(home: &Path, name: &str, source: &Path, config: Option<Value>) -> Result<()> {
     package::artifact(name)?;
-    let source = package::source_path(source)?;
+    // Validate now, but follow the path the developer supplied on each build.
+    package::source_path(source)?;
+    let source = std::path::absolute(source)?;
     compiler::check(home, true)?;
     let stage = Stage::new(&home.join("dev"))?;
     let directory = &stage.0;
@@ -281,7 +300,7 @@ mod tests {
     fn failed_compilation_keeps_old_inputs_without_retrying_stable_errors() {
         let old = PathBuf::from("old.rs");
         let mut watch = Watch::new(&old);
-        let partial = Inputs::from([(PathBuf::from("new.rs"), Some("new".to_owned()))]);
+        let partial = snapshot([PathBuf::from("new.rs")]);
         assert!(watch.needs_confirmation(partial.clone(), false));
         assert!(watch.inputs.contains_key(&old));
         assert!(!watch.needs_confirmation(partial.clone(), false));

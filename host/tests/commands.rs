@@ -581,9 +581,13 @@ fn dev_reloads_dependencies_and_recovers_without_losing_the_last_generation() {
     let body = parts.join("body.rs");
     let errors = work.0.join("errors.log");
     let example = include_str!("../../sdk/interop/basic/dev.rs");
-    fs::write(&source, "mod parts;").unwrap();
+    fs::write(work.0.join("original.rs"), "mod parts;").unwrap();
+    std::os::unix::fs::symlink("original.rs", &source).unwrap();
     fs::write(parts.join("mod.rs"), "include!(\"body.rs\");").unwrap();
     let example = example.lines().skip(1).collect::<Vec<_>>().join("\n");
+    let primary = "ctx.provide::<GreeterService>(Greeting(prefix.to_owned()))?;";
+    let backup = r#"ctx.provide_named::<GreeterService>("backup", Greeting("Backup".into()))?;"#;
+    let example = example.replace(primary, &format!("{backup}\n{primary}"));
     // A parse error can prevent rustc from writing dep-info on the first build.
     fs::write(&body, "pub fn unfinished(").unwrap();
     let launch = || {
@@ -690,8 +694,36 @@ fn dev_reloads_dependencies_and_recovers_without_losing_the_last_generation() {
     )
     .unwrap();
     wait("Hi, Ada!", "failed to start: reject edit");
+    fs::write(
+        &body,
+        example
+            .replace("#[plugin]", r#"#[plugin(name = "greeter-v2")]"#)
+            .replace("{name}!", "{name}?"),
+    )
+    .unwrap();
+    wait(
+        "Hi, Ada!",
+        concat!(
+            r#"plugin ID changed from "greeter" to "greeter-v2". No instance was replaced. "#,
+            r#"Restore "greeter" or restart kernel dev"#,
+        ),
+    );
+    // Reordering inferred providers does not change the approved interface.
+    let example = example.replace(
+        &format!("{backup}\n{primary}"),
+        &format!("{primary}\n{backup}"),
+    );
     fs::write(&body, example.replace("{name}!", "{name}!!")).unwrap();
     wait("Hi, Ada!!", "");
+    // The entry text is identical, but its sibling module has changed.
+    let next = work.0.join("next");
+    fs::create_dir(&next).unwrap();
+    fs::write(next.join("entry.rs"), "mod parts;").unwrap();
+    fs::write(next.join("parts.rs"), example.replace("{name}!", "{name}.")).unwrap();
+    let link = work.0.join("next.rs");
+    std::os::unix::fs::symlink("next/entry.rs", &link).unwrap();
+    fs::rename(link, source).unwrap();
+    wait("Hi, Ada.", "");
     assert!(command(&["stop"]).status.success());
     assert!(server.0.wait().unwrap().success());
     for line in output.lines() {
