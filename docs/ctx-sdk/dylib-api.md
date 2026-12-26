@@ -284,7 +284,9 @@ pub struct Deny;
 | `waterfall` | `waterfall::<E>(&payload, terminal) -> Result<Value>` | `Fn(&Step<'_, E>) -> Result<Value>` |
 | 异步 `waterfall` | `waterfall_async::<E>(&payload, terminal).await -> Result<Value>` | `Fn(&AsyncStep<'_, E>) -> ServiceFuture<'_, Result<Value>>` |
 
-表中的 `Value` 指事件契约的 Rust 结果类型 `E::Value`，不是 `serde_json::Value`。异步回调通常返回 `Box::pin(async move { … })`。`bail` 和 `serial` 按顺序查找有效决定，调用方应分别处理无结果、明确决定和派发错误，不能把无结果视为同意。需要区分三种状态时，应在契约中定义明确的拒绝值。`Step` 和 `AsyncStep` 提供 `payload` 字段和 `next()`。每个处理器最多调用一次 `next()`；不调用时，直接返回本层结果。默认操作由触发方传入，SDK 不会自动推断。
+表中的 `Value` 指事件契约的 Rust 结果类型 `E::Value`。在动态库的 `#[plugin]` 入口中，异步监听器可以写成 `ctx.on::<E>(|input| async move { … })?`。宏无法处理的辅助函数仍可返回 `Box::pin(async move { … })`。
+
+`bail` 和 `serial` 按顺序查找有效决定。调用方应分别处理无结果、明确决定和派发错误，不能把无结果视为同意。需要区分三种状态时，应在契约中定义明确的拒绝值。`Step` 和 `AsyncStep` 提供 `payload` 字段和 `next()`。每个处理器最多调用一次 `next()`。不调用时直接返回本层结果。默认操作由触发方传入，SDK 不会自动推断。
 
 ### 3.1 监听登记和撤销
 

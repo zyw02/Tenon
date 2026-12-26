@@ -8127,7 +8127,8 @@ pub struct Deny;
 </tr>
 </tbody>
 </table></div>
-<p>表中的 <code>Value</code> 指事件契约的 Rust 结果类型 <code>E::Value</code>，不是 <code>serde_json::Value</code>。异步回调通常返回 <code>Box::pin(async move { … })</code>。<code>bail</code> 和 <code>serial</code> 按顺序查找有效决定，调用方应分别处理无结果、明确决定和派发错误，不能把无结果视为同意。需要区分三种状态时，应在契约中定义明确的拒绝值。<code>Step</code> 和 <code>AsyncStep</code> 提供 <code>payload</code> 字段和 <code>next()</code>。每个处理器最多调用一次 <code>next()</code>；不调用时，直接返回本层结果。默认操作由触发方传入，SDK 不会自动推断。</p>
+<p>表中的 <code>Value</code> 指事件契约的 Rust 结果类型 <code>E::Value</code>。在动态库的 <code>#[plugin]</code> 入口中，异步监听器可以写成 <code>ctx.on::&lt;E&gt;(|input| async move { … })?</code>。宏无法处理的辅助函数仍可返回 <code>Box::pin(async move { … })</code>。</p>
+<p><code>bail</code> 和 <code>serial</code> 按顺序查找有效决定。调用方应分别处理无结果、明确决定和派发错误，不能把无结果视为同意。需要区分三种状态时，应在契约中定义明确的拒绝值。<code>Step</code> 和 <code>AsyncStep</code> 提供 <code>payload</code> 字段和 <code>next()</code>。每个处理器最多调用一次 <code>next()</code>。不调用时直接返回本层结果。默认操作由触发方传入，SDK 不会自动推断。</p>
 <h4 id="dylib-api--31-监听登记和撤销">3.1 监听登记和撤销</h4>
 <p>在动态库入口中，优先用 <code>on</code> 和 <code>once</code>，根据需要传入数据、上下文和选项。下表也列出可用于宏外的完整接口。</p>
 <div class="table-wrap" tabindex="0"><table>

@@ -164,24 +164,29 @@ kernel install extra --profile lab --sha256 "$APPROVED_EXTRA_SHA256"
 
 带事件的插件需要同步传递 Hook 返回值。其回调及相关服务借用本次调用的执行环境，不会在专用线程上隔离运行。无论是否加 `--shared`，此类插件均须支持协作式执行，不得阻塞、在宿主线程留下私有线程局部状态、保留外部唤醒器或启动脱离管理的任务。监听器的权限来自监听方自身。换库期间宿主可短暂使用回收线程。
 
-## 3　开发者看到的接口
+## 3　编写动态库插件
+
+写动态库时，可以把 [unit-a](unit-a/src/lib.rs) 的入口简化为下面几行。报告插件启动时就需要目录服务，所以保留 `inject(CatalogService)`。宏会从 `ctx.provide` 推导它提供的服务。
 
 ~~~rust
-#[plugin(name = "reports", inject(CatalogService), provide(ReportService))]
-pub fn apply(ctx: &mut Ctx<'_, Setup>) -> StartResult {
-    ctx.provide::<ReportService>(Reports)
+#[plugin(name = "reports", inject(CatalogService))]
+fn apply(ctx: _) {
+    ctx.provide::<ReportService>(Reports)?;
 }
 ~~~
 
-A 处理调用时执行 `ctx.catalog().get_label(id).await?`。B 通过 `ctx.get(ReportService)?` 查询可选服务。若双方都把对方声明为启动必需项，底座会识别依赖环。需要双向协作时，要先区分启动条件和调用时的可选能力。
+如果插件可以先启动，调用时才需要另一个动态库提供的服务，直接用 `ctx.get(MemoryService)?`。当前作用域允许查找时，宿主会校验客户端契约和版本。服务暂时不可用，查询返回 `None`。如果一组监听器只在服务就绪时才有用，用 `ctx.inject::<MemoryService>(|child| { … })?` 挂载，服务撤下时宿主会清理这组监听器。这两种用法都可以省去 `optional(MemoryService)`。
+
+联调示例还演示了另一种情况。`prepare --examples` 把 `ReportService` 等契约编进了宿主。[unit-b](unit-b/src/lib.rs) 用 `optional(ReportService)` 显式绑定这个内置契约。这样目录插件可以先启动，报告插件就绪后，目录插件也可以调用它。
 
 | Cordis / DSH | 本次 Rust 动态库联调 | 语义 |
 |---|---|---|
-| inject | #[plugin] 的 inject | 必需服务就绪后才执行 apply。撤回必需服务会停用消费方 |
+| 插件的 inject 声明 | `#[plugin(inject(CatalogService))]` | 目录服务就绪后才执行整个插件的 apply。撤回服务会停用插件 |
+| ctx.inject | `ctx.inject::<MemoryService>(mount)?` | 服务就绪时只挂载这部分功能，插件的其他功能照常运行 |
 | apply(ctx) | apply(ctx) | 每次激活执行一次，支持同步和异步入口。初始化成功后才对外提供服务 |
 | ctx.provide('catalog', store) | ctx.provide::<CatalogService>(store) | 在当前作用域登记本实例的实现 |
 | ctx.catalog.getLabel(id) | ctx.catalog().get_label(id).await? | 服务键和公开方法名分别为 catalog 和 getLabel。共享契约指定 rename_all = "camelCase" |
-| ctx.get('report') | ctx.get("report")? | 按名返回当前调用的服务代理或 None。本例用 optional 声明访问范围，强类型查询可传入 ReportService |
+| ctx.get('report') | `ctx.get(ReportService)?` 或 `ctx.get("report")?` | 按契约或服务名查找，当前作用域不可见时返回 `None` |
 | ctx.set | `ctx.set::<CatalogService>(store)?` | 只更新当前挂载提供的单实例服务。在途调用沿用原实现，后续调用使用新实现 |
 | ctx.on、ctx.once | ctx.on::<E>、ctx.once::<E> | 在 apply 中登记，返回可主动撤销的 ListenerDisposer。运行中登记需要 await，返回受插件生命周期管理的 Fiber |
 | ctx.emit、ctx.parallel | ctx.emit::<E>、ctx.parallel::<E> | 同步通知或等待所有异步监听结束，单个监听失败后继续分发，最后汇总错误 |
@@ -199,22 +204,24 @@ A 处理调用时执行 `ctx.catalog().get_label(id).await?`。B 通过 `ctx.get
 pub struct Deny;
 ~~~
 
-发布方在 #[plugin] 中声明 `emits(Deny)`，在业务操作之前调用 `ctx.bail::<Deny>(&id)?` 并处理返回值。监听方的最小实现如下。
+发布方在业务操作前调用 `ctx.bail::<Deny>(&id)?`，并处理返回值。动态库的 `#[plugin]` 宏可以从入口或内联模块中对上下文的直接调用推导事件声明。跨文件调用可显式声明 `emits(Deny)`。下面的监听方指定了 Hook 阶段，并在回调中取得自己的上下文。
 
 ~~~rust
 use plugin_contracts::Deny;
 use plugin_sdk::prelude::*;
 
 #[plugin(name = "reviewer", hook_phase(Deny, "before"))]
-pub fn apply(ctx: &mut Ctx<'_, Setup>) -> StartResult {
-    ctx.on::<Deny>(|id| Ok((*id == 13).then(|| "denied".into())))?;
-    Ok(())
+fn apply(ctx: _) {
+    ctx.on::<Deny>(|ctx, id| {
+        eprintln!("{} reviewing {id}", ctx.component());
+        Ok((*id == 13).then(|| "denied".into()))
+    })?;
 }
 ~~~
 
-普通监听使用 observes，裁决和包裹调用可用 hooks。指定阶段的 Hook 要与产品预登记或首次获准监听声明的阶段一致。发布方和监听方可以分别装入；先装发布方不会替监听方选定阶段。hook_phase 只描述约定，底座不会自动给任意服务插入审批步骤。插件声明定义访问范围，ctx.on 才真正注册回调。自定义 reviewer 首次接入时要加入准入名单。
+只需要数据时写 `ctx.on::<Deny>(|id| …)?`。只监听一次时改用 `ctx.once`。异步事件的闭包可以直接返回 `async move { … }`。Hook 阶段需要与宿主或首个获准监听方的声明一致。先装入发布方不会固定阶段。自定义 reviewer 首次接入时要加入准入名单。
 
-- 用 on_with_ctx 和 once_with_ctx 取得监听方的 ctx。on_with_options 和 on_with_ctx_options 支持 once、prepend、global。on_global 可跨越接收对象筛选，仍需具备相应权限。
+- 监听选项放在回调后面，例如 `ctx.on::<Requested>(|_| Ok(()), true)?` 把监听器放在队首。全局监听仍需相应权限。像 [unit-guard](unit-guard/src/rules.rs) 这样同时用于内置插件和动态库的源码，可以继续使用显式的 `on_with_ctx` 和 `Box::pin`。
 - 用 with_receiver 显式传递当前调用的接收对象，回调内用 receiver 读取。filter 可按插件标识和作用域筛选监听器。跨库建议传递双方共享契约中定义的数据类型，不外传插件对象、函数地址或借用。
 - 通过 ctx.publish 和 ctx.subscribe 读写 emit 主题的有界消息历史。订阅者可使用 poll、wait 和 wait_async，异步调用中使用 wait_async。即时通知与消息历史相互独立，Hook 不进入历史。
 - 底座可撤销通过 ctx 注册的监听。主动撤销时，启动阶段保留的令牌调用 dispose，运行时新建的 Fiber 调用 dispose 或 dispose_async。插件停用后无需手动清理这些订阅。
