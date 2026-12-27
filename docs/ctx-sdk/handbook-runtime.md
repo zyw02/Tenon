@@ -36,7 +36,7 @@ kernel dev reader --src sdk/interop/basic/recall.rs \
            memory --src sdk/interop/basic/memory.rs
 ```
 
-等两个插件都装入后，在另一终端执行以下命令。三次调用依次返回 `AIOS`、`basic` 和 `AIOS`。撤下 `memory` 时，`ctx.inject` 自动撤销召回 Hook，`reader` 仍可响应请求。
+等两个插件都装入后，在另一终端执行以下命令。示例中的 `memory` 为 `project` 保存了字符串 `AIOS`。撤下 `memory` 后，`ctx.inject` 自动撤销召回 Hook，`reader` 返回自己的默认值 `basic`。重新装入后又能读到 `AIOS`。这两个值都由示例插件定义。
 
 ```sh
 kernel call reader run '"project"' --dev
@@ -61,7 +61,9 @@ cargo test --manifest-path plugins/greeting/Cargo.toml --lib
 kernel build greeting
 ```
 
-`kernel dev` 和 `kernel build` 都会识别 `plugins/NAME/src/lib.rs` 或 `NAME/src/lib.rs` 所属包的 `Cargo.toml`。可以在清单的 `[dependencies]` 中添加依赖。例如，若已有相邻的 `common` 库，加入 `common = { path = "../common" }` 后，`dev` 也会监听构建用到的 `common` 源码。
+`kernel dev` 和 `kernel build` 优先读取 `plugins/NAME/Cargo.toml` 或 `NAME/Cargo.toml`。可以在清单的 `[dependencies]` 中添加依赖。例如，若已有相邻的 `common` 库，加入 `common = { path = "../common" }` 后，`dev` 也会监听构建用到的 `common` 源码。首次构建需要能从 Cargo 缓存或配置的源取得依赖。
+
+把生成的 `.sdk/` 和项目一起提交。里面的代码让 Cargo 从 `PLUGIN_SDK_HOME` 或 `PATH` 中的 `kernel` 找到配套的 SDK，项目中不会记录开发者机器上的安装路径。用 `cargo check` 检查代码，用 `cargo test` 跑项目测试。交付时运行 `kernel build`，由它生成可供宿主核验的动态库和清单。
 
 自定义入口路径时，可直接指定插件包的清单，例如 `kernel build greeting-v1 --src plugins/greeting/Cargo.toml`。在多包工作区中，请指向包含插件库目标的成员包。
 
@@ -81,7 +83,7 @@ kernel dev greeter --src sdk/interop/basic/dev.rs --config '{"prefix":"Hello"}'
 
 `dev` 合并连续保存，监听入口和编译器记录的本地输入。Cargo 项目还会跟踪包清单和工作区锁文件。宿主在标准输出上逐行报告 JSON 状态，构建错误写到标准错误。编译失败、接口不兼容或新实例启动被拒时，旧实例继续服务。修改插件 ID 或契约集合时需要重新启动开发会话。
 
-如果 `--src` 指向符号链接，更换链接目标时，`dev` 会重新读取入口和新目录里的模块。首次编译失败时，编译器可能尚未列出所有输入，`dev` 还会检查入口所在目录下的文件和目录变化。每轮最多检查 4096 个目录项，跳过隐藏目录、`target`、`node_modules` 和扫描中遇到的符号链接。修复扫描范围外的文件后，可在入口文件中补一行注释并保存，触发重新编译。
+如果 `--src` 指向符号链接，更换链接目标时，`dev` 会重新读取入口和新目录里的模块。首次编译失败时，编译器可能尚未列出所有输入，`dev` 还会检查入口目录和已知路径依赖的 `src` 目录。每轮最多检查 4096 个目录项，跳过隐藏目录、`target`、`node_modules` 和扫描中遇到的符号链接。修复扫描范围外的文件后，可在入口文件中补一行注释并保存，触发重新编译。
 
 为了缩短保存后的等待时间，`dev` 只对会话内的临时插件关闭编译优化，调试断言和整数溢出检查与发布版保持一致。宿主、共享库和并发调度策略不变。测量性能和正式交付时请使用 `kernel build` 生成优化后的插件，再用 `kernel check` 和 `kernel install` 校验和安装。
 

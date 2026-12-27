@@ -6,7 +6,9 @@
 
 **Rust 插件统一使用 `plugin-sdk`。** 内置插件和动态库插件均通过 `ctx` 登记、查询和调用服务。以[内置示例](quickstart.md)的同步服务为例，按契约查询用 `ctx.get(MemoryService)?`，已声明启动依赖时可直接调用 `ctx.memory().search(query)?`。[动态库按需查询](handbook-runtime.md#按需查询服务)也支持按名称写 `ctx.get("memory")?`。
 
-开发动态库时，在 `#[plugin]` 入口或内联模块中把服务或事件放在第一个参数，例如 `ctx.provide(MemoryService, store)?`、`ctx.inject([MemoryService], apply)?` 和 `ctx.on(Recall, handler)?`。共享契约负责类型检查。可直接运行[记忆召回示例](handbook-runtime.md#动态启停记忆召回)。
+首次开发动态库，运行 `kernel new greeting` 和 `kernel dev greeting`，在另一终端执行 `kernel call greeting greet '"Ada"' --dev`。参见[第一个动态库插件](handbook-plugins.md#第一个动态库插件)。
+
+在 `#[plugin]` 入口或内联模块中把服务或事件放在第一个参数，例如 `ctx.provide(MemoryService, store)?`、`ctx.inject([MemoryService], apply)?` 和 `ctx.on(Recall, handler)?`。共享契约负责类型检查。回调可以拆到[其他文件](dylib-api.md#拆出回调与辅助函数)。多个插件可以用一条 [`kernel dev` 命令启动](handbook-runtime.md#同时调试多个插件)。
 
 | 接入方式 | 开发者使用的接口 | 要求 |
 |---|---|---|

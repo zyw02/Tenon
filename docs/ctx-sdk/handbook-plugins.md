@@ -2,9 +2,30 @@
 
 内置插件与独立交付的 Rust 动态库插件都从 **`plugin-sdk`** 开始。入口文件写 `use plugin_sdk::prelude::*;`，在 `apply` 中登记服务和监听器。插件代码无需导入装载器或手写 ABI 导出函数。
 
-首次编写动态库插件，可用 [`kernel dev` 试运行并热加载](handbook-runtime.md#本地开发与热加载)。在[动态库简写](dylib-api.md#动态库简写)中，宏会根据入口中的 `ctx.provide`、`ctx.on` 和 `ctx.once` 生成对应声明。下表列出两种模式共用的完整写法。
+## 第一个动态库插件
 
-Cargo 依赖名为 `plugin-sdk`，源码中的导入名为 `plugin_sdk`。两者指向 `sdk/Cargo.toml` 定义的同一个包。`plugin-abi` 只供底座与构建工具使用。示例中的 `plugin-contracts` 存放业务接口，实际项目可自行命名。
+将[准备好的 `kernel`](handbook-runtime.md#准备构建环境) 加入 `PATH`，在项目目录运行以下命令。
+
+```sh
+kernel new greeting
+kernel dev greeting
+```
+
+等插件装入后，在同一目录另开终端执行 `kernel call greeting greet '"Ada"' --dev`，预期得到 `{"result":"Hello, Ada!"}`。打开 `plugins/greeting/src/lib.rs`，把默认问候语改成 `Hi`，保存后再次调用即可看到新结果。
+
+```rust
+#[plugin(name = "greeting")]
+fn apply(ctx: _, config: Config) {
+    let prefix = config.prefix.unwrap_or_else(|| "Hello".into());
+    ctx.provide(GreetingService, English(prefix))?;
+}
+```
+
+`#[config]` 把配置读成 Rust 结构体。`ctx.provide` 注册服务，宏据此生成导出声明。监听事件时也可以直接写 `ctx.on(Request, on_request)?`，回调可以定义在另一个文件。参见[完整入口与回调](dylib-api.md#动态库简写)和[同时调试多个插件](handbook-runtime.md#同时调试多个插件)。
+
+## 与内置插件共用源码
+
+Cargo 依赖名为 `plugin-sdk`，源码中导入 `plugin_sdk`。新建的动态库项目已配置好依赖。内置构建可以直接引用 `sdk/Cargo.toml` 定义的包。`plugin-abi` 只供底座与构建工具使用。示例中的 `plugin-contracts` 存放业务接口，实际项目可自行命名。下表列出两种模式共用的完整写法。
 
 | 开发工作 | 两种模式共用的写法 |
 |---|---|
@@ -17,7 +38,7 @@ Cargo 依赖名为 `plugin-sdk`，源码中的导入名为 `plugin_sdk`。两者
 
 **选择构建模式。** 独立交付时使用 `kernel build` 构建动态库。服务方法采用异步接口，跨库参数和返回值须支持序列化。内置构建通过 Cargo 引用 `sdk`。使用按名发现或跨进程契约时启用 `wire`。两种构建均支持异步初始化、局部挂载、服务更新、事件与 Hook。各阶段可用的方法见[动态库接口](dylib-api.md)。
 
-**固定导入路径。** 插件和契约只引用 `plugin_sdk`。命令行默认使用可执行文件所在的运行目录。使用 Cargo 工作区时，可在根目录统一指定 SDK 路径，各插件继承同一依赖。产品更名或目录调整时，只需由集成方修改路径。
+**内置构建的导入路径。** 插件和契约只引用 `plugin_sdk`。使用 Cargo 工作区时，可在根目录统一指定 SDK 路径，各插件继承同一依赖。产品更名或目录调整时，只需由集成方修改路径。
 
 ```toml
 # 工作区根目录的 Cargo.toml
@@ -53,7 +74,7 @@ plugin-sdk.workspace = true
 
 ### 定义服务契约
 
-在 Rust `trait` 上添加 `#[service]`，声明服务键和接口版本，并在 `trait` 中定义公开方法。服务键、版本和方法签名共同构成服务契约。
+在 Rust `trait` 上添加 `#[service("example.echo")]`，版本默认是 `1.0`。服务键、版本和方法签名共同构成服务契约。需要指定版本时可写 `#[service("example.echo", version = "1.1")]`。
 
 下例定义了 `Echo` 接口。它包含一个异步方法 `send`，接收一个字符串，成功时返回一个字符串。示例将接口保存在 `api.rs` 中，供两个插件共同引用。SDK 不限定接口文件的名称。
 
@@ -253,7 +274,7 @@ fn apply(ctx: _, config: Settings) {
 
 ### 定义事件和 Hook
 
-触发方与监听方共用 `#[event]` 声明。`topic` 指定主题名称，`payload` 指定输入类型，`dispatch` 指定处理方式。需要返回结果时，还须声明 `result`。
+触发方与监听方共用 `#[event]` 声明。普通通知只需写 `#[event("ready")]`，带数据时可写 `#[event("message", payload = String)]`。版本默认是 `1.0`，派发方式默认是 `emit`。Hook 用 `dispatch` 指定处理方式，需要返回结果时还须声明 `result`。
 
 [events.rs](../../sdk/interop/basic/events.rs)
 
