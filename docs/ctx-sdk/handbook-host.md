@@ -117,7 +117,9 @@ async unsafe fn open_host(directory: &Path) -> Result<Host> {
 | `host.remove(id).await` | 按插件 ID 撤下插件，重新计算依赖关系。 |
 | `host.shutdown().await` | 撤下全部选项并等待受管资源回收。停机后重新使用需创建新的宿主。 |
 
-**构建要求。** 宿主与插件必须使用配套的 ABI 库、工具链和标准库。独立 Cargo 工程的依赖与链接结果可能不同。先按[独立构建流程](handbook-runtime.md#不同单位独立构建)准备 SDK。嵌入应用时，应使用与目标 SDK 相同的依赖锁文件、路径映射和动态链接参数，并核对应用实际链接的 `libplugin_abi.so` 与插件 SDK 中该文件的 SHA-256。宿主控制接口只应向受信任的管理端开放。
+**构建要求。** 宿主与插件必须使用配套的 ABI 库、工具链和标准库。独立 Cargo 工程的依赖与链接结果可能不同。先按[独立构建流程](handbook-runtime.md#不同单位独立构建)准备 SDK。嵌入应用时，应使用与目标 SDK 相同的依赖锁文件、路径映射和动态链接参数。
+
+如果目标 SDK 由 `kernel prepare` 生成，给构建嵌入式宿主的 Cargo 命令设置 `PLUGIN_PORTABLE_HOST=1`，使宿主使用与 SDK 相同的 ABI 构建方式。这个变量只对该次构建生效即可。插件作者运行 `kernel build` 时无需设置。装载前核对应用实际链接的 `libplugin_abi.so` 与插件 SDK 中该文件的 SHA-256。宿主控制接口只应向受信任的管理端开放。
 
 **换版要求。** 逐次等待装载、移除和停机操作完成。新版本初始化失败时，原版本继续提供服务。若新版本已经发布，旧版本清理报错，先通过 `host.diagnostics()` 核对当前选择和隔离记录，再决定如何恢复。不要强制卸载仍有调用或任务的动态库。
 
