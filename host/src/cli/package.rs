@@ -194,10 +194,16 @@ fn compare(spec: &Value, submitted: &Value) -> Result<()> {
     if actual["contract"].is_null() {
         fields.insert("contract".into(), Value::Null);
     }
-    for (key, value) in fields {
-        if *value != actual[key] {
-            return Err(format!("incompatible SDK or contract: {key} mismatch").into());
-        }
+    let mismatches = fields
+        .iter()
+        .filter(|(key, value)| actual[*key] != **value)
+        .map(|(key, _)| format!("{key} mismatch"))
+        .collect::<Vec<_>>();
+    if !mismatches.is_empty() {
+        return Err(format!(
+            "incompatible SDK or contract: {}. Compare {BIN} sdk-id on both machines and build with the target SDK",
+            mismatches.join(", ")
+        ).into());
     }
     Ok(())
 }
@@ -335,9 +341,10 @@ impl Admission<'_> {
 }
 
 pub(super) fn source(name: &str) -> Result<std::path::PathBuf> {
-    ["plugins", "", "sdk/interop"]
+    ["plugins", ""]
         .iter()
         .flat_map(|p| ["Cargo.toml", "src/lib.rs"].map(|file| Path::new(p).join(name).join(file)))
+        .chain([Path::new("sdk/interop").join(name).join("src/lib.rs")])
         .find(|p| p.is_file())
         .ok_or_else(|| format!("missing source for {name}, specify --src FILE").into())
 }

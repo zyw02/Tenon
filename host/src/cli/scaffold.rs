@@ -6,6 +6,9 @@ use std::{fs, path::Path};
 
 pub(super) fn create(name: &str) -> Result<()> {
     package::artifact(name)?;
+    if matches!(name, "plugin-sdk" | "plugin_sdk") {
+        return Err("the name plugin-sdk is reserved by the plugin's SDK dependency".into());
+    }
     let plugins = Path::new("plugins");
     let dir = plugins.join(name);
     let stage = files::Stage::new(plugins)?;

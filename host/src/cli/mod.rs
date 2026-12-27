@@ -175,6 +175,13 @@ pub(crate) fn run() -> Result<()> {
         || matches!(args.0.as_slice(),[s] if s=="--help"||s=="-h")
     {
         usage();
+        if matches!(command.as_str(), "manifest" | "services") {
+            println!(
+                "\nIn apply, ctx.get(\"name\") sees only bindings selected for startup.\n\
+                 Use ctx.get(Service)? for a known contract. Look up dynamic names\n\
+                 inside a service method or event listener, subject to discovery grants."
+            );
+        }
         return Ok(());
     }
     if matches!(command.as_str(), "-V" | "--version" | "version") {

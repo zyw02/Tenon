@@ -121,20 +121,23 @@ impl Source {
                 Some("plugin-sdk" | "plugin-contracts")
             )
         });
-        // Existing dual-use examples declare only resident SDK packages in
-        // Cargo. Their dylib builds intentionally use the prepared copies.
-        if deps.iter().filter(normal).any(|dep| {
-            dep["name"] == "plugin-sdk"
-                && dep["features"]
-                    .as_array()
-                    .is_some_and(|features| features.iter().any(|feature| feature == "wire"))
-        }) && deps.iter().filter(normal).all(|dep| {
-            dep["rename"].is_null()
-                && matches!(
-                    dep["name"].as_str(),
-                    Some("plugin-sdk" | "plugin-contracts")
-                )
-        }) && !targets.iter().any(|t| t["kind"][0] == "custom-build")
+        // Keep legacy single-file builds of dual-use plugins independent
+        // of the resident SDK. An explicit manifest always selects Cargo.
+        if !explicit
+            && deps.iter().filter(normal).any(|dep| {
+                dep["name"] == "plugin-sdk"
+                    && dep["features"]
+                        .as_array()
+                        .is_some_and(|features| features.iter().any(|feature| feature == "wire"))
+            })
+            && deps.iter().filter(normal).all(|dep| {
+                dep["rename"].is_null()
+                    && matches!(
+                        dep["name"].as_str(),
+                        Some("plugin-sdk" | "plugin-contracts")
+                    )
+            })
+            && !targets.iter().any(|t| t["kind"][0] == "custom-build")
             && package["features"]
                 .as_object()
                 .is_some_and(|features| features.is_empty())

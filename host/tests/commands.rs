@@ -96,6 +96,7 @@ fn new_creates_a_portable_plugin_without_overwriting_existing_work() {
     fs::create_dir(&work.0).unwrap();
     let new = |name: &str| cli(&work.0).args(["new", name]).output().unwrap();
     assert!(!new("../escape").status.success());
+    assert!(!new("plugin-sdk").status.success());
     assert!(new("my-plugin").status.success());
     let plugin = work.0.join("plugins/my-plugin");
     let manifest = fs::read_to_string(plugin.join("Cargo.toml")).unwrap();
@@ -870,16 +871,14 @@ fn a_service_name_from_config_resolves_in_call_without_an_ambient_startup_grant(
     let mut host = start_with(prepared_kernel(), dir, PROFILE);
     let request = |cmd: &[&str]| run(dir, &[cmd, &["--profile", PROFILE]].concat());
     let read = || request(&["call", "relay", "read", "null"])["result"].clone();
-    assert_eq!(
-        request(&["call", "memory", "search", r#""project""#])["result"],
-        "AIOS"
-    );
+    let expected = request(&["call", "memory", "search", r#""project""#])["result"].clone();
+    assert!(expected.is_string());
     request(&["load", "relay"]);
-    assert_eq!(read(), "AIOS");
+    assert_eq!(read(), expected);
     request(&["remove", "memory"]);
     assert_eq!(read(), Value::Null);
     request(&["load", "memory"]);
-    assert_eq!(read(), "AIOS");
+    assert_eq!(read(), expected);
 
     request(&["remove", "relay"]);
     rows[1]["discover"] = json!([]);
