@@ -1,3 +1,11 @@
+// This contract does not request the one-step retain operation. The public
+// helper uses the two-step path so a lost first response cannot leak a grant.
+export const referenceGrant = Object.freeze({
+  key: 'bridge.references', local: 'operations', version: '1.0',
+  methods: Object.freeze(['invoke', 'reserve', 'claim', 'release']),
+  arity: Object.freeze({ invoke: 2 }),
+})
+
 // Pass a bridge.references proxy obtained from a configured peer. Wrapping a
 // handle preserves its grant; retaining one creates independent release rights.
 export class ReferenceCleanupError extends AggregateError {

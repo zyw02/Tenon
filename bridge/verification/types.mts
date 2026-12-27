@@ -24,3 +24,14 @@ declare const socket: Socket
 void serveCordisPeer(socket, {
   id: 'edge', scope: 'device', peer: 'control', plugins: { format: sample },
 })
+
+
+import { references, referenceGrant, type Handle, type ReferenceOperations } from '../cordis/references.mjs'
+declare const operations: ReferenceOperations
+declare const handle: Handle
+const refs = references(operations)
+const sampleWithReferences: CordisComponent<string> = { ...sample, inject: [referenceGrant] }
+void sampleWithReferences
+void refs.callback(handle).retain().then(fn => fn('first', 2))
+void refs.object(handle).method('add', 7)
+void refs.future(handle).wait()

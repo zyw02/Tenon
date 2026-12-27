@@ -19,12 +19,17 @@ use std::{
 #[service(key = "test.handles", version = "1.0", wire)]
 trait Handles {
     async fn object(&self) -> Result<Reference>;
+    async fn deferred(&self) -> Result<Reference>;
     async fn callback(&self, label: String) -> Result<Reference>;
     async fn revoke(&self, handle: Reference) -> Result<()>;
 }
 
 struct Exports(Publisher);
 impl Handles for Exports {
+    async fn deferred(&self) -> Result<Reference> {
+        self.0
+            .future(Duration::from_secs(5), async { Ok(json!(42)) })
+    }
     async fn object(&self) -> Result<Reference> {
         let counter = Arc::new(AtomicU64::default());
         self.0.object(move |_, op| {
@@ -33,7 +38,12 @@ impl Handles for Exports {
                 let n = match op {
                     Operation::Get(name) if name == "n" => counter.load(Ordering::SeqCst),
                     Operation::Method(name, args) if name == "add" => {
-                        let amount = args.as_u64().ok_or("expected a number")?;
+                        // The Cordis helper sends a positional argument list.
+                        let amount = match args.as_array().map(Vec::as_slice) {
+                            Some([value]) => value.as_u64(),
+                            _ => args.as_u64(),
+                        }
+                        .ok_or("expected a number")?;
                         counter.fetch_add(amount, Ordering::SeqCst) + amount
                     }
                     _ => return Err("no such method or property".into()),
@@ -422,5 +432,35 @@ async fn child_grant_requires_receipt_and_cannot_survive_source_withdrawal() -> 
     );
     refs.release(child.clone()).await?;
     assert!(refs.claim(child).await.is_err());
+    Ok(())
+}
+
+#[cfg(feature = "process")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires Node.js and the locked Cordis dependencies"]
+async fn native_cordis_references_share_results_and_release_independent_grants() -> Result<()> {
+    use std::process::Stdio;
+    let node = origin("reader", Last::default()).await?;
+    let mut child = tokio::process::Command::new(std::env::var("AIOS_NODE")?)
+        .arg("verification/approved-references.mjs")
+        .env_clear()
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()?;
+    let stream = tokio::io::join(child.stdout.take().unwrap(), child.stdin.take().unwrap());
+    let link = node.attach_authenticated("reader", stream).await?;
+    link.ready().await?;
+    // Two passes through a three-slot publisher catch any leaked grants.
+    for _ in 0..2 {
+        node.deploy("reader", "probe", Value::Null).await?;
+        node.unmount("reader", "probe").await?;
+    }
+    link.close().await?;
+    assert!(
+        tokio::time::timeout(Duration::from_secs(5), child.wait())
+            .await??
+            .success()
+    );
     Ok(())
 }

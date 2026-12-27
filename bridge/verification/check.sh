@@ -58,6 +58,8 @@ if "$cordis"; then
         --test host -- --ignored --nocapture
     AIOS_NODE="$(command -v "$node")" cargo test --manifest-path "$build" --locked --all-features \
         --test sessions -- --ignored --exact approved_runtime_opens_runs_and_cleans_up_three_process_sessions
+    AIOS_NODE="$(command -v "$node")" cargo test --manifest-path "$build" --locked --all-features \
+        --test references -- --ignored --exact native_cordis_references_share_results_and_release_independent_grants
 fi
 if "$dsh"; then
     types="$AIOS_DSH_ROOT/node_modules"
