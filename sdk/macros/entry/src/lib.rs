@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 //! Plugin entry syntax is a compiler input. The shared runtime and service
 //! contract generators do not depend on the way an author writes a callback.
+use plugin::Target;
 use proc_macro::TokenStream;
 
 mod calls;
@@ -39,9 +40,9 @@ pub fn config(args: TokenStream, item: TokenStream) -> TokenStream {
     .into()
 }
 
-fn expand(args: TokenStream, item: TokenStream, image: bool) -> TokenStream {
+fn expand(args: TokenStream, item: TokenStream, target: Target) -> TokenStream {
     let entry = syn::parse_macro_input!(item as syn::Item);
-    plugin::expand(args.into(), entry, image, &syn::parse_quote!(plugin_sdk))
+    plugin::expand(args.into(), entry, target, &syn::parse_quote!(plugin_sdk))
         .unwrap_or_else(syn::Error::into_compile_error)
         .into()
 }
@@ -49,11 +50,18 @@ fn expand(args: TokenStream, item: TokenStream, image: bool) -> TokenStream {
 /// Generate the declaration and the resident entry point from a single apply.
 #[proc_macro_attribute]
 pub fn plugin(args: TokenStream, item: TokenStream) -> TokenStream {
-    expand(args, item, false)
+    expand(args, item, Target::Resident)
 }
 
 /// Generate the declaration and the dynamic plugin entry point.
 #[proc_macro_attribute]
 pub fn image_plugin(args: TokenStream, item: TokenStream) -> TokenStream {
-    expand(args, item, true)
+    expand(args, item, Target::Image)
+}
+
+/// The prepared SDK provides callback adapters outside the shared ABI.
+#[doc(hidden)]
+#[proc_macro_attribute]
+pub fn author_plugin(args: TokenStream, item: TokenStream) -> TokenStream {
+    expand(args, item, Target::Author)
 }

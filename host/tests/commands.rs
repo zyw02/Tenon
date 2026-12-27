@@ -626,6 +626,125 @@ fn denied_request(dir: &Path, profile: &str, cmd: &[&str], reason: &str) {
 
 #[test]
 #[ignore = "requires PLUGIN_SDK_HOME from kernel prepare and rustc on PATH"]
+fn plugin_callbacks_resolve_across_files_without_a_prelude_import() {
+    let work =
+        Workspace(std::env::temp_dir().join(format!("kernel callbacks {}", std::process::id())));
+    let dir = &work.0;
+    fs::create_dir(dir).unwrap();
+    fs::write(
+        dir.join("rows.json"),
+        r#"[{"id":"greeter","name":"greeter","disabled":true}]"#,
+    )
+    .unwrap();
+    run(dir, &["profile", "named", "--file", "rows.json"]);
+    fs::write(dir.join("plugin.rs"), r#"
+use plugin_sdk::{event, service, plugin, Call, Ctx, Result, StartResult};
+mod callbacks;
+#[event(topic = "named/hello", version = "1.0", dispatch = "emit", payload = String, wire)]
+pub struct Hello;
+#[event(topic = "named/format", version = "1.0", dispatch = "serial", payload = String, result = String, wire)]
+pub struct Format;
+#[service(key = "greeter", version = "1.0", wire)]
+pub trait Greeter {
+    async fn greet(&self, ctx: &Ctx<'_, Call>, name: String) -> Result<String>;
+}
+#[plugin(name = "greeter", hook_phase(Format, "before"))]
+mod greeter {
+    use super::*;
+    struct Greeting;
+    fn apply(ctx: _) {
+        ctx.provide(GreeterService, Greeting)?;
+        ctx.plugin(callbacks::sync)?;
+        ctx.plugin(callbacks::zero)?;
+        ctx.inject([], callbacks::zero_async)?;
+        ctx.defer(callbacks::zero);
+        ctx.defer(callbacks::zero_async);
+        ctx.plugin(callbacks::sync_config, 11i32)?;
+        ctx.inject([], callbacks::child)?;
+        ctx.inject([], callbacks::child_config, 12i32)?;
+        ctx.defer(callbacks::closing);
+        ctx.defer(callbacks::closed);
+        ctx.once(Hello, callbacks::first, true)?;
+        let old: fn(&String) -> StartResult = callbacks::always;
+        ctx.on::<Hello>(old)?;
+        ctx.on(Hello, callbacks::zero)?;
+        ctx.on::<Format>(callbacks::boxed)?;
+        ctx.on(Format, callbacks::format)?;
+    }
+    impl Greeter for Greeting {
+        async fn greet(&self, ctx: &Ctx<'_, Call>, name: String) -> Result<String> {
+            ctx.emit(Hello, name)?;
+            let greeting = ctx.serial(Format, name).await?.unwrap();
+            ctx.inject([], callbacks::child).await?;
+            Ok(greeting)
+        }
+    }
+}
+"#).unwrap();
+    fs::write(
+        dir.join("callbacks.rs"),
+        r#"
+use plugin_sdk::{Call, Cleanup, Ctx, Setup, Result, ServiceFuture, StartResult};
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+static COUNT: AtomicUsize = AtomicUsize::new(0);
+pub fn sync(_: &mut Ctx<'_, Setup>) -> StartResult { Ok(()) }
+pub fn sync_config(_: &mut Ctx<'_, Setup>, n: &i32) -> StartResult {
+    assert_eq!(*n, 11);
+    Ok(())
+}
+pub async fn child(_: Ctx<'_, Setup>) -> StartResult { Ok(()) }
+pub async fn child_config(_: Ctx<'_, Setup>, n: std::sync::Arc<i32>) -> StartResult {
+    assert_eq!(*n, 12);
+    Ok(())
+}
+pub fn closing(_: &Ctx<'_, Cleanup>) -> StartResult {
+    std::fs::write("closing", "").map_err(|e| e.to_string())
+}
+pub async fn closed(_: Ctx<'_, Cleanup>) -> StartResult {
+    std::fs::write("closed", "").map_err(|e| e.to_string())
+}
+pub fn first(_: &Ctx<'_, Call>, _: &String) -> StartResult {
+    COUNT.fetch_add(10, Relaxed);
+    Ok(())
+}
+pub fn always(_: &String) -> StartResult {
+    COUNT.fetch_add(1, Relaxed);
+    Ok(())
+}
+pub fn zero() -> StartResult { Ok(()) }
+pub async fn zero_async() -> StartResult { Ok(()) }
+pub fn boxed(_: &String) -> ServiceFuture<'_, Result<Option<String>>> {
+    Box::pin(async { Ok(None) })
+}
+pub async fn format(_: &Ctx<'_, Call>, name: &String) -> Result<Option<String>> {
+    std::future::ready(()).await;
+    Ok(Some(format!("{name} {}", COUNT.load(Relaxed))))
+}
+"#,
+    )
+    .unwrap();
+
+    install_source(dir, "named", "greeter", &dir.join("plugin.rs"));
+    let metadata: Value =
+        serde_json::from_slice(&fs::read(dir.join("dist/greeter/plugin.json")).unwrap()).unwrap();
+    assert_eq!(
+        metadata["hooks"],
+        serde_json::json!([{"hook":"named/format","version":"1.0","phase":"before"}])
+    );
+    let mut host = start_with(prepared_kernel(), dir, "named");
+    let request = |cmd: &[&str]| run(dir, &[cmd, &["--profile", "named"]].concat());
+    request(&["load", "greeter"]);
+    let greet = |name| request(&["call", "greeter", "greet", name])["result"].clone();
+    assert_eq!(greet(r#""Ada""#), "Ada 11");
+    assert_eq!(greet(r#""Eve""#), "Eve 12");
+    request(&["remove", "greeter"]);
+    request(&["stop"]);
+    assert!(host.0.wait().unwrap().success());
+    assert!(dir.join("closing").is_file() && dir.join("closed").is_file());
+}
+
+#[test]
+#[ignore = "requires PLUGIN_SDK_HOME from kernel prepare and rustc on PATH"]
 fn handbook_recall_hook_tracks_memory_without_restarting_the_reader() {
     use serde_json::json;
 
