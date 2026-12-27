@@ -4,10 +4,13 @@ Never deliberately jump into an unmapped image or provoke a memory fault.
 import os
 from pathlib import Path
 import shutil
-import subprocess
+import sys
 from tempfile import TemporaryDirectory
 
 LAB = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(LAB.parents[1] / "verification"))
+from evidence import Report, slug
+
 CASES = [
     ("drop the admission requirement from static service metadata", "services/metadata.rs",
      "shape.affinity.insert(method.into());", "let _ = method;",
@@ -71,7 +74,11 @@ CASES = [
      "events", "switching_a_mixed_plugin_keeps_the_old_hook_pinned_until_next_finishes"),
 ]
 
-def run(path, suite, name):
+def runtime_id(label):
+    return "dylib.runtime." + slug(label)
+
+
+def run(report, key, path, suite, name, mutation):
     choice = ["--lib"] if suite in ("lib", "shared_lib") else ["--test",suite]
     if suite in ("shared", "shared_lib"):
         choice = ["--features", "shared-runtime", *choice]
@@ -81,16 +88,19 @@ def run(path, suite, name):
     # Cold compilation is separate from the actual test deadline. A compiler
     # failure must never count as detecting a behavioral counterexample.
     args = ["cargo", "test", "--offline", "--locked", *choice]
-    options = dict(cwd=path, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                   env={**os.environ, "CARGO_TARGET_DIR": str(path/"target"),
-                        "CARGO_INCREMENTAL": "0", "CARGO_PROFILE_TEST_DEBUG": "0"})
-    build = subprocess.run([*args, "--no-run"], timeout=600, **options)
-    if build.returncode:
-        raise SystemExit(f"failed to compile {suite} for {name}\n{build.stdout}")
-    return subprocess.run([*args, "--", "--exact", name, "--test-threads=1", "--color", "never"],
-                          timeout=120, **options)
+    options = dict(cwd=path, env={**os.environ, "CARGO_TARGET_DIR": str(path / "target"),
+                                  "CARGO_INCREMENTAL": "1", "CARGO_PROFILE_TEST_DEBUG": "0"})
+    report.run(key + ".build", [*args, "--no-run", "--message-format=json"], timeout=600,
+               kind="build", rebuild=True,
+               phase="mutation-build" if mutation else "baseline-build", **options)
+    report.run(key, [*args, "--", "--exact", name, "--test-threads=1", "--color", "never"],
+               timeout=120, kind="rust", expected=name if mutation else [name],
+               mutation=mutation, **options)
 
-def check():
+
+def check(selected=None, report=None):
+    report = report or Report()
+    count = 0
     # Peer directory preserves the exact same kernel and native guard imports.
     with TemporaryDirectory(dir=LAB.parent,prefix=".rust-negative-") as td:
         lab=Path(td)
@@ -98,24 +108,24 @@ def check():
             shutil.copyfile(LAB/item,lab/item)
         for item in ("src","sdk","tests",".cargo"):
             shutil.copytree(LAB/item,lab/item,ignore=shutil.ignore_patterns("target"))
-        for label,filename,before,after,suite,name in CASES:
-            path=lab/"src"/filename
-            body=path.read_text()
-            if body.count(before)!=1:
+        for label, filename, before, after, suite, name in CASES:
+            key = runtime_id(label)
+            if selected is not None and key not in selected:
+                continue
+            path = lab / "src" / filename
+            body = path.read_text()
+            if body.count(before) != 1:
                 raise SystemExit(f"invalid edit location {label}")
-            baseline=run(lab,suite,name)
-            if baseline.returncode or f"test {name} ... ok" not in baseline.stdout:
-                raise SystemExit(f"baseline {name} failed\n{baseline.stdout}")
+            run(report, key + ".baseline", lab, suite, name, False)
             try:
-                path.write_text(body.replace(before,after))
-                broken=run(lab,suite,name)
+                path.write_text(body.replace(before, after))
+                run(report, key, lab, suite, name, True)
             finally:
                 path.write_text(body)
-            if (broken.returncode==0 or f"test {name} ... FAILED" not in broken.stdout
-                    or "test result: FAILED" not in broken.stdout):
-                raise SystemExit(f"{label}: missing named test failure\n{broken.stdout}")
-            print(f"rejected {label}",flush=True)
-    print(f"{len(CASES)} runtime mutations rejected.")
+            count += 1
+            print(f"rejected {label}", flush=True)
+    print(f"{count} runtime mutations rejected.")
+
 
 if __name__ == "__main__":
     check()

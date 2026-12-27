@@ -183,6 +183,10 @@ Verus 直接验证[动态库加载器的三个判断函数](../native/shared/unl
 
 ## 形式化检查及范围
 
+用[行为清单](../verification/contracts.toml)从生产路径追踪待核对的判定、模型和调用方。比如动态库卸载时，[共享规则](../native/shared/unload.rs)要求最后一个外部租约已归还、执行线程已加入且停止成功。[许可判定](../native/dylib/src/gate.rs)还要求计数清空且未过期。宿主消费许可后，关闭成功且确认映射消失才能报告释放。操作系统映射查询的可靠性属于环境假设。
+
+该路径同时检查两套 Verus 证明、[NativeUnload](../verification/NativeUnload.tla) 和 [RustUnload](../native/dylib/verification/RustUnload.tla) 等有限模型、[旧调用跨越切换](../native/dylib/tests/events.rs)和[延迟关闭](../native/dylib/tests/late_close.rs)等行为。跳过线程加入、忽略关闭证据、仅相信关闭返回值三种变异分别要求证明失败、模型违规和指定行为测试失败。各项结论及限制分开记录，详见[验证报告](../verification/README.md#阅读结果)。
+
 **验收分别检查安全性和活性。** 安全性要求每一步都不越权、不混用绑定、不提前释放资源。活性要求依赖稳定后装配能完成，已结束使用的实例能完成清理。对持续失败、永久挂起或外部无法撤销的操作，底座必须保留失败或占用状态，避免报告错误的成功。
 
 ### 异步服务背压与自动并发调节

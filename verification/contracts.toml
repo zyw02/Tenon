@@ -1,0 +1,234 @@
+# A representative is a named, compiling runtime mutation. Renaming or dropping
+# one requires a reviewed replacement. Each is paired with its suite baseline.
+[representatives]
+1 = "1. ignore a running collector"
+2 = "2. merge a withdrawn contribution"
+3 = "3. miss a late dependency"
+4 = "4. bypass the inherited grant"
+5 = "5. dispatch old calls against the latest listeners"
+6 = "6. order listeners by activation history"
+7 = "7. allow a caller to use another owner's context"
+8 = "8. resurrect a disabled feature"
+9 = "9. enter from a withdrawn consumer"
+10 = "10. select the physical address instead of the declared edge"
+11 = "11. poll a child after the parent changed"
+
+# Rules are additive. Models include their negative cases. Direct edits to a
+# mutation's source or named test also select the corresponding cases.
+[contract.activation]
+requirements = [3, 6, 7, 8, 11]
+paths = ["src/assembly.rs", "src/availability.rs", "src/runtime.rs", "src/runtime/composition*",
+         "src/preparation_cancellation.rs", "src/component_batch.rs", "src/registry.rs",
+         "tests/assembly*.rs", "tests/extension_contract.rs", "tests/target_overlay.rs",
+         "tests/runtime.rs", "tests/behavior_compare.rs", "verification/extensions.rs"]
+models = ["Assembly", "Availability", "InstanceReuse", "TaskActivation", "InstanceCapacity",
+          "StartupWake", "ManagedAssembly", "CatalogWake", "CapacityResume", "ComponentRegistry",
+          "ComposedLifecycle", "TreeHandoff", "OwnedPlugins", "ScopedFibers", "FiberControl"]
+proofs = ["publish stale", "resume a stale future", "accept a stale catalog", "skip a predecessor",
+          "miss loss and recovery", "reuse after changing an import", "transfer an old request",
+          "reuse a replaced provider after config acceptance",
+          "activate a checked but unavailable service", "restart the parent on a dynamic lookup",
+          "drop registration", "invert priority", "reverse startup order", "replay report",
+          "tie listener positions", "exhaust revisions early", "ignore a child's explicit opt-out",
+          "reuse revoked declaration", "keep the registrations of an orphan"]
+suites = ["target_overlay", "extension_contract", "composability"]
+
+[contract.cleanup]
+requirements = [1, 2, 5, 7, 8, 11]
+paths = ["src/runtime*", "src/resource.rs", "src/effect*", "src/exclusive.rs", "src/event.rs",
+         "src/inline_event.rs", "src/message.rs", "tests/composability.rs", "tests/inline_events.rs",
+         "tests/runtime.rs", "tests/behavior_compare.rs", "tests/events.rs",
+         "verification/extensions.rs", "verification/scope_proof.rs"]
+models = ["EffectCleanup", "RetirementWake", "ScopeLifetime", "EffectSlots", "CollectorHandoff",
+          "FailureRecovery", "Notifications", "MessageRetention", "ExclusiveResources", "GateDrain"]
+proofs = ["release with pending work", "forget cleanup", "miss the final retirement wake",
+          "retry after failed cleanup", "repeat one cleanup slot",
+          "ignore the first withdrawal on a pinned call",
+          "close the tasks of retained registrations", "keep a disposed fiber",
+          "miss a call admission", "leak a completed call", "leave retirement open",
+          "signal idle early", "release dependency early", "release with child pin",
+          "release before retirement", "forget wake during cleanup", "miss next cleanup poll",
+          "miscount callers in another view", "keep the registrations of an orphan"]
+suites = ["composability", "inline_events", "extension_contract"]
+
+[contract.binding]
+requirements = [2, 4, 5, 7, 8, 9, 10]
+paths = ["src/context.rs", "src/configuration.rs", "src/interception.rs", "src/service*",
+         "src/runtime*", "tests/ctx.rs", "tests/extension_contract.rs", "sdk/src/*",
+         "tests/runtime.rs", "tests/behavior_compare.rs", "tests/events.rs",
+         "verification/extensions.rs", "verification/scope_proof.rs"]
+models = ["ScopedBindings", "ScopedCalls", "ImageBranches", "ImageImports", "SlotReplacement",
+          "CodeUpdate", "GrantDrain", "ScopedFibers", "FiberControl"]
+proofs = ["redirect an old call", "cross isolation", "admit revoked", "revoke another scope",
+          "ignore metadata isolation", "reuse a pre-resolved destination after withdrawal",
+          "discover without a product grant", "release an expired grant before removing its target",
+          "ignore the first withdrawal on a pinned call",
+          "reuse a replaced provider after config acceptance",
+          "restart the parent on a dynamic lookup", "keep access after reparenting",
+          "revive an inherited handle", "reuse an expired grant", "miscount callers in another view",
+          "accept a borrowed owner identity", "ignore a child's explicit opt-out",
+          "use group as scalar", "merge another import's policy", "reuse revoked declaration",
+          "use updated metadata for a pinned call",
+          "ignore withdrawn caller when entering a pinned service",
+          "pair unrelated providers"]
+suites = ["ctx", "inline_events", "extension_contract"]
+
+[contract.scheduling]
+requirements = [1, 4, 5, 6, 9, 11]
+paths = ["src/scheduling*", "src/task.rs", "src/quota.rs", "src/channel.rs", "src/service*",
+         "tests/scheduling.rs", "tests/replica_routing.rs", "tests/task_scope.rs",
+         "tests/local_channel.rs", "tests/joint_scheduling.rs", "verification/concurrency/theory/*.smt2"]
+models = ["AsyncAdmission", "Scheduling", "TaskScope", "ReplicaRouting", "JointAdmission",
+          "Continuation", "LocalChannel", "CapacityWaits", "SerialWaits", "CreditHandoff",
+          "RequestChannel", "SenderBackpressure", "AsyncCallback", "CallbackQueue"]
+proofs = ["exceed one feedback round", "misread a binding provider quota as spare capacity",
+          "ignore the host channel ceiling", "ignore unclassified handlers",
+          "route to draining replica", "widen a plugin with no async work",
+          "expand without memory headroom", "round the last stripe above its budget",
+          "ignore a flexible waiter on local return", "hand off directly to a draining replica",
+          "bypass the ordered route index", "handoff with a free serial peer",
+          "lend a provider slot to another plugin", "overfill the finite async window",
+          "admit a blocking job at its limit", "double spend a local budget",
+          "delegate before draining the queue", "renew an allowance on a full refill",
+          "ignore a rising service lower bound", "discard the first fair opportunity",
+          "spend a reserved slot when demand is tight", "overbook one handler", "overcommit"]
+suites = ["scheduling", "replica_routing", "task_scope", "local_channel", "joint_scheduling"]
+
+[contract.transport]
+requirements = [1, 4, 9]
+paths = ["src/transport*", "src/channel.rs", "tests/transport.rs", "tests/dispatch.rs",
+         "tests/dispatch_refill.rs"]
+models = ["FiniteDispatch", "RequestChannel", "SenderBackpressure", "CreditHandoff", "InboxOrder"]
+proofs = ["ignore a due fair turn", "omit queued payload", "ignore queue depth",
+          "double spend a local budget", "delegate before draining the queue",
+          "renew an allowance on a full refill", "ignore a rising service lower bound",
+          "discard the first fair opportunity", "spend a reserved slot when demand is tight",
+          "ignore the host channel ceiling", "overcommit"]
+suites = ["dispatch", "transport"]
+
+[contract.unload]
+requirements = [1, 5, 9, 11]
+paths = ["native/*", "verification/native_unload.rs", "verification/native-composition/*"]
+models = ["NativeUnload", "NativeAdmission", "CodeUpdate", "RetirementWake"]
+proofs = ["allow a quarantined activation", "overspend the native image budget",
+          "unload while a code reference survives", "accept unobservable native release",
+          "skip task drain", "skip native TLS join",
+          "image: turn an unacknowledged submitted write into cancellation",
+          "image: mark a failed enqueue as possibly delivered"]
+dylib = true
+
+[contract.bridge]
+requirements = [3, 4, 5, 9, 11]
+paths = ["bridge/*", "sdk/cordis/*", "verification/concurrency/cordis-sdk/*",
+         "verification/concurrency/dsh-contract.test.mjs", "verification/concurrency/envelope.test.mjs"]
+models = ["LinkSuspend", "InboxOrder", "ListenerMesh", "RuntimeRestore", "NodeLink",
+          "GrantDrain", "AsyncCallback", "CallbackQueue", "ProfileEventSlots",
+          "ApprovedSession", "NamedPeerAssembly", "DialBudget", "DialRetry", "LinkTiming",
+          "OfferLifecycle", "CallOutcome",
+          "DeadlineTransfer"]
+proofs = ["bridge: accept a handshake begun before suspension", "bridge: allow old snapshot",
+          "bridge: remove another connection", "bridge: ignore buffered bytes",
+          "bridge: deliver a response from another lease", "bridge: import over a private service",
+          "bridge: loop an export", "bridge: publish through denied ingress",
+          "bridge: route to a missing listener", "bridge: dispatch to a second live route",
+          "bridge: recycle a revoked lease", "bridge: let an event overtake emit",
+          "bridge: admit a zero heartbeat",
+          "bridge: expire at the first heartbeat",
+          "bridge: accept an unbounded silent connection",
+          "bridge: couple a long request to link silence",
+          "bridge: accept a zero handshake",
+          "bridge: confuse equal names with different image contracts",
+          "bridge: mix binding targets",
+          "bridge: ignore the method grant",
+          "bridge: skip retirement for a grant not yet visible",
+          "bridge: forget pending retirement",
+          "bridge: reuse withdrawn export"]
+
+[contract.distributed]
+requirements = [1, 3, 4, 5, 7, 8, 9, 10, 11]
+paths = ["bridge/src/routing/*", "bridge/plugins/*", "bridge/tests/routing*",
+         "host/src/runtime/network*", "host/src/runtime/profile.rs", "host/src/runtime/rules.rs", "sdk/src/routing*",
+         "sdk/src/affinity*", "verification/distributed-profile*"]
+models = ["MeshLinks", "MixedPool", "MemberLink", "NodeSource", "SourceDeadline", "StandardProfile",
+          "ProfileTrust", "InstanceDiscovery", "InstanceWatch", "InspectRevalidation",
+          "DirectedInspect", "ConcurrentInspect", "ImageRouting", "RoutedDeadline",
+          "InvocationAffinity", "AffinityHandoff", "FencedRecovery", "RetireSeal",
+          "PlannedDecommission", "DirectoryRecovery", "AuthorityContinuity", "NamedPeerAssembly",
+          "ProfileEventSlots"]
+proofs = ["profile: allow transfer without a binding",
+          "profile: drop the trusted issuer",
+          "profile: drop the binding directory",
+          "profile: split the private extension from its store",
+          "profile: ignore the requested directory interface",
+          "handoff: allow a stale generation",
+          "handoff: allow an unrelated deployment key",
+          "handoff: allow a replacement activation",
+          "handoff: bypass quiescence",
+          "handoff: ignore the retirement seal",
+          "handoff: lose an acknowledged freeze",
+          "handoff: reuse a generation on resume",
+          "handoff: freeze an exhausted generation",
+          "image: turn an unacknowledged submitted write into cancellation",
+          "image: mark a failed enqueue as possibly delivered",
+          "bridge: let a cached hint sleep past expiry",
+          "bridge: drop the partial-view recheck",
+          "bridge: overrun the observation budget",
+          "profile: trust an unreviewed replacement",
+          "profile: let a child inherit a role",
+          "profile: reuse a routed activation after an image change",
+          "profile: rotate an unchanged authority",
+          "profile: preserve a changed owner policy",
+          "bridge: cache an inconclusive result for a new request",
+          "bridge: share an inconclusive search across permission changes",
+          "bridge: repeatedly skip a deferred provider",
+          "bridge: infer absence from partial results",
+          "bridge: reuse a sample after grant changes",
+          "bridge: retain unbound calls during drain",
+          "bridge: retain bound calls without host opt-in",
+          "bridge: accept a stale binding generation",
+          "bridge: accept a binding for another instance",
+          "bridge: accept a binding from another domain or key",
+          "bridge: install a withdrawn source result",
+          "bridge: skip the source capacity",
+          "bridge: reuse another inventory at the same revision",
+          "bridge: permit source revision zero",
+          "bridge: roll back a pending removal",
+          "bridge: ignore instance rotation"]
+
+[contract.bridge_references]
+requirements = [1, 2, 4, 5, 8, 9]
+paths = ["bridge/src/references*", "bridge/src/relay*", "bridge/src/catalog.rs",
+         "bridge/src/channel.rs", "bridge/cordis/publisher.*", "bridge/cordis/references.*",
+         "bridge/tests/relay_grants.rs", "bridge/tests/references.rs",
+         "bridge/verification/publisher.test.mjs", "bridge/verification/reference-publisher.mjs"]
+models = ["ReferenceGrants", "ReferenceReservations", "RelayReferenceGrants"]
+
+[contract.host_retirement]
+requirements = [1, 2, 5, 8, 11]
+paths = ["host/src/runtime.rs", "src/runtime/reaper.rs", "src/runtime.rs",
+         "bridge/src/routing/handoff.rs", "bridge/cordis/index.mjs", "bridge/verification/cordis-unload.test.mjs"]
+models = ["RetirementReceipts", "RetirementWake", "CollectorHandoff", "EffectCleanup"]
+proofs = ["retire: reopen on a delayed receipt",
+          "retire: ignore active bindings",
+          "retire: ignore draining bindings",
+          "retire: ignore pending transfers"]
+
+[contract.delivery]
+requirements = [1, 4, 5, 9, 11]
+paths = ["host/*", "sdk/*", "examples/*", "docs/ctx-sdk/*", "tools/check_dylib.py",
+         "verification/concurrency/manifest.test.mjs", "native/dylib/verification/late_listener.py"]
+
+[contract.adapter]
+requirements = [4, 5, 9]
+paths = ["adapter/*", "verification/adapter-env/*"]
+
+[contract.documentation]
+requirements = []
+paths = ["README.md", "docs/*.md", "verification/README.md"]
+
+# The acceptance checklist includes test descriptions and historical records.
+# Changes to the normative architecture or proof assumptions still expand fully.
+[contract.checklist]
+requirements = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+paths = ["docs/composability-status.md"]
+suites = ["extension_contract", "composability"]

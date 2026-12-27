@@ -7,12 +7,12 @@ the compiler, a build failure or a missing test never counts as a rejection.
 import os
 from pathlib import Path
 import shutil
-import subprocess
 import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from cargo_workspace import reduce_workspace
+from evidence import Report, slug
 
 ROOT = Path(__file__).resolve().parents[1]
 EFFECTS = "effects_are_private_until_commit_and_withdraw_only_their_own_contribution"
@@ -421,7 +421,11 @@ REQUIRED = set(range(1, 12))
 JOINT = "all_eleven_hold_across_a_partial_start_a_replacement_and_a_withdrawal"
 
 
-def run(directory: Path, suite: str, test: str | None = None) -> subprocess.CompletedProcess:
+def runtime_id(label):
+    return "runtime." + slug(label)
+
+
+def run(report, key, directory, suite, expected, *, mutation=False):
     command = ["cargo", "test", "--offline", "--locked", "--test", suite]
     feature = {"replica_routing": "scheduling", "task_scope": "scheduling", "dispatch": "transport",
                "joint_scheduling": "joint-scheduling"}.get(suite, suite)
@@ -433,22 +437,20 @@ def run(directory: Path, suite: str, test: str | None = None) -> subprocess.Comp
         command[2:2] = ["--features", "ctx,scheduling"]
     elif feature in ("scheduling", "transport", "joint-scheduling"):
         command[2:2] = ["--features", feature]
-    options = dict(
-        cwd=directory, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-        env={**os.environ, "CARGO_TARGET_DIR": str(directory / "target"),
-             "CARGO_INCREMENTAL": "0", "CARGO_PROFILE_TEST_DEBUG": "0"},
-    )
-    compiled = subprocess.run([*command, "--no-run"], timeout=900, **options)
-    if compiled.returncode:
-        return compiled
-
+    options = dict(cwd=directory, env={**os.environ, "CARGO_TARGET_DIR": str(directory / "target"),
+                                       "CARGO_INCREMENTAL": "1", "CARGO_PROFILE_TEST_DEBUG": "0"})
+    report.run(key + ".build", [*command, "--no-run", "--message-format=json"], timeout=900,
+               kind="build", rebuild=True,
+               phase="mutation-build" if mutation else "baseline-build", **options)
     command += ["--", "--test-threads=1", "--color", "never"]
-    if test:
-        command += ["--exact", test]
-    return subprocess.run(command, timeout=120, **options)
+    if mutation:
+        command += ["--exact", expected]
+    report.run(key, command, timeout=120, kind="rust", expected=expected,
+               mutation=mutation, **options)
 
 
-def check() -> None:
+def check(selected=None, report=None) -> None:
+    report = report or Report()
     covered = set()
     with tempfile.TemporaryDirectory(prefix="runtime-negative-") as tmp:
         scratch = Path(tmp)
@@ -463,32 +465,28 @@ def check() -> None:
             shutil.copyfile(ROOT / path, scratch / path)
         reduce_workspace(scratch, sdk=False)
         for suite, cases in SUITES.items():
-            baseline = run(scratch, suite)
-            if baseline.returncode:
-                raise SystemExit(f"unmodified runtime failed\n{baseline.stdout}")
-            if suite == "extension_contract" and f"test {JOINT} ... ok" not in baseline.stdout:
-                raise SystemExit("missing joint verification of the eleven requirements")
-            check_suite(scratch, suite, cases, baseline.stdout)
-            covered.update(int(label.partition(".")[0]) for label, *_ in cases)
+            chosen = [case for case in cases if selected is None or runtime_id(case[0]) in selected]
+            if not chosen:
+                continue
+            names = {case[-1] for case in chosen}
+            if suite == "extension_contract":
+                names.add(JOINT)
+            run(report, f"runtime.baseline.{suite}", scratch, suite, sorted(names))
+            for label, name, original, incorrect, test in chosen:
+                dest = scratch / "src" / name
+                source = dest.read_text()
+                if source.count(original) != 1:
+                    raise SystemExit(f"{label}: update mutation after changing {name}")
+                try:
+                    dest.write_text(source.replace(original, incorrect))
+                    run(report, runtime_id(label), scratch, suite, test, mutation=True)
+                finally:
+                    dest.write_text(source)
+                covered.add(int(label.partition(".")[0]))
+                print(f"Rejected runtime mutation: {label}", flush=True)
     if covered != REQUIRED:
         raise SystemExit(f"runtime counterexamples do not match the design requirements: {sorted(covered)}")
     print(f"Checked all {len(covered)} requirements and their joint regression.")
-
-
-def check_suite(scratch: Path, suite: str, cases: list, baseline: str) -> None:
-    for label, name, original, incorrect, test in cases:
-        # Keep all sources from the same snapshot as the passing baseline.
-        source = (scratch / "src" / name).read_text()
-        if source.count(original) != 1 or f"test {test} ... ok" not in baseline:
-            raise SystemExit(f"{label}: update mutation or named test")
-        dest = scratch / "src" / name
-        dest.write_text(source.replace(original, incorrect))
-        result = run(scratch, suite, test)
-        dest.write_text(source)
-        if (result.returncode != 101 or f"test {test} ... FAILED" not in result.stdout
-                or "test result: FAILED. 0 passed; 1 failed;" not in result.stdout):
-            raise SystemExit(f"{label}: missing the expected failed test\n{result.stdout}")
-        print(f"Rejected runtime mutation: {label}", flush=True)
 
 
 if __name__ == "__main__":

@@ -1,10 +1,12 @@
 """Each broken transition must produce the expected TLC violation, not a crash."""
 
 from pathlib import Path
-import re
-import subprocess
+from hashlib import sha256
+import shutil
 import sys
 import tempfile
+
+from evidence import Report
 
 CASES = [
     ("AuthorityContinuity", "~up /\\ image = witness /\\ up' = TRUE", "~up /\\ up' = TRUE", "NoStaleAuthority is violated"),
@@ -482,47 +484,105 @@ FAULTS = [
 ]
 
 
-def check(jar: Path) -> None:
-    controls = [(m, ".tla", old, new, violation) for m, old, new, violation in CASES]
-    for model, fault, property_name in FAULTS:
-        old = 'CONSTANT Fault = "none"'
-        new = f'CONSTANT Fault = "{fault}"'
-        violation = f"{property_name} is violated"
-        if property_name in {"RestoreIntent", "RetireAdmission"}:
-            # TLC gives no property name for a temporal counterexample. Check
-            # the named property in isolation to avoid a false positive.
-            violation = "Temporal properties were violated"
-            config = (Path("verification") / f"{model}.cfg").read_text()
-            old = config
-            new = config.replace('CONSTANT Fault = "none"', new).replace(
-                "PROPERTIES RestoreIntent RetireAdmission", f"PROPERTY {property_name}")
-            if f"PROPERTY {property_name}" not in new:
-                raise SystemExit(f"{model}: stale temporal property")
-        controls.append((model, ".cfg", old, new, violation))
-    for model, suffix, expected, incorrect, violation in controls:
+FAULT_MARKER = 'CONSTANT Fault = "none"'
+TEMPORAL_FAULTS = {"RestoreIntent", "RetireAdmission"}
+FAULT_PROPERTIES = {(model, f'CONSTANT Fault = "{fault}"'): prop
+                    for model, fault, prop in FAULTS}
+CASES.extend((model, FAULT_MARKER, incorrect,
+              "Temporal properties were violated" if prop in TEMPORAL_FAULTS else f"{prop} is violated")
+             for (model, incorrect), prop in FAULT_PROPERTIES.items())
+
+
+# Preserve the release order for the standalone and complete suites.
+MODELS = (
+    "AffinityHandoff", "FencedRecovery", "RetireSeal", "PlannedDecommission", "InstanceWatch",
+    "CallOutcome", "InspectRevalidation", "MemberLink", "DialBudget", "DialRetry",
+    "LinkTiming", "OfferLifecycle", "SourceDeadline", "ProfileTrust", "StandardProfile",
+    "ImageRouting", "RoutedDeadline", "DirectoryRecovery", "AuthorityContinuity", "DirectedInspect",
+    "ConcurrentInspect", "InvocationAffinity", "NodeSource", "InstanceDiscovery", "AsyncAdmission",
+    "LinkSuspend", "InboxOrder", "ListenerMesh", "RuntimeRestore", "NodeLink",
+    "GrantDrain", "AsyncCallback", "CallbackQueue", "Continuation", "FiniteDispatch",
+    "CreditHandoff", "GateDrain", "Assembly", "Availability", "InstanceReuse",
+    "Notifications", "MessageRetention", "ScopeLifetime", "ApprovedSession", "MixedPool",
+    "MeshLinks", "NamedPeerAssembly", "ProfileEventSlots", "ReferenceGrants", "ReferenceReservations",
+    "RelayReferenceGrants", "DeadlineTransfer", "ExclusiveResources", "ComponentRegistry", "TaskActivation",
+    "InstanceCapacity", "StartupWake", "ScopedBindings", "ManagedAssembly", "EffectCleanup",
+    "CatalogWake", "RetirementWake", "RetirementReceipts", "FailureRecovery", "CapacityResume",
+    "LocalChannel", "ComposedLifecycle", "TreeHandoff", "OwnedPlugins", "ScopedCalls",
+    "EffectSlots", "CodeUpdate", "NativeUnload", "ImageBranches", "ImageImports",
+    "SlotReplacement", "Scheduling", "ReplicaRouting", "JointAdmission", "TaskScope",
+    "RequestChannel", "NativeAdmission", "CollectorHandoff", "ScopedFibers", "FiberControl",
+    "SerialWaits", "CapacityWaits", "SenderBackpressure",
+)
+JAR_SHA256 = "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88"
+
+
+def model_id(model, original, replacement, _violation):
+    # Several edits expose the same invariant. IDs are independent of list order.
+    edit = sha256((original + "\0" + replacement).encode()).hexdigest()[:12]
+    return f"model.{model}.{edit}"
+
+
+def validate_jar(jar):
+    if sha256(jar.read_bytes()).hexdigest() != JAR_SHA256:
+        raise SystemExit("expected the TLC 1.7.4 jar used by verification/check.sh")
+    print(f"{jar}: OK", flush=True)
+
+
+def baselines(jar, selected=None, report=None):
+    report = report or Report()
+    validate_jar(jar)
+    with tempfile.TemporaryDirectory() as tmp:
+        for model in MODELS:
+            key = f"model.{model}"
+            if selected is not None and key not in selected:
+                continue
+            report.run(key, ["java", "-XX:+UseParallelGC", "-Xmx512m", "-jar", jar,
+                             "-workers", "2", "-metadir", Path(tmp) / model,
+                             "-config", f"verification/{model}.cfg", f"verification/{model}.tla"],
+                       kind="tlc", echo=True)
+
+
+def check(jar: Path, selected=None, report=None) -> None:
+    report = report or Report()
+    for model, expected, incorrect, violation in CASES:
+        key = model_id(model, expected, incorrect, violation)
+        if selected is not None and key not in selected:
+            continue
         source = Path("verification") / model
         inputs = {ext: source.with_suffix(ext).read_text() for ext in (".cfg", ".tla")}
+        suffix = ".cfg" if expected == FAULT_MARKER else ".tla"
         body = inputs[suffix]
-        if body.count(expected) != 1:
+        if expected == incorrect or body.count(expected) != 1:
             raise SystemExit(f"{model}: update mutation after model change")
         with tempfile.TemporaryDirectory(prefix="kernel-model-") as temporary:
             scratch = Path(temporary)
-            inputs[suffix] = body.replace(expected, incorrect)
+            changed = body.replace(expected, incorrect)
+            prop = FAULT_PROPERTIES.get((model, incorrect))
+            if prop in TEMPORAL_FAULTS:
+                # TLC reports a generic temporal violation; isolate the intended property.
+                properties = "PROPERTIES RestoreIntent RetireAdmission"
+                if changed.count(properties) != 1:
+                    raise SystemExit(f"{model}: stale temporal property")
+                changed = changed.replace(properties, f"PROPERTY {prop}")
+            inputs[suffix] = changed
             for ext, contents in inputs.items():
                 (scratch / f"{model}{ext}").write_text(contents)
             if model == "RetirementReceipts":
                 dependency = source.with_name("EffectCleanup.tla")
-                (scratch / dependency.name).write_bytes(dependency.read_bytes())
-            run = subprocess.run(
-                ["java", "-XX:+UseParallelGC", "-Xmx256m", "-jar", jar,
-                 "-workers", "1", "-config", f"{model}.cfg", f"{model}.tla"],
-                cwd=scratch, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                timeout=90,
-            )
-            if run.returncode == 0 or not re.search(violation, run.stdout):
-                raise SystemExit(f"{model}: missing expected violation\n{run.stdout[:2400]}")
+                shutil.copyfile(dependency, scratch / dependency.name)
+            report.run(key, ["java", "-XX:+UseParallelGC", "-Xmx256m", "-jar", jar,
+                             "-workers", "1", "-config", f"{model}.cfg", f"{model}.tla"],
+                       cwd=scratch, timeout=90, kind="tlc", expected=violation, mutation=True)
             print(f"Rejected model mutation: {model}", flush=True)
 
 
 if __name__ == "__main__":
-    check(Path(sys.argv[1]).resolve(strict=True))
+    jar = Path(sys.argv[1]).resolve(strict=True)
+    if sys.argv[2:] == ["--baselines"]:
+        baselines(jar)
+    elif not sys.argv[2:]:
+        validate_jar(jar)
+        check(jar)
+    else:
+        raise SystemExit("usage: model_mutations.py JAR [--baselines]")
