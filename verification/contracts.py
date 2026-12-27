@@ -36,7 +36,7 @@ def revision(root, mode, base_ref=None):
                       dirty=bool(git("status", "--porcelain=v1", "-z", "--untracked-files=all")))
         if mode == "formal":
             return result
-        base = commit(base_ref or "origin/main")
+        base = commit(base_ref or "refs/remotes/origin/main")
         common = git("merge-base", base, "HEAD").decode().strip()
         if mode == "merge" and common != base:
             result["fallback"].append("merge base is not part of the candidate")
@@ -61,10 +61,11 @@ def inventory():
 
     for key in FAST:
         add(key)
+    add("tlc.java")
     for label, *_ in proofs.MUTATIONS:
         add(proofs.proof_id(label), "kernel.proof")
     for model in models.MODELS:
-        add("model." + model)
+        add("model." + model, "tlc.java")
     for case in models.CASES:
         add(models.model_id(*case), "model." + case[0])
     for suite, cases in runtime.SUITES.items():
@@ -74,7 +75,7 @@ def inventory():
             add(runtime.runtime_id(label), baseline)
     for group in dylib.BASELINES:
         if group != "dylib.proof":
-            add(group)
+            add(group, "tlc.java")
     for group, (label, *_) in dylib.cases():
         add(group + "." + slug(label), group)
     add("dylib.fetch")
@@ -97,26 +98,39 @@ def load_policy(table, raw):
     representatives = policy["representatives"]
     if set(representatives) != set(map(str, runtime.REQUIRED)):
         raise ValueError("one runtime representative is required for each of the eleven requirements")
+    actual_cases = {case[0]: suite for suite, cases in runtime.SUITES.items() for case in cases}
     for number, label in representatives.items():
-        if not label.startswith(number + ". ") or runtime.runtime_id(label) not in table:
+        if not isinstance(label, str) or not label.startswith(number + ". ") or label not in actual_cases:
             raise ValueError(f"unknown representative {number}: {label}")
-    model_set, suite_set = set(), set()
+    if not any(actual_cases[label] == "extension_contract" for label in representatives.values()):
+        raise ValueError("the representative cases must exercise the joint regression suite")
+    model_set, suite_set, proof_set = set(), set(), set()
+    known_proofs = {case[0] for case in proofs.MUTATIONS}
     for name, area in policy["contract"].items():
         allowed = {"requirements", "paths", "models", "proofs", "suites", "integration", "dylib"}
-        if (not area["paths"] or set(area) - allowed or not set(area["requirements"]) <= runtime.REQUIRED
+        if (set(area) - allowed or not area.get("paths") or "requirements" not in area
+                or any(not isinstance(values, list) for key, values in area.items() if key != "dylib")
+                or any(not isinstance(path, str) or not path for path in area["paths"])
+                or any(type(n) is not int or n not in runtime.REQUIRED for n in area["requirements"])
                 or not set(area.get("integration", [])) <= INTEGRATION
                 or type(area.get("dylib", False)) is not bool):
             raise ValueError(f"invalid contract: {name}")
         model_set.update(area.get("models", []))
         suite_set.update(area.get("suites", []))
         for label in area.get("proofs", []):
-            if proofs.proof_id(label) not in table:
+            if label not in known_proofs or proofs.proof_id(label) not in table:
                 raise ValueError(f"unknown proof mutation: {label}")
+            proof_set.add(label)
+    if proof_set != known_proofs:
+        raise ValueError(f"unassigned proof mutations: {sorted(known_proofs - proof_set)}")
     if suite_set != runtime.SUITES.keys() or model_set != set(models.MODELS):
         raise ValueError("each runtime suite and TLC model must be assigned to a contract")
     for suffix in ("cfg", "tla"):
         if {p.stem for p in HERE.glob("*." + suffix)} != model_set:
             raise ValueError(f"unpaired or unregistered model (*.{suffix})")
+        names = {p.stem for p in (HERE.parent / "native/dylib/verification").glob("*." + suffix)}
+        if names != {"EventSwitch", "RustUnload"}:
+            raise ValueError(f"unpaired or unregistered dynamic library model (*.{suffix})")
     if {p.name for p in check_bounds.BASE.glob("*.smt2")} != check_bounds.SPECS.keys():
         raise ValueError("unregistered SMT input")
     return policy
@@ -166,9 +180,6 @@ def plan(mode, rev, raw=None):
         for label, location, *_ in cases:
             if "src/" + location in changed or f"tests/{suite}.rs" in changed:
                 direct.add(runtime.runtime_id(label))
-    if "bridge" in affected:
-        direct.update(proofs.proof_id(row[0]) for row in proofs.MUTATIONS if row[1] == proofs.BRIDGE)
-
     representatives = {n: runtime.runtime_id(v) for n, v in policy["representatives"].items()}
     merge = FAST | {"joint", "workspace", "assembly", *representatives.values()} | direct
     reasons = {}

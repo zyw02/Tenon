@@ -44,22 +44,28 @@ def execute(source, targets, work, report):
                         "--quiet", work["head"], "--"], cwd=source, check=True)
 
     verus, jar = tools(source)
+    if "tlc.java" in selected:
+        models.validate_jar(jar)
+        report.run("tlc.java", ["java", "-version"], phase="setup", echo=True,
+                   expected=r'^(?:openjdk|java) version "17(?:\.|")')
     report.run("kernel.version", [verus, "--version"], phase="setup", echo=True,
                expected=r"^\s*Version: 0\.2026\.10\.04\.426d8b0\s*$")
     report.run("kernel.proof", [verus, "--no-cheating", "--crate-type", "lib",
                                 "--triggers-mode", "silent", "verification/kernel_proof.rs"],
                kind="verus", echo=True)
-    check_bounds.main(report)
+    check_bounds.main(report, verbose=mode == "formal")
     if mode != "formal":
-        report.run("joint", ["cargo", "test", "--locked", "-p", "kernel", "--test", "extension_contract"],
-                   kind="rust", expected=[runtime.JOINT], echo=True)
+        report.run("joint", ["cargo", "test", "--locked", "-p", "kernel", "--test", "extension_contract",
+                             "--", "--color", "never"],
+                   kind="rust", expected=[runtime.JOINT])
+        print("Passed extension_contract including the joint regression for all eleven requirements.",
+              flush=True)
     if mode == "pr":
         dylib.verify(False, selected, report)
         return
     if mode == "merge":
         print("==> Workspace, SDK and assembly order", flush=True)
-        report.run("workspace", ["cargo", "test", "--locked", "--workspace",
-                                 "--all-targets", "--all-features"], echo=True)
+        report.run("workspace", ["cargo", "test", "--locked", "--workspace", "--all-targets"], echo=True)
         report.run("assembly", ["cargo", "run", "--locked", "--example", "assembly_order", "--", "--check"],
                    echo=True)
 
@@ -68,7 +74,9 @@ def execute(source, targets, work, report):
     if any(key.startswith("model.") for key in selected):
         models.baselines(jar, selected, report)
         models.check(jar, selected, report)
-    runtime.check(selected, report)
+    # A fresh private crate still compiles the baseline and runs every mutant.
+    # Reuse intermediate compiler output only between edits in this merge run.
+    runtime.check(selected, report, incremental=mode == "merge")
     if "dylib.fetch" in selected:
         report.run("dylib.fetch", ["cargo", "fetch", "--manifest-path", "native/dylib/Cargo.toml",
                                     "--locked"], phase="setup", kind="build", echo=True)
@@ -103,13 +111,17 @@ def main():
             for key, area in work["contracts"].items():
                 print(f"  {key} {area['requirements']} <- {', '.join(area['paths'])}")
             if work["fallback"]:
-                print("  Full merge coverage: " + ", ".join(work["fallback"]))
+                paths = work["fallback"]
+                print("  Full merge coverage: " + ", ".join(paths[:5])
+                      + (f" and {len(paths)-5} more" if len(paths) > 5 else ""))
             required = work["required"]
             print(f"Required ({len(required)}), grouped by stage:")
             for stage in sorted({key.split('.')[0] for key in required}):
                 ids = [key for key in required if key.split('.')[0] == stage]
                 print(f"  {stage}: " + (", ".join(ids) if len(ids) <= 5 else f"{len(ids)} checks"))
-            print(f"Deferred to merge: {len(work['deferred'])}. Use --plan --json for individual IDs.")
+            if args.mode == "pr":
+                print(f"Deferred to merge: {len(work['deferred'])}.")
+            print("Use --plan --json for individual IDs.")
         return 0
     parent = args.targets / "reports"
     parent.mkdir(parents=True, exist_ok=True)

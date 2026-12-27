@@ -21,6 +21,30 @@ def slug(label):
     return re.sub('[^a-z0-9]+', '-', label.lower()).strip('-')
 
 
+def coverage(rows):
+    """Separate successful baselines from detected faults, with no credit for skips."""
+    result = {"kernel": Counter(), "dylib": Counter()}
+    for row in rows:
+        if row["status"] != "PASS":
+            continue
+        counts = result["dylib" if row["id"].startswith("dylib.") else "kernel"]
+        kind = row["kind"]
+        if row["phase"] == "mutation":
+            counts[kind + "_detections"] += 1
+        elif row["phase"] == "baseline":
+            if kind == "verus":
+                counts["verified"] += row["verified"]
+            elif kind == "z3":
+                counts["implications"] += row["implications"]
+            elif kind == "tlc":
+                counts["model_runs"] += 1
+            elif kind == "rust":
+                counts["rust_runs"] += 1
+                if row["id"] == "joint":
+                    counts["contract_tests"] += row["tests_passed"]
+    return result
+
+
 def verdict(kind, code, text, expected, mutation):
     """A negative check needs its particular witness, never just a failing exit."""
     if code == 124 or (kind == "verus" and re.search(
@@ -33,22 +57,31 @@ def verdict(kind, code, text, expected, mutation):
         if len(result) != 1:
             return "ERROR"
         proved, errors = map(int, result[0])
+        if code not in (0, 1):
+            return "ERROR"
         if mutation:
-            ok = code != 0 and errors > 0
+            ok = code == 1 and errors > 0
         else:
             ok = code == 0 and proved > 0 and errors == 0
     elif kind == "tlc":
+        # Match the diagnostic itself. A suffix of a different invariant, or
+        # the intended name appearing later in a state trace, is insufficient.
+        violations = re.findall(
+            r"^Error: (?:(?:Invariant|Action property) )?(\w+ is violated|Temporal properties were violated)\.$",
+            text, re.M)
         if mutation:
-            if code and not re.search(r"\bis violated\b|\bwere violated\b", text):
+            if code == 0:
+                return "FAIL" if "Model checking completed. No error has been found." in text else "ERROR"
+            if code not in (12, 13) or len(violations) != 1:
                 return "ERROR"
-            ok = code != 0 and re.search(expected, text)
+            ok = re.fullmatch(expected, violations[0])
         else:
             ok = (code == 0 and "Model checking completed. No error has been found." in text
                   and re.search(r"^\d+ states generated, \d+ distinct states found, 0 states left on queue\.", text, re.M))
-            if not ok and not re.search(r"is violated|were violated|Deadlock reached", text):
+            if not ok and not (violations or "Deadlock reached" in text):
                 return "ERROR"
     elif kind == "rust":
-        if not re.search(r"^test result: (?:ok|FAILED)\.", text, re.M):
+        if code not in (0, 101) or not re.search(r"^test result: (?:ok|FAILED)\.", text, re.M):
             return "ERROR"
         if mutation:
             ok = (code == 101 and f"test {expected} ... FAILED" in text.splitlines()
@@ -68,6 +101,8 @@ def verdict(kind, code, text, expected, mutation):
     elif kind == "build":
         return "PASS" if code == 0 else "ERROR"
     elif kind == "success" and not mutation:
+        if code and re.search(r"(?m)^error: (could not compile|linking with|failed to (get|download))", text):
+            return "ERROR"
         ok = code == 0 and (not expected or re.search(expected, text, re.M))
     else:
         raise ValueError(f"unsupported check: {kind}, mutation={mutation}")
@@ -96,6 +131,8 @@ class Report:
         row = dict(id=key, phase=phase, kind=kind, command=shlex.join(args),
                    cwd=str(cwd or Path.cwd()), limit_s=timeout, expected=expected,
                    exit_code=None, status="ERROR")
+        if kind == "rust":
+            row["cargo_incremental"] = (env if env is not None else os.environ).get("CARGO_INCREMENTAL")
         start = time.monotonic()
         proc = None
         text = ""
@@ -115,12 +152,18 @@ class Report:
                 log.seek(0)
                 text = log.read().decode(errors="replace")
                 row["status"] = verdict(kind, proc.returncode, text, expected, mutation)
-                if errors.tell():
+                if errors.tell() or (phase == "setup" and row["status"] == "FAIL"):
                     row["status"] = "ERROR"
                 if kind == "rust":
+                    passed = re.search(r"^test result: ok\. (\d+) passed;", text, re.M)
+                    if passed:
+                        row["tests_passed"] = int(passed[1])
                     build = re.search(r"Finished .+ profile .+ in (?:(\d+)m )?([\d.]+)s", text)
                     if build:
                         row["cargo_build_s"] = 60 * int(build[1] or 0) + float(build[2])
+                    elapsed = re.search(r"test result: .*finished in ([\d.]+)s", text)
+                    if elapsed:
+                        row["test_s"] = float(elapsed[1])
                 if kind == "verus":
                     totals = re.search(r"verification results:: (\d+) verified, (\d+) errors?", text)
                     if totals:
@@ -129,6 +172,8 @@ class Report:
                     states = re.search(r"^(\d+) states generated, (\d+) distinct states found,", text, re.M)
                     if states:
                         row.update(generated=int(states[1]), distinct=int(states[2]))
+                if kind == "z3":
+                    row["implications"] = len(expected) // 3
             except subprocess.TimeoutExpired:
                 row["status"] = "TIMEOUT"
             except KeyboardInterrupt:
@@ -165,10 +210,15 @@ class Report:
             status, reason = "ERROR", f"incomplete or unexpected evidence, missing: {missing}"
         detected = Counter(r["kind"] for r in self.rows.values()
                            if r["phase"] == "mutation" and r["status"] == "PASS")
+        by_scope = coverage(self.rows.values())
+        if self.directory:
+            for scope, totals in by_scope.items():
+                if totals:
+                    print(f"  {scope}: " + ", ".join(f"{key}={n}" for key, n in totals.items()))
         self.write("summary.json", dict(
             mode=plan["mode"], head=plan["head"], tree=plan["tree"], base=plan["base"],
             dirty=plan["dirty"], status=status, reason=reason, policy_sha256=plan["policy_sha256"],
             elapsed_s=round(time.monotonic() - self.start, 3), counts=counts, not_run=missing,
-            detected=sum(detected.values()), detections=detected,
+            detected=sum(detected.values()), detections=detected, coverage=by_scope,
             timeouts=[r for r in self.rows.values() if r["status"] == "TIMEOUT"]))
         return status

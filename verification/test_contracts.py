@@ -13,7 +13,7 @@ HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parent)]
 import acceptance
 import contracts
-from evidence import Report, Stopped, verdict
+from evidence import Report, Stopped, coverage, verdict
 
 
 def make(mode, *paths):
@@ -55,6 +55,31 @@ class Routing(unittest.TestCase):
                          "runtime.11-poll-a-child-after-the-parent-changed", "check", "interop"}
                         <= set(work["required"]))
 
+    def test_no_merge_path_can_orphan_a_declared_case(self):
+        policy = contracts.load_policy(contracts.inventory(), contracts.POLICY.read_bytes())
+        # Exercise every domain together, without invoking the unknown-path fallback.
+        paths = [area["paths"][0].replace("*", "file") for area in policy["contract"].values()]
+        work = make("merge", *paths)
+        self.assertFalse(work["fallback"])
+        self.assertFalse(work["unselected_formal"])
+        for key, deps in contracts.inventory().items():
+            self.assertLessEqual(deps, set(work["required"]), key)
+
+    def test_documentation_needs_no_tlc_but_a_model_edit_does(self):
+        docs = make("merge", "README.md")
+        self.assertNotIn("tlc.java", docs["required"])
+        for mode in ("pr", "merge"):
+            work = make(mode, "verification/NativeUnload.tla")
+            self.assertIn("tlc.java", work["deferred" if mode == "pr" else "required"])
+
+    def test_physical_test_and_mutation_sites_override_domain_boundaries(self):
+        for suite, cases in contracts.runtime.SUITES.items():
+            tested = make("merge", f"tests/{suite}.rs")
+            for label, path, *_ in cases:
+                key = contracts.runtime.runtime_id(label)
+                self.assertIn(key, tested["direct"])
+                self.assertIn(key, make("merge", "src/" + path)["direct"])
+
     def test_unknown_and_policy_edits_expand_to_the_entire_inventory(self):
         full = set(make("formal")["required"])
         for path in ("src/rules.rs", "new/file", "verification/contracts.toml", "verify",
@@ -86,6 +111,8 @@ class Routing(unittest.TestCase):
     def test_bad_manifest_is_not_an_empty_success(self):
         raw = contracts.POLICY.read_bytes()
         for before, after in [(b"1. ignore a running collector", b"1. missing"),
+                              (b"1. ignore a running collector", b"1. ignore-a-running-collector"),
+                              (b'"skip task drain", ', b''),
                               (b'"TaskActivation"', b'"UnknownModel"'),
                               (b'"resume a stale future"', b'"missing"'),
                               (b'"target_overlay"', b'"not_a_suite"')]:
@@ -142,8 +169,15 @@ class Results(unittest.TestCase):
         self.assertEqual(verdict("verus", 124, outcome, None, True), "TIMEOUT")
 
     def test_models_require_exact_witness_or_completed_search(self):
-        self.assertEqual(verdict("tlc", 12, "Safe is violated", "Live is violated", True), "FAIL")
-        self.assertEqual(verdict("tlc", 0, "Safe is violated", "Safe is violated", True), "FAIL")
+        witness = "Error: Invariant Unsafe is violated.\nState 2: Safe is violated"
+        self.assertEqual(verdict("tlc", 12, witness, "Unsafe is violated", True), "PASS")
+        self.assertEqual(verdict("tlc", 12, witness, "Safe is violated", True), "FAIL")
+        self.assertEqual(verdict("tlc", 12, witness, "safe is violated", True), "FAIL")
+        self.assertEqual(verdict("tlc", 1, witness, "Unsafe is violated", True), "ERROR")
+        self.assertEqual(verdict("tlc", 13, "Error: Temporal properties were violated.",
+                                 "Temporal properties were violated", True), "PASS")
+        self.assertEqual(verdict("tlc", 0, "Model checking completed. No error has been found.",
+                                 "Unsafe is violated", True), "FAIL")
         self.assertEqual(verdict("tlc", 1, "syntax error", "Safe is violated", True), "ERROR")
         self.assertEqual(verdict("tlc", 0, "Model checking completed. No error has been found.", None, False),
                          "ERROR")
@@ -161,6 +195,39 @@ class Results(unittest.TestCase):
         self.assertEqual(verdict("z3", 0, "bound\nunsat\nunsat", expected, False), "FAIL")
         self.assertEqual(verdict("z3", 0, "bound\nunknown", expected, False), "ERROR")
         self.assertEqual(verdict("z3", 0, "timeout", expected, False), "TIMEOUT")
+
+    def test_build_errors_and_conflicting_solver_streams_are_incomplete(self):
+        self.assertEqual(verdict("success", 101, "error: could not compile kernel", None, False), "ERROR")
+        self.assertEqual(verdict("build", 101, "test a ... FAILED", None, False), "ERROR")
+        with self.assertRaises(Stopped) as raised, patch("sys.stdout"):
+            Report().run("z3", [sys.executable, "-I", "-c",
+                               "import sys; print('unsat'); print('warning', file=sys.stderr)"],
+                         kind="z3", expected=["unsat"])
+        self.assertEqual(raised.exception.status, "ERROR")
+
+    def test_coverage_never_adds_mutant_proofs_to_positive_obligations(self):
+        results = coverage([
+            dict(status="PASS", phase="baseline", id="kernel.proof", kind="verus", verified=2),
+            dict(status="PASS", phase="mutation", id="proof.edit", kind="verus", verified=1),
+            dict(status="PASS", phase="baseline", id="dylib.EventSwitch", kind="tlc"),
+            dict(status="TIMEOUT", phase="mutation", id="dylib.EventSwitch.edit", kind="tlc"),
+            dict(status="PASS", phase="mutation-build", id="dylib.runtime.edit.build", kind="build"),
+        ])
+        self.assertEqual(results["kernel"], {"verified": 2, "verus_detections": 1})
+        self.assertEqual(results["dylib"], {"model_runs": 1})
+
+    def test_interruption_stops_child_and_leaves_no_detection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            report = Report(Path(tmp))
+            with self.assertRaises(KeyboardInterrupt):
+                report.run("cancel", [sys.executable, "-I", "-c",
+                           "import os,signal; os.kill(os.getppid(), signal.SIGINT); signal.pause()"],
+                           kind="verus", mutation=True, timeout=5)
+            self.assertEqual(report.rows["cancel"]["status"], "CANCELLED")
+            self.assertEqual(report.finish(make("formal"), "CANCELLED"), "CANCELLED")
+            summary = json.loads((Path(tmp) / "summary.json").read_text())
+            self.assertEqual(summary["detected"], 0)
+            self.assertTrue(summary["not_run"])
 
     def test_timeout_has_command_phase_and_limit_but_no_detection(self):
         with tempfile.TemporaryDirectory() as tmp:

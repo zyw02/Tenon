@@ -34,7 +34,7 @@ def check(solver: str, spec: Path, count: int, report: Report) -> list[str]:
     return names
 
 
-def main(report=None) -> None:
+def main(report=None, *, verbose=True) -> None:
     report = report or Report()
     solver = os.getenv("AIOS_Z3") or (str(LOCAL) if LOCAL.is_file() else shutil.which("z3"))
     if not solver:
@@ -43,7 +43,8 @@ def main(report=None) -> None:
     report.run("z3.version", [solver, "-version"], phase="setup", echo=True)
     print(f"Verified {len(names)} symbolic implications with consistent premises.")
     print("Scope: integer models only. No Rust implementation or wall time was checked.")
-    print("\n".join(names))
+    if verbose:
+        print("\n".join(names))
 
 
 if __name__ == "__main__":
