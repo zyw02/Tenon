@@ -50,9 +50,18 @@ impl Transit for Bus {
             #[cfg(feature = "references")]
             grants: grants::REFERENCES.try_with(Clone::clone).ok().flatten(),
         };
+        #[cfg(feature = "references")]
+        let release = next.grants.is_some() && next.method == "release";
         let proxy =
             Remote::<TransitService>::new(wire.local.identity()?, wire.peer.identity()?, next);
-        proxy.request("forward", call.payload, Some(ctx)).await
+        let result = proxy.request("forward", call.payload, Some(ctx)).await;
+        #[cfg(feature = "references")]
+        if release && result.as_ref().is_err_and(|e| grants::retryable(&**e)) {
+            // A cleanup on the preceding hop can try this exact grant again
+            // even when the next hop lost or declined the release.
+            return Err(plugin_sdk::channel::OutcomeUnknown.into());
+        }
+        result
     }
 }
 struct Forward {

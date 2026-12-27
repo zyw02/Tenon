@@ -244,14 +244,18 @@ impl Retirement {
     }
 }
 
-fn retryable(error: &(dyn std::error::Error + 'static)) -> bool {
+pub(super) fn retryable(error: &(dyn std::error::Error + 'static)) -> bool {
     matches!(
         error.downcast_ref::<ScheduleError>(),
-        Some(ScheduleError::QueueFull)
+        Some(ScheduleError::QueueFull | ScheduleError::DeadlineExceeded)
     ) || error.is::<OutcomeUnknown>()
-        || error
-            .downcast_ref::<RemoteError>()
-            .is_some_and(|e| e.0.code == "queue_full")
+        || error.downcast_ref::<RemoteError>().is_some_and(|e| {
+            e.confirmed_not_started()
+                && matches!(
+                    e.0.code.as_str(),
+                    "queue_full" | "deadline_exceeded" | "busy"
+                )
+        })
 }
 
 pub(crate) enum Observation {
