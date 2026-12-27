@@ -1,5 +1,7 @@
 # 十一项准则的实现与验收
 
+[行为清单](../verification/contracts.toml)按下表编号各选一个可编译的运行时反例。本地按改动检查时保留这十一项、联合回归和所有受影响的用例。执行范围、完整复验及未完成项的处理见[验证指南](../verification/README.md#按变更选择检查)。
+
 [项目设计准则](architecture.md#项目设计准则)要求十一项能力同时成立。内核通过 `Kernel::set_target` 保存每个作用域的目标装配，通过统一 `Context` 追踪实例及其登记项。[三种配置的集成用例](../verification/native-composition/tests/product_profiles.rs)覆盖服务共享和局部切换。
 
 | 设计准则 | 底座行为 | 验收方法 |

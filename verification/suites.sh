@@ -24,15 +24,16 @@ formal_workspace() {
 }
 
 formal() (
-    echo '==> Verus, TLC and runtime counterexamples'
-    formal_tools
+    # Only the read-only quick checks can use the developer's live sources.
+    # Mutations run inside a private snapshot, including native/ peer crates.
+    local arg
+    for arg in "$@"; do
+        if [[ $arg == --quick ]]; then
+            exec python3 -IB verification/acceptance.py "$root" "$targets" "$@"
+        fi
+    done
     formal_workspace "$scratch/formal"
-    sh verification/prove.sh --mutations
-    sh verification/check.sh --mutations
-    python3 -B verification/runtime_mutations.py
-    cargo fetch --manifest-path native/dylib/Cargo.toml --locked
-    python3 -B native/dylib/verification/check.py --mutations
-    python3 -B native/dylib/verification/runtime_mutations.py
+    python3 -IB verification/acceptance.py "$root" "$targets" "$@"
 )
 
 benchmark() (
@@ -352,13 +353,15 @@ PY
         grep -Fq 'unclassified project input: extra/required.rs' "$scratch/unknown-copy"
         tail -1 "$scratch/receipt" | sha256sum -c -
         git rm -q extra/required.rs
-        chmod -x verify
+        # The snapshot starts at 0755. A restrictive umask would leave group
+        # and other execute bits intact if chmod's user classes were omitted.
+        chmod a-x verify
         git add --chmod=-x verify
         git commit -qm 'non-executable entry'
         if bash verify source >"$scratch/mode-check" 2>&1; then exit 1; fi
         grep -q 'expected executable verify' "$scratch/mode-check"
         tail -1 "$scratch/receipt" | sha256sum -c -
-        chmod +x verify
+        chmod a+x verify
         git add --chmod=+x verify
         ln -s lib.rs sdk/src/symlink.rs
         git add sdk/src/symlink.rs

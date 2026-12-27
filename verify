@@ -16,7 +16,10 @@ Usage: ./verify COMMAND
   dylib       Rust plugin loading, replacement and independent delivery
   interop     Run dylib with the Cordis reference checks
   benchmark   Measure 1,000 requests between two dynamic plugins
-  formal      Verus, TLC and executable counterexamples
+  formal      Full local proofs, models and executable counterexamples
+    --quick   Positive proofs, integer constraints and joint contract tests
+    --affected [--base REF]   Select checks for local changes (default: HEAD)
+    --plan [--json]           Preview without running any checks
   all         Run check, interop, formal and benchmark
   source      Export the committed source tree to target/kernel-source.tar
 Set VERIFY_OFFLINE=1 to require local dependencies. See verification/README.md.
@@ -24,7 +27,8 @@ HELP
 }
 case "$#:${1:-}" in
     0:|1:-h|1:--help) usage; exit 0 ;;
-    1:fetch|1:build|1:test|1:check|1:adapter|1:dylib|1:interop|1:benchmark|1:formal|1:all|1:source) ;;
+    *:formal) ;;
+    1:fetch|1:build|1:test|1:check|1:adapter|1:dylib|1:interop|1:benchmark|1:all|1:source) ;;
     *) usage >&2; exit 2 ;;
 esac
 case "${VERIFY_OFFLINE:-0}" in
@@ -45,6 +49,13 @@ for path in verify verification/check_layout.py verification/suites.sh; do
         echo "Expected a regular local file: $path" >&2; exit 1
     fi
 done
+if [[ $1 == formal || $1 == all ]]; then
+    for path in verification/{acceptance,contracts,evidence}.py verification/contracts.toml; do
+        if [[ ! -f $path || -L $path ]]; then
+            echo "Expected a regular local file: $path" >&2; exit 1
+        fi
+    done
+fi
 if [[ $1 == source ]]; then
     exec python3 -IB verification/check_layout.py --export "${project[@]}"
 fi
@@ -104,6 +115,14 @@ if [[ -n ${CARGO_BUILD_TARGET:-} ]]; then
     [[ $CARGO_BUILD_TARGET == "$host" ]] || { echo "Use the native target: $host" >&2; exit 2; }
     unset CARGO_BUILD_TARGET
 fi
+# Planning is read-only and needs neither Cargo nor the proof tools.
+if [[ $1 == formal ]]; then
+    for arg in "$@"; do
+        if [[ $arg == --plan ]]; then
+            exec python3 -IB verification/acceptance.py "$root" "$targets" "${@:2}"
+        fi
+    done
+fi
 # Validate all inputs before the first Cargo command, including a build-only run.
 python3 -IB verification/check_layout.py
 if [[ $1 == build ]]; then
@@ -122,7 +141,7 @@ case "$1" in
     dylib) interop ;;
     interop) interop --cordis ;;
     benchmark) benchmark ;;
-    formal) formal ;;
+    formal) shift; formal "$@" ;;
     all)
         formal_tools
         check

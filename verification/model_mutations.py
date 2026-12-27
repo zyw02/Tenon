@@ -1,11 +1,12 @@
 """Each broken transition must produce the expected TLC violation, not a crash."""
 
 from pathlib import Path
-import re
+from hashlib import sha256
 import shutil
-import subprocess
 import sys
 import tempfile
+
+from evidence import Report
 
 CASES = [
     ("AsyncAdmission", r'k \in {"async","mixed","listener","hook"} THEN 6', r'k \in {"async","mixed","listener","hook","single"} THEN 6', "Serial is violated"),
@@ -215,8 +216,55 @@ CASES = [
 ]
 
 
-def check(jar: Path) -> None:
+# Preserve the release order for the standalone and complete suites.
+MODELS = (
+    "AsyncAdmission", "LinkSuspend", "InboxOrder", "ListenerMesh", "RuntimeRestore",
+    "NodeLink", "GrantDrain", "AsyncCallback", "CallbackQueue", "Continuation",
+    "FiniteDispatch", "CreditHandoff", "GateDrain", "Assembly", "Availability",
+    "InstanceReuse", "Notifications", "MessageRetention", "ScopeLifetime", "ExclusiveResources",
+    "ComponentRegistry", "TaskActivation", "InstanceCapacity", "StartupWake", "ScopedBindings",
+    "ManagedAssembly", "EffectCleanup", "CatalogWake", "RetirementWake", "FailureRecovery",
+    "CapacityResume", "LocalChannel", "ComposedLifecycle", "TreeHandoff", "OwnedPlugins",
+    "ScopedCalls", "EffectSlots", "CodeUpdate", "NativeUnload", "ImageBranches",
+    "ImageImports", "SlotReplacement", "Scheduling", "ReplicaRouting", "JointAdmission",
+    "TaskScope", "RequestChannel", "NativeAdmission", "CollectorHandoff", "ScopedFibers",
+    "FiberControl", "SerialWaits", "CapacityWaits", "SenderBackpressure",
+)
+JAR_SHA256 = "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88"
+
+
+def model_id(model, original, replacement, _violation):
+    # Several edits expose the same invariant. IDs are independent of list order.
+    edit = sha256((original + "\0" + replacement).encode()).hexdigest()[:12]
+    return f"model.{model}.{edit}"
+
+
+def validate_jar(jar):
+    if sha256(jar.read_bytes()).hexdigest() != JAR_SHA256:
+        raise SystemExit("expected the TLC 1.7.4 jar used by verification/check.sh")
+    print(f"{jar}: OK", flush=True)
+
+
+def baselines(jar, selected=None, report=None):
+    report = report or Report()
+    validate_jar(jar)
+    with tempfile.TemporaryDirectory() as tmp:
+        for model in MODELS:
+            key = f"model.{model}"
+            if selected is not None and key not in selected:
+                continue
+            report.run(key, ["java", "-XX:+UseParallelGC", "-Xmx512m", "-jar", jar,
+                             "-workers", "2", "-metadir", Path(tmp) / model,
+                             "-config", f"verification/{model}.cfg", f"verification/{model}.tla"],
+                       kind="tlc", echo=True)
+
+
+def check(jar: Path, selected=None, report=None) -> None:
+    report = report or Report()
     for model, expected, incorrect, violation in CASES:
+        key = model_id(model, expected, incorrect, violation)
+        if selected is not None and key not in selected:
+            continue
         source = Path("verification") / model
         body = source.with_suffix(".tla").read_text()
         if body.count(expected) != 1:
@@ -225,16 +273,18 @@ def check(jar: Path) -> None:
             scratch = Path(temporary)
             (scratch / f"{model}.tla").write_text(body.replace(expected, incorrect))
             shutil.copyfile(source.with_suffix(".cfg"), scratch / f"{model}.cfg")
-            run = subprocess.run(
-                ["java", "-XX:+UseParallelGC", "-Xmx256m", "-jar", jar,
-                 "-workers", "1", "-config", f"{model}.cfg", f"{model}.tla"],
-                cwd=scratch, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                timeout=90,
-            )
-            if run.returncode == 0 or not re.search(violation, run.stdout):
-                raise SystemExit(f"{model}: missing expected violation\n{run.stdout[:2400]}")
+            report.run(key, ["java", "-XX:+UseParallelGC", "-Xmx256m", "-jar", jar,
+                             "-workers", "1", "-config", f"{model}.cfg", f"{model}.tla"],
+                       cwd=scratch, timeout=90, kind="tlc", expected=violation, mutation=True)
             print(f"Rejected model mutation: {model}", flush=True)
 
 
 if __name__ == "__main__":
-    check(Path(sys.argv[1]).resolve(strict=True))
+    jar = Path(sys.argv[1]).resolve(strict=True)
+    if sys.argv[2:] == ["--baselines"]:
+        baselines(jar)
+    elif not sys.argv[2:]:
+        validate_jar(jar)
+        check(jar)
+    else:
+        raise SystemExit("usage: model_mutations.py JAR [--baselines]")

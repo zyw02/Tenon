@@ -4,16 +4,19 @@ Proof mutations must reach Verus and fail an obligation. Model mutations
 must reach a specific unsafe state. A syntax error never counts as detection.
 """
 from argparse import ArgumentParser
-from hashlib import sha256
 import os
 from pathlib import Path
 import re
 import shutil
-import subprocess
+import sys
 from tempfile import TemporaryDirectory
 
 LAB = Path(__file__).resolve().parents[1]
 ROOT = LAB.parents[1]
+sys.path.insert(0, str(ROOT / "verification"))
+from evidence import Report, slug
+from model_mutations import validate_jar
+
 VFILE = "verification/unload.rs"
 GATE = "src/gate.rs"
 TLA = "verification/RustUnload.tla"
@@ -69,83 +72,108 @@ SWITCH_ERRORS = [
      "RejectedKeepsCatalog"),
 ]
 
-def run(args, cwd):
-    r = subprocess.run(args, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                       text=True, timeout=90)
-    return r.returncode, r.stdout
+SHARED = ("join shared actor before dropping plugin", TLA, r"~instance /\ ~tls /\ ~joined",
+          r"~tls /\ ~joined", "JoinedAfterDrop")
+BASELINES = ("dylib.EventSwitch", "dylib.proof", "dylib.RustUnload", "dylib.RustUnload.shared")
 
-def check(label, file, old, new, directory, action, regex):
-    source = directory / file
-    pristine = source.read_text()
-    assert pristine.count(old) == 1, f"invalid mutation location {label}"
-    try:
-        source.write_text(pristine.replace(old, new))
-        status, output = action()
-    finally:
-        source.write_text(pristine)
-    if status == 0 or not re.search(regex, output):
-        raise SystemExit(f"no expected counterexample to {label}\n{output[-3000:]}")
-    print(f"rejected {label}", flush=True)
-    if label == "allow untracked callback":
-        print("counterexample:", " -> ".join(re.findall(r"State \d+: <(\w+)", output)), flush=True)
 
-def verify(mutants: bool):
+def cases():
+    for label, old, new, violation in SWITCH_ERRORS:
+        yield BASELINES[0], (label, SWITCH, old, new, violation)
+    yield BASELINES[3], SHARED
+    for row in PROOF:
+        yield BASELINES[1], (*row, None)
+    for row in MODEL:
+        yield BASELINES[2], row
+
+
+def verify(mutants: bool, selected=None, report=None):
+    report = report or Report()
     verus = Path(os.environ.get("AIOS_VERUS", ROOT/"target/proof-verus/verus-x86-linux/verus")).resolve(strict=True)
-    version = subprocess.check_output([verus, "--version"], text=True)
-    if "Version: 0.2026.10.04.426d8b0" not in version:
-        raise SystemExit("use the same Verus as verification/prove.sh")
-    jar = Path(os.environ.get("AIOS_TLA_JAR", ROOT/"target/tla2tools.jar")).resolve(strict=True)
-    if sha256(jar.read_bytes()).hexdigest() != "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88":
-        raise SystemExit("expected the TLC 1.7.4 jar used by verification/check.sh")
+    report.run("dylib.version", [verus, "--version"], kind="success",
+               expected=r"^\s*Version: 0\.2026\.10\.04\.426d8b0\s*$", phase="setup")
+    jar = Path(os.environ.get("AIOS_TLA_JAR", ROOT/"target/tla2tools.jar"))
+
+    def enabled(key):
+        return selected is None or key in selected
+
+    if any(enabled(key) for key in BASELINES if key != "dylib.proof"):
+        jar = jar.resolve(strict=True)
+        validate_jar(jar)
     with TemporaryDirectory(prefix="aios-dylib-proof-") as tmp:
         lab = Path(tmp)/"native/dylib"
         for file in [VFILE, GATE, NATIVE, TLA, CFG, SWITCH, SWITCH_CFG]:
             (lab/file).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(LAB/file, lab/file)
-        def proof():
-            return run([verus, "--no-cheating", "--crate-type", "lib", "--triggers-mode", "silent", VFILE], lab)
-        def model():
-            return run(["java", "-XX:+UseParallelGC", "-Xmx384m", "-jar", jar, "-workers", "1",
-                        "-config", "RustUnload.cfg", "RustUnload.tla"], lab/"verification")
-        def event_switch():
-            return run(["java", "-XX:+UseParallelGC", "-Xmx256m", "-jar", jar, "-workers", "1",
-                        "-config", "EventSwitch.cfg", "EventSwitch.tla"], lab/"verification")
-        code, result = event_switch()
-        if code or "No error has been found" not in result:
-            raise SystemExit(result)
-        print("event switch:", next(line for line in result.splitlines()
-                                    if re.match(r"\d+ states generated,", line)), flush=True)
-        if mutants:
-            for label, old, new, violation in SWITCH_ERRORS:
-                check(label, SWITCH, old, new, lab, event_switch, rf"{violation} is violated")
-            print(f"{len(SWITCH_ERRORS)} event switch mutations rejected.", flush=True)
-        for action, expected in [(proof, "verified, 0 errors"), (model, "No error has been found")]:
-            code, result = action()
-            if code or expected not in result:
-                raise SystemExit(result)
-            print("\n".join(line for line in result.splitlines()
-                            if expected in line or re.match(r"\d+ states generated,", line)), flush=True)
-        cfg = lab/CFG
+
+        def run(group, key, mutation=False, violation=None):
+            if group == "dylib.proof":
+                return report.run(key, [verus, "--no-cheating", "--crate-type", "lib",
+                                        "--triggers-mode", "silent", VFILE],
+                                  cwd=lab, timeout=90, kind="verus", mutation=mutation)
+            switch = group == "dylib.EventSwitch"
+            model = "EventSwitch" if switch else "RustUnload"
+            return report.run(key, ["java", "-XX:+UseParallelGC", "-Xmx256m" if switch else "-Xmx384m",
+                                    "-jar", jar, "-workers", "1", "-config", model+".cfg", model+".tla"],
+                              cwd=lab/"verification", timeout=90, kind="tlc",
+                              mutation=mutation, expected=f"{violation} is violated" if violation else None)
+
+        cfg = lab / CFG
         dedicated = cfg.read_text()
-        cfg.write_text(dedicated.replace("Shared = FALSE","Shared = TRUE"))
-        code, result = model()
-        if code or "No error has been found" not in result:
-            raise SystemExit(result)
-        print("shared actor:", next(line for line in result.splitlines() if re.match(r"\d+ states generated,", line)), flush=True)
-        if not mutants:
-            return
-        check("join shared actor before dropping plugin", TLA, r"~instance /\ ~tls /\ ~joined",
-              r"~tls /\ ~joined", lab, model, "JoinedAfterDrop is violated")
-        cfg.write_text(dedicated)
-        for item in PROOF:
-            check(*item, lab, proof, r"verification results:: \d+ verified, [1-9]\d* errors?")
-        # Three clients suffice for the negative searches. The positive model
-        # above always uses the checked-in five-client bound.
-        cfg = lab/CFG
-        cfg.write_text(cfg.read_text().replace("Clients = 5","Clients = 3"))
-        for *item, violation in MODEL:
-            check(*item, lab, model, rf"{violation} is violated")
-        print(f"{len(PROOF)} proof and {len(MODEL)+1} model mutations rejected.")
+        if dedicated.count("Shared = FALSE") != 1 or dedicated.count("Clients = 5") != 1:
+            raise SystemExit("unexpected RustUnload baseline bounds")
+        shared = dedicated.replace("Shared = FALSE", "Shared = TRUE")
+        counts = {group: 0 for group in BASELINES}
+
+        def reject(group):
+            for parent, (label, file, old, new, violation) in cases():
+                key = parent + "." + slug(label)
+                if group != parent or not enabled(key):
+                    continue
+                source = lab / file
+                pristine = source.read_text()
+                if pristine.count(old) != 1:
+                    raise SystemExit(f"invalid mutation location {label}")
+                try:
+                    source.write_text(pristine.replace(old, new))
+                    output = run(group, key, True, violation)
+                finally:
+                    source.write_text(pristine)
+                counts[group] += 1
+                print(f"rejected {label}", flush=True)
+                if label == "allow untracked callback":
+                    print("counterexample:", " -> ".join(re.findall(r"State \d+: <(\w+)", output)), flush=True)
+
+        switch, proof, model, actor = BASELINES
+        for group in BASELINES:
+            if not enabled(group):
+                continue
+            if group == actor:
+                cfg.write_text(shared)
+            result = run(group, group)
+            if group in (switch, actor):
+                print("event switch:" if group == switch else "shared actor:",
+                      next(line for line in result.splitlines() if re.match(r"\d+ states generated,", line)),
+                      flush=True)
+            else:
+                print("\n".join(line for line in result.splitlines()
+                                if "verified, 0 errors" in line or "No error has been found" in line
+                                or re.match(r"\d+ states generated,", line)), flush=True)
+            if group == switch and mutants:
+                reject(switch)
+                print(f"{counts[switch]} event switch mutations rejected.", flush=True)
+        if mutants:
+            if enabled(actor):
+                reject(actor)
+            cfg.write_text(dedicated)
+            if enabled(proof):
+                reject(proof)
+            if enabled(model):
+                # Only the negative searches use the smaller bound.
+                cfg.write_text(dedicated.replace("Clients = 5", "Clients = 3"))
+                reject(model)
+            print(f"{counts[proof]} proof and {counts[model]+counts[actor]} model mutations rejected.")
+
 
 if __name__ == "__main__":
     args = ArgumentParser()
