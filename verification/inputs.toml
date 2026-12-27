@@ -40,7 +40,9 @@
 "examples/greeting-plugin/tests" = ["greeting.rs"]
 "host" = ["Cargo.toml", "build.rs"]
 "host/src" = ["console.rs", "control.rs", "lib.rs", "main.rs", "process.rs", "runtime.rs"]
-"host/src/cli" = ["compiler.rs", "dev.rs", "files.rs", "manifest.rs", "mod.rs", "package.rs"]
+"host/src/cli" = ["cargo.rs", "compiler.rs", "dev.rs", "files.rs", "manifest.rs", "mod.rs", "package.rs",
+  "scaffold.rs"]
+"host/src/cli/scaffold" = ["build.rs", "greeting.rs"]
 "host/src/runtime" = ["control.rs", "profile.rs"]
 "host/tests" = ["commands.rs", "embedding.rs"]
 "native" = ["Cargo.lock", "Cargo.toml"]
@@ -123,7 +125,7 @@
 "sdk/macros" = ["Cargo.toml"]
 "sdk/macros/src" = ["image.rs", "lib.rs"]
 "sdk/macros/entry" = ["Cargo.toml"]
-"sdk/macros/entry/src" = ["author_tests.rs", "calls.rs", "lib.rs", "plugin.rs", "tests.rs"]
+"sdk/macros/entry/src" = ["author_tests.rs", "calls.rs", "contracts.rs", "lib.rs", "plugin.rs", "tests.rs"]
 "sdk/src" = ["accessor.rs", "author.rs", "channel.rs", "ctx.rs", "discovery.rs", "envelope.rs", "events.rs",
     "image.rs", "lib.rs", "logging.rs", "lookup.rs", "manifest.rs", "mixin.rs", "policy.rs",
     "property.rs", "registration.rs", "registry.rs", "resident.rs", "timer.rs"]

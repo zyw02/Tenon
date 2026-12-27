@@ -1432,7 +1432,7 @@ fn dev_stop_during_the_first_build_does_not_retry_after_shutdown() {
 }
 
 #[test]
-#[ignore = "requires PLUGIN_SDK_HOME from kernel prepare and rustc on PATH"]
+#[ignore = "requires PLUGIN_SDK_HOME from kernel prepare and Cargo on PATH"]
 fn dev_watches_two_plugins_and_keeps_the_reader_running_across_provider_edits() {
     use std::time::{Duration, Instant};
     let work = Workspace(std::env::temp_dir().join(format!("dev pair {}", std::process::id())));
@@ -1444,10 +1444,43 @@ fn dev_watches_two_plugins_and_keeps_the_reader_running_across_provider_edits() 
         fs::copy(basic.join("memory_api.rs"), src.join("memory_api.rs")).unwrap();
         fs::copy(basic.join(file), src.join("lib.rs")).unwrap();
     }
+    // Mix a standalone consumer and a Cargo provider. Edits to the latter
+    // are entirely outside the plugin directory, in a transitive source file.
+    let memory = dir.join("plugins/memory");
+    fs::write(
+        memory.join("Cargo.toml"),
+        r#"[package]
+name = "memory"
+version = "0.1.0"
+edition = "2024"
+[dependencies]
+labels = { path = "../../labels" }
+"#,
+    )
+    .unwrap();
+    let entry = memory.join("src/lib.rs");
+    let code = fs::read_to_string(&entry).unwrap();
+    fs::write(entry, code.replace(r#""AIOS""#, "labels::PROJECT")).unwrap();
+    let labels = dir.join("labels");
+    fs::create_dir_all(labels.join("src")).unwrap();
+    fs::write(
+        labels.join("Cargo.toml"),
+        "[package]\nname='labels'\nversion='0.1.0'\nedition='2024'\n",
+    )
+    .unwrap();
+    fs::write(
+        labels.join("src/lib.rs"),
+        "mod data; pub use data::PROJECT;",
+    )
+    .unwrap();
+    let source = labels.join("src/data.rs");
+    fs::write(&source, r#"pub const PROJECT: &str = "first";"#).unwrap();
     let errors = dir.join("errors.log");
     let mut server = Resident(
         prepared_kernel()
             .current_dir(dir)
+            .env("CARGO_TARGET_DIR", dir.join("target"))
+            .env("CARGO_NET_OFFLINE", "true")
             .args(["dev", "reader", "memory"])
             .stderr(fs::File::create(&errors).unwrap())
             .stdout(Stdio::piped())
@@ -1495,13 +1528,11 @@ fn dev_watches_two_plugins_and_keeps_the_reader_running_across_provider_edits() 
             std::thread::sleep(Duration::from_millis(150));
         }
     };
-    wait("AIOS", "");
+    wait("first", "");
     let original = reader_serial();
-    let source = dir.join("plugins/memory/src/lib.rs");
-    let text = fs::read_to_string(&source).unwrap();
     fs::write(&source, r#"compile_error!("bad provider");"#).unwrap();
-    wait("AIOS", "dev memory:");
-    fs::write(&source, text.replace("AIOS", "updated")).unwrap();
+    wait("first", "dev memory:");
+    fs::write(&source, r#"pub const PROJECT: &str = "updated";"#).unwrap();
     wait("updated", "");
     assert!(request(&["remove", "memory"]).status.success());
     wait("basic", "");
