@@ -97,6 +97,32 @@ async fn pair() -> Result<(Node, Node)> {
     Ok((a, b))
 }
 
+#[tokio::test(start_paused = true)]
+async fn authorized_connecting_coverage_distinguishes_empty_after_churn() -> Result<()> {
+    let (a, _b) = pair().await?;
+    let handle = client(&a, "text");
+    let api = ClientService::bind(&handle);
+    let empty = api.view().await?;
+    assert!(empty.candidates.is_empty() && empty.complete());
+
+    let export_only = Member::new("other", "other", "pod-3").export("metrics");
+    a.set_routing_members(1, vec![export_only.clone()]).await?;
+    assert!(api.view().await?.same_cursor(&empty));
+    a.set_routing_members(2, vec![export_only.clone(), peer_b()])
+        .await?;
+    let pending = api.view().await?;
+    assert!(pending.candidates.is_empty() && !pending.complete());
+    assert_eq!(pending.unconfirmed, 0);
+    assert_eq!(pending.observation.unwrap().coverage.connecting, 1);
+
+    a.set_routing_members(3, vec![export_only]).await?;
+    let resync = timeout(Duration::from_millis(50), api.watch(empty.clone())).await??;
+    assert!(resync.same_members(&empty) && resync.complete());
+    assert!(resync.revision > empty.revision);
+    assert!(resync.observation.unwrap().resynced);
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn one_plugin_local_and_remote_with_two_simultaneous_directions() -> Result<()> {
     let mut local = NodeBuilder::new("L", "local");

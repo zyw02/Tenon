@@ -65,6 +65,7 @@ impl Grants {
             NodeSourceService::ID.name,
             BindingStoreService::ID.name,
             BindingHandoffService::ID.name,
+            BindingRecoveryService::ID.name,
         ];
         if d.provide.iter().any(|shape| {
             shape
@@ -88,6 +89,13 @@ impl Grants {
             .any(|s| s.key == BindingHandoffService::ID.name);
         if !rules::directory_role(store == Some(id), extension, spec.requires_local_handoff()) {
             return Err("handoff must belong to the configured binding directory".into());
+        }
+        let recovery = d
+            .provide
+            .iter()
+            .any(|s| s.key == BindingRecoveryService::ID.name);
+        if !rules::directory_role(store == Some(id), recovery, spec.requires_local_recovery()) {
+            return Err("recovery must belong to the configured binding directory".into());
         }
         for shape in d.inject.iter().chain(&d.optional) {
             let key = shape.key.split('#').next().unwrap_or_default();
@@ -196,6 +204,13 @@ impl Grants {
             if extension {
                 contracts.add::<BindingHandoffService>()?;
             }
+            let recovery = self.provider(plugin, BindingRecoveryService::ID.name);
+            if !rules::directory_role(true, recovery, self.spec.requires_local_recovery()) {
+                return Err("configured recovery requires the same directory plugin to provide ctx.binding-recovery".into());
+            }
+            if recovery {
+                contracts.add::<BindingRecoveryService>()?;
+            }
         }
         for spec in &self.spec.pools {
             let name = profile::slot(&spec.name)?;
@@ -248,17 +263,24 @@ impl Grants {
             if spec.handoff {
                 pool = pool.allow_handoff()?;
             }
+            if let Some(authority) = &spec.recovery {
+                pool = pool.allow_recovery(authority)?;
+            }
             let local_store = |selection: host::ComponentSelection<'static>| {
                 if spec.target.is_some()
                     && matches!(self.spec.directory, Some(Directory::Local { .. }))
                 {
-                    let selection =
+                    let mut selection =
                         selection.bind_dependency::<BindingStoreService>(Some(STORE), None);
                     if spec.handoff && spec.provider.is_some() {
-                        selection.bind_dependency::<BindingHandoffService>(Some(STORE), None)
-                    } else {
-                        selection
+                        selection =
+                            selection.bind_dependency::<BindingHandoffService>(Some(STORE), None);
                     }
+                    if spec.recovery.is_some() && spec.provider.is_some() {
+                        selection =
+                            selection.bind_dependency::<BindingRecoveryService>(Some(STORE), None);
+                    }
+                    selection
                 } else {
                     selection
                 }

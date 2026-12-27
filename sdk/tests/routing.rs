@@ -5,7 +5,10 @@ use plugin_sdk::{
     affinity::{Admission, Binding, BindingKey, Principal},
     host::{self, Target},
     prelude::*,
-    routing::{Candidate, Discovery, DiscoveryService, InstanceId, Snapshot},
+    routing::{
+        Candidate, Discovery, DiscoveryService, InstanceId, Snapshot, SnapshotCoverage,
+        SnapshotObservation,
+    },
 };
 use std::{
     sync::{Arc, OnceLock},
@@ -32,6 +35,7 @@ fn membership_and_probe_changes_are_independent_of_load() {
         revision: 2,
         candidates: vec![member("a", false)],
         unconfirmed: 0,
+        observation: None,
     };
     let mut next = view.clone();
     next.revision += 1;
@@ -46,6 +50,37 @@ fn membership_and_probe_changes_are_independent_of_load() {
     assert!(next.accepting().next().is_none());
     next.candidates[0] = member("b", false);
     assert!(!next.same_members(&view));
+}
+
+#[test]
+fn old_snapshots_and_scoped_observations_share_the_wire_shape() -> Result<()> {
+    #[derive(serde::Deserialize, serde::Serialize)]
+    struct Legacy {
+        revision: u64,
+        candidates: Vec<Candidate>,
+        unconfirmed: usize,
+    }
+
+    let original = serde_json::json!({"revision":1,"candidates":[],"unconfirmed":0});
+    let mut current: Snapshot = serde_json::from_value(original.clone())?;
+    assert!(!current.complete());
+    assert_eq!(serde_json::to_value(&current)?, original);
+    current.observation = Some(SnapshotObservation::from_host(
+        "router-a",
+        SnapshotCoverage::default(),
+    ));
+    assert!(current.complete());
+    let found: Snapshot = serde_json::from_value(serde_json::to_value(&current)?)?;
+    assert!(current.same_cursor(&found));
+    let received_by_old: Legacy = serde_json::from_value(serde_json::to_value(&current)?)?;
+    assert_eq!(serde_json::to_value(received_by_old)?, original);
+    let mut connecting = found;
+    connecting.observation.as_mut().unwrap().coverage.connecting = 1;
+    assert!(!connecting.complete());
+    assert!(!connecting.same_members(&current));
+    let legacy: Snapshot = serde_json::from_value(original)?;
+    assert!(connecting.same_members(&legacy));
+    Ok(())
 }
 
 #[service(key = "render", version = "1.0", wire)]
@@ -174,6 +209,7 @@ async fn discovery_can_be_provided_by_a_standalone_sdk_plugin() -> Result<()> {
         revision: 1,
         candidates: vec![],
         unconfirmed: 0,
+        observation: None,
     });
     let watching = Arc::new(Notify::new());
     let adapter = Adapter {
@@ -235,6 +271,7 @@ async fn discovery_can_be_provided_by_a_standalone_sdk_plugin() -> Result<()> {
             revision: 2,
             candidates: vec![member("a", false), member("b", false), member("c", true)],
             unconfirmed: 0,
+            observation: None,
         })?;
         Result::Ok(())
     };

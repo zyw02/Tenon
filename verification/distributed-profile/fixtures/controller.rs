@@ -97,6 +97,7 @@ impl Controller for ControllerPlugin {
                     "ctx.node-source",
                     "ctx.binding-store",
                     "ctx.binding-handoff",
+                    "ctx.binding-recovery",
                 ] {
                     if ctx.get(reserved)?.is_some() {
                         return Err("routed or infrastructure dependency leaked".into());
@@ -147,6 +148,33 @@ impl Controller for ControllerPlugin {
                     Err(e) => return observed(e),
                 }
             }
+            Op::RecoveryCheckpoint(b, targets) => {
+                let route = ctx.affinity::<DocumentService>(pool, &key)?;
+                let principal = ctx.principal().ok_or("no identity")?;
+                if b.key.isolation != principal.isolation || key != b.key.key {
+                    return Err("unrelated recovery checkpoint".into());
+                }
+                if !matches!(
+                    route.state().await?,
+                    BindingState::Active(current) | BindingState::Draining(current) if current == b
+                ) {
+                    return Err("expected the original recovery binding".into());
+                }
+                let root = self.0.as_deref().ok_or("no application journal")?;
+                Reply::Evidence(journal::checkpoint_recovery(
+                    root,
+                    &b,
+                    &principal.subject,
+                    targets.into_iter().collect(),
+                )?)
+            }
+            Op::Recover(b, id, evidence) => {
+                let route = ctx.affinity::<DocumentService>(pool, &key)?;
+                match route.recover(&b, &id, &evidence).classified().await {
+                    Ok(b) => Reply::Binding(b),
+                    Err(e) => return observed(e),
+                }
+            }
             Op::Delayed(b) => {
                 // Simulate an external side effect from a previous generation.
                 let principal = ctx.principal().ok_or("no identity")?;
@@ -174,6 +202,30 @@ impl Controller for ControllerPlugin {
                         Reply::Failure("fenced".into(), e)
                     }
                     _ => return Err("expected rejection by application volume".into()),
+                }
+            }
+            Op::CallFacts(id, ms) => {
+                use plugin_sdk::routing::{ExecutionCertainty, TerminationReason};
+                let short = ctx.with_timeout(Duration::from_millis(ms));
+                let failure = short
+                    .at::<DocumentService>(pool, &id)?
+                    .edits()
+                    .classified()
+                    .await
+                    .err()
+                    .ok_or("call facts probe unexpectedly succeeded")?;
+                Reply::CallFacts {
+                    execution: match failure.execution() {
+                        ExecutionCertainty::ConfirmedNotStarted => "not-started",
+                        _ => "unknown",
+                    }
+                    .into(),
+                    termination: match failure.termination() {
+                        TerminationReason::DeadlineExceeded => "deadline",
+                        TerminationReason::Rejected => "rejected",
+                        _ => "unspecified",
+                    }
+                    .into(),
                 }
             }
             Op::TimedEdit(ms) => {

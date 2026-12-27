@@ -61,8 +61,11 @@ def run(work, options):
             return
         if options.asymmetric:
             from asymmetric import exercise
-        elif options.handoff:
-            from handoff import exercise
+        elif options.handoff or options.recovery:
+            if options.recovery:
+                from recovery import exercise
+            else:
+                from handoff import exercise
             images["agent-owner"] = lab.build("agent-owner", standard.SOURCES / "agent_owner.rs", dist)
         else:
             exercise = standard.exercise
@@ -101,6 +104,8 @@ if __name__ == "__main__":
                       help="vary controller and worker plugin counts independently of live hosts")
     mode.add_argument("--handoff", action="store_true",
                       help="retire exact exports and transfer fenced application state over TLS")
+    mode.add_argument("--recovery", action="store_true",
+                      help="verify fenced recovery and directory rollback refusal")
     mode.add_argument("--standard-guests", action="store_true",
                       help="launch kernel serve in six isolated Linux QEMU guests")
     mode.add_argument("--embedded", action="store_true", help="run the embedded typed host instead")
@@ -116,7 +121,7 @@ if __name__ == "__main__":
         args = parser.parse_args()
         embedded = args.embedded or args.partitions or args.guests or args.fanout
         if (args.repeat < 1 or ((embedded or args.standard_guests) and args.repeat != 1)
-                or (embedded and (args.standard or args.asymmetric or args.standard_guests or args.handoff))):
+                or (embedded and (args.standard or args.asymmetric or args.standard_guests or args.handoff or args.recovery))):
             parser.error("use --repeat N (N > 0) with the standard host and separate embedded tests")
         if args.report:
             args.report.mkdir(parents=True, exist_ok=True)

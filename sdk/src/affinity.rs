@@ -19,14 +19,15 @@ pub(crate) use crate::affinity_values::bounded;
 
 pub use crate::infrastructure::{
     BindingHandoff, BindingHandoffClient, BindingHandoffExt, BindingHandoffHandle,
-    BindingHandoffService, BindingStore, BindingStoreClient, BindingStoreExt, BindingStoreHandle,
-    BindingStoreService,
+    BindingHandoffService, BindingRecovery, BindingRecoveryClient, BindingRecoveryExt,
+    BindingRecoveryHandle, BindingRecoveryService, BindingStore, BindingStoreClient,
+    BindingStoreExt, BindingStoreHandle, BindingStoreService,
 };
 
 /// Same activation as the typed routing proxy. The adapter resolves the
 /// namespace from trusted identity and the host's pool configuration.
 #[doc(hidden)]
-#[service(key = "ctx.affinity", accessor = "affinity_control", version = "1.1")]
+#[service(key = "ctx.affinity", accessor = "affinity_control", version = "1.2")]
 pub trait AffinityControl {
     async fn lookup(&self, ctx: &Ctx<'_, Call>, key: String) -> Result<Option<Binding>>;
     async fn bind(&self, ctx: &Ctx<'_, Call>, key: String, instance: InstanceId)
@@ -39,6 +40,13 @@ pub trait AffinityControl {
         ctx: &Ctx<'_, Call>,
         expected: Binding,
         instance: InstanceId,
+    ) -> Result<Binding>;
+    async fn recover(
+        &self,
+        ctx: &Ctx<'_, Call>,
+        expected: Binding,
+        destination: InstanceId,
+        evidence: String,
     ) -> Result<Binding>;
 }
 
@@ -263,6 +271,25 @@ impl<S: crate::Contract> Affinity<'_, S> {
             .map_err(write_error)
     }
 
+    /// Ask the configured authority to recover an exact prior binding using
+    /// application-verified fencing and checkpoint evidence. After an unknown
+    /// outcome, inspect state before deciding what to do next.
+    pub async fn recover(
+        &self,
+        expected: &Binding,
+        destination: &InstanceId,
+        evidence: &str,
+    ) -> Result<Binding> {
+        self.check(expected)?;
+        if !bounded(evidence, 512) {
+            return Err(AffinityError::Denied.into());
+        }
+        routed_client::<AffinityControlService, S>(self.ctx, self.pool, ())?
+            .recover(expected.clone(), destination.clone(), evidence.to_owned())
+            .await
+            .map_err(write_error)
+    }
+
     /// Return the winning binding, which may belong to another candidate.
     /// After a lost receipt, reconcile with lookup using the same key.
     pub async fn bind_if_absent(&self, instance: &InstanceId) -> Result<Binding> {
@@ -365,6 +392,55 @@ mod tests {
             Err(AffinityError::Exhausted)
         );
         assert_eq!(end.successor(next), Err(AffinityError::Exhausted));
+    }
+
+    #[test]
+    fn recovery_compares_the_exact_previous_binding_and_destination_seal() {
+        use BindingState::*;
+        let old = sample();
+        let mut request = RecoveryRequest {
+            authority: "directory".into(),
+            expected: old.clone(),
+            destination: InstanceId::from_host("second".into()),
+            evidence: "checked-checkpoint".into(),
+        };
+        let intended = old.successor(request.destination.clone()).unwrap();
+        for state in [Active(old.clone()), Draining(old.clone())] {
+            assert_eq!(state.recover(&request, true), Err(AffinityError::Retired));
+            assert_eq!(state.recover(&request, false), Ok(intended.clone()));
+            assert_eq!(
+                Active(intended.clone()).recover(&request, false),
+                Err(AffinityError::Stale)
+            );
+            for field in 0..6 {
+                let mut other = request.clone();
+                match field {
+                    0 => other.expected.key.isolation.push('x'),
+                    1 => other.expected.key.key.push('x'),
+                    2 => other.expected.key.target.push('x'),
+                    3 => other.expected.key.service.push('x'),
+                    4 => other.expected.instance = InstanceId::from_host("third".into()),
+                    _ => other.expected.generation = NonZeroU64::MAX,
+                }
+                assert_eq!(state.recover(&other, false), Err(AffinityError::Stale));
+            }
+        }
+        assert_eq!(Vacant.recover(&request, false), Err(AffinityError::Stale));
+        assert_eq!(Closed.recover(&request, false), Err(AffinityError::Closed));
+        assert_eq!(
+            Ready(old.clone()).recover(&request, false),
+            Err(AffinityError::Stale)
+        );
+        request.expected.generation = NonZeroU64::MAX;
+        assert_eq!(
+            Active(request.expected.clone()).recover(&request, false),
+            Err(AffinityError::Exhausted)
+        );
+        request.destination = old.instance;
+        assert_eq!(
+            Active(request.expected.clone()).recover(&request, false),
+            Err(AffinityError::Denied)
+        );
     }
 
     #[test]

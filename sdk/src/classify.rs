@@ -40,7 +40,7 @@ pub(super) fn classify(error: ComponentError) -> Failure {
             Affinity::Retired => AffinityError::Retired,
         })
     } else if let Some(reason) = error.downcast_ref::<RemoteError>() {
-        if reason.0.started == Some(false) {
+        if reason.confirmed_not_started() {
             FailureKind::NotStarted
         } else {
             FailureKind::OutcomeUnknown
@@ -60,5 +60,34 @@ pub(super) fn classify(error: ComponentError) -> Failure {
     Failure {
         kind,
         message: error.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use plugin_sdk::envelope::{Failure as Receipt, Stage};
+
+    #[test]
+    fn only_a_consistent_negative_receipt_certifies_no_execution() {
+        for (stage, started, expected) in [
+            (Stage::Admission, Some(false), FailureKind::NotStarted),
+            (Stage::Queue, Some(false), FailureKind::NotStarted),
+            (Stage::Execution, Some(false), FailureKind::OutcomeUnknown),
+            (Stage::Cleanup, Some(false), FailureKind::OutcomeUnknown),
+            (Stage::Queue, None, FailureKind::OutcomeUnknown),
+            (Stage::Execution, Some(true), FailureKind::OutcomeUnknown),
+        ] {
+            let failure = classify(
+                RemoteError(Receipt {
+                    code: "deadline_exceeded".into(),
+                    message: "deadline_exceeded".into(),
+                    stage,
+                    started,
+                })
+                .into(),
+            );
+            assert_eq!(failure.kind, expected);
+        }
     }
 }

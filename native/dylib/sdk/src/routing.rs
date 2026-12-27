@@ -24,6 +24,7 @@ pub enum Query {
     State,
     PrepareHandoff,
     CommitHandoff,
+    Recover,
 }
 
 impl Ctx<'_, Call> {
@@ -216,6 +217,31 @@ pub mod affinity {
                             &self.service,
                             Query::CommitHandoff,
                             encode((expected, instance))?,
+                        )
+                        .await?,
+                )?)
+            })
+        }
+        pub fn recover(
+            &self,
+            expected: &Binding,
+            destination: &InstanceId,
+            evidence: &str,
+        ) -> Response<impl Future<Output = Classified<Binding>> + Send> {
+            Response::new(async move {
+                self.checked(expected)?;
+                if !crate::affinity_values::bounded(evidence, 512) {
+                    return Err(Failure {
+                        kind: FailureKind::Affinity(AffinityError::Denied),
+                        message: AffinityError::Denied.to_string(),
+                    });
+                }
+                Ok(decode(
+                    self.ctx
+                        .route_request(
+                            &self.service,
+                            Query::Recover,
+                            encode((expected, destination, evidence))?,
                         )
                         .await?,
                 )?)

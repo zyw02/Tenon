@@ -24,7 +24,7 @@ use crate::{
 use kernel::{ComponentState, Service, ServiceKey};
 use plugin_sdk::{
     Call, Contract as ServiceContract, Ctx, Manifest, ScheduleError,
-    affinity::{AffinityError, Binding, BindingState, Principal},
+    affinity::{AffinityError, Binding, BindingState, Principal, RecoveryRequest},
     channel::LocalService,
     discovery::IncrementalServiceService as Incremental,
     host, service,
@@ -88,6 +88,8 @@ struct Contract {
     // A deployment grant, never a capability supplied by a peer.
     #[serde(skip)]
     handoff: bool,
+    #[serde(skip)]
+    recovery: Option<String>,
 }
 
 impl Contract {
@@ -188,6 +190,7 @@ impl<S: LocalService> Pool<S> {
                 issuer: None,
                 affinity_target: None,
                 handoff: false,
+                recovery: None,
             },
             binding_store: None,
             watch_interval: *WATCH_INTERVAL.end(),
@@ -240,6 +243,7 @@ impl Pool<Incremental> {
                 issuer: None,
                 affinity_target: None,
                 handoff: false,
+                recovery: None,
             },
             binding_store: None,
             watch_interval: *WATCH_INTERVAL.end(),
@@ -278,6 +282,16 @@ impl<S: ServiceContract> Pool<S> {
             return Err("handoff requires affinity".into());
         }
         self.contract.handoff = true;
+        Ok(self)
+    }
+
+    /// Both the consuming pool and the chosen provider must opt in to this
+    /// same named recovery authority. Handoff supplies the shared seal rules.
+    pub fn allow_recovery(mut self, authority: &str) -> Result<Self> {
+        if !self.contract.handoff || !valid(authority) || authority.len() > 128 {
+            return Err("recovery requires handoff and a configured authority".into());
+        }
+        self.contract.recovery = Some(authority.into());
         Ok(self)
     }
 
@@ -409,6 +423,14 @@ struct Transfer {
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Recover {
+    contract: Contract,
+    principal: Principal,
+    request: RecoveryRequest,
+}
+
+#[derive(Serialize, Deserialize)]
 enum Phase {
     Prepare,
     Commit(InstanceId),
@@ -435,14 +457,41 @@ trait Gateway {
     async fn handoff(&self, ctx: &Ctx<'_, Call>, request: Transfer) -> Result<Reply>;
 }
 
+#[service(
+    key = "bridge.routing",
+    accessor = "recovery_gateway",
+    version = "2.2",
+    wire
+)]
+trait RecoveryGateway {
+    async fn exchange(&self, ctx: &Ctx<'_, Call>, request: Request) -> Result<Reply>;
+    async fn exchange_protected(&self, ctx: &Ctx<'_, Call>, request: Request) -> Result<Reply>;
+    async fn handoff(&self, ctx: &Ctx<'_, Call>, request: Transfer) -> Result<Reply>;
+    async fn recover(&self, ctx: &Ctx<'_, Call>, request: Recover) -> Result<Reply>;
+}
+
 impl Contract {
     fn gateway_methods(&self) -> &'static [Id] {
-        if self.handoff {
+        if self.recovery.is_some() {
+            RecoveryGatewayService::METHODS
+        } else if self.handoff {
             GatewayService::METHODS
         } else {
             GatewayBaseService::METHODS
         }
     }
+}
+
+fn export_gateway(peer: &mut crate::Peer, name: Id, methods: &[Id]) -> Result<()> {
+    // One Rust service marker owns every named pool in a local registry.
+    // The authorized wire revision and method subset remain per pool.
+    let minor = if methods.contains(&"recover") {
+        RecoveryGatewayService::MINOR
+    } else {
+        GatewayService::MINOR
+    };
+    peer.export_methods_at_minor::<RecoveryGatewayService>(name, methods, minor)?;
+    Ok(())
 }
 
 // Node membership and a named service advertisement have independent
@@ -454,6 +503,7 @@ pub(crate) enum GatewayOffer {
         lease: u64,
         protected: bool,
         handoff: bool,
+        recovery: bool,
     },
 }
 
@@ -473,9 +523,14 @@ impl GatewayOffer {
                 lease,
                 protected,
                 handoff,
+                ..
             } => rules::matches_grant(current, lease, protected && handoff),
             Self::Incompatible => false,
         }
+    }
+
+    fn recovery(self, current: u64) -> bool {
+        matches!(self, Self::Grant { recovery: true, .. }) && self.handoff(current)
     }
 }
 
@@ -502,6 +557,8 @@ fn gateway_offers(catalog: &Catalog) -> BTreeMap<String, GatewayOffer> {
                 protected: offer.methods.get("exchange_protected") == Some(&1),
                 handoff: offer.minor >= GatewayService::MINOR
                     && offer.methods.get("handoff") == Some(&1),
+                recovery: offer.minor >= RecoveryGatewayService::MINOR
+                    && offer.methods.get("recover") == Some(&1),
             };
         }
     }
@@ -561,6 +618,46 @@ mod tests {
     use crate::protocol::{Key, Offer};
 
     #[test]
+    fn legacy_and_recovery_exports_share_a_registry_with_separate_wire_grants() -> Result<()> {
+        let mut node = NodeBuilder::new("test", "scope");
+        let pool = |name, service, proxy| {
+            Pool::incremental(
+                name,
+                "scope",
+                proxy,
+                ImageContract {
+                    service,
+                    major: 1,
+                    minor: 0,
+                    methods: BTreeMap::from([("work".into(), 0)]),
+                    affinity: BTreeSet::new(),
+                    fingerprint: "0".repeat(64),
+                },
+            )
+        };
+        let legacy = pool("legacy", "app.legacy", "app.legacy#legacy")?
+            .affinity("legacy", "store", "issuer")?
+            .allow_handoff()?;
+        let recovery = pool("recovery", "app.recovery", "app.recovery#recovery")?
+            .affinity("recovery", "store", "issuer")?
+            .allow_handoff()?
+            .allow_recovery("authority")?;
+        legacy.provide(&mut node, "legacy-gateway", &["caller"])?;
+        recovery.provide(&mut node, "recovery-gateway", &["caller"])?;
+        let policy = node.peer("caller");
+        let legacy =
+            &policy.exports[&Key::local(ServiceKey::named(GatewayService::ID, "legacy"))].shape;
+        let recovery =
+            &policy.exports[&Key::local(ServiceKey::named(GatewayService::ID, "recovery"))].shape;
+        assert_eq!(legacy.minor, 1);
+        assert_eq!(recovery.minor, 2);
+        assert_eq!(legacy.methods.get("handoff"), Some(&1));
+        assert!(!legacy.methods.contains_key("recover"));
+        assert_eq!(recovery.methods.get("recover"), Some(&1));
+        Ok(())
+    }
+
+    #[test]
     fn distinguish_absent_incompatible_and_protected_offers() {
         let offer = Offer {
             key: Key {
@@ -596,6 +693,15 @@ mod tests {
         catalog.services[0].minor = 1;
         assert!(gateway_offers(&catalog)["jobs"].handoff(3));
         assert!(!gateway_offers(&catalog)["jobs"].handoff(4));
+        catalog.services[0].methods.insert("recover".into(), 1);
+        assert!(!gateway_offers(&catalog)["jobs"].recovery(3));
+        catalog.services[0].minor = 2;
+        assert!(gateway_offers(&catalog)["jobs"].recovery(3));
+        assert!(!gateway_offers(&catalog)["jobs"].recovery(4));
+        assert!(gateway_offers(&catalog)["jobs"].handoff(3));
+        assert_eq!(gateway_offers(&catalog)["jobs"].lease(false), Some(3));
+        catalog.services[0].methods.insert("recover".into(), 2);
+        assert!(!gateway_offers(&catalog)["jobs"].recovery(3));
         catalog.services[0].methods.insert("handoff".into(), 2);
         assert!(!gateway_offers(&catalog)["jobs"].handoff(3));
         catalog.services[0].path.push("relay".into());

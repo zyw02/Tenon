@@ -701,6 +701,13 @@ pub struct Parent<'a> {
     deadline: Option<Instant>,
 }
 
+impl Parent<'_> {
+    /// The caller's local monotonic deadline. It is valid on this host only.
+    pub fn deadline(&self) -> Option<Instant> {
+        self.deadline
+    }
+}
+
 /// A duplex transport already bound to an authenticated peer. The parent
 /// borrow may be used only while this exchange remains outstanding.
 pub trait Exchange: Send + Sync + 'static {
@@ -875,6 +882,14 @@ impl<S: WireService> Remote<S> {
 
 #[derive(Debug)]
 pub struct RemoteError(pub Failure);
+impl RemoteError {
+    /// Only an explicit negative receipt before execution certifies that
+    /// the destination did not start. Contradictory receipts are uncertain.
+    pub fn confirmed_not_started(&self) -> bool {
+        self.0.started == Some(false) && matches!(self.0.stage, Stage::Admission | Stage::Queue)
+    }
+}
+
 impl std::fmt::Display for RemoteError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{}: {}", self.0.code, self.0.message)

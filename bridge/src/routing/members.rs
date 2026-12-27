@@ -192,8 +192,10 @@ impl Members {
         previous: Option<&BTreeMap<String, GatewayOffer>>,
     ) {
         let peer = &wire.peer.id;
+        // Connection opening and closing change coverage even when a peer
+        // has no matching export. Updates to an open catalog are per pool.
         let relevant = |name: &str| {
-            previous.is_some_and(|m| m.contains_key(name)) || lock(&wire.routes).contains_key(name)
+            previous.is_none_or(|m| m.contains_key(name) || lock(&wire.routes).contains_key(name))
         };
         for interest in &self.profiles.interests {
             if interest.changes.receiver_count() == 0 || !relevant(interest.name) {
@@ -322,9 +324,6 @@ impl Members {
             .filter(|e| !e.retiring && e.member.imports.contains(pool))
             .ok_or(RouteError::Unavailable)?;
         let pin = e.demand.as_ref().map(Demand::hold);
-        if pin.as_ref().is_some_and(|p| !p.serving()) {
-            return Err(RouteError::Unavailable.into());
-        }
         Ok((
             e.port.clone(),
             AdmissionMode {
@@ -353,7 +352,7 @@ impl Members {
                 .exports
                 .get(name)
                 .ok_or("invalid routing member or undeclared grant")?;
-            peer.export_methods::<GatewayService>(Some(name), methods)?;
+            export_gateway(&mut peer, name, methods)?;
         }
         Ok(peer)
     }

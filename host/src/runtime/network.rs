@@ -9,7 +9,7 @@ use bridge::{
     },
 };
 use plugin_sdk::{
-    affinity::{BindingHandoffService, BindingStoreService},
+    affinity::{BindingHandoffService, BindingRecoveryService, BindingStoreService},
     host::Service,
     routing::{InstanceId, NodeSourceService},
 };
@@ -31,6 +31,7 @@ pub(super) use grants::Grants;
 const STORE: &str = "bridge.directory";
 const STORE_PROXY: &str = "bridge.directory.proxy";
 const HANDOFF_PROXY: &str = "bridge.directory.handoff";
+const RECOVERY_PROXY: &str = "bridge.directory.recovery";
 
 #[derive(Default)]
 struct Roots {
@@ -231,6 +232,11 @@ async fn prepare_links(
                 if client.handoff {
                     builder.peer(&client.id).export::<BindingHandoffService>()?;
                 }
+                if client.recovery {
+                    builder
+                        .peer(&client.id)
+                        .export::<BindingRecoveryService>()?;
+                }
             }
             Some(StoreLink::Serve(TcpListener::bind(listen).await?, approved))
         }
@@ -255,6 +261,14 @@ async fn prepare_links(
                     None,
                     Some(STORE),
                     BindingHandoffService::METHODS,
+                )?;
+            }
+            if spec.provides_recovery() {
+                builder.peer(id).import_as::<BindingRecoveryService>(
+                    RECOVERY_PROXY,
+                    None,
+                    Some(STORE),
+                    BindingRecoveryService::METHODS,
                 )?;
             }
             Some(StoreLink::Dial(
@@ -579,6 +593,9 @@ pub(super) async fn start(
 ) -> Result<Host> {
     let mut builder = NodeBuilder::from_builder(&spec.id, &spec.scope, builder);
     builder.limits(spec.limits()?);
+    if let Some(skew) = spec.deadline_clock_skew_ms {
+        builder.deadline_clock_skew(Duration::from_millis(skew));
+    }
     let grants = Grants::new(spec, &source, profile)?;
     let roots = grants.register(&mut builder, &mut contracts)?;
     let (listener, directory) = prepare_links(&mut builder, spec, &source.directory).await?;

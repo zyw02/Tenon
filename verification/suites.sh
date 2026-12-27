@@ -43,6 +43,7 @@ distributed() (
     python3 -B verification/distributed-profile.py --standard
     python3 -B verification/distributed-profile.py --asymmetric
     python3 -B verification/distributed-profile.py --handoff
+    python3 -B verification/distributed-profile.py --recovery
 )
 
 benchmark() (

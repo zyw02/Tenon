@@ -166,7 +166,7 @@
     "scheduling.rs", "target_overlay.rs", "task_scope.rs", "transport.rs"]
 "tests/behavior_compare" = ["cordis.test.mjs"]
 "tools" = ["cargo_workspace.py", "check_dylib.py"]
-"verification" = ["AffinityHandoff.cfg", "AffinityHandoff.tla", "Assembly.cfg", "Assembly.tla", "AsyncAdmission.cfg", "AsyncAdmission.tla",
+"verification" = ["AffinityHandoff.cfg", "AffinityHandoff.tla", "Assembly.cfg", "Assembly.tla", "AsyncAdmission.cfg", "AsyncAdmission.tla", "AuthorityContinuity.cfg", "AuthorityContinuity.tla",
     "AsyncCallback.cfg", "AsyncCallback.tla", "Availability.cfg", "Availability.tla",
     "CallOutcome.cfg", "CallOutcome.tla", "CallbackQueue.cfg", "CallbackQueue.tla",
     "CapacityResume.cfg", "CapacityResume.tla", "CapacityWaits.cfg", "CapacityWaits.tla",
@@ -174,10 +174,12 @@
     "CollectorHandoff.cfg", "CollectorHandoff.tla", "ComponentRegistry.cfg",
     "ComponentRegistry.tla", "ComposedLifecycle.cfg", "ComposedLifecycle.tla",
     "ConcurrentInspect.cfg", "ConcurrentInspect.tla", "Continuation.cfg", "Continuation.tla",
-    "CreditHandoff.cfg", "CreditHandoff.tla", "DirectedInspect.cfg", "DirectedInspect.tla",
+    "CreditHandoff.cfg", "CreditHandoff.tla", "DeadlineTransfer.cfg", "DeadlineTransfer.tla",
+    "DirectedInspect.cfg", "DirectedInspect.tla",
     "DirectoryRecovery.cfg", "DirectoryRecovery.tla", "EffectCleanup.cfg", "EffectCleanup.tla",
     "EffectSlots.cfg", "EffectSlots.tla", "ExclusiveResources.cfg", "ExclusiveResources.tla",
     "FailureRecovery.cfg", "FailureRecovery.tla", "FiberControl.cfg", "FiberControl.tla",
+    "FencedRecovery.cfg", "FencedRecovery.tla",
     "FiniteDispatch.cfg", "FiniteDispatch.tla", "GateDrain.cfg", "GateDrain.tla", "GrantDrain.cfg",
     "GrantDrain.tla", "ImageBranches.cfg", "ImageBranches.tla", "ImageImports.cfg",
     "ImageImports.tla", "ImageRouting.cfg", "ImageRouting.tla", "InboxOrder.cfg", "InboxOrder.tla",
@@ -218,7 +220,7 @@
     "joint_scheduling.smt2", "replica_routing.smt2", "route_optimum.smt2", "stream_admission.smt2",
     "stream_pacing.smt2"]
 "verification/distributed-profile" = ["README.md", "acceptance.rs", "asymmetric.py", "directory.rs",
-    "fanout.py", "guests.py", "handoff.py", "links.py", "partitions.py", "standard.py", "standard_guests.py"]
+    "fanout.py", "guests.py", "handoff.py", "links.py", "partitions.py", "recovery.py", "standard.py", "standard_guests.py"]
 "verification/distributed-profile/fixtures" = ["agent.rs", "agent_owner.rs", "api.rs", "beacon.rs", "controller.rs", "document.rs",
     "ingress.rs", "inventory.rs", "journal.rs", "reader.rs", "registry.rs", "store.rs"]
 "verification/native-composition" = ["Cargo.lock", "Cargo.toml"]

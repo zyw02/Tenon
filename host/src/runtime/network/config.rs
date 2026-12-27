@@ -11,6 +11,7 @@ pub(in crate::runtime) struct Spec {
     pub(super) scope: String,
     pub(super) tls: Identity,
     timeout_ms: Option<u64>,
+    pub(super) deadline_clock_skew_ms: Option<u64>,
     liveness: Option<Liveness>,
     pub(super) listen: Option<SocketAddr>,
     pub(super) source: Option<String>,
@@ -77,6 +78,7 @@ pub(super) struct PoolSpec {
     pub target: Option<String>,
     #[serde(default)]
     pub handoff: bool,
+    pub recovery: Option<String>,
 }
 
 #[derive(Clone, Deserialize, PartialEq, Eq)]
@@ -94,6 +96,8 @@ pub(super) struct Client {
     pub certificate: PathBuf,
     #[serde(default)]
     pub handoff: bool,
+    #[serde(default)]
+    pub recovery: bool,
 }
 
 #[derive(Clone, Deserialize, PartialEq, Eq)]
@@ -156,7 +160,27 @@ impl Spec {
         }
     }
 
+    pub(super) fn provides_recovery(&self) -> bool {
+        self.pools
+            .iter()
+            .any(|p| p.provider.is_some() && p.recovery.is_some())
+    }
+
+    pub(super) fn requires_local_recovery(&self) -> bool {
+        match &self.directory {
+            Some(Directory::Serve { clients, .. }) => clients.iter().any(|c| c.recovery),
+            Some(Directory::Local { .. }) => self.provides_recovery(),
+            _ => false,
+        }
+    }
+
     pub(super) fn limits(&self) -> Result<Limits> {
+        if self
+            .deadline_clock_skew_ms
+            .is_some_and(|ms| ms > 86_400_000)
+        {
+            return Err("invalid bridge deadline_clock_skew_ms".into());
+        }
         let mut limits = Limits::default();
         if let Some(ms) = self.timeout_ms {
             if !(100..=86_400_000).contains(&ms) {
@@ -252,6 +276,10 @@ impl Spec {
                 || exports.contains(&pool.name)
                 || pool.issuer.as_ref().is_some_and(|v| !identifier(v))
                 || pool.target.as_ref().is_some_and(|t| !identifier(t))
+                || pool
+                    .recovery
+                    .as_ref()
+                    .is_some_and(|authority| !pool.handoff || !identifier(authority))
                 || !rules::affinity_profile(
                     pool.handoff,
                     pool.target.is_some(),
@@ -316,9 +344,11 @@ impl Spec {
             }) => {
                 root(plugin)?;
                 if clients.is_empty()
-                    || clients
-                        .iter()
-                        .any(|client| !identifier(&client.id) || !identities.insert(&client.id))
+                    || clients.iter().any(|client| {
+                        !identifier(&client.id)
+                            || !identities.insert(&client.id)
+                            || (client.recovery && !client.handoff)
+                    })
                 {
                     return Err("invalid or repeated directory client".into());
                 }
@@ -364,6 +394,23 @@ mod tests {
             assert_eq!(val.heartbeat, t / 4);
             assert_eq!(val.idle, (t * 3).min(Duration::from_secs(86400)));
         }
+    }
+
+    #[test]
+    fn clock_skew_margin_is_optional_and_bounded() {
+        assert_eq!(parse(json!({})).unwrap().deadline_clock_skew_ms, None);
+        let skew = parse(json!({"deadline_clock_skew_ms":25})).unwrap();
+        assert_eq!(skew.deadline_clock_skew_ms, Some(25));
+        assert_eq!(
+            skew.limits().unwrap().timeout,
+            super::Limits::default().timeout
+        );
+        assert!(
+            parse(json!({"deadline_clock_skew_ms":86_400_001}))
+                .unwrap()
+                .limits()
+                .is_err()
+        );
     }
 
     #[test]

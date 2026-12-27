@@ -3,11 +3,13 @@
 #[path = "../../../sdk/interop/tests/site_contract.rs"]
 mod contract;
 use contract::SiteLabelService;
-use plugin_sdk::prelude::*;
+use plugin_sdk::{prelude::*, routing::Snapshot};
 
 #[service(key = "site.reader", accessor = "reader", version = "1.0", wire)]
 trait Reader {
     async fn read(&self, ctx: &Ctx<'_, Call>, id: u64) -> Result<Vec<String>>;
+    async fn view(&self, ctx: &Ctx<'_, Call>) -> Result<Snapshot>;
+    async fn watch(&self, ctx: &Ctx<'_, Call>, before: Snapshot) -> Result<Snapshot>;
 }
 
 struct ReaderPlugin;
@@ -24,6 +26,14 @@ impl Reader for ReaderPlugin {
         }
         answers.sort();
         Ok(answers)
+    }
+
+    async fn view(&self, ctx: &Ctx<'_, Call>) -> Result<Snapshot> {
+        ctx.instances("labels").await
+    }
+
+    async fn watch(&self, ctx: &Ctx<'_, Call>, before: Snapshot) -> Result<Snapshot> {
+        ctx.watch_instances("labels", before).await
     }
 }
 

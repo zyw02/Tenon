@@ -91,6 +91,30 @@ pub enum HandoffStep {
 /// result can never be interpreted as a failed compare-and-set.
 pub type HandoffResult = std::result::Result<BindingState, AffinityError>;
 
+/// An explicit recovery request to the configured binding authority. The
+/// evidence is an opaque reference, never a checkpoint or a permission.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecoveryRequest {
+    pub authority: String,
+    pub expected: Binding,
+    pub destination: InstanceId,
+    pub evidence: String,
+}
+
+pub type RecoveryResult = std::result::Result<Binding, AffinityError>;
+
+impl RecoveryRequest {
+    #[doc(hidden)]
+    pub fn valid(&self) -> bool {
+        bounded(&self.authority, 128)
+            && bounded(self.expected.instance.as_str(), 192)
+            && bounded(self.destination.as_str(), 192)
+            && bounded(&self.evidence, 512)
+            && self.destination != self.expected.instance
+    }
+}
+
 impl Binding {
     pub fn successor(&self, instance: InstanceId) -> std::result::Result<Self, AffinityError> {
         let generation = crate::affinity_rules::successor(self.generation.get())
@@ -105,6 +129,26 @@ impl Binding {
 }
 
 impl BindingState {
+    /// Compute a successor only after the authority has checked checkpoint,
+    /// old-write fence and its own continuity for this exact request. Read
+    /// the state and the destination seal, and persist `Active(successor)`,
+    /// in the same transaction as all other ownership changes.
+    pub fn recover(&self, request: &RecoveryRequest, destination_sealed: bool) -> RecoveryResult {
+        if !request.valid() {
+            return Err(AffinityError::Denied);
+        }
+        match self {
+            Self::Active(current) | Self::Draining(current) if current == &request.expected => {
+                if destination_sealed {
+                    return Err(AffinityError::Retired);
+                }
+                current.successor(request.destination.clone())
+            }
+            Self::Closed => Err(AffinityError::Closed),
+            _ => Err(AffinityError::Stale),
+        }
+    }
+
     /// A directory plugin applies this rule inside the *same* transaction
     /// as lookup, claim, close and seal. `retired` tests the destination of
     /// Activate. There is no automatic redirect or exclusive-owner timeout.

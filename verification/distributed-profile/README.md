@@ -4,7 +4,7 @@
 
 ## 运行
 
-使用 `./verify distributed` 一次执行正式宿主的故障测试、两类插件独立扩缩容和计划内交接。已有依赖缓存时可设置 `VERIFY_OFFLINE=1`。需要指定重复次数、保留逐步报告或使用虚拟机时，按下面的命令分别运行。
+使用 `./verify distributed` 一次执行正式宿主的故障测试、两类插件独立扩缩容、计划内交接和带屏障的故障恢复。已有依赖缓存时可设置 `VERIFY_OFFLINE=1`。需要指定重复次数、保留逐步报告或使用虚拟机时，按下面的命令分别运行。
 
 在仓库根目录使用 Linux x86_64、Rust 1.98.1、Python 3.11 或更高版本、OpenSSL 和已缓存的 Cargo 依赖。请选择新的工具包目录。宿主将加载本机受信任的原生代码。
 
@@ -15,6 +15,7 @@ cargo run --locked --offline -p plugin-host --bin kernel -- prepare
 python3 -B verification/distributed-profile.py --standard --repeat 3 --report target/profile-1
 python3 -B verification/distributed-profile.py --asymmetric --repeat 3 --report target/profile-ratios
 python3 -B verification/distributed-profile.py --handoff --repeat 3 --report target/profile-transfer
+python3 -B verification/distributed-profile.py --recovery --report target/profile-recovery
 python3 -B verification/distributed-profile.py --standard-guests --report target/profile-2
 python3 -B verification/distributed-profile.py --partitions --guests --fanout --report target/profile-3
 ~~~
@@ -24,6 +25,7 @@ python3 -B verification/distributed-profile.py --partitions --guests --fanout --
 | `--standard` 或省略 | [正式进程](standard.py)，独立的 `kernel serve`、插件目录、临时证书和 TCP 端口 | `standard-N.json` 记录宿主摘要、SDK、各角色镜像、进程、断链方向、真实写入数和定位探测次数 |
 | `--asymmetric` | [插件数量独立变化](asymmetric.py)，正式进程和已装入的业务插件分别计数 | `asymmetric-N.json` 记录每阶段 PID、插件装载序号、各入口的实例视图、竞争结果及逐次跨租户检查 |
 | `--handoff` | [计划内交接](handoff.py)，独立目录和共享挂载两种实现 | `handoff-N.json` 记录退役、旧调用退出、双入口争抢、丢失回执和逐笔写入 |
+| `--recovery` | [故障恢复](recovery.py)，独立权威目录、外部业务日志和单独保留的单调见证 | `recovery-N.json` 记录执行证据、两个入口竞争、活着或已退出的旧实例及目录回退拒绝 |
 | `--standard-guests` | [正式宿主虚拟机](standard_guests.py)，六台独立 Linux 虚拟机，串口仅执行本地 CLI | `standard-guests.json` 记录第二入口的首次写入、目录卷恢复、同地址重建和旧绑定拒绝 |
 | `--embedded` | [嵌入式应用](acceptance.rs)通过 `ProfileAssembly` 装配两种业务动态库和常驻类型契约 | 启动、卷恢复、并发申请和收缩的补充测试。此模式使用测试可执行文件 |
 | `--partitions` | 五个独立嵌入式宿主进程，回环 TCP 和双向 TLS | [转发器](links.py)按方向暂停加密字节。`process.json` 记录截获方向、执行计数和目录恢复 |
@@ -56,6 +58,8 @@ python3 -B verification/distributed-profile.py --partitions --guests --fanout --
 ### 变化通知和错误处理
 
 新增节点、保持连接撤下提供者和在同一连接重新装载时，测试入口使用上一份视图继续等待。每次返回都要推进修订并改变成员、排空标志或未确认数量。在预期状态出现前不插入主动列表查询。随后独立读取列表，核对实例 ID、连接代次和旧会话的实际执行次数。
+
+控制器从另一入口接收相同成员的快照时，使用同一 `watch_instances` 调用核对全量重读标志和当前游标。无亲和和身份依赖的标签动态库也在缩容前后读取和等待，核对返回的原实例仍与当前授权一致。
 
 标准宿主还会在一次健康复查后只截断提供端到消费端的回包，保持节点来源与连接不变。消费池把 `watch_interval_ms` 设为 100。验证先得到一项未确认，恢复后看到原实例，期间原绑定不变且业务写计数未增加。管理端在同一宿主上串行执行命令，等待期间从独立转发器记录两个方向已送达的加密字节，再结合等待结束后的探测计数核对，避免另一条管理命令排队。报告保留实测时间，不把它当成对部署环境的固定上限。非法间隔以及在提供池配置复查间隔必须被拒绝。
 
@@ -102,6 +106,12 @@ python3 -B verification/distributed-profile.py --partitions --guests --fanout --
 - 启用交接的导出在退役之前拒绝在线替换、卸载和管理通道的 `kernel stop`，重复装入同一制品保持原激活。封存回执丢失时仍拒绝卸载。会话迁到其他提供端并确认清零后才允许替换。新激活必须独立退役。故意保留一项已进入动态库的调用，在另一入口关闭其会话后核对目录余额为零、调用仍在执行时继续拒绝卸载。等该调用退出后允许卸载，同一宿主中的发现插件继续运行。原提供端确认退役清零后执行受管停机，核对同一进程的正常退出回执。只在实验清理仍有存量会话的临时提供端时发送 `SIGTERM`。
 
 目录示例在同一临界区内处理申请、关闭、条件变更和封存。业务示例对独立文件加锁，在更新内容的同一事务检查写入代次。实验依赖同机文件锁、原子替换、同步落盘和已准备的可写卷。示例未实现跨机复制、卷损坏修复或后台写入去重。专属线程上故意阻塞的测试方法仅用于制造调用方已经放弃而旧方法仍在运行的窗口。
+
+## 带写入屏障的故障恢复
+
+旧提供方仍有进程内调用时，业务日志先写入带后继代次和可恢复目标的检查点。使用不存在或不适用于目标的引用时，权威仍保留原归属。同一恢复点允许两个目标参与竞争时，只有一个请求提交成功。释放旧调用后逐笔核对业务日志。另模拟旧实例在 `Draining` 中退出，证据仍允许指定目标接管。
+
+恢复目录先同步待提交的镜像，再提交独立见证的序号，最后公开新镜像并同步目录。故障恢复时，主镜像和见证的身份与序号必须完全对应。实验保留较早快照，恢复它后确认目录拒绝启动，普通查询得到目录不可用。用正确的当前镜像恢复，确认同一绑定仍可继续写。见证必须处于独立恢复域，两份数据一起回滚超出此实现的保障范围。窗口内故障可产生拒绝服务，恢复完整镜像由部署方处理。
 
 ## 压力与形式化检查
 

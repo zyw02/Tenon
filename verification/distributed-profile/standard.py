@@ -266,7 +266,9 @@ def reject(action, *reasons):
 
 def complete_view(snapshot, count, draining=0):
     rows = snapshot["candidates"]
+    coverage = (snapshot.get("observation") or {}).get("coverage", {})
     return (not snapshot["unconfirmed"] and len(rows) == count
+            and not any(coverage.values())
             and sum(c["draining"] for c in rows) == draining)
 
 
@@ -515,7 +517,8 @@ def lose_directory(hosts, red, record):
 def watch_change(host, baseline, count, change):
     """Follow actual notifications until ready, without polling a second API."""
     def state(view):
-        return (view["unconfirmed"], [(c["instance"], c["draining"]) for c in view["candidates"]])
+        return (view["unconfirmed"], (view.get("observation") or {}).get("coverage"),
+                [(c["instance"], c["draining"]) for c in view["candidates"]])
 
     def follow():
         end = time.monotonic() + 8
@@ -523,7 +526,9 @@ def watch_change(host, baseline, count, change):
         while time.monotonic() < end:
             previous = history[-1]
             current = host.request({"Watch": previous})["View"]
-            require(current["revision"] > previous["revision"] and state(current) != state(previous),
+            resync = (current.get("observation") or {}).get("resynced")
+            require(current["revision"] > previous["revision"]
+                    and (resync or state(current) != state(previous)),
                     (previous, current))
             history.append(current)
             if complete_view(current, count):
@@ -874,8 +879,16 @@ def labels(work, dist, images, record):
             return c.call("site.reader", "read", 45)
 
         first = until(read, lambda v: v == ["w1-45", "w2-45"], "both label providers")
+        before = until(lambda: c.call("site.reader", "view"), lambda v: complete_view(v, 2),
+                       "complete stateless label snapshot")
+        require(before["observation"]["origin"], before)
         hosts["w1"].stop()
         until(c.network, lambda s: not s["links"].get("w1", {}).get("ready"), "scale in")
+        after = c.call("site.reader", "watch", before)
+        require(after["observation"]["resynced"] and after["revision"] > before["revision"]
+                and len(after["candidates"]) == 1
+                and after["candidates"][0]["instance"] in {v["instance"] for v in before["candidates"]},
+                (before, after))
         require(read() == ["w2-45"], "a withdrawn site provider remained visible")
         require(not c.network()["directory"], "unexpected directory")
         timing = c.network()["timing"]
@@ -885,7 +898,7 @@ def labels(work, dist, images, record):
         for n in ("c1", "w2", "registry"):
             hosts[n].stop()
         record("site.labels without affinity or identity", expanded=first, survivor="w2-45",
-               timing=timing)
+               timing=timing, before=before, after=after)
     finally:
         for h in hosts.values():
             h.kill()
@@ -954,7 +967,11 @@ def group(work, dist, images, record):
         pin("c1", "w1", cert="w2")
         wrong = until(a.network, lambda s: pods["w1"] in s["links"], "wrong certificate")
         require(not wrong["links"][pods["w1"]]["ready"], "unapproved TLS session")
-        view(a, 0)
+        unready = a.request("View")["View"]
+        require(unready["candidates"] == [] and unready["unconfirmed"] == 0
+                and unready["observation"]["coverage"] == dict(connecting=1, unanswered=0, deferred=0),
+                unready)
+        reject(lambda: a.request({"Location": "unconfirmed-legacy-instance"}), "routing: Unavailable")
         original_pin = pin("c1", "w1")
         initial = a.ready(pods["w1"])
         require(initial["source"]["revision"] == wrong["source"]["revision"]
@@ -1004,7 +1021,7 @@ def group(work, dist, images, record):
         record("unlisted node names and local directory adapters", nodes=pods, execution=limits,
                first_revision=w_network["revision"], before=wrong["revision"],
                trusted=initial["revision"], removed=removed["revision"],
-               same_pending_call=pending, owner=red)
+               unready=unready, same_pending_call=pending, owner=red)
         for h in (a, b, other, w, registry):
             h.stop()
     finally:
@@ -1033,6 +1050,14 @@ def exercise(work, dist, images, report, number):
         red = create(a, "w1", old)
         authorizations(a, hosts["w1"], old, red, record)
         b, current = scale_out(hosts, a, old, red, record)
+        cursor, expected = view(a, len(current)), view(b, len(current))
+        refreshed = b.request({"Watch": cursor})["View"]
+        require(refreshed["observation"]["resynced"]
+                and cursor["observation"]["origin"] != refreshed["observation"]["origin"]
+                == expected["observation"]["origin"]
+                and refreshed["revision"] == expected["revision"]
+                and {v["instance"] for v in refreshed["candidates"]} == set(current.values()),
+                (cursor, expected, refreshed))
         blue = compete(a, b, current, red, record)
         discovery_faults(a, b, red, record)
         lose_directory(hosts, red, record)

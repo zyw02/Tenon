@@ -8,6 +8,7 @@ use crate::{
     protocol::{Catalog, Key, Offer},
 };
 use kernel::{ComponentState, ReconcileError, RegistrySnapshot, ServiceKey};
+use std::time::Duration;
 use tokio::sync::{Mutex as AsyncMutex, watch};
 
 pub struct NodeBuilder {
@@ -19,6 +20,7 @@ pub struct NodeBuilder {
     scope: String,
     kernel: KernelBuilder,
     pub(crate) limits: Limits,
+    deadline_clock_skew: Duration,
     peers: BTreeMap<String, Peer>,
     extra_codecs: BTreeMap<ServiceKey, plugin_sdk::channel::ServiceCodec>,
 }
@@ -41,6 +43,7 @@ impl NodeBuilder {
             scope: scope.into(),
             kernel,
             limits: Limits::default(),
+            deadline_clock_skew: Duration::ZERO,
             peers: BTreeMap::new(),
             extra_codecs: Default::default(),
         }
@@ -73,6 +76,12 @@ impl NodeBuilder {
     }
     pub fn limits(&mut self, limits: Limits) -> &mut Self {
         self.limits = limits;
+        self
+    }
+    /// Subtract the assumed maximum difference between peer wall clocks
+    /// before converting a received deadline to this node's monotonic clock.
+    pub fn deadline_clock_skew(&mut self, bound: Duration) -> &mut Self {
+        self.deadline_clock_skew = bound;
         self
     }
     pub fn peer(&mut self, id: &str) -> &mut Peer {
@@ -182,6 +191,7 @@ impl NodeBuilder {
             id: self.id,
             scope: self.scope,
             limits: self.limits,
+            deadline_clock_skew: self.deadline_clock_skew,
             peers: self
                 .peers
                 .into_iter()
@@ -211,6 +221,7 @@ pub(crate) struct Core {
     pub id: String,
     pub scope: String,
     pub limits: Limits,
+    pub deadline_clock_skew: Duration,
     pub peers: BTreeMap<String, Arc<Port>>,
     #[cfg(feature = "routing")]
     pub members: routing::Members,

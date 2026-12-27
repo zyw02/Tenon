@@ -209,6 +209,45 @@ async fn connect(a: &Node, b: &Node) -> Result<(Connection, Connection)> {
 }
 
 #[tokio::test(start_paused = true)]
+async fn foreign_pool_and_router_cursors_resync_even_when_members_match() -> Result<()> {
+    let a = controller("c1").await?;
+    let b = controller("c2").await?;
+    let first_handle = client(&a, "red");
+    let other_handle = client(&a, "blue");
+    let replica_handle = client(&b, "red");
+    let first = ClientService::bind(&first_handle);
+    let baseline = first.view().await?;
+    let deadline = Duration::from_millis(50);
+    for handle in [&other_handle, &replica_handle] {
+        let resync = timeout(
+            deadline,
+            ClientService::bind(handle).watch(baseline.clone()),
+        )
+        .await??;
+        assert!(resync.same_members(&baseline));
+        assert!(!resync.same_cursor(&baseline));
+        assert!(resync.observation.unwrap().resynced);
+    }
+    assert!(
+        timeout(deadline, first.watch(baseline.clone()))
+            .await
+            .is_err()
+    );
+    let mut legacy = baseline.clone();
+    legacy.observation = None;
+    assert!(timeout(deadline, first.watch(legacy)).await.is_err());
+    a.set_target(Target::default()).await?;
+    a.set_target(target()).await?;
+    let reloaded_handle = client(&a, "red");
+    let reloaded = ClientService::bind(&reloaded_handle);
+    let resync = timeout(deadline, reloaded.watch(baseline.clone())).await??;
+    assert!(resync.same_members(&baseline));
+    assert!(!resync.same_cursor(&baseline));
+    assert!(resync.observation.unwrap().resynced);
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
 async fn stale_locators_share_only_a_complete_live_sample() -> Result<()> {
     let a = controller("c1").await?;
     let log = Log::default();
@@ -430,6 +469,11 @@ async fn incomplete_sample_does_not_hide_a_recovering_peer() -> Result<()> {
     let api = ClientService::bind(&handle);
     let partial = api.view().await?;
     assert_eq!((partial.candidates.len(), partial.unconfirmed), (1, 1));
+    let coverage = partial.observation.unwrap().coverage;
+    assert_eq!(
+        (coverage.connecting, coverage.unanswered, coverage.deferred),
+        (3, 1, 0)
+    );
     let reply = tokio::select! {
         result = api.direct(id, "resume".into()) => result?,
         result = &mut pump => panic!("early disconnect: {result:?}"),
@@ -597,12 +641,33 @@ async fn explicit_route_uses_the_declared_method_and_never_falls_back() -> Resul
 
 #[tokio::test]
 async fn old_peer_missing_grant_and_plain_export_are_rejected() -> Result<()> {
-    let a = controller("c1").await?;
+    let mut a = NodeBuilder::new("c1", "controllers");
+    for (name, router, caller, peers) in [
+        ("red", "red.router", "red.entry", WORKERS),
+        ("only", "only.router", "only.entry", &["w1"][..]),
+    ] {
+        profile(name, name)?.consume(&mut a, router, &[caller], peers)?;
+        plugin(&mut a, caller, name, name)?;
+    }
+    let a = a
+        .start(Target::from_ids(&[
+            "red.router",
+            "red.entry",
+            "only.router",
+            "only.entry",
+        ]))
+        .await?;
     let mut b = NodeBuilder::new("w1", "workers");
     b.peer("c1").discover();
     let b = b.start(Target::default()).await?;
     let (_x, _y) = connect(&a, &b).await?;
-    let err = ClientService::bind(&client(&a, "red"))
+    let partial = ClientService::bind(&client(&a, "red")).view().await?;
+    assert!(partial.candidates.is_empty() && !partial.complete());
+    assert_eq!(
+        partial.observation.unwrap().coverage.connecting,
+        WORKERS.len() - 1
+    );
+    let err = ClientService::bind(&client(&a, "only"))
         .view()
         .await
         .unwrap_err();

@@ -331,6 +331,7 @@ async fn observation_is_scoped_recoverable_and_released_after_use() {
             revision: 7,
             candidates: vec![],
             unconfirmed: 0,
+            observation: None,
         }
     }));
     tokio::select! {

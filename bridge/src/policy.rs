@@ -167,7 +167,23 @@ impl Peer {
         methods: &[Id],
         relay: bool,
     ) -> Result<&mut Self> {
-        let spec = Export::new::<S>(name, methods, relay)?;
+        self.insert_export(Export::new::<S>(name, methods, relay)?)
+    }
+    #[cfg(feature = "routing")]
+    pub(crate) fn export_methods_at_minor<S: WireService>(
+        &mut self,
+        name: Id,
+        methods: &[Id],
+        minor: u16,
+    ) -> Result<&mut Self> {
+        if minor > S::MINOR {
+            return Err("export revision exceeds its codec".into());
+        }
+        let mut spec = Export::new::<S>(Some(name), methods, false)?;
+        spec.shape.minor = minor;
+        self.insert_export(spec)
+    }
+    fn insert_export(&mut self, spec: Export) -> Result<&mut Self> {
         if self.exports.contains_key(&spec.shape.key) {
             return Err("duplicate export".into());
         }

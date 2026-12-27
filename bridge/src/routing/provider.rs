@@ -1,7 +1,8 @@
 use super::*;
 use kernel::{Context, InvocationGrant, RegistrySnapshot};
 use plugin_sdk::affinity::{
-    Admission, BindingHandoffService, BindingStoreService, HandoffStep, Retirement,
+    Admission, BindingHandoffService, BindingRecoveryService, BindingStoreService, HandoffStep,
+    Retirement,
 };
 use std::sync::atomic::{AtomicU8, Ordering};
 /// Stop new admissions on this export. Already admitted invocations
@@ -159,20 +160,24 @@ impl<S: ServiceContract> Pool<S> {
     ) -> Result<Drain> {
         self.profile_valid()?;
         for id in self.peers(builder, consumers, true)? {
-            builder.peer(&id).export_methods::<GatewayService>(
-                Some(self.name),
+            export_gateway(
+                builder.peer(&id),
+                self.name,
                 self.contract.gateway_methods(),
             )?;
         }
         let mut manifest = Manifest::new(component)
             .inject::<S>(S::MINOR)
-            .provide_named::<GatewayService>(self.name, GatewayService::MINOR)
+            .provide_named::<RecoveryGatewayService>(self.name, RecoveryGatewayService::MINOR)
             .scheduled(builder.limits.schedule()?);
         let store = self.binding_store;
         if let Some(store) = store {
             manifest = manifest.uses_optional_named::<BindingStoreService>(store, 0);
             if self.contract.handoff {
                 manifest = manifest.uses_optional_named::<BindingHandoffService>(store, 0);
+            }
+            if self.contract.recovery.is_some() {
+                manifest = manifest.uses_optional_named::<BindingRecoveryService>(store, 0);
             }
         }
         let host = builder.routing.clone();
@@ -196,7 +201,7 @@ impl<S: ServiceContract> Pool<S> {
                 false,
                 gate.clone(),
             )?;
-            ctx.provide_named::<GatewayService>(name, provider)
+            ctx.provide_named::<RecoveryGatewayService>(name, provider)
         })?;
         builder.profiles.gates.insert(name, drain.clone());
         Ok(drain)
@@ -284,7 +289,7 @@ impl<S: ServiceContract> Provider<S> {
         } else {
             Ok(node
                 .kernel
-                .service_named_at::<GatewayService>(&view, self.name)?
+                .service_named_at::<RecoveryGatewayService>(&view, self.name)?
                 .ok_or(RouteError::Unavailable)?
                 .grant_invocation()?)
         }
@@ -375,6 +380,50 @@ impl<S: ServiceContract> Provider<S> {
             .await
             .map_err(|_| crate::OutcomeUnknown)??;
         if confirmed != receipt {
+            return Err(crate::OutcomeUnknown.into());
+        }
+        Ok(confirmed)
+    }
+
+    pub(super) async fn recover_binding(
+        &self,
+        ctx: &Ctx<'_, Call>,
+        principal: Principal,
+        request: RecoveryRequest,
+    ) -> Result<Binding> {
+        check_budget(ctx)?;
+        let authority = self
+            .pool
+            .recovery
+            .as_ref()
+            .ok_or(AffinityError::Unsupported)?;
+        if !request.valid()
+            || authority != &request.authority
+            || self
+                .pool
+                .binding_key(Some(&principal), &request.expected.key.key)?
+                != request.expected.key
+        {
+            return Err(AffinityError::Denied.into());
+        }
+        if request.destination != self.id {
+            return Err(AffinityError::Stale.into());
+        }
+        self.candidate(ctx)?;
+        if !self.accepting() {
+            return Err(RouteError::Draining.into());
+        }
+        let intended = request.expected.successor(self.id.clone())?;
+        let directory = ctx
+            .get_named::<BindingRecoveryService>(self.store.ok_or(AffinityError::Unsupported)?)
+            .map_err(|_| AffinityError::Unavailable)?
+            .ok_or(AffinityError::Unavailable)?;
+        check_budget(ctx)?;
+        let confirmed = directory
+            .recover(request)
+            .await
+            .map_err(|_| crate::OutcomeUnknown)??;
+        if confirmed != intended {
             return Err(crate::OutcomeUnknown.into());
         }
         Ok(confirmed)
@@ -498,6 +547,35 @@ impl<S: ServiceContract> Gateway for Provider<S> {
                 .await
             {
                 Ok(state) => Reply::Claimed(state),
+                Err(error) => rejected(error),
+            },
+        )
+    }
+}
+
+impl<S: ServiceContract> RecoveryGateway for Provider<S> {
+    async fn exchange(&self, ctx: &Ctx<'_, Call>, request: Request) -> Result<Reply> {
+        Gateway::exchange(self, ctx, request).await
+    }
+
+    async fn exchange_protected(&self, ctx: &Ctx<'_, Call>, request: Request) -> Result<Reply> {
+        Gateway::exchange_protected(self, ctx, request).await
+    }
+
+    async fn handoff(&self, ctx: &Ctx<'_, Call>, request: Transfer) -> Result<Reply> {
+        Gateway::handoff(self, ctx, request).await
+    }
+
+    async fn recover(&self, ctx: &Ctx<'_, Call>, input: Recover) -> Result<Reply> {
+        if ctx.caller().is_some() || !self.pool.supports(&input.contract) {
+            return Ok(Reply::Rejected(RouteError::Denied));
+        }
+        Ok(
+            match self
+                .recover_binding(ctx, input.principal, input.request)
+                .await
+            {
+                Ok(binding) => Reply::Claimed(BindingState::Active(binding)),
                 Err(error) => rejected(error),
             },
         )

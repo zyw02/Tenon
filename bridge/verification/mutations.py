@@ -9,6 +9,8 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 TESTS = [
+    ("channel.rs", ".checked_sub(clock_skew)", ".checked_sub(clock_skew.saturating_sub(clock_skew))",
+     "lib", "channel::tests::expired_remote_budget_returns_negative_admission_receipt"),
     ("routing/handoff.rs", "if local.closed {", "if false {", "lib",
      "routing::handoff::tests::empty_seal_prevents_late_reads_but_preserves_earlier_pins"),
     ("routing/handoff.rs", ".map(|v| v.calls).sum()", ".map(|v| v.calls.saturating_sub(1)).sum()", "lib",

@@ -220,6 +220,15 @@ async fn control<S: plugin_sdk::Contract>(
                     .await?,
             )?
         }
+        Query::Recover => {
+            let (expected, destination, evidence): (Binding, InstanceId, String) =
+                serde_json::from_value(payload)?;
+            serde_json::to_value(
+                ctx.affinity::<S>(pool, &expected.key.key)?
+                    .recover(&expected, &destination, &evidence)
+                    .await?,
+            )?
+        }
         Query::Claim => {
             let (key, candidate): (String, InstanceId) = serde_json::from_value(payload)?;
             serde_json::to_value(

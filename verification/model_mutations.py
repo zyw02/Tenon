@@ -8,6 +8,16 @@ import sys
 import tempfile
 
 CASES = [
+    ("AuthorityContinuity", "~up /\\ image = witness /\\ up' = TRUE", "~up /\\ up' = TRUE", "NoStaleAuthority is violated"),
+    ("AuthorityContinuity", 'phase = "witnessed"\n    /\\ image\' = staged', 'phase \\in {"staged", "witnessed"}\n    /\\ image\' = staged', "NoStaleAuthority is violated"),
+    ("DeadlineTransfer", "(now + receiver) - Skew", "(now + receiver)", "NeverExtends is violated"),
+    ("DeadlineTransfer", "(IF left < cap THEN left ELSE cap)", "left", "LocalCap is violated"),
+    ("FencedRecovery", r"/\ directory # 0 /\ directory = watermark", r"/\ TRUE", r"RecoverySafe is violated"),
+    ("FencedRecovery", "\n    /\\ Exact(expected)\n", "\n    /\\ TRUE\n", r"RecoverySafe is violated"),
+    ("FencedRecovery", "\n    /\\ checkpoint\n", "\n    /\\ TRUE\n", r"RecoverySafe is violated"),
+    ("FencedRecovery", "\n    /\\ fence\n", "\n    /\\ TRUE\n", r"RecoverySafe is violated"),
+    ("FencedRecovery", "\n    /\\ t \\in live\n", "\n    /\\ TRUE\n", r"RecoverySafe is violated"),
+    ("FencedRecovery", "\n    /\\ t \\notin sealed\n", "\n    /\\ TRUE\n", r"RecoverySafe is violated"),
     ("AffinityHandoff", r'\A i \in Slots: work[i] = "idle"',
      r'\A i \in Slots: work[i] # "poll"', "Quiescent is violated"),
     ("AffinityHandoff", r'\A i \in Slots: work[i] = "idle"',
@@ -67,6 +77,9 @@ CASES = [
     ("InstanceWatch", 'IF changed THEN Views[sample] ELSE "none"',
      'IF changed THEN "absent" ELSE "none"', "Exact is violated"),
     ("InstanceWatch", "held' = ~changed", "held' = TRUE", "Demand is violated"),
+    ("InstanceWatch", "resynced' = (first /\\ CursorMiss)", "resynced' = FALSE", "ForeignResynced is violated"),
+    ("InstanceWatch", 'Views[sample] # "ready" \\/ CursorMiss', 'Views[sample] # "ready"',
+     "ScopedWait is violated"),
     ("InstanceWatch", "WF_v(Timer)", "TRUE", "Temporal properties were violated"),
     ("InstanceWatch", "WF_v(Compare)", "TRUE", "Temporal properties were violated"),
     ("CallOutcome", 'Finish(i, "lost", IF i = Write THEN "unknown" ELSE "cancelled")', 'Finish(i, "lost", "cancelled")', "Sound is violated"),

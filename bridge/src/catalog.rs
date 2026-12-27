@@ -203,6 +203,7 @@ impl Peer {
                     | "ctx.node-source"
                     | "ctx.binding-store"
                     | "ctx.binding-handoff"
+                    | "ctx.binding-recovery"
             ) || self.private.contains(&key.service)
             {
                 continue;

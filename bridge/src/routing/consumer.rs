@@ -3,10 +3,11 @@ use crate::{OutcomeUnknown, channel::Outgoing};
 use plugin_sdk::{
     ServiceFuture,
     affinity::{
-        AffinityControl, AffinityControlService, BindingHandoffService, BindingStoreService,
-        BoundCall,
+        AffinityControl, AffinityControlService, BindingHandoffService, BindingRecoveryService,
+        BindingStoreService, BoundCall,
     },
     channel::{LocalDispatch, LocalProxy, Remote, RemoteError},
+    routing::{SnapshotCoverage, SnapshotObservation},
 };
 
 mod inspect;
@@ -37,6 +38,12 @@ struct Grant {
     _hold: Option<idle::Hold>,
 }
 
+enum GrantObservation {
+    Serving(Grant),
+    Connecting,
+    Absent,
+}
+
 struct Observed {
     view: Snapshot,
     sampled_at: tokio::time::Instant,
@@ -53,6 +60,7 @@ struct Router<S> {
     changes: tokio::sync::watch::Sender<()>,
     local: Option<provider::Provider<S>>,
     remote: bool,
+    origin: String,
     membership: Mutex<Option<Observed>>,
     watch_interval: Duration,
     inspector: inspect::Inspector,
@@ -192,6 +200,9 @@ impl<S: ServiceContract> Pool<S> {
             if local && self.contract.handoff {
                 manifest = manifest.uses_optional_named::<BindingHandoffService>(store, 0);
             }
+            if local && self.contract.recovery.is_some() {
+                manifest = manifest.uses_optional_named::<BindingRecoveryService>(store, 0);
+            }
         }
         let interest = members::Interest {
             name,
@@ -199,6 +210,8 @@ impl<S: ServiceContract> Pool<S> {
             changes: notices.clone(),
         };
         host::register(builder.kernel(), manifest, move |ctx| {
+            let mut nonce = [0; 16];
+            getrandom::getrandom(&mut nonce)?;
             let router = Arc::new(Router {
                 host: host.clone(),
                 name,
@@ -222,6 +235,7 @@ impl<S: ServiceContract> Pool<S> {
                     None
                 },
                 remote,
+                origin: format!("{:032x}", u128::from_be_bytes(nonce)),
                 membership: Default::default(),
                 watch_interval,
                 inspector: Default::default(),
@@ -267,6 +281,15 @@ impl<S: ServiceContract> Router<S> {
     }
 
     fn grant(&self, node: &Core, peer: &str) -> Result<Grant> {
+        match self.observe_grant(node, peer)? {
+            GrantObservation::Serving(grant) => Ok(grant),
+            GrantObservation::Connecting | GrantObservation::Absent => {
+                Err(RouteError::Unavailable.into())
+            }
+        }
+    }
+
+    fn observe_grant(&self, node: &Core, peer: &str) -> Result<GrantObservation> {
         let (port, admission, hold) = if self.peers.is_empty() {
             node.members.provider(self.name, peer)?
         } else if self.peers.contains(peer) {
@@ -277,17 +300,22 @@ impl<S: ServiceContract> Router<S> {
         if port.policy.private.contains(GatewayService::ID.name) {
             return Err(RouteError::Denied.into());
         }
-        let wire = port.route_wire().ok_or(RouteError::Unavailable)?;
+        if hold.as_ref().is_some_and(|pin| !pin.serving()) {
+            return Ok(GrantObservation::Connecting);
+        }
+        let Some(wire) = port.route_wire() else {
+            return Ok(GrantObservation::Connecting);
+        };
         // Dynamic membership only permits discovery. The node can be
         // online before a plugin loads or after its last export retires.
         // A fixed provider is an explicit requirement of the static pool.
         let lease = match lock(&wire.routes).get(self.name) {
-            None if self.peers.is_empty() => return Err(RouteError::Unavailable.into()),
+            None if self.peers.is_empty() => return Ok(GrantObservation::Absent),
             offer => offer
                 .and_then(|v| v.lease(self.pool.issuer.is_some()))
                 .ok_or(RouteError::Unsupported)?,
         };
-        Ok(Grant {
+        Ok(GrantObservation::Serving(Grant {
             stamp: Stamp {
                 peer: peer.into(),
                 epoch: wire.local.epoch,
@@ -296,7 +324,7 @@ impl<S: ServiceContract> Router<S> {
             },
             wire,
             _hold: hold,
-        })
+        }))
     }
 
     fn proxy<G: plugin_sdk::channel::WireService>(&self, grant: &Grant) -> Result<Remote<G>> {
@@ -367,6 +395,7 @@ impl<S: ServiceContract> Router<S> {
         &self,
         candidates: Vec<Candidate>,
         unconfirmed: usize,
+        coverage: SnapshotCoverage,
         sampled_at: tokio::time::Instant,
     ) -> Result<Snapshot> {
         let mut last = lock(&self.membership);
@@ -374,6 +403,7 @@ impl<S: ServiceContract> Router<S> {
             revision: 1,
             candidates,
             unconfirmed,
+            observation: Some(SnapshotObservation::from_host(&self.origin, coverage)),
         };
         if let Some(old) = &mut *last {
             if old.view.same_members(&view) {
@@ -412,6 +442,7 @@ impl<S: ServiceContract> RoutingApi<S> {
         let inspect::Listing {
             mut candidates,
             unconfirmed,
+            coverage,
             refresh,
         } = if self.remote {
             within(ctx, self.inspect(ctx, &node, None)).await?
@@ -429,7 +460,10 @@ impl<S: ServiceContract> RoutingApi<S> {
         }
         self.authorize(ctx)?;
         let at = refresh.sampled_at.unwrap_or_else(tokio::time::Instant::now);
-        Ok((self.observe(candidates, unconfirmed, at)?, refresh))
+        Ok((
+            self.observe(candidates, unconfirmed, coverage, at)?,
+            refresh,
+        ))
     }
 }
 
@@ -455,11 +489,20 @@ impl<S: ServiceContract> Discovery for RoutingApi<S> {
             .ok_or(ScheduleError::InvalidConfiguration)?
             .saturating_duration_since(Instant::now());
         let budget = u64::try_from(budget.as_millis()).unwrap_or(u64::MAX);
+        let mut first = true;
         loop {
-            let (next, refresh) = self.read(ctx).await?;
-            if !next.same_members(&previous) {
+            let (mut next, refresh) = self.read(ctx).await?;
+            let cursor_changed = previous.observation.is_some() && !next.same_cursor(&previous);
+            if cursor_changed || !next.same_members(&previous) {
+                if first
+                    && previous.observation.is_some()
+                    && let Some(details) = &mut next.observation
+                {
+                    details.resynced = true;
+                }
                 return Ok(next);
             }
+            first = false;
             notified = within(ctx, async {
                 loop {
                     // Staggered observers and explicit lists share a timer
@@ -472,6 +515,8 @@ impl<S: ServiceContract> Discovery for RoutingApi<S> {
                         .sampled_at;
                     let cached_hint =
                         notified && refresh.cached && refresh.sampled_at == Some(last);
+                    // Opening or closing an authorized connection wakes its
+                    // pool. Only unanswered connected probes need fast repeats.
                     let interval = Duration::from_millis(rules::refresh_ms(
                         cached_hint,
                         next.unconfirmed != 0,
@@ -522,6 +567,73 @@ impl<S: ServiceContract> AffinityControl for RoutingApi<S> {
             return Err(OutcomeUnknown.into());
         };
         Ok(winner)
+    }
+
+    async fn recover(
+        &self,
+        ctx: &Ctx<'_, Call>,
+        expected: Binding,
+        destination: InstanceId,
+        evidence: String,
+    ) -> Result<Binding> {
+        let ctx = &ctx.with_timeout(self.host.node()?.limits.timeout);
+        self.authorize(ctx)?;
+        let authority = self
+            .pool
+            .recovery
+            .clone()
+            .ok_or(AffinityError::Unsupported)?;
+        let principal = self
+            .pool
+            .principal(ctx.principal())?
+            .ok_or(AffinityError::Denied)?;
+        let request = RecoveryRequest {
+            authority,
+            expected,
+            destination,
+            evidence,
+        };
+        if !request.valid()
+            || !valid(request.expected.instance.as_str())
+            || !valid(request.destination.as_str())
+            || self
+                .pool
+                .binding_key(Some(&principal), &request.expected.key.key)?
+                != request.expected.key
+        {
+            return Err(AffinityError::Denied.into());
+        }
+        let intended = request.expected.successor(request.destination.clone())?;
+        if let Some(local) = &self.local
+            && local.id() == &request.destination
+        {
+            return local.recover_binding(ctx, principal, request).await;
+        }
+        if !self.remote {
+            return Err(RouteError::Unavailable.into());
+        }
+        let grant = self.selected(ctx, &request.destination, false).await?;
+        if !lock(&grant.wire.routes)
+            .get(self.name)
+            .is_some_and(|offer| offer.recovery(grant.stamp.lease))
+        {
+            return Err(AffinityError::Unsupported.into());
+        }
+        let proxy = self.proxy::<RecoveryGatewayService>(&grant)?;
+        let input = Recover {
+            contract: self.pool.clone(),
+            principal,
+            request,
+        };
+        match within(ctx, proxy.recover(ctx, input))
+            .await
+            .map_err(|_| OutcomeUnknown)?
+        {
+            Reply::Claimed(BindingState::Active(binding)) if binding == intended => Ok(binding),
+            Reply::AffinityRejected(error) => Err(error.into()),
+            Reply::Rejected(error) => Err(error.into()),
+            _ => Err(OutcomeUnknown.into()),
+        }
     }
 
     async fn lookup(&self, ctx: &Ctx<'_, Call>, key: String) -> Result<Option<Binding>> {
@@ -752,7 +864,7 @@ impl<S: ServiceContract> Router<S> {
             Ok(Reply::AffinityRejected(e)) => Err(e.into()),
             Err(e)
                 if e.downcast_ref::<RemoteError>()
-                    .is_some_and(|e| e.0.started == Some(false))
+                    .is_some_and(RemoteError::confirmed_not_started)
                     || e.is::<ScheduleError>() =>
             {
                 Err(e)

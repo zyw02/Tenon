@@ -443,7 +443,7 @@ impl Node {
             scope: remote.scope,
             epoch: remote.epoch,
         };
-        let (wire, frames) = Wire::new(local, peer, limits);
+        let (wire, frames) = Wire::new(local, peer, limits, self.0.deadline_clock_skew);
         // Check the authenticated identity, scope and complete hello before
         // letting a replacement displace a live session. Serialize admission
         // per peer so two simultaneous reconnects cannot both publish.

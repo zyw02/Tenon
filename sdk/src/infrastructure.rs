@@ -3,7 +3,10 @@
 use crate::service;
 use crate::{
     Call, Ctx, Result,
-    affinity::{Binding, BindingKey, BindingState, HandoffResult, HandoffStep, Retirement},
+    affinity::{
+        Binding, BindingKey, BindingState, HandoffResult, HandoffStep, RecoveryRequest,
+        RecoveryResult, Retirement,
+    },
     routing::{InstanceId, NodeSnapshot},
 };
 #[cfg(plugin_image)]
@@ -53,4 +56,23 @@ pub trait BindingStore {
 pub trait BindingHandoff {
     async fn advance(&self, expected: Binding, step: HandoffStep) -> Result<HandoffResult>;
     async fn seal(&self, instance: InstanceId) -> Result<Retirement>;
+}
+
+/// Optional recovery on the same authoritative transaction boundary as
+/// lookup, claim, close, advance and seal. The configured authority must
+/// independently verify continuity, the checkpoint and a durable fence
+/// against old writes. Reject an empty, stale or indeterminate authority.
+/// A negative inner result means the compare-and-set did not commit.
+#[service(
+    key = "ctx.binding-recovery",
+    accessor = "binding_recovery",
+    version = "1.0",
+    wire
+)]
+pub trait BindingRecovery {
+    async fn recover(
+        &self,
+        ctx: &Ctx<'_, Call>,
+        request: RecoveryRequest,
+    ) -> Result<RecoveryResult>;
 }

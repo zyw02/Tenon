@@ -7,6 +7,7 @@ use tokio::sync::{Mutex as AsyncMutex, Semaphore};
 pub(super) struct Listing {
     pub candidates: Vec<Candidate>,
     pub unconfirmed: usize,
+    pub coverage: SnapshotCoverage,
     pub refresh: Refresh,
 }
 
@@ -194,6 +195,7 @@ struct Sample {
     stamps: Vec<Stamp>,
     candidates: Vec<Candidate>,
     unconfirmed: usize,
+    coverage: SnapshotCoverage,
 }
 
 impl<S: ServiceContract> Router<S> {
@@ -328,17 +330,22 @@ impl<S: ServiceContract> Router<S> {
             self.authorize(ctx)?;
         }
         let mut unsupported = false;
+        let mut connecting = BTreeSet::new();
         let mut stamps = Vec::new();
         let mut wires = Vec::new();
         for peer in &peers {
             if focus.is_some_and(|target| target != peer) {
                 continue;
             }
-            match self.grant(node, peer) {
-                Ok(grant) => {
+            match self.observe_grant(node, peer) {
+                Ok(GrantObservation::Serving(grant)) => {
                     stamps.push(grant.stamp.clone());
                     wires.push(grant);
                 }
+                Ok(GrantObservation::Connecting) => {
+                    connecting.insert(peer.clone());
+                }
+                Ok(GrantObservation::Absent) => {}
                 Err(e) => {
                     unsupported |= e.downcast_ref::<RouteError>() == Some(&RouteError::Unsupported);
                 }
@@ -397,6 +404,10 @@ impl<S: ServiceContract> Router<S> {
             return Ok(Listing {
                 candidates: cached.candidates.clone(),
                 unconfirmed: cached.unconfirmed,
+                coverage: SnapshotCoverage {
+                    connecting: connecting.len(),
+                    ..cached.coverage
+                },
                 refresh,
             });
         }
@@ -434,8 +445,9 @@ impl<S: ServiceContract> Router<S> {
                         unsupported = true;
                     }
                     Probe::Unanswered | Probe::Deferred => {
-                        deferred += usize::from(matches!(reply, Probe::Deferred));
-                        unanswered.insert(stamp.peer.clone(), stamp);
+                        let postponed = matches!(reply, Probe::Deferred);
+                        deferred += usize::from(postponed);
+                        unanswered.insert(stamp.peer.clone(), (stamp, postponed));
                     }
                     Probe::Absent => {}
                 }
@@ -450,13 +462,17 @@ impl<S: ServiceContract> Router<S> {
         // A live replacement was not sampled under its current grant.
         let mut replacements = 0;
         let mut revalidate = |old: &Stamp| {
-            let current = self.grant(node, &old.peer).ok()?.stamp;
-            if old.same_grant(&current) {
-                Some(current.admission)
-            } else {
-                replacements += 1;
-                None
+            match self.observe_grant(node, &old.peer).ok()? {
+                GrantObservation::Serving(grant) if old.same_grant(&grant.stamp) => {
+                    return Some(grant.stamp.admission);
+                }
+                GrantObservation::Serving(_) => replacements += 1,
+                GrantObservation::Connecting => {
+                    connecting.insert(old.peer.clone());
+                }
+                GrantObservation::Absent => {}
             }
+            None
         };
         candidates.retain_mut(|c| {
             let Some(old) = seen.get(&c.instance) else {
@@ -471,8 +487,24 @@ impl<S: ServiceContract> Router<S> {
         });
         // Statistics account for the original work even if a peer retired.
         let pending = unanswered.len();
-        unanswered.retain(|_, old| revalidate(old).is_some());
-        let unconfirmed = unanswered.len() + replacements;
+        unanswered.retain(|_, (old, _)| revalidate(old).is_some());
+        let postponed = unanswered
+            .values()
+            .filter(|(_, postponed)| *postponed)
+            .count();
+        let mut coverage = SnapshotCoverage {
+            connecting: 0,
+            unanswered: unanswered.len() - postponed,
+            deferred: postponed + replacements,
+        };
+        for peer in connecting {
+            match self.observe_grant(node, &peer) {
+                Ok(GrantObservation::Connecting) => coverage.connecting += 1,
+                Ok(GrantObservation::Serving(_)) => coverage.deferred += 1,
+                _ => {}
+            }
+        }
+        let unconfirmed = coverage.unanswered + coverage.deferred;
         candidates.sort_by(|a, b| a.instance.cmp(&b.instance));
         // Only actual replies that survived grant revalidation qualify.
         // Unanswered peers retained for directed calls are not responses.
@@ -490,7 +522,7 @@ impl<S: ServiceContract> Router<S> {
             if pending != 0 {
                 let mut retained = 0;
                 for (id, old) in known.iter() {
-                    if let Some(live) = unanswered.get(&old.peer)
+                    if let Some((live, _)) = unanswered.get(&old.peer)
                         && old.same_grant(live)
                     {
                         if seen.insert(id.clone(), live.clone()).is_some() {
@@ -541,7 +573,7 @@ impl<S: ServiceContract> Router<S> {
             }
             locators.sole_responder = sole_responder;
         }
-        if candidates.is_empty() && unconfirmed == 0 && unsupported {
+        if candidates.is_empty() && coverage.complete() && unsupported {
             sampling.cached = None;
             return Err(RouteError::Unsupported.into());
         }
@@ -561,11 +593,13 @@ impl<S: ServiceContract> Router<S> {
                 stamps,
                 candidates: candidates.clone(),
                 unconfirmed,
+                coverage,
             })
         });
         Ok(Listing {
             candidates,
             unconfirmed,
+            coverage,
             refresh,
         })
     }

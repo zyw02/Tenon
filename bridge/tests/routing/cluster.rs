@@ -139,6 +139,8 @@ async fn on_demand_mtls_reuses_a_busy_link_and_reopens_after_idle() -> Result<()
     assert_eq!(a.status("w2")?.epoch, 0);
     dialer.apply(4, vec![]).await?;
     assert!(a.status("w1").is_err());
+    let empty = api.view().await?;
+    assert!(empty.complete());
 
     // A real TCP listener accepts connections at the OS level but no
     // application reads the handshake. One slow endpoint must not cost a
@@ -160,11 +162,18 @@ async fn on_demand_mtls_reuses_a_busy_link_and_reopens_after_idle() -> Result<()
         let view = result?;
         assert!(view.candidates.is_empty());
         assert_eq!(view.unconfirmed, 0); // no authenticated grant yet
+        assert!(!view.complete());
+        assert_eq!(view.observation.unwrap().coverage.connecting, 1);
     }
     timeout(Duration::from_secs(1), stalled.accept()).await??;
     println!("8 simultaneous views during a stalled TLS handshake: {elapsed:?}");
     assert!(elapsed < Duration::from_secs(2));
     assert_eq!(log.calls.load(Ordering::SeqCst), 2);
+    dialer.apply(6, vec![]).await?;
+    let again = timeout(Duration::from_millis(500), api.watch(empty.clone())).await??;
+    assert!(again.complete() && again.same_members(&empty));
+    assert!(again.revision > empty.revision);
+    assert!(again.observation.unwrap().resynced);
     dialer.close().await?;
     listener.close().await?;
     Ok(())

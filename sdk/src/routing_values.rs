@@ -63,9 +63,73 @@ pub struct Snapshot {
     /// response cannot establish that the instance has been withdrawn.
     #[serde(default)]
     pub unconfirmed: usize,
+    /// Missing on snapshots from older SDKs or custom discovery services.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observation: Option<SnapshotObservation>,
+}
+
+/// How well one read covered the authorized pool. These counts describe
+/// configured imports, not global topology or confirmed instances.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SnapshotCoverage {
+    /// Authorized peers whose connection or initial catalog is not ready.
+    pub connecting: usize,
+    /// Sent probes which produced no usable response.
+    pub unanswered: usize,
+    /// Eligible endpoints left unprobed under their current grant.
+    pub deferred: usize,
+}
+
+impl SnapshotCoverage {
+    pub fn complete(&self) -> bool {
+        self.connecting == 0 && self.unanswered == 0 && self.deferred == 0
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SnapshotObservation {
+    // Together with Snapshot::revision, identifies a cursor in one local
+    // router activation. This is neither a locator nor an authorization.
+    origin: String,
+    pub coverage: SnapshotCoverage,
+    /// The watch started behind this view or supplied a foreign cursor.
+    /// The returned candidates are always a full read, including on resync.
+    #[serde(default)]
+    pub resynced: bool,
+}
+
+impl SnapshotObservation {
+    #[doc(hidden)]
+    pub fn from_host(origin: &str, coverage: SnapshotCoverage) -> Self {
+        Self {
+            origin: origin.to_owned(),
+            coverage,
+            resynced: false,
+        }
+    }
 }
 
 impl Snapshot {
+    /// Whether every endpoint in the authorized sample was accounted for.
+    /// Legacy views without coverage cannot establish this.
+    pub fn complete(&self) -> bool {
+        self.unconfirmed == 0
+            && self
+                .observation
+                .as_ref()
+                .is_some_and(|details| details.coverage.complete())
+    }
+
+    /// A cursor is valid only in the original router activation and revision.
+    pub fn same_cursor(&self, other: &Self) -> bool {
+        self.revision == other.revision
+            && self
+                .observation
+                .as_ref()
+                .zip(other.observation.as_ref())
+                .is_some_and(|(a, b)| a.origin == b.origin)
+    }
+
     /// Draining instances remain visible until withdrawn.
     pub fn accepting(&self) -> impl Iterator<Item = &Candidate> {
         self.candidates
@@ -76,6 +140,11 @@ impl Snapshot {
     /// Load counters are observations, not membership changes.
     pub fn same_members(&self, other: &Self) -> bool {
         self.unconfirmed == other.unconfirmed
+            && self
+                .observation
+                .as_ref()
+                .zip(other.observation.as_ref())
+                .is_none_or(|(a, b)| a.coverage == b.coverage)
             && self.candidates.len() == other.candidates.len()
             && self
                 .candidates
@@ -156,6 +225,49 @@ pub struct Failure {
     pub message: String,
 }
 
+/// Evidence about the execution of a failed invocation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ExecutionCertainty {
+    ConfirmedNotStarted,
+    Unknown,
+}
+
+/// Why an invocation returned a failure, independently of whether it ran.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum TerminationReason {
+    DeadlineExceeded,
+    Cancelled,
+    Overloaded,
+    Rejected,
+    /// The compatibility classification did not retain a specific reason.
+    Unspecified,
+}
+
+impl Failure {
+    /// A local interruption, adapter error or missing receipt does not
+    /// establish that the service body was never entered.
+    pub fn execution(&self) -> ExecutionCertainty {
+        match self.kind {
+            FailureKind::NotStarted => ExecutionCertainty::ConfirmedNotStarted,
+            _ => ExecutionCertainty::Unknown,
+        }
+    }
+
+    /// A reason describes the end of the wait. A timeout or cancellation
+    /// may coexist with an unknown execution outcome.
+    pub fn termination(&self) -> TerminationReason {
+        match self.kind {
+            FailureKind::DeadlineExceeded => TerminationReason::DeadlineExceeded,
+            FailureKind::Cancelled => TerminationReason::Cancelled,
+            FailureKind::Busy | FailureKind::QueueFull => TerminationReason::Overloaded,
+            FailureKind::NotStarted => TerminationReason::Rejected,
+            _ => TerminationReason::Unspecified,
+        }
+    }
+}
+
 impl std::fmt::Display for Failure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.message)
@@ -186,3 +298,42 @@ impl From<Failure> for String {
 }
 
 pub type Classified<T> = std::result::Result<T, Failure>;
+
+#[cfg(test)]
+#[test]
+fn waiting_reason_does_not_supply_execution_evidence() {
+    for (kind, termination, execution) in [
+        (
+            FailureKind::DeadlineExceeded,
+            TerminationReason::DeadlineExceeded,
+            ExecutionCertainty::Unknown,
+        ),
+        (
+            FailureKind::Cancelled,
+            TerminationReason::Cancelled,
+            ExecutionCertainty::Unknown,
+        ),
+        (
+            FailureKind::OutcomeUnknown,
+            TerminationReason::Unspecified,
+            ExecutionCertainty::Unknown,
+        ),
+        (
+            FailureKind::NotStarted,
+            TerminationReason::Rejected,
+            ExecutionCertainty::ConfirmedNotStarted,
+        ),
+        (
+            FailureKind::Other,
+            TerminationReason::Unspecified,
+            ExecutionCertainty::Unknown,
+        ),
+    ] {
+        let failure = Failure {
+            kind,
+            message: "not started".into(),
+        };
+        assert_eq!(failure.termination(), termination);
+        assert_eq!(failure.execution(), execution);
+    }
+}

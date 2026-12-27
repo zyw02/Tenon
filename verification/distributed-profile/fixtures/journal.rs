@@ -4,10 +4,12 @@
 use plugin_sdk::{
     Result,
     affinity::Binding,
+    routing::InstanceId,
     serde::{Deserialize, Serialize},
     services::{decode, encode},
 };
 use std::{
+    collections::BTreeSet,
     fs::{self, File},
     io::Write,
     path::Path,
@@ -22,6 +24,8 @@ pub struct Record {
     pub value: u64,
     pub writer: Option<String>,
     pub subject: String,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub recovery_targets: BTreeSet<InstanceId>,
 }
 
 // The fixture provisions this file explicitly. Missing or truncated state
@@ -74,7 +78,9 @@ pub fn edit(
             Some(r)
                 if !create
                     && r.generation == binding.generation.get()
-                    && (r.writer.is_none() || &r.binding == binding) =>
+                    && (r.writer.is_none() || &r.binding == binding)
+                    && (r.recovery_targets.is_empty()
+                        || r.recovery_targets.contains(&binding.instance)) =>
             {
                 r.value
             }
@@ -86,6 +92,7 @@ pub fn edit(
             binding: binding.clone(),
             writer: Some(node.into()),
             subject: subject.into(),
+            recovery_targets: BTreeSet::new(),
         }))
     })
 }
@@ -93,6 +100,29 @@ pub fn edit(
 // Advance the external write fence before publishing the new route.
 // Retrying a checkpoint is safe. A failed transfer never lowers the fence.
 pub fn checkpoint(root: &Path, binding: &Binding, subject: &str, publish: bool) -> Result<u64> {
+    checkpoint_with_targets(root, binding, subject, publish, BTreeSet::new())
+}
+
+pub fn checkpoint_recovery(
+    root: &Path,
+    binding: &Binding,
+    subject: &str,
+    targets: BTreeSet<InstanceId>,
+) -> Result<String> {
+    if targets.is_empty() || targets.len() > 16 || targets.contains(&binding.instance) {
+        return Err("invalid recovery checkpoint destinations".into());
+    }
+    checkpoint_with_targets(root, binding, subject, true, targets)?;
+    fence_reference(root, binding, None)?.ok_or("checkpoint unavailable".into())
+}
+
+fn checkpoint_with_targets(
+    root: &Path,
+    binding: &Binding,
+    subject: &str,
+    publish: bool,
+    recovery_targets: BTreeSet<InstanceId>,
+) -> Result<u64> {
     transact(root, binding, publish, |last| {
         let row = last.ok_or("no state to transfer")?;
         let next = binding
@@ -101,7 +131,11 @@ pub fn checkpoint(root: &Path, binding: &Binding, subject: &str, publish: bool) 
             .checked_add(1)
             .ok_or("no next generation")?;
         if row.generation == next && row.writer.is_none() && row.binding == *binding {
-            return Ok(None);
+            return if row.recovery_targets == recovery_targets {
+                Ok(None)
+            } else {
+                Err("checkpoint destination policy changed".into())
+            };
         }
         if !publish
             || row.generation != binding.generation.get()
@@ -115,8 +149,40 @@ pub fn checkpoint(root: &Path, binding: &Binding, subject: &str, publish: bool) 
             value: row.value,
             writer: None,
             subject: subject.into(),
+            recovery_targets,
         }))
     })
+}
+
+// The reference identifies an existing durable checkpoint; it does not
+// certify a caller's claim to have run the checkpoint operation.
+pub fn fence_reference(
+    root: &Path,
+    old: &Binding,
+    destination: Option<&InstanceId>,
+) -> Result<Option<String>> {
+    let lock = File::open(root).map_err(|e| e.to_string())?;
+    lock.try_lock_shared().map_err(|e| e.to_string())?;
+    let bytes = fs::read_to_string(root.join("edits")).map_err(|e| e.to_string())?;
+    let rows: Vec<Record> = decode(bytes.parse().map_err(|_| "invalid application volume")?)?;
+    let next = old
+        .generation
+        .get()
+        .checked_add(1)
+        .ok_or("no next generation")?;
+    Ok(rows
+        .iter()
+        .enumerate()
+        .rev()
+        .find(|(_, row)| row.binding.key == old.key)
+        .filter(|(_, row)| {
+            row.writer.is_none()
+                && row.binding == *old
+                && row.generation == next
+                && !row.recovery_targets.is_empty()
+                && destination.is_none_or(|id| row.recovery_targets.contains(id))
+        })
+        .map(|(index, _)| format!("journal:{}", index + 1)))
 }
 
 // Only the fault trial requests a deliberately non-cooperative image

@@ -12,7 +12,11 @@ use plugin_sdk::{
     channel::{Exchange, Identity, Parent},
     envelope::{Body, Envelope, Failure, Outcome, PROTOCOL_VERSION, ReceivedEnvelope, Stage},
 };
-use std::{collections::VecDeque, sync::Weak, time::Instant};
+use std::{
+    collections::VecDeque,
+    sync::Weak,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
 
 tokio::task_local! {
@@ -111,6 +115,7 @@ pub(crate) struct Wire {
     pub local: Address,
     pub peer: Address,
     pub limits: Limits,
+    deadline_clock_skew: Duration,
     pub stop: CancellationToken,
     pub finish: CancellationToken,
     pub retired: CancellationToken,
@@ -135,6 +140,7 @@ impl Wire {
         local: Address,
         peer: Address,
         limits: Limits,
+        deadline_clock_skew: Duration,
     ) -> (Arc<Self>, mpsc::Receiver<Frame>) {
         // Only requests and fire-and-forget notifications consume the normal
         // write allowance. Reserve room for replies, revocations and cancels.
@@ -147,6 +153,7 @@ impl Wire {
                 local,
                 peer,
                 limits,
+                deadline_clock_skew,
                 stop: CancellationToken::new(),
                 finish: CancellationToken::new(),
                 retired: CancellationToken::new(),
@@ -395,12 +402,14 @@ impl Wire {
         self.required(Frame::new(Tag::Response, seq, lease, e.encode()?))
     }
     pub fn accept(self: &Arc<Self>, mut f: Frame, previous_notice: u64) -> Result<Option<Job>> {
+        let accepted = Instant::now();
         let msg = ReceivedEnvelope::decode(&f.data)?;
         self.peer.check(msg.message())?;
         let Body::Request {
             request_id,
             parent_request_id,
             method,
+            deadline,
             payload,
             ..
         } = &msg.message().body
@@ -415,6 +424,17 @@ impl Wire {
         let seq = f.serial;
         let lease = f.lease;
         let reject = |code: &str| self.reject(seq, lease, &version, &id, code).map(|_| None);
+        let mut end = accepted + self.limits.timeout;
+        if let Some(remote) = deadline {
+            let now = Instant::now();
+            let wall = SystemTime::now().duration_since(UNIX_EPOCH)?;
+            let Some(remaining) =
+                remote_budget(*remote, wall, self.deadline_clock_skew, self.limits.timeout)
+            else {
+                return reject("deadline_exceeded");
+            };
+            end = end.min(now + remaining);
+        }
         // Ordered notifications have only one ingress. A caller cannot use
         // the asynchronous inbox to skip the stream sequence check.
         if lease == events::INBOX && method == "deliver" && payload.get("sequence").is_some() {
@@ -477,7 +497,7 @@ impl Wire {
             grant,
             id: id.clone(),
             msg: Some(msg),
-            deadline: Instant::now() + self.limits.timeout,
+            deadline: end,
             _permit: f.charge.take(),
         };
         if let Some(cb) = parent {
@@ -544,6 +564,9 @@ impl Job {
         }
         if g.cancelled.is_cancelled() {
             return wire.reject(g.seq, g.lease, &g.version, &self.id, "cancelled");
+        }
+        if self.deadline <= Instant::now() {
+            return wire.reject(g.seq, g.lease, &g.version, &self.id, "deadline_exceeded");
         }
         let mut response =
             g.endpoint
@@ -615,6 +638,9 @@ impl Exchange for Outgoing {
                     .seq
                     .checked_add(1)
                     .ok_or("request number exhausted")?;
+                if parent.deadline().is_some_and(|end| end <= Instant::now()) {
+                    return Err(ScheduleError::DeadlineExceeded.into());
+                }
                 wire.transmit(Frame::new(Tag::Request, seq, self.lease, bytes))?;
                 outgoing.seq = seq;
                 outgoing.calls.insert(
@@ -633,7 +659,11 @@ impl Exchange for Outgoing {
                 wire,
                 id: request_id.clone(),
             };
-            let timeout = tokio::time::sleep(wire.limits.timeout);
+            let wait = parent.deadline().map_or(wire.limits.timeout, |end| {
+                end.saturating_duration_since(Instant::now())
+                    .min(wire.limits.timeout)
+            });
+            let timeout = tokio::time::sleep(wait);
             tokio::pin!(timeout);
             let first = tokio::select! {
                 _=wire.stop.cancelled()=>return Err(OutcomeUnknown.into()),
@@ -661,9 +691,78 @@ impl Exchange for Outgoing {
     }
 }
 
+fn remote_budget(
+    deadline_ms: u64,
+    wall: Duration,
+    clock_skew: Duration,
+    local_limit: Duration,
+) -> Option<Duration> {
+    Duration::from_millis(deadline_ms)
+        .checked_sub(wall)?
+        .checked_sub(clock_skew)
+        .filter(|remaining| !remaining.is_zero())
+        .map(|remaining| remaining.min(local_limit))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clock_margin_bounds_the_remote_deadline_on_either_skew() {
+        let ms = Duration::from_millis;
+        for (clock, expected) in [(975, 100), (1000, 75), (1025, 50)] {
+            assert_eq!(
+                remote_budget(1100, ms(clock), ms(25), ms(500)),
+                Some(ms(expected))
+            );
+            assert!(clock + 25 + expected <= 1100);
+        }
+        assert_eq!(remote_budget(1100, ms(1075), ms(25), ms(500)), None);
+        assert_eq!(remote_budget(1100, ms(1200), ms(25), ms(500)), None);
+        assert_eq!(remote_budget(1100, ms(1000), ms(0), ms(500)), Some(ms(100)));
+        assert_eq!(remote_budget(1100, ms(1000), ms(0), ms(15)), Some(ms(15)));
+    }
+
+    #[tokio::test]
+    async fn expired_remote_budget_returns_negative_admission_receipt() -> Result<()> {
+        let addr = |id: Id| Address {
+            id: id.into(),
+            scope: id.into(),
+            epoch: 1,
+        };
+        let (wire, mut output) = Wire::new(
+            addr("X"),
+            addr("Y"),
+            Limits::default(),
+            Duration::from_secs(10),
+        );
+        let deadline = u64::try_from(
+            (SystemTime::now().duration_since(UNIX_EPOCH)? + Duration::from_secs(5)).as_millis(),
+        )?;
+        let request = wire.peer.message(
+            "1.0".into(),
+            Body::Request {
+                request_id: "test".into(),
+                parent_request_id: None,
+                key: "example.service".into(),
+                method: "call".into(),
+                name: None,
+                deadline: Some(deadline),
+                payload: Value::Null,
+            },
+        );
+        assert!(
+            wire.accept(Frame::new(Tag::Request, 1, 91, request.encode()?), 0)?
+                .is_none()
+        );
+        let response = output.try_recv()?;
+        assert!(matches!(Envelope::decode(&response.data)?.body,
+            Body::Response(Outcome::Error{error,..})
+            if error.code == "deadline_exceeded" && error.stage == Stage::Admission && error.started == Some(false)));
+        assert_eq!(wire.load().incoming, 0);
+        Ok(())
+    }
 
     #[tokio::test]
     async fn blocked_reply_queue_charges_bytes_or_sends_an_explicit_error() -> Result<()> {
@@ -678,7 +777,7 @@ mod tests {
             scope: id.into(),
             epoch: 1,
         };
-        let (wire, mut output) = Wire::new(addr("X"), addr("Y"), limits);
+        let (wire, mut output) = Wire::new(addr("X"), addr("Y"), limits, Duration::ZERO);
         let frame = |seq| Frame::new(Tag::Response, seq, 91, vec![0u8; 900]);
         wire.reply(frame(1), "A", "1.0").await?;
         wire.reply(frame(2), "B", "1.0").await?;

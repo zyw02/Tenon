@@ -512,7 +512,7 @@ fn instances(&self, pool: &'static str) -> impl Future<Output = Result<Snapshot>
 
 **参数**　`pool` 是声明的具名服务池。不要从请求正文读取池名。
 
-**返回值**　`Snapshot` 的 `candidates` 列出观察到的实例，`accepting()` 过滤排空中的实例。`unconfirmed` 是本轮已连接但未能返回探测结果的端点数。空列表表示当前没有已确认的可用实例。负载采样不预留执行名额。
+**返回值**　`Snapshot` 的 `candidates` 列出观察到的实例，`accepting()` 过滤排空中的实例。`unconfirmed` 保留已连接、尚未完成探测的端点计数。`observation.coverage` 分别记录还在建立连接或确认首份目录的 `connecting`、发送后没有得到有效答复的 `unanswered`，以及在本轮预算内未完成当前授权采样的 `deferred`。只有 `complete()` 为真时，空候选才表示本次获准采样确认没有实例。任何快照的负载数据都不预留执行名额。
 
 **示例**
 
@@ -533,7 +533,7 @@ fn watch_instances(&self, pool: &'static str, previous: Snapshot)
 
 等待同一服务池的实例增减、排空或探测确认状态变化。发现插件可用统一的 ctx 事件总线通知本机 Bridge 更新节点清单。业务插件等待的是本次授权范围内的服务快照变化，无需订阅原始节点事件。每次返回一份完整视图。连续变化可能合并，单纯的负载变化不唤醒等待者。重新读取负载时使用 [ctx.instances](#ctx.instances)。
 
-**参数**　`previous` 是之前观察到的快照。修订号只适用于同一个发现代理的本次激活。跨节点比较使用实例 ID。
+**参数**　`previous` 是之前观察到的完整快照。游标由 `observation` 中的不透明来源和 `revision` 组成，只适用于同一个服务池、发现代理和激活。在新入口、本池重新装配或旧游标落后时，首次读取立即返回最新完整快照，并设置 `observation.resynced`，即使成员看起来相同。监视时使用返回的快照继续等待。没有 `observation` 的旧格式快照仍按成员变化等待。跨节点比较业务实例时使用实例 ID。
 
 **错误**　撤权、取消或超时会结束等待。丢弃等待中的 Future 会撤销本次调用。
 
