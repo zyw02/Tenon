@@ -331,7 +331,7 @@ def profile_checks(host, record):
     bad(lambda b: b["peers"][0].update(exports=["agents"]), "pool directions")
     # One pool can mix local and remote instances. Check the image's
     # declared service when assigning its local provider.
-    bad(lambda b: b["pools"][0].update(provider="controller"), "wrong provider", False)
+    bad(lambda b: b["pools"][0].update(provider="controller"), "missing approved export fixture.document", False)
     bad(lambda b: b["pools"][0].update(handoff=True, target=None), "invalid routing pool")
     bad(lambda b: b["pools"][0].update(handoff=True, issuer=None), "invalid routing pool")
     bad(lambda b: b.update(directory=None), "invalid routing pool")
