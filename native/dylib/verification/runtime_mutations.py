@@ -85,8 +85,9 @@ def run(report, key, path, suite, name, mutation):
     # failure must never count as detecting a behavioral counterexample.
     args = ["cargo", "test", "--offline", "--locked", *choice]
     options = dict(cwd=path, env={**os.environ, "CARGO_TARGET_DIR": str(path / "target"),
-                                  "CARGO_INCREMENTAL": "0", "CARGO_PROFILE_TEST_DEBUG": "0"})
-    report.run(key + ".build", [*args, "--no-run"], timeout=600, kind="build",
+                                  "CARGO_INCREMENTAL": "1", "CARGO_PROFILE_TEST_DEBUG": "0"})
+    report.run(key + ".build", [*args, "--no-run", "--message-format=json"], timeout=600,
+               kind="build", rebuild=True,
                phase="mutation-build" if mutation else "baseline-build", **options)
     report.run(key, [*args, "--", "--exact", name, "--test-threads=1", "--color", "never"],
                timeout=120, kind="rust", expected=name if mutation else [name],

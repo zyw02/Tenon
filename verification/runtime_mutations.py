@@ -403,8 +403,8 @@ def runtime_id(label):
     return "runtime." + slug(label)
 
 
-def run(report, key, directory, suite, expected, *, incremental, mutation=False):
-    command = ["cargo", "test", "--offline", "--locked", "--test", suite,
+def run(report, key, directory, suite, expected, *, mutation=False):
+    command = ["cargo", "test", "--offline", "--locked", "--message-format=json", "--test", suite,
                "--", "--test-threads=1", "--color", "never"]
     feature = {"replica_routing": "scheduling", "task_scope": "scheduling", "dispatch": "transport",
                "joint_scheduling": "joint-scheduling"}.get(suite, suite)
@@ -416,13 +416,12 @@ def run(report, key, directory, suite, expected, *, incremental, mutation=False)
         command[2:2] = ["--features", feature]
     if mutation:
         command += ["--exact", expected]
-    report.run(key, command, cwd=directory, timeout=120, kind="rust", expected=expected,
+    report.run(key, command, cwd=directory, timeout=120, kind="rust", expected=expected, rebuild=True,
                mutation=mutation, env={**os.environ, "CARGO_TARGET_DIR": str(directory / "target"),
-                                       "CARGO_INCREMENTAL": "1" if incremental else "0",
-                                       "CARGO_PROFILE_TEST_DEBUG": "0"})
+                                       "CARGO_INCREMENTAL": "1", "CARGO_PROFILE_TEST_DEBUG": "0"})
 
 
-def check(selected=None, report=None, *, incremental=False) -> None:
+def check(selected=None, report=None) -> None:
     report = report or Report()
     covered = set()
     with tempfile.TemporaryDirectory(prefix="aios-runtime-negative-") as tmp:
@@ -444,7 +443,7 @@ def check(selected=None, report=None, *, incremental=False) -> None:
             names = {case[-1] for case in chosen}
             if suite == "extension_contract":
                 names.add(JOINT)
-            run(report, f"runtime.baseline.{suite}", scratch, suite, sorted(names), incremental=incremental)
+            run(report, f"runtime.baseline.{suite}", scratch, suite, sorted(names))
             for label, name, original, incorrect, test in chosen:
                 dest = scratch / "src" / name
                 source = dest.read_text()
@@ -452,7 +451,7 @@ def check(selected=None, report=None, *, incremental=False) -> None:
                     raise SystemExit(f"{label}: update mutation after changing {name}")
                 try:
                     dest.write_text(source.replace(original, incorrect))
-                    run(report, runtime_id(label), scratch, suite, test, incremental=incremental, mutation=True)
+                    run(report, runtime_id(label), scratch, suite, test, mutation=True)
                 finally:
                     dest.write_text(source)
                 covered.add(int(label.partition(".")[0]))

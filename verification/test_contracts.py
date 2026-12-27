@@ -13,7 +13,7 @@ HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parent)]
 import acceptance
 import contracts
-from evidence import Report, Stopped, coverage, verdict
+from evidence import Report, Stopped, coverage, rebuilt_test, verdict
 
 
 def make(mode, *paths):
@@ -190,6 +190,40 @@ class Routing(unittest.TestCase):
 
 
 class Results(unittest.TestCase):
+    def test_incremental_build_needs_this_crate_and_a_new_test_executable(self):
+        root = Path("/crate")
+        lib = dict(reason="compiler-artifact", manifest_path="/crate/Cargo.toml", fresh=False,
+                   target={"src_path": "/crate/src/lib.rs"}, profile={"test": False})
+        test = dict(lib, target={"src_path": "/crate/tests/service.rs"},
+                    executable="/target/service", profile={"test": True})
+        done = dict(reason="build-finished", success=True)
+
+        def observed(*events):
+            return rebuilt_test("\n".join(map(json.dumps, events)), root)
+
+        self.assertTrue(observed(lib, test, done))
+        self.assertTrue(observed(dict(test, target=lib["target"]), done))  # --lib
+        self.assertFalse(observed(lib, test))
+        self.assertFalse(observed(lib, test, dict(done, success=False)))
+        self.assertFalse(observed(lib, done, test))
+        for missing in (dict(fresh=True), dict(manifest_path="/peer/Cargo.toml"), dict(fresh=None)):
+            self.assertFalse(observed(dict(lib, **missing), test, done))
+            self.assertFalse(observed(lib, dict(test, **missing), done))
+        self.assertFalse(rebuilt_test("{truncated", root))
+
+    def test_failed_test_without_a_rebuild_is_incomplete(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            report = Report(Path(tmp))
+            failed = "test one ... FAILED\ntest result: FAILED. 0 passed; 1 failed;"
+            with self.assertRaises(Stopped) as raised, patch("sys.stdout"):
+                report.run("runtime.example", [sys.executable, "-I", "-c",
+                           f"print({failed!r}); raise SystemExit(101)"], kind="rust", mutation=True,
+                           cwd=Path(tmp), rebuild=True, expected="one")
+            self.assertEqual(raised.exception.status, "ERROR")
+            self.assertFalse(report.rows["runtime.example"]["rebuilt"])
+            report.finish(make("formal"), "ERROR")
+            self.assertEqual(json.loads((Path(tmp) / "summary.json").read_text())["detected"], 0)
+
     def test_proof_failure_must_reach_verification(self):
         outcome = "verification results:: 7 verified, 1 errors"
         self.assertEqual(verdict("verus", 1, outcome, None, True), "PASS")

@@ -21,6 +21,35 @@ def slug(label):
     return re.sub('[^a-z0-9]+', '-', label.lower()).strip('-')
 
 
+def rebuilt_test(text, directory):
+    """Require Cargo to rebuild this crate and its test, even with incremental codegen."""
+    manifest = str(directory / "Cargo.toml")
+    source = str(directory / "src/lib.rs")
+    compiled = linked = False
+    for line in text.splitlines():
+        if not line.startswith("{"):
+            continue
+        try:
+            event = json.loads(line)
+        except ValueError:
+            return False
+        if not isinstance(event, dict):
+            return False
+        if event.get("reason") == "build-finished":
+            return event.get("success") is True and compiled and linked
+        if (event.get("reason") != "compiler-artifact" or event.get("manifest_path") != manifest
+                or event.get("fresh") is not False):
+            continue
+        # A --lib test compiles and links src/lib.rs in a single artifact.
+        if not isinstance(event.get("target"), dict) or not isinstance(event.get("profile"), dict):
+            return False
+        if event["target"].get("src_path") == source:
+            compiled = True
+        if event.get("executable") and event["profile"].get("test") is True:
+            linked = True
+    return False
+
+
 def coverage(rows):
     """Separate successful baselines from detected faults, with no credit for skips."""
     result = {"kernel": Counter(), "dylib": Counter()}
@@ -131,7 +160,7 @@ class Report:
             tmp.replace(self.directory / name)
 
     def run(self, key, args, *, cwd=None, env=None, kind="success", expected=None,
-            mutation=False, timeout=None, echo=False, phase=None):
+            mutation=False, timeout=None, echo=False, phase=None, rebuild=False):
         if key in self.rows:
             raise Stopped("ERROR", f"duplicate evidence: {key}")
         args = list(map(str, args))
@@ -139,7 +168,7 @@ class Report:
         row = dict(id=key, phase=phase, kind=kind, command=shlex.join(args),
                    cwd=str(cwd or Path.cwd()), limit_s=timeout, expected=expected,
                    exit_code=None, status="ERROR")
-        if kind == "rust":
+        if kind == "rust" or rebuild:
             row["cargo_incremental"] = (env if env is not None else os.environ).get("CARGO_INCREMENTAL")
         start = time.monotonic()
         proc = None
@@ -160,6 +189,10 @@ class Report:
                 log.seek(0)
                 text = log.read().decode(errors="replace")
                 row["status"] = verdict(kind, proc.returncode, text, expected, mutation)
+                if rebuild and row["status"] in ("PASS", "FAIL"):
+                    row["rebuilt"] = rebuilt_test(text, Path(row["cwd"]))
+                    if not row["rebuilt"]:
+                        row.update(status="ERROR", reason="missing Cargo rebuild of the crate or its test")
                 if errors.tell() or (phase == "setup" and row["status"] == "FAIL"):
                     row["status"] = "ERROR"
                 if kind == "rust":

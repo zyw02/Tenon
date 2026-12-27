@@ -55,9 +55,13 @@ def execute(source, targets, work, report):
                kind="verus", echo=True)
     check_bounds.main(report, verbose=mode == "formal")
     if mode != "formal":
+        # Keep debug assertions; skip debug symbols on the short developer path.
+        env = os.environ.copy()
+        if mode == "pr":
+            env.setdefault("CARGO_PROFILE_TEST_DEBUG", "0")
         report.run("joint", ["cargo", "test", "--locked", "-p", "kernel", "--test", "extension_contract",
                              "--", "--color", "never"],
-                   kind="rust", expected=[runtime.JOINT])
+                   kind="rust", expected=[runtime.JOINT], env=env)
         print("Passed extension_contract including the joint regression for all eleven requirements.",
               flush=True)
     if mode == "pr":
@@ -74,9 +78,7 @@ def execute(source, targets, work, report):
     if any(key.startswith("model.") for key in selected):
         models.baselines(jar, selected, report)
         models.check(jar, selected, report)
-    # A fresh private crate still compiles the baseline and runs every mutant.
-    # Reuse intermediate compiler output only between edits in this merge run.
-    runtime.check(selected, report, incremental=mode == "merge")
+    runtime.check(selected, report)
     if "dylib.fetch" in selected:
         report.run("dylib.fetch", ["cargo", "fetch", "--manifest-path", "native/dylib/Cargo.toml",
                                     "--locked"], phase="setup", kind="build", echo=True)
