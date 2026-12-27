@@ -123,11 +123,9 @@ pub(crate) async fn connect(
         .insert(SEC_WEBSOCKET_PROTOCOL, HeaderValue::from_static(PROTOCOL));
     let (socket, response) = timeout(wait, async {
         let stream = tls.connect(peer, addr.as_str(), server, wait).await?;
-        Ok::<_, ComponentError>(
-            client_async_with_config(request, stream, Some(config()))
-                .await
-                .map_err(upgrade_failure)?,
-        )
+        client_async_with_config(request, stream, Some(config()))
+            .await
+            .map_err(upgrade_failure)
     })
     .await??;
     if !native_protocol(response.headers()) {
