@@ -4,6 +4,8 @@
 
 | 命令 | 检查范围 |
 | --- | --- |
+| `./verify pr` | 首轮反馈。两套正向证明、独立整数约束、十一项联合回归，无需 Java 或 Node.js |
+| `./verify merge` | 对干净合并候选复核首轮、工作区与 SDK、装配对照、十一项代表反例和受影响的检查 |
 | `./verify build` | 从锁定依赖构建底座与 SDK，默认生成 `target/kernel/kernel` |
 | `./verify test` | 入口与依赖边界、工作区测试、装配顺序对照 |
 | `./verify check` | 包含 test，另查格式、Clippy、全功能构建、文档测试、独立 SDK 使用方、Cordis、Bridge、离线交付和原生加载器 |
@@ -13,6 +15,48 @@
 | `./verify benchmark` | 在同一进程内通过两个动态库插件发起 1,000 次服务调用 |
 | `./verify formal` | Verus 证明、Z3 检查、TLC 模型、内核和动态库的违规改动检出 |
 | `./verify all` | 顺序运行 check、interop、formal 和 benchmark，任一失败即退出 |
+
+## 按变更选择检查
+
+开发中可以直接开 PR。要先看本次需要哪些证据，用 `--plan`，无需编译或安装证明工具。首轮会列出留待合并检查的项目。执行时可在另一个终端独立运行相关宿主测试。
+
+```sh
+git fetch origin
+./verify pr --plan
+./verify pr
+```
+
+合入前在包含最新主干的干净提交上核对范围。默认基线为本地的 `origin/main`，也可显式指定本轮核验的完整基线提交号。使用合并队列时应当检出队列产生的整棵候选树。
+
+```sh
+./verify merge --base origin/main --plan
+./verify merge --base origin/main --plan --json
+./verify merge --base origin/main
+```
+
+- **首轮**始终运行两套 Verus 正向检查、Z3 整数约束及整个 [extension_contract](../tests/extension_contract.rs) 测试集。代码还未提交时也能运行。即使需要全量补测，首轮也不会启动模型搜索、变异或打包。
+- **合并检查**在独立快照内复核首轮、`cargo test --locked --workspace --all-targets` 和装配顺序，先跑对应的未改动测试，再让十一项准则的代表性违规改动逐个通过编译并触发指定行为失败。只有当次合并检查的内核反例共用临时增量编译目录。正式复验仍关闭反例的增量编译。
+- **追加检查**取[行为清单](contracts.toml)所有命中项的并集，补齐依赖的基线。也跟踪反例的实际源码位置、测试文件、重命名前后的路径和模型配置。涉及共享卸载判定时同时选中内核与动态库的证据。涉及宿主、SDK 或交付路径时追加 `check` 和 `interop`。全功能、独立使用方和跨端验收仍由相应集成检查负责。
+- **保守处理**对未登记路径、构建与依赖配置、验证调度代码及核心规则等改动，合并检查展开为完整形式化范围并加跑集成检查。无基线时可预览完整计划。执行合并检查必须有可验证的祖先基线和干净的工作树，结束时再次核对提交及基线。源码包可运行 `pr`、`formal` 和 `all`，无法单独证明两次提交之间的差异。
+- **完整复验**不按路径删减。主干周期性复验和单独复查用 `./verify formal`，冻结发布候选用 `./verify all`，后者已经包含前者。发现漏选时对受影响的候选补跑完整检查，增加失败回放用例并修正映射。
+
+### 阅读结果
+
+`pr`、`merge`、`formal` 会打印本次的独立报告目录，默认在 `target/verify-build/reports/` 下。设置 `CARGO_TARGET_DIR` 时从指定目录起算。入口检查失败时先看终端诊断。
+
+| 文件 | 用法 |
+| --- | --- |
+| `plan.json` | 查提交、源码树、基线、工作区状态、规则摘要、命中路径、准则编号、必需项、延后项和未选中的全量项 |
+| `results.jsonl` | 每行一个命令。按 `id` 查阶段、判据、退出码、时限、耗时及对应的编号日志。Rust 测试另记可提取的编译与测试耗时 |
+| `summary.json` | 分内核和动态库汇总已完成的正向证明、整数约束、模型和检出数，单列超时与尚未执行的必需项 |
+
+只在完整命令退出码为 0 时报告该命令的范围通过。首轮通过仍需完成合并计划。检查器遇到首个异常即停止，保留已写出的证据。反例必须触发证明义务失败、指定 TLC 违规，或编译成功后指定 Rust 测试失败。编译失败和零测试均不能证明检出。执行器用 `FAIL` 标记语义失败或反例未按预期检出，用 `ERROR`、`TIMEOUT`、`CANCELLED` 区分未完成的原因。单项超时会记录命令、基线或变异阶段及限时，外部强制停止导致的缺失结果同样按未完成处理。应按固定提交和基线重跑入口，编号日志中的临时路径只在当次执行期间有效。
+
+### 维护行为清单
+
+新增性质时，在[可靠性说明](../docs/reliability.md#形式化检查及范围)写清输入前提、生产判定、调用方责任和环境假设。可同步判定的 Rust 规则优先沿用 Verus。需要整数推导时用独立 Z3 检查前提可满足性和结论。需要枚举交错、检查活性时写明 TLA+ 模型边界和公平性条件，再用 TLC 检查。宿主兑现判定的过程用真实行为测试覆盖。
+
+原有各工具脚本只负责自己的用例。`contracts.py` 读取同一批用例与清单，`acceptance.py` 负责选择和运行，`evidence.py` 统一记录并判断输出。修改规则后运行 `python3 -IB verification/test_contracts.py` 和 `./verify check`，新输入同步登记到 `inputs.toml`。模型、反例、测试组或代表用例改名时要更新清单并审查受影响的选择结果。
 
 ### 接入与交付检查
 
@@ -29,7 +73,7 @@
 
 - 运行底座使用 64 位 GNU/Linux、Bash、Rustup、[Rust 1.98.1](../rust-toolchain.toml) 和系统链接器。加载动态库需要可用的 procfs 和支持可执行密封 memfd 的内核。构建原生插件不需要 Node.js 或 Python。
 - 测试驱动使用 Python 3.11+，各项检查还会用到 rustfmt、Clippy、GNU coreutils、tar、cmp 和 unzip。check 和 interop 使用 Node.js 24 和 npm，Bridge 测试还需要 OpenSSL 命令行工具。可用 `PLUGIN_SDK_NODE` 指定 Node 的绝对路径。开发目录已有的 node_modules 不会被清空。
-- formal 使用 Linux x86_64 版 Verus `0.2026.10.04.426d8b0`（含配套 Z3）、Java 17 和 TLC 1.7.4。设置 `AIOS_VERUS` 指向 verus 可执行文件，`AIOS_TLA_JAR` 指向 tla2tools.jar。也可放在 `target/proof-verus/verus-x86-linux/verus` 和 `target/tla2tools.jar`。工具缺失会报错，单项通过不能替代完整验收。
+- pr 仅需下述 Verus 和配套 Z3，merge 按计划追加相应工具。formal 使用 Linux x86_64 版 Verus `0.2026.10.04.426d8b0`（含配套 Z3）、Java 17 和 TLC 1.7.4。设置 `AIOS_VERUS` 指向 verus 可执行文件，`AIOS_TLA_JAR` 指向 tla2tools.jar。也可放在 `target/proof-verus/verus-x86-linux/verus` 和 `target/tla2tools.jar`。工具缺失会报错，单项通过不能替代完整验收。
 
 形式化工具需单独准备。以下是原始发行文件的 SHA-256，可在导入内网前核对。将 Verus 解压后保留同目录的 Z3 和配套文件。
 
