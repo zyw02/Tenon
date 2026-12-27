@@ -8,9 +8,9 @@ export type WireValue =
   | TextValue
   | Tagged<'bytes' | 'bigint', string>
   | Tagged<'data', JsonValue>
-  | Tagged<'list' | 'set', WireValue[]>
-  | Tagged<'record', Record<string, WireValue>>
-  | Tagged<'map', [WireValue, WireValue][]>
+  | { readonly type: 'list' | 'set', readonly value: WireValue[] }
+  | { readonly type: 'record', readonly value: { [field: string]: WireValue } }
+  | { readonly type: 'map', readonly value: [WireValue, WireValue][] }
 
 export type ValueKey = boolean | number | string | bigint | TextValue<Exclude<TextKind, 'instant'>>
 export type DecodedValue =

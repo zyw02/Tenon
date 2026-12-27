@@ -116,7 +116,7 @@ const reply = readValue(await echo.typed(item))
 
 ### 什么时候需要显式引用
 
-函数、对象或异步计算留在原进程。需要另一端访问时，嵌入式宿主启用 Rust 的 `references` 特性，向指定节点授予 `share_references`，并配置最多能持有多少份授权。插件在激活时通过 `scope.provide(ctx)` 取得 `Publisher`，随后用 `function`、`object` 或 `future` 发布它允许的操作。JS 插件显式注入 `referenceGrant`，并用 [`references`](cordis/references.mjs) 访问已取得的引用。只启用 Profile 节点发现不会开放这些权限。
+函数、对象或异步计算留在原进程。需要另一端访问时，嵌入式宿主启用 Rust 的 `references` 特性，向指定节点授予 `share_references`，并配置最多能持有多少份授权。插件在激活时通过 `scope.provide(ctx)` 取得 `Publisher`，随后用 `function`、`object` 或 `future` 发布它允许的操作。JS 插件显式注入 `referenceGrant`，并用 [`references`](cordis/references.mjs) 访问已取得的引用。JS 插件也可以发布，先在批准的插件配置中列出 `referenceOffer`，再通过 [`publishReferences(ctx, signal)`](cordis/publisher.mjs) 绑定当前激活。卸载时该激活的引用全部失效。Bridge 不会把这些权限随节点发现一起开放。
 
 复制句柄仍然共享同一份授权。另一个插件需要独立释放时，先申请再确认。Rust 使用 `reserve` 和 `claim`，JS 辅助函数 `retain()` 已将这两步连在一起。调用结束后显式 `release()`。确认失败且释放也失败时，JS 的 `ReferenceCleanupError.release()` 可再次尝试释放同一个句柄。不要把句柄写入日志或持久化为重启后的服务地址。
 

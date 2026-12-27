@@ -3,6 +3,7 @@ import { serveCordisPeer, type CordisComponent } from '../cordis/index.mjs'
 
 import { references, referenceGrant, type Handle, type ReferenceOperations } from '../cordis/references.mjs'
 import { values, readValue, type WireValue } from '../cordis/values.mjs'
+import { publishReferences, referenceOffer } from '../cordis/publisher.mjs'
 
 const sample: CordisComponent<string> = {
   inject: [{ key: 'lookup', version: '1.0', methods: ['label'] }],
@@ -42,3 +43,18 @@ const record: WireValue = values.record({
   ids: values.list([42n, values.bytes(new Uint8Array([1]))]),
 })
 void readValue(record)
+
+const samplePublisher: CordisComponent<null> = {
+  provide: [referenceOffer],
+  configure: () => null,
+  async activate(host, config, signal) {
+    await host.activate({
+      apply(ctx) {
+        const publisher = publishReferences(ctx, signal)
+        const reference = publisher.function(payload => payload)
+        publisher.revoke(reference)
+      },
+    })
+  },
+}
+void samplePublisher
