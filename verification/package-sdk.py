@@ -27,12 +27,17 @@ DISCOVERY_FILES = (
     *("bridge/plugins/" + line for line in
       (ROOT / "bridge/plugins/sources.txt").read_text(encoding="utf-8").splitlines()),
 )
-BRIDGE_FILES = (
+# Cargo must be able to resolve every path in the embedded manifest,
+# including the test-only value contract even in a host-only source kit.
+BRIDGE_LIBRARY = (
     *DISCOVERY_FILES,
-    "bridge/values/Cargo.toml", "bridge/values/Cargo.lock",
-    "bridge/values/src/**/*.rs", "bridge/values/tests/*.rs", "bridge/python/README.md",
-    "bridge/Cargo.toml", "bridge/Cargo.lock", "bridge/README.md",
-    "bridge/src/**/*.rs", "bridge/examples/**/*.rs", "bridge/examples/assembly.json", "bridge/tests/**/*.rs",
+    "bridge/Cargo.toml", "bridge/Cargo.lock", "bridge/src/**/*.rs",
+    "bridge/values/Cargo.toml", "bridge/values/Cargo.lock", "bridge/values/src/**/*.rs",
+)
+BRIDGE_FILES = (
+    *BRIDGE_LIBRARY,
+    "bridge/values/tests/*.rs", "bridge/python/README.md", "bridge/README.md",
+    "bridge/examples/**/*.rs", "bridge/examples/assembly.json", "bridge/tests/**/*.rs",
     "bridge/cordis/BINDINGS.md", "bridge/cordis/*.mjs", "bridge/cordis/*.d.mts",
     "bridge/examples/lang/*.mjs", "bridge/examples/lang/*.py", "bridge/examples/lang/*.swift",
     "bridge/go/README.md", "bridge/go/go.mod", "bridge/go/**/*.go", "bridge/python/*.py", "bridge/swift/*.swift",
@@ -46,7 +51,7 @@ COMPAT_FILES = (
     "bridge/compat5/src/**/*.rs", "bridge/compat5/tests/*.rs",
 )
 DYLIB_FILES = (
-    *DISCOVERY_FILES,
+    *BRIDGE_LIBRARY,
     "examples/README.md", "examples/greeting-plugin/Cargo.toml", "examples/greeting-plugin/README.md",
     "examples/greeting-plugin/src/*.rs", "examples/greeting-plugin/tests/*.rs",
     "examples/dynamic-assembly/README.md", "examples/dynamic-assembly/*.rs",
@@ -55,7 +60,6 @@ DYLIB_FILES = (
     # Cargo resolves optional path dependencies even for a local-only build.
     # The Rust-only kit needs the library and the host's integration target,
     # without the additional cross-language tools of --with-bridge.
-    "bridge/Cargo.toml", "bridge/Cargo.lock", "bridge/src/**/*.rs",
     "verification/distributed-profile/*.rs", "verification/distributed-profile/fixtures/*.rs",
     "sdk/interop/README.md", "sdk/interop/allowed-plugins.json",
     "sdk/interop/profiles/*/profile.json",
@@ -282,7 +286,7 @@ stop
         raise ValueError("Cordis SDK package missing")
     subprocess.run(["cargo", "vendor", "--manifest-path", "sdk/Cargo.toml", "--sync",
                     "sdk/consumer/Cargo.toml",
-                    *(["--sync", "bridge/Cargo.toml", "--sync", "bridge/values/Cargo.toml"] if bridge else []),
+                    *(["--sync", "bridge/Cargo.toml", "--sync", "bridge/values/Cargo.toml"] if bridge or dylib else []),
                     *(["--sync", "bridge/plugins/discovery-kubernetes/Cargo.toml"] if bridge or dylib else []),
                     *(["--sync", "bridge/compat5/Cargo.toml"] if compat5 else []),
                     *(["--sync", "native/dylib/Cargo.toml"] if dylib else []),
