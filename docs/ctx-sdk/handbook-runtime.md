@@ -67,6 +67,16 @@ kernel build greeting
 
 自定义入口路径时，可直接指定插件包的清单，例如 `kernel build greeting-v1 --src plugins/greeting/Cargo.toml`。在多包工作区中，请指向包含插件库目标的成员包。
 
+向服务传递 JSON 时，使用 SDK 导出的标准 `json!` 宏即可生成 `plugin_sdk::Value`。需要解析 JSON 文本时可以用 `plugin_sdk::serde_json::from_str`。
+
+```rust
+use plugin_sdk::{Value, json};
+
+let request: Value = json!({"query": "Ada", "limit": 3});
+```
+
+插件可在内部使用自己的 `serde_json` 依赖。即使版本号相同，Cargo 单独编译的库与 SDK 中的库也可能产生不同的 Rust 类型。需要跨插件传递的值请用 SDK 提供的类型构造。自定义配置用 [`#[config]`](dylib-api.md#读取配置) 即可。
+
 已有单文件插件可继续指定 Rust 入口。以下示例在 SDK 源码根目录运行，使用[动态库简写](dylib-api.md#动态库简写)。
 
 ```sh

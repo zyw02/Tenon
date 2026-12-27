@@ -6,6 +6,11 @@ pub use plugin_entry::{config, event, service};
 pub use plugin_sdk::*;
 #[doc(hidden)]
 pub use plugin_sdk::{event as __event, service as __service};
+pub use serde_json::{self, json};
+
+// Cargo dependencies compiled by a plugin can have a different crate
+// identity. The SDK's JSON constructor must produce the ABI's exact Value.
+const _: fn(serde_json::Value) -> Value = |value| value;
 
 pub mod prelude {
     pub use crate::{config, event, plugin, service};

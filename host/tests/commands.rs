@@ -134,11 +134,14 @@ fn cargo_plugin_uses_the_prepared_sdk_and_publishes_only_successful_builds() {
     let dir = root.join("plugins/greeting");
     let src = dir.join("src/lib.rs");
     let code = fs::read_to_string(&src).unwrap();
-    fs::write(
-        &src,
-        format!("{code}\n#[test]\nfn id() {{ assert_eq!(plugin_manifest().name, \"greeting\"); }}"),
-    )
-    .unwrap();
+    let check = r#"
+#[test]
+fn identity() {
+    let value: plugin_sdk::Value = plugin_sdk::json!({"name": plugin_manifest().name});
+    assert_eq!(value["name"], "greeting");
+}
+"#;
+    fs::write(&src, format!("{code}\n{check}")).unwrap();
     let tests = Command::new("cargo")
         .current_dir(&dir)
         .env(
@@ -859,7 +862,7 @@ fn a_service_name_from_config_resolves_in_call_without_an_ambient_startup_grant(
         impl Relay for Settings {
             async fn read(&self, ctx: &Ctx<'_, Call>) -> Result<Value> {
                 let Some(service) = ctx.get(&self.key)? else { return Ok(Value::Null) };
-                service.call("search", "project".into()).await
+                service.call("search", plugin_sdk::json!("project")).await
             }
         }
         #[plugin]

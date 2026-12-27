@@ -597,6 +597,12 @@ kernel build greeting
 <p><code>kernel dev</code> 和 <code>kernel build</code> 优先读取 <code>plugins/NAME/Cargo.toml</code> 或 <code>NAME/Cargo.toml</code>。可以在清单的 <code>[dependencies]</code> 中添加依赖。例如，若已有相邻的 <code>common</code> 库，加入 <code>common = { path = "../common" }</code> 后，<code>dev</code> 也会监听构建用到的 <code>common</code> 源码。首次构建需要能从 Cargo 缓存或配置的源取得依赖。</p>
 <p>把生成的 <code>.sdk/</code> 和项目一起提交。里面的代码让 Cargo 从 <code>PLUGIN_SDK_HOME</code> 或 <code>PATH</code> 中的 <code>kernel</code> 找到配套的 SDK，项目中不会记录开发者机器上的安装路径。用 <code>cargo check</code> 检查代码，用 <code>cargo test</code> 跑项目测试。交付时运行 <code>kernel build</code>，由它生成可供宿主核验的动态库和清单。</p>
 <p>自定义入口路径时，可直接指定插件包的清单，例如 <code>kernel build greeting-v1 --src plugins/greeting/Cargo.toml</code>。在多包工作区中，请指向包含插件库目标的成员包。</p>
+<p>向服务传递 JSON 时，使用 SDK 导出的标准 <code>json!</code> 宏即可生成 <code>plugin_sdk::Value</code>。需要解析 JSON 文本时可以用 <code>plugin_sdk::serde_json::from_str</code>。</p>
+<div class="snippet"><div class="code-head">RUST<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-rust">use plugin_sdk::{Value, json};
+
+let request: Value = json!({"query": "Ada", "limit": 3});
+</code></pre></div>
+<p>插件可在内部使用自己的 <code>serde_json</code> 依赖。即使版本号相同，Cargo 单独编译的库与 SDK 中的库也可能产生不同的 Rust 类型。需要跨插件传递的值请用 SDK 提供的类型构造。自定义配置用 <a href="#dylib-api--读取配置"><code>#[config]</code></a> 即可。</p>
 <p>已有单文件插件可继续指定 Rust 入口。以下示例在 SDK 源码根目录运行，使用<a href="#dylib-api--动态库简写">动态库简写</a>。</p>
 <div class="snippet"><div class="code-head">SH<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-sh">kernel dev greeter --src sdk/interop/basic/dev.rs --config '{"prefix":"Hello"}'
 </code></pre></div>

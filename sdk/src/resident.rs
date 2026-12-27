@@ -205,7 +205,7 @@ pub mod host {
 #[cfg(feature = "wire")]
 pub use serde;
 #[cfg(feature = "wire")]
-pub use serde_json::Value;
+pub use serde_json::{self, Value, json};
 
 #[doc(hidden)]
 pub mod __private {

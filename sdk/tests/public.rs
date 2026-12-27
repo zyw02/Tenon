@@ -42,7 +42,7 @@ fn the_public_sdk_exposes_one_runtime_and_one_contract() {
 #[cfg(feature = "wire")]
 #[test]
 fn config_uses_sdk_serde_and_preserves_field_and_container_options() {
-    use plugin_sdk::{Value, config, serde::Deserialize};
+    use plugin_sdk::{Value, config, json, serde::Deserialize};
 
     #[config]
     struct Prefix(String);
@@ -55,7 +55,7 @@ fn config_uses_sdk_serde_and_preserves_field_and_container_options() {
 
     let prefix = Prefix::deserialize(Value::String("hi".into())).unwrap();
     assert_eq!(prefix.0, "hi");
-    let mut obj = Value::Object(Default::default());
+    let mut obj: Value = json!({});
     assert!(!Settings::deserialize(&obj).unwrap().enabled);
     obj["enabled"] = Value::Bool(true);
     assert!(Settings::deserialize(&obj).unwrap().enabled);

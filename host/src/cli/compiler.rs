@@ -172,10 +172,8 @@ fn compile_host(examples: bool, portable: bool) -> Result<Build> {
     let paths = remap(&root, &target)?;
     let stage = Stage::new(&target)?;
     let mut cargo = Command::new("cargo");
-    // Cargo 1.98.1 can select a resolved path dependency by package ID even
-    // when it isn't a workspace member. Selecting plugin-entry explicitly
-    // gives compile_kit a stable release/libplugin_entry.so instead of
-    // guessing which hashed copy in deps/ belongs to this build.
+    // Select the exact libraries used by this build. The unversioned
+    // release paths remain unambiguous when deps/ contains stale hashes.
     cargo
         .args([
             "build",
@@ -188,6 +186,8 @@ fn compile_host(examples: bool, portable: bool) -> Result<Build> {
             "plugin-host",
             "--package",
             "plugin-entry",
+            "--package",
+            "serde_json",
             "--lib",
             "--bin",
             BIN,
@@ -375,6 +375,11 @@ fn compile_kit(home: &Path, examples: bool) -> Result<()> {
     run(library("plugin_author", "plugin_sdk", SDK)
         .arg("--extern")
         .arg(format!("plugin_entry={}", home.join(ENTRY).display()))
+        .arg("--extern")
+        .arg(format!(
+            "serde_json={}",
+            release.join("libserde_json.rlib").display()
+        ))
         .arg(root.join("sdk/src/author.rs"))
         .arg("-o")
         .arg(home.join(AUTHOR))
