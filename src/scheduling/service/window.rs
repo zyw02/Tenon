@@ -5,6 +5,10 @@
 use super::{Permit, ServicePool, ServiceSchedule, State, WakeBatch};
 use std::time::{Duration, Instant};
 
+// Sampling the same number of recent groups at every retry prevents a
+// longer backoff from biasing the reference toward rare fast responses.
+const MIN_COOLDOWN: u8 = 4;
+
 // A cooldown and a growth probe never overlap. Keep two low-width
 // observations, then use their storage for the next probe.
 enum Trial {
@@ -32,7 +36,7 @@ impl Probe {
     fn assess(&self, width: usize, mean: u128, after_backoff: bool) -> Outcome {
         // A slow group immediately before a retry can make a FIFO look
         // faster at twice the width. Only compare with a rate attained
-        // at least twice during cooldown, and only on a spread-out
+        // at least twice near the end of cooldown, and only on a FIFO-like
         // confirmation. Keep the original mean for pacing later retries.
         let baseline = match &self.retry {
             Some(r) if r.span > mean / 4 => r.reference,
@@ -62,24 +66,30 @@ struct RetrySample {
     reference: u128,
     first: Option<Instant>,
     span: u128,
+    previous_lead: u128,
 }
 
 impl RetrySample {
     fn record(&mut self, first: bool, end: Instant, elapsed: u128) {
         if first {
             self.first = Some(end);
+            self.previous_lead = elapsed;
             return;
         }
-        let Some(start) = self.first else {
+        let Some(first_end) = self.first else {
             return;
         };
-        // A completion that started after the first one finished may
-        // have overtaken older calls. Fall back to the usual comparison
-        // for the whole group, including ambiguous timestamp ordering.
-        if let Some(gap) = end.checked_duration_since(start)
-            && gap.as_nanos() < elapsed
+        // For a saturated FIFO the calls were already in flight at the
+        // first completion and finish in start order. Measure how long
+        // before that completion each call started. This lead cannot grow.
+        if let Some(gap) = end.checked_duration_since(first_end)
+            && gap.as_nanos() >= self.span
+            && let Some(lead) = elapsed.checked_sub(gap.as_nanos())
+            && lead > 0
+            && lead <= self.previous_lead
         {
-            self.span = self.span.max(gap.as_nanos());
+            self.previous_lead = lead;
+            self.span = gap.as_nanos();
         } else {
             self.first = None;
             self.span = 0;
@@ -107,7 +117,7 @@ impl Feedback {
         // budget, not a timer or a deadline.
         self.backoff = self.backoff.saturating_mul(2).clamp(8, 32);
         let windows = Duration::from_millis(64).as_nanos() / probe.mean;
-        self.cooldown = windows.clamp(4, u128::from(self.backoff)) as u8;
+        self.cooldown = windows.clamp(u128::from(MIN_COOLDOWN), u128::from(self.backoff)) as u8;
     }
 
     fn propose(
@@ -180,14 +190,20 @@ impl Feedback {
             }
         }
         if self.cooldown > 0 {
-            // Two distinct windows can have the same mean. A single
-            // unusually fast group must not set the reference on its own.
+            self.cooldown -= 1;
+            // One quick request can dominate a group of one or two.
+            // Use the lower median of the last four larger groups. Ties
+            // count separately, but one fast group alone cannot set it.
+            if current < 3 || self.cooldown >= MIN_COOLDOWN {
+                return None;
+            }
             let (fastest, second) = match history {
                 Some((fastest, second)) => (fastest.min(mean), second.min(fastest.max(mean))),
-                _ => (mean, u128::MAX),
+                None if self.cooldown + 1 == MIN_COOLDOWN => (mean, u128::MAX),
+                // A contraction interrupted the four groups.
+                None => return None,
             };
             self.trial = Some(Trial::Cooldown { fastest, second });
-            self.cooldown -= 1;
             return None;
         }
         if estimate == current {
@@ -198,6 +214,7 @@ impl Feedback {
                 reference: second,
                 first: None,
                 span: 0,
+                previous_lead: 0,
             }),
             _ => None,
         };
@@ -339,13 +356,13 @@ mod tests {
 
     fn retry_after(cooldown: [u128; 8], last: u128) -> Feedback {
         let mut c = Feedback::default();
-        assert_eq!(round(&mut c, 2, 100, 10), Some(20));
-        assert_eq!(round(&mut c, 4, 200, 10), None);
-        assert_eq!(round(&mut c, 4, 200, 10), Some(2));
+        assert_eq!(round(&mut c, 3, 100, 10), Some(20));
+        assert_eq!(round(&mut c, 6, 200, 10), None);
+        assert_eq!(round(&mut c, 6, 200, 10), Some(3));
         for mean in cooldown {
-            assert_eq!(round(&mut c, 2, mean, 10), None);
+            assert_eq!(round(&mut c, 3, mean, 10), None);
         }
-        assert_eq!(round(&mut c, 2, last, 10), Some((last / 5) as usize));
+        assert_eq!(round(&mut c, 3, last, 10), Some((last / 5) as usize));
         c
     }
 
@@ -362,18 +379,18 @@ mod tests {
 
     #[test]
     fn a_slow_group_before_a_retry_cannot_inflate_a_serial_queue() {
-        // At width two the queue normally takes 100 ns. A 200 ns mean
-        // at width four is no gain, even after a much slower group.
+        // At width three the queue normally takes 100 ns. A 200 ns mean
+        // at width six is no gain, even after a much slower group.
         for last in [150, 1000] {
             let mut c = retry_after([100; 8], last);
-            assert_eq!(confirm(&mut c, 200, [0, 50, 100, 150]), Some(2));
+            assert_eq!(confirm(&mut c, 200, [0, 33, 66, 100, 133, 166]), Some(3));
             // A real change in backend latency on the next attempt
             // must not be judged against the old 100 ns reference.
             for _ in 0..16 {
-                assert_eq!(round(&mut c, 2, 300, 10), None);
+                assert_eq!(round(&mut c, 3, 300, 10), None);
             }
-            assert_eq!(round(&mut c, 2, 300, 10), Some(60));
-            assert_eq!(confirm(&mut c, 300, [0, 50, 100, 150]), Some(60));
+            assert_eq!(round(&mut c, 3, 300, 10), Some(60));
+            assert_eq!(confirm(&mut c, 300, [0, 50, 100, 150, 200, 250]), Some(60));
         }
     }
 
@@ -383,25 +400,89 @@ mod tests {
             let mut history = [150; 8];
             history[i] = 60;
             let mut c = retry_after(history, 150);
-            // Four calls in 240 ns beat two calls in 150 ns by 25%.
-            assert_eq!(confirm(&mut c, 240, [0, 60, 120, 180]), Some(48));
+            // Six calls in 240 ns beat three calls in 150 ns by 25%.
+            assert_eq!(confirm(&mut c, 240, [0, 40, 80, 120, 160, 200]), Some(48));
         }
-        let mut c = retry_after([150, 100, 150, 150, 100, 150, 150, 150], 150);
-        assert_eq!(confirm(&mut c, 200, [0, 50, 100, 150]), Some(2));
+        let mut c = retry_after([100, 100, 100, 100, 150, 150, 150, 150], 150);
+        assert_eq!(confirm(&mut c, 200, [0, 33, 66, 100, 133, 166]), Some(40));
+        let mut c = retry_after([150, 150, 150, 150, 100, 150, 100, 150], 150);
+        assert_eq!(confirm(&mut c, 200, [0, 33, 66, 100, 133, 166]), Some(3));
+    }
+
+    #[test]
+    fn small_groups_of_independent_timers_use_the_current_rate() {
+        for width in [1, 2] {
+            let mut c = Feedback {
+                backoff: 8,
+                cooldown: 8,
+                ..Feedback::default()
+            };
+            let mut group = |size: usize, elapsed: u128| {
+                let start = Instant::now();
+                let mut next = None;
+                for i in 0..size {
+                    assert_eq!(next, None);
+                    let end = start + Duration::from_nanos(120 * i as u64);
+                    next = c.propose(size, width, elapsed, 10, end);
+                }
+                next
+            };
+            for _ in 0..8 {
+                assert_eq!(group(width, 100), None);
+            }
+            assert_eq!(group(width, 300), Some(width * 30));
+            assert_eq!(group(width * 2, 400), None);
+            assert_eq!(group(width * 2, 400), Some(width * 40));
+        }
+    }
+
+    #[test]
+    fn a_contraction_discards_the_incomplete_history() {
+        let mut c = Feedback {
+            backoff: 8,
+            cooldown: 4,
+            ..Feedback::default()
+        };
+        assert_eq!(round(&mut c, 4, 100, 10), None);
+        assert_eq!(round(&mut c, 4, 150, 100), Some(3));
+        for _ in 0..3 {
+            assert_eq!(round(&mut c, 3, 100, 10), None);
+        }
+        assert_eq!(round(&mut c, 3, 150, 10), Some(30));
+        assert_eq!(confirm(&mut c, 200, [0, 33, 66, 100, 133, 166]), Some(40));
+    }
+
+    #[test]
+    fn start_and_completion_order_must_both_match_fifo() {
+        for (offsets, times) in [
+            // Starts out of order, completions in order.
+            ([0, 30, 60, 90, 120, 150], [200, 160, 240, 200, 200, 200]),
+            // Starts in order, completion timestamps out of order.
+            ([0, 80, 70, 100, 130, 160], [200, 210, 190, 200, 200, 200]),
+        ] {
+            let mut c = retry_after([100; 8], 150);
+            assert_eq!(round(&mut c, 6, 200, 10), None);
+            let start = Instant::now();
+            for (i, elapsed) in times.into_iter().enumerate() {
+                let end = start + Duration::from_nanos(offsets[i]);
+                let proposal = c.propose(6, 2, elapsed, 10, end);
+                assert_eq!(proposal, (i == 5).then_some(40));
+            }
+        }
     }
 
     #[test]
     fn partial_or_concurrent_retries_keep_the_recent_rate() {
         for offsets in [
-            [0, 10, 20, 50],  // clustered
-            [0, 60, 200, 90], // possible overtaking, even before the last sample
-            [10, 80, 0, 160], // earlier timestamp acquired the lock later
+            [0, 10, 20, 30, 40, 50],    // clustered
+            [0, 60, 90, 160, 200, 250], // started after the first completion
+            [10, 80, 0, 100, 130, 160], // earlier timestamp acquired the lock later
         ] {
             let mut c = retry_after([100; 8], 150);
             assert_eq!(confirm(&mut c, 200, offsets), Some(40));
         }
         let mut c = retry_after([100; 8], 150);
-        assert_eq!(confirm(&mut c, 180, [0, 50, 100]), Some(36));
+        assert_eq!(confirm(&mut c, 180, [0, 40, 80, 120, 160]), Some(36));
     }
 
     #[test]
