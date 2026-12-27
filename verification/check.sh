@@ -17,7 +17,7 @@ fi
 printf '%s  %s\n' '936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88' "$jar" | sha256sum --check
 
 for model in AffinityHandoff FencedRecovery RetireSeal PlannedDecommission InstanceWatch CallOutcome InspectRevalidation MemberLink DialBudget DialRetry LinkTiming OfferLifecycle SourceDeadline ProfileTrust StandardProfile ImageRouting RoutedDeadline DirectoryRecovery AuthorityContinuity DirectedInspect ConcurrentInspect InvocationAffinity NodeSource InstanceDiscovery AsyncAdmission LinkSuspend InboxOrder ListenerMesh RuntimeRestore NodeLink GrantDrain AsyncCallback CallbackQueue Continuation FiniteDispatch CreditHandoff GateDrain Assembly Availability InstanceReuse Notifications MessageRetention ScopeLifetime \
-    ApprovedSession MixedPool NamedPeerAssembly ProfileEventSlots ReferenceGrants ReferenceReservations \
+    ApprovedSession MixedPool NamedPeerAssembly ProfileEventSlots ReferenceGrants ReferenceReservations RelayReferenceGrants \
     DeadlineTransfer ExclusiveResources ComponentRegistry TaskActivation InstanceCapacity StartupWake ScopedBindings \
     ManagedAssembly EffectCleanup CatalogWake RetirementWake RetirementReceipts FailureRecovery CapacityResume LocalChannel \
     ComposedLifecycle TreeHandoff OwnedPlugins ScopedCalls EffectSlots CodeUpdate NativeUnload ImageBranches ImageImports SlotReplacement Scheduling ReplicaRouting JointAdmission TaskScope RequestChannel NativeAdmission CollectorHandoff ScopedFibers FiberControl SerialWaits CapacityWaits SenderBackpressure; do
