@@ -1,5 +1,8 @@
 mod control;
+#[cfg(feature = "bridge")]
+mod network;
 pub(crate) mod profile;
+mod rules;
 use dylib_loader::{
     Artifact, DylibLoader,
     services::{Contracts, Deployment, Description, Registered, Replacement},
@@ -48,30 +51,207 @@ pub struct LoadResult {
     pub revision: Option<u64>,
 }
 
+/// Approved image registrations and their selected profile. This lets an
+/// embedded host use the very same profile loader on its existing builder.
+pub struct ProfileAssembly {
+    source: PluginSource,
+    scope: String,
+    loader: DylibLoader,
+    contracts: Contracts,
+    registered: BTreeMap<&'static str, Enrollment>,
+    active: BTreeMap<&'static str, Selected>,
+}
+
+impl ProfileAssembly {
+    /// Register approved artifacts without starting a kernel or any image.
+    /// The selected Profile and the target kernel scope can have different names.
+    pub fn prepare(
+        source: PluginSource,
+        scope: &str,
+        builder: &mut host::KernelBuilder,
+        contracts: Contracts,
+    ) -> Result<Self> {
+        let loader =
+            DylibLoader::new(64 * 1024 * 1024, 4, LIMIT)?.with_shared_runtime(1.try_into()?);
+        let profile = Profile::read(&source.directory, &source.profile)?;
+        #[cfg(feature = "bridge")]
+        if profile.bridge.is_some() {
+            return Err("use Host::start to manage a profile's bridge lifetime".into());
+        }
+        if profile.execution.is_some() {
+            return Err("embedded builders own their execution budget, use Host::start for a managed profile".into());
+        }
+        Self::register(
+            source,
+            scope,
+            builder,
+            contracts
+                .with_incremental_services()
+                .with_incremental_events(),
+            loader,
+            &profile,
+            #[cfg(feature = "bridge")]
+            None,
+        )
+    }
+
+    fn register(
+        source: PluginSource,
+        scope: &str,
+        builder: &mut host::KernelBuilder,
+        contracts: Contracts,
+        loader: DylibLoader,
+        profile: &Profile,
+        #[cfg(feature = "bridge")] grants: Option<&network::Grants>,
+    ) -> Result<Self> {
+        let directory = &source.directory;
+        let mut batch = PluginBatch::new();
+        let mut channels = Vec::new();
+        let mut registered = BTreeMap::new();
+        let mut active = BTreeMap::new();
+        for (id, entry) in &profile.rows {
+            let id = profile.slot(id)?;
+            if let Some(value) = &entry.scheduling {
+                channels.push((id, plugin_sdk::policy::product(value)?));
+            }
+            if entry.disabled {
+                continue;
+            }
+            let approval = approved(directory, &entry.name)?;
+            let image = approval.artifact(directory, &entry.name, entry.config.as_ref())?;
+            let discover = entry.grants(&approval).map(<[String]>::to_vec);
+            let plugin = entry.resolve(&contracts, id, &approval)?;
+            #[cfg(feature = "bridge")]
+            let plugin = match grants {
+                Some(grants) => grants.authorize(id, entry, &approval.description, plugin)?,
+                None => plugin,
+            };
+            let registration = plugin.register_async(&mut batch, &loader)?;
+            let deployment =
+                Arc::new(entry.apply_groups(registration.select(scope, image.clone()))?);
+            let owner = entry
+                .owner
+                .as_deref()
+                .map(|v| profile.slot(v))
+                .transpose()?;
+            registered.insert(
+                id,
+                Enrollment {
+                    description: approval.description,
+                    registration,
+                    discover,
+                },
+            );
+            active.insert(
+                id,
+                Selected {
+                    name: entry.name.clone(),
+                    image,
+                    deployment,
+                    groups: entry.groups.clone(),
+                    owner,
+                },
+            );
+        }
+        batch.install_at_boot(builder)?;
+        for (id, scheduling) in channels {
+            builder.service_channel(id, scheduling);
+        }
+        Ok(Self {
+            source,
+            scope: scope.into(),
+            loader,
+            contracts,
+            registered,
+            active,
+        })
+    }
+
+    pub fn scope(&self) -> &str {
+        &self.scope
+    }
+
+    /// Combine selected images with resident infrastructure in one commit.
+    pub fn target(&self, base: Target) -> Result<Target> {
+        selection_target(base, &self.active)
+    }
+}
+
+fn selection_target(base: Target, next: &BTreeMap<&'static str, Selected>) -> Result<Target> {
+    let chosen = next
+        .values()
+        .filter(|a| a.owner.is_none())
+        .map(|a| a.deployment.selection())
+        .collect::<Vec<_>>();
+    let mut target = base.with_components(&chosen);
+    // The operator may load a child first, or remove an ancestor while
+    // the child is still selected. Never promote an orphan to a root.
+    'grants: for selected in next.values() {
+        let Some(owner) = selected.owner else {
+            continue;
+        };
+        let mut current = Some(owner);
+        let mut seen = BTreeSet::new();
+        while let Some(id) = current {
+            if !seen.insert(id) {
+                return Err("child owner cycle".into());
+            }
+            let Some(parent) = next.get(id) else {
+                continue 'grants;
+            };
+            current = parent.owner;
+        }
+        target = target.allow_child(owner, selected.deployment.selection());
+    }
+    Ok(target)
+}
+
+// The node owns its Kernel. Never start a second registry, or submit
+// image edits behind Bridge's back while a remote catalog is changing.
+enum Engine {
+    Local(Kernel),
+    #[cfg(feature = "bridge")]
+    Network(Box<network::Running>),
+}
+
+impl std::ops::Deref for Engine {
+    type Target = Kernel;
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Local(kernel) => kernel,
+            #[cfg(feature = "bridge")]
+            Self::Network(running) => running.node.kernel(),
+        }
+    }
+}
+
 /// Owns the kernel, the in-process loader and one profile's assembly.
 /// Complete lifecycle operations before dropping the host or its executor.
 #[must_use = "call shutdown().await before shutting down the Tokio runtime"]
 pub struct Host {
-    kernel: Kernel,
+    kernel: Engine,
     loader: DylibLoader,
     contracts: Contracts,
     source: Option<PluginSource>,
+    execution: Option<profile::Execution>,
     stopped: bool,
     registered: BTreeMap<&'static str, Enrollment>,
     active: BTreeMap<&'static str, Selected>,
 }
 impl Host {
     fn new(
-        kernel: Kernel,
+        kernel: Engine,
         loader: DylibLoader,
         contracts: Contracts,
         source: Option<PluginSource>,
+        execution: Option<profile::Execution>,
     ) -> Self {
         Self {
             kernel,
             loader,
             contracts,
             source,
+            execution,
             stopped: false,
             registered: BTreeMap::new(),
             active: BTreeMap::new(),
@@ -79,6 +259,10 @@ impl Host {
     }
 
     fn scope(&self) -> &str {
+        #[cfg(feature = "bridge")]
+        if let Engine::Network(running) = &self.kernel {
+            return running.node.scope();
+        }
         self.source
             .as_ref()
             .map_or("default", |s| s.profile.as_str())
@@ -123,54 +307,51 @@ impl Host {
         });
         // Empty startup never reads a profile or searches the working directory.
         let Some(source) = source else {
-            return Ok(Self::new(builder.build(), loader, contracts, None));
+            return Ok(Self::new(
+                Engine::Local(builder.build()),
+                loader,
+                contracts,
+                None,
+                None,
+            ));
         };
-        let directory = &source.directory;
-        let profile = Profile::read(directory, &source.profile)?;
-        let mut initial = Vec::new();
-        for (id, entry) in &profile.0 {
-            let id = profile.slot(id)?;
-            if let Some(value) = &entry.scheduling {
-                builder.service_channel(id, plugin_sdk::policy::product(value)?);
-            }
-            if !entry.disabled {
-                let name = &entry.name;
-                let approval = approved(directory, name)?;
-                let image = approval.artifact(directory, name, entry.config.as_ref())?;
-                let plugin = entry.resolve(&contracts, id, &approval)?;
-                let enrollment = Enrollment {
-                    discover: entry.grants(&approval).map(<[String]>::to_vec),
-                    description: approval.description,
-                    registration: plugin.register_async(&mut builder, &loader)?,
-                };
-                initial.push((id, name.clone(), image, enrollment));
-            }
+        let profile = Profile::read(&source.directory, &source.profile)?;
+        if let Some(execution) = profile.execution {
+            builder.blocking_pool(execution.limits()?);
         }
-        let mut runtime = Self::new(builder.build(), loader, contracts, Some(source));
-        let mut next = BTreeMap::new();
-        for (id, name, image, enrollment) in initial {
-            let deployment = enrollment
-                .registration
-                .select(runtime.scope(), image.clone());
-            let deployment = Arc::new(profile.0[id].apply_groups(deployment)?);
-            runtime.registered.insert(id, enrollment);
-            next.insert(
-                id,
-                Selected {
-                    name,
-                    image,
-                    deployment,
-                    groups: profile.0[id].groups.clone(),
-                    owner: profile.0[id]
-                        .owner
-                        .as_deref()
-                        .map(|v| profile.slot(v))
-                        .transpose()?,
-                },
-            );
+        #[cfg(feature = "bridge")]
+        if let Some(spec) = &profile.bridge {
+            return network::start(source, &profile, spec, builder, contracts, loader).await;
         }
+        let scope = source.profile.clone();
+        let prepared = ProfileAssembly::register(
+            source,
+            &scope,
+            &mut builder,
+            contracts,
+            loader,
+            &profile,
+            #[cfg(feature = "bridge")]
+            None,
+        )?;
+        let ProfileAssembly {
+            source,
+            loader,
+            contracts,
+            registered,
+            active: next,
+            ..
+        } = prepared;
+        let mut runtime = Self::new(
+            Engine::Local(builder.build()),
+            loader,
+            contracts,
+            Some(source),
+            profile.execution,
+        );
+        runtime.registered = registered;
         if !next.is_empty() {
-            runtime.commit(next).await?;
+            runtime.commit(next, false).await?;
         }
         Ok(runtime)
     }
@@ -179,8 +360,28 @@ impl Host {
     /// host cannot admit more images. Repeated shutdowns are harmless.
     pub async fn shutdown(&mut self) -> Result<()> {
         if !self.stopped {
-            self.commit(BTreeMap::new()).await?;
+            #[cfg(feature = "bridge")]
+            let close = match &mut self.kernel {
+                Engine::Local(_) => Ok(()),
+                Engine::Network(running) => running.close().await,
+            };
+            self.commit(BTreeMap::new(), false).await?;
             self.stopped = true;
+            #[cfg(feature = "bridge")]
+            close?;
+        }
+        Ok(())
+    }
+
+    /// Prepare a managed operator stop before terminating the process. Signals,
+    /// process exit and error cleanup still use shutdown directly.
+    pub async fn prepare_planned_stop(&mut self) -> Result<()> {
+        #[cfg(feature = "bridge")]
+        if let Engine::Network(running) = &self.kernel
+            && running.protects_exports()
+        {
+            running.check_planned_stop()?;
+            self.commit(BTreeMap::new(), true).await?;
         }
         Ok(())
     }
@@ -215,41 +416,45 @@ impl Host {
         result?
     }
 
-    async fn commit(&mut self, next: BTreeMap<&'static str, Selected>) -> Result<u64> {
-        let chosen = next
-            .values()
-            .filter(|a| a.owner.is_none())
-            .map(|a| a.deployment.selection())
-            .collect::<Vec<_>>();
-        let mut target = Target::new(&chosen);
-        // The operator may load a child first, or remove an ancestor while
-        // the child is still selected. Never promote an orphan to a root.
-        'grants: for selected in next.values() {
-            let Some(owner) = selected.owner else {
-                continue;
-            };
-            let mut current = Some(owner);
-            let mut seen = BTreeSet::new();
-            while let Some(id) = current {
-                if !seen.insert(id) {
-                    return Err("child owner cycle".into());
-                }
-                let Some(parent) = next.get(id) else {
-                    continue 'grants;
-                };
-                current = parent.owner;
-            }
-            target = target.allow_child(owner, selected.deployment.selection());
-        }
-        let result = self.kernel.set_target_async(self.scope(), target).await;
-        if matches!(
-            result,
-            Ok(_)
-                | Err(host::ReconcileError::Reclamation {
-                    published: true,
-                    ..
-                })
-        ) {
+    // Shutdown and removal also cross the public async boundary. As with
+    // start and load, keep the recursive assembly future inside this crate.
+    fn commit(
+        &mut self,
+        next: BTreeMap<&'static str, Selected>,
+        planned: bool,
+    ) -> std::pin::Pin<Box<dyn Future<Output = Result<u64>> + Send + '_>> {
+        Box::pin(self.apply_selection(next, planned))
+    }
+
+    async fn apply_selection(
+        &mut self,
+        next: BTreeMap<&'static str, Selected>,
+        _planned: bool,
+    ) -> Result<u64> {
+        let result: Result<host::TargetReport> = match &self.kernel {
+            Engine::Local(kernel) => kernel
+                .set_target_async(self.scope(), selection_target(Target::default(), &next)?)
+                .await
+                .map_err(Into::into),
+            #[cfg(feature = "bridge")]
+            Engine::Network(running) if _planned => running.apply_planned(&next).await,
+            #[cfg(feature = "bridge")]
+            Engine::Network(running) => running.apply(&next).await,
+        };
+        if result.is_ok()
+            || result.as_ref().err().is_some_and(|error| {
+                matches!(
+                    error.downcast_ref::<host::ReconcileError>(),
+                    Some(
+                        host::ReconcileError::Descendant { .. }
+                            | host::ReconcileError::Reclamation {
+                                published: true,
+                                ..
+                            }
+                    )
+                )
+            })
+        {
             self.active = next;
         }
         self.collect().await?;
@@ -302,14 +507,40 @@ impl Host {
             .source
             .as_ref()
             .ok_or("no plugin directory configured")?;
-        let scope = source.profile.as_str();
+        let scope = self.scope().to_owned();
         let approval = approved(&source.directory, name)?;
         let profile = Profile::read(&source.directory, &source.profile)?;
+        if self.execution != profile.execution {
+            return Err("execution budget changed, restart the host".into());
+        }
+        #[cfg(feature = "bridge")]
+        match (&self.kernel, &profile.bridge) {
+            (Engine::Network(runtime), Some(spec)) if spec == &runtime.grants.spec => (),
+            (Engine::Local(_), None) => (),
+            _ => return Err("bridge configuration changed; restart the host".into()),
+        }
         let id = profile.slot(&approval.description.name)?;
-        let row = &profile.0[id];
+        let row = &profile.rows[id];
         let image = approval.artifact(&source.directory, name, row.config.as_ref())?;
         let discover = row.grants(&approval);
         let owner = row.owner.as_deref().map(|v| profile.slot(v)).transpose()?;
+        #[cfg(feature = "bridge")]
+        let force_activation = match &self.kernel {
+            Engine::Network(runtime) => runtime.grants.check(id, row, &approval.description)?,
+            Engine::Local(_) => false,
+        };
+        #[cfg(not(feature = "bridge"))]
+        let force_activation = false;
+        #[cfg(feature = "bridge")]
+        if let Engine::Network(running) = &self.kernel
+            && self.active.get(id).is_some_and(|selected| {
+                !selected.image.same_input(&image)
+                    || selected.groups != row.groups
+                    || selected.owner != owner
+            })
+        {
+            running.check_planned_plugin_change(id)?;
+        }
         let mut staged = None;
         let mut first = None;
         if let Some(existing) = self.registered.get(id) {
@@ -333,9 +564,18 @@ impl Host {
         } else {
             let catalog = self.contracts.staged();
             let plugin = row.resolve(&catalog, id, &approval)?;
+            #[cfg(feature = "bridge")]
+            let plugin = match &self.kernel {
+                Engine::Network(runtime) => {
+                    runtime
+                        .grants
+                        .authorize(id, row, &approval.description, plugin)?
+                }
+                Engine::Local(_) => plugin,
+            };
             let mut batch = PluginBatch::new();
             let registration = plugin.register_async(&mut batch, &self.loader)?;
-            first = Some(row.apply_groups(registration.select(scope, image.clone()))?);
+            first = Some(row.apply_groups(registration.select(&scope, image.clone()))?);
             batch.install_async(&self.kernel).await?;
             self.registered.insert(
                 id,
@@ -355,14 +595,16 @@ impl Host {
             // The legacy text alone cannot distinguish e.g. 123 from "123".
             // Identical intent is a no-op even with a missing dependency.
             let same_image = selected.image.same_input(&image);
-            let replacement = if selected.groups != row.groups
-                || selected.owner != owner
-                || (owner.is_some() && !same_image)
-            {
+            let replacement = if rules::reactivate(
+                selected.groups != row.groups || selected.owner != owner,
+                !same_image,
+                force_activation,
+                owner.is_some(),
+            ) {
                 Replacement::Target(
                     self.registered[id]
                         .registration
-                        .select(scope, image.clone()),
+                        .select(&scope, image.clone()),
                 )
             } else if same_image {
                 Replacement::Applied(false)
@@ -386,7 +628,7 @@ impl Host {
             row.apply_groups(
                 self.registered[id]
                     .registration
-                    .select(scope, image.clone()),
+                    .select(&scope, image.clone()),
             )?
         };
         let mut next = self.active.clone();
@@ -400,7 +642,7 @@ impl Host {
                 owner,
             },
         );
-        let result = self.commit(next).await;
+        let result = self.commit(next, true).await;
         if let Some(catalog) = staged {
             // collect() can report a retirement failure after publication.
             // Roll back only if this candidate really was never published.
@@ -424,9 +666,13 @@ impl Host {
         // An operator must still be able to remove an already selected ID
         // after deleting it from the admission list.
         let (&id, _) = self.active.get_key_value(id).ok_or("plugin not selected")?;
+        #[cfg(feature = "bridge")]
+        if let Engine::Network(running) = &self.kernel {
+            running.check_planned_plugin_change(id)?;
+        }
         let mut next = self.active.clone();
         next.remove(id).ok_or("plugin not selected")?;
-        let revision = self.commit(next).await?;
+        let revision = self.commit(next, true).await?;
         self.kernel.unregister_components_async(&[id]).await?;
         self.registered.remove(id);
         Ok(revision)

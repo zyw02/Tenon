@@ -40,11 +40,13 @@ kernel --help
 
 `kernel` 是底座的唯一可执行程序。直接运行 `kernel` 可启动空底座，按 Ctrl+C 停机。要在运行期间管理已安装的插件，先用 `kernel serve` 启动常驻进程，再在另一终端执行 `kernel status` 和 `kernel stop`。两个终端使用同一运行目录和 profile。
 
+需要跨节点发现和定向调用时，仍以 `kernel serve --profile NAME` 启动。标准宿主从[对象形式的 Profile](docs/ctx-sdk/distributed-routing.md#用标准宿主按-profile-启动)装配发现插件、双向 TLS、服务池和可选归属目录。本地数组配置保持兼容。见[单机多进程与虚拟机复测](verification/distributed-profile/README.md)。
+
 ## 本地验证与源码同步
 
 验证入口需要 Bash 和 Python 3.11+。执行 `./verify build` 可在上述构建前检查源码目录和依赖边界。
 
-运行 `./verify test` 检查工作区和装配顺序，`./verify dylib` 验证插件热替换。运行 `./verify source` 可从当前提交导出含示例与验证用例的源码包。完整验收、所需工具和离线步骤见[验证指南](verification/README.md)。
+运行 `./verify test` 检查工作区和装配顺序，`./verify dylib` 验证插件热替换。运行 `./verify distributed` 在一台 Linux 机器上用正式宿主验证[跨进程发现、路由、会话亲和和独立扩缩容](verification/distributed-profile/README.md)。运行 `./verify source` 可从当前提交导出含示例与验证用例的源码包。完整验收、所需工具和离线步骤见[验证指南](verification/README.md)。
 
 ## 编写插件与动态装配
 
@@ -70,6 +72,7 @@ kernel --help
 | 独立运行 | [kernel](host/src/main.rs) 负责进程启动、控制台和退出信号，支持[按 profile 启动](docs/ctx-sdk/handbook-host.md#使用-profile-启动)。 |
 | 嵌入现有应用 | [plugin_host::Host](host/src/lib.rs) 在应用提供的 Tokio 运行时中装配插件，使用与命令行相同的加载和清理逻辑。见[嵌入示例](docs/ctx-sdk/handbook-host.md#在应用中嵌入宿主)。 |
 | 仅嵌入内核 | 使用 `cargo build --locked -p kernel --lib` 单独构建内核库。应用通过 [kernel::KernelBuilder](docs/ctx-sdk/native-guide.md#1-内置组件) 注册和装配组件。 |
+| 跨节点调用 | 宿主用 [bridge](bridge/README.md) 装配服务池，可订阅[普通插件提供的节点清单](docs/ctx-sdk/distributed-routing.md#用普通插件发现节点)。常驻与动态库 Rust 插件使用相同的 [ctx 接口](docs/ctx-sdk/distributed-routing.md)发现实例、按需等待变化并定向调用。可在[标准宿主的 Profile](docs/ctx-sdk/distributed-routing.md#用标准宿主按-profile-启动) 中配置身份和亲和能力。 |
 
 ## 仓库结构
 

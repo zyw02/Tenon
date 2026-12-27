@@ -1,4 +1,4 @@
-// AIOS-Bridge/1 over a host-authenticated, ordered, full-duplex stream.
+// bridge/1 over a host-authenticated, ordered, full-duplex stream.
 // The host owns peer authentication. No TCP listener is opened by this module.
 import { decodeEnvelope, encodeEnvelope, protocolVersion } from '../../sdk/cordis/index.mjs'
 import { finished } from 'node:stream/promises'
@@ -7,7 +7,7 @@ export const tag = Object.freeze({
   hello: 1, catalog: 2, desired: 3, ack: 4, request: 5, response: 6, cancel: 7,
   notify: 8, ping: 9, pong: 10, finish: 11,
 })
-const version = 'aios-bridge/1'
+const version = 'bridge/1'
 // Keep the reserved event-inbox lease exact. It cannot be represented by a
 // JavaScript Number. Normal service leases remain safe JSON integers.
 export const inbox = 0xffff_ffff_ffff_ffffn

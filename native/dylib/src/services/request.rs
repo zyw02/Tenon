@@ -25,6 +25,9 @@ pub(super) fn info(ctx: &Ctx<'_, Call>) -> CallInfo {
         replica: ctx.replica(),
         deadline: ctx.deadline(),
         tags: ctx.call_attachment::<Arc<Tags>>().cloned(),
+        issuer: None,
+        principal: ctx.principal().map(super::routing::identity),
+        binding: ctx.binding().map(super::routing::binding),
     }
 }
 pub(super) async fn wait(

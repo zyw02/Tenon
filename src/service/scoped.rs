@@ -33,6 +33,8 @@ struct Layer {
 enum Attribute {
     Isolation(ServiceKey, ScopeLabel),
     Metadata(Arc<dyn Any + Send + Sync>),
+    #[cfg(feature = "scheduling")]
+    Certified(Arc<dyn Any + Send + Sync>),
     Policy(std::any::TypeId, Arc<dyn Any + Send + Sync>),
     Branch {
         fiber: Fiber,
@@ -90,7 +92,8 @@ impl Labels {
     fn persistent(&self) -> Self {
         use super::dispatch::{Filter, Global, Received, Receiver};
         let transient = |value: &Attribute| {
-            matches!(value,Attribute::Metadata(v) if
+            matches!(value, Attribute::Certified(_))
+                || matches!(value,Attribute::Metadata(v) if
             v.is::<Received>() || v.is::<Receiver>() || v.is::<Filter>() || v.is::<Global>())
         };
         let Some(last) = self
@@ -153,6 +156,18 @@ impl Labels {
         self.iter().any(
             |entry| matches!(entry, Attribute::Branch { imports, .. } if imports.contains(&key)),
         )
+    }
+
+    #[cfg(feature = "scheduling")]
+    pub(super) fn certified<T: 'static>(&self) -> Option<&T> {
+        self.iter().find_map(|entry| match entry {
+            Attribute::Certified(value) => value.downcast_ref(),
+            _ => None,
+        })
+    }
+    #[cfg(feature = "scheduling")]
+    pub(super) fn certify<T: Send + Sync + 'static>(&self, value: T) -> Self {
+        self.push(Attribute::Certified(Arc::new(value)))
     }
     pub(crate) fn policies<'a, P: crate::ServicePolicy>(&'a self, into: &mut Vec<&'a P::Value>) {
         let start = into.len();

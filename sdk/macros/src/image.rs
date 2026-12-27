@@ -11,9 +11,17 @@ pub(super) fn contract_record(
     version: &LitStr,
     metadata: &[TokenStream],
 ) -> TokenStream {
+    retained(encoding(key, version, metadata))
+}
+
+fn encoding(key: &LitStr, version: &LitStr, metadata: &[TokenStream]) -> TokenStream {
+    quote!(concat!(#key, "\0", #version, "\0", #(#metadata)* "\0"))
+}
+
+fn retained(record: TokenStream) -> TokenStream {
     quote! {
         const _: () = {
-            const RECORD: &str = concat!(#key, "\0", #version, "\0", #(#metadata)* "\0");
+            const RECORD: &str = #record;
             // On the pinned Linux toolchain #[used] gives each input section
             // SHF_GNU_RETAIN. Leave symbol disambiguation to rustc: a single
             // macro expansion can declare the same trait in two local scopes.
@@ -30,12 +38,14 @@ pub(super) fn contract_record(
 
 #[derive(Default)]
 pub(super) struct Methods {
+    pub shared_record: bool,
     pub metadata: Vec<TokenStream>,
     pub receive: Vec<TokenStream>,
     pub send: Vec<TokenStream>,
     pub uses_ctx: bool,
     pub aliases: Vec<TokenStream>,
     pub scoped: Vec<String>,
+    pub affinity: Vec<LitStr>,
 }
 impl Methods {
     pub fn expand(
@@ -55,14 +65,24 @@ impl Methods {
         let client = format_ident!("{name}Client");
         let ext = format_ident!("{name}Ext");
         let Self {
+            shared_record,
             metadata,
             receive,
             send,
             uses_ctx,
             aliases,
             scoped,
+            affinity,
         } = self;
-        let record = contract_record(key, version, metadata);
+        let bytes = encoding(key, version, metadata);
+        let (record, shared) = if *shared_record {
+            (
+                quote!(),
+                quote!(const SHARED_RECORD: &'static str = #bytes;),
+            )
+        } else {
+            (retained(bytes), quote!())
+        };
         quote! {
             #contract
             #vis struct #marker;
@@ -87,9 +107,11 @@ impl Methods {
                 fn from(value:T)->Self{Self(::std::boxed::Box::new(#entry(value)))}
             }
             impl ::#sdk::services::Contract for #marker{
+                #shared
                 const KEY:&'static str=#key;
                 const VERSION:&'static str=#version;
                 const METHODS:&'static [(&'static str,u8)]=&[#(#arities),*];
+                const AFFINITY_METHODS:&'static [&'static str]=&[#(#affinity),*];
                 const SIGNATURES:&'static [(&'static str,&'static str)]=&[#(#signatures),*];
                 const SCOPED_MIXINS:&'static [&'static str]=&[#(#scoped),*];
                 type Implementation=#container;

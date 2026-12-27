@@ -1,7 +1,7 @@
 #![cfg(all(unix, feature = "process"))]
 //! All four guests run with a clean environment. No external host or
 //! alternate plugin framework is needed by the AIOS service protocol.
-use aios_bridge::{NodeConfig, ProductBuilder, Result};
+use bridge::{NodeConfig, ProductBuilder, Result};
 use plugin_sdk::{host, prelude::*};
 use serde_json::{Value, json};
 use std::{path::PathBuf, time::Duration};
@@ -24,7 +24,7 @@ impl Lookup for Store {
 }
 
 async fn exercise(program: PathBuf, args: &[&str]) -> Result<()> {
-    let worker = json!({"id":"edge","name":"aios-bridge/spawn","config":{"driver":{
+    let worker = json!({"id":"edge","name":"bridge/spawn","config":{"driver":{
         "program":program,"args":args
     }}});
     let config = |color: Value| {

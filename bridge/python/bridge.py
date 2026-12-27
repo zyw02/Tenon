@@ -1,4 +1,4 @@
-"""AIOS/1 asyncio service endpoint. Requires Python 3.11+ and no packages.
+"""bridge/1 asyncio service endpoint. Requires Python 3.11+ and no packages.
 
 The deploying host owns authentication (private pipes or pre-authenticated
 streams). Only explicitly registered factories can be selected. A handler
@@ -21,7 +21,7 @@ MAX_FRAME, MAX_PENDING, MAX_BYTES = 1 << 20, 1024, 8 << 20
 
 def check(ok):
     if not ok:
-        raise ValueError("invalid AIOS bridge message")
+        raise ValueError("invalid bridge message")
 
 
 def identifier(s):
@@ -335,7 +335,7 @@ class _Runtime:
                 check(not hasattr(self, "remote") and not seq)
                 hello = json.loads(raw)
                 check(hello["sender"] == self.peer and hello["recipient"] == self.node
-                      and hello["protocol"] == "aios-bridge/1" and hello["epoch"] > 0
+                      and hello["protocol"] == "bridge/1" and hello["epoch"] > 0
                       and identifier(hello["scope"]) and hello["maxFrame"] >= 1024)
                 self.remote = dict(protocolVersion="0.1", source=self.peer,
                                    scopeId=hello["scope"], revision=hello["epoch"])
@@ -359,7 +359,7 @@ class _Runtime:
                 self.control(tag, seq, json.loads(raw))
 
     async def run(self, reader, writer):
-        self.send(HELLO, 0, data=dict(protocol="aios-bridge/1", sender=self.node, recipient=self.peer,
+        self.send(HELLO, 0, data=dict(protocol="bridge/1", sender=self.node, recipient=self.peer,
                                      scope=self.scope, epoch=1, maxFrame=self.limit))
         try:
             async with asyncio.TaskGroup() as group:
@@ -378,14 +378,14 @@ async def serve(reader, writer, plugins, *, node, peer, scope):
 
 
 async def stdio(plugins):
-    """Entrypoint for aios-bridge/spawn. stdout is reserved for protocol traffic."""
+    """Entrypoint for bridge/spawn. stdout is reserved for protocol traffic."""
     loop = asyncio.get_running_loop()
     reader = asyncio.StreamReader()
     await loop.connect_read_pipe(lambda: asyncio.StreamReaderProtocol(reader), sys.stdin.buffer)
     transport, protocol = await loop.connect_write_pipe(asyncio.streams.FlowControlMixin, sys.stdout.buffer)
     writer = asyncio.StreamWriter(transport, protocol, None, loop)
     try:
-        await serve(reader, writer, plugins, node=os.environ["AIOS_BRIDGE_ID"],
-                    peer=os.environ["AIOS_BRIDGE_PEER"], scope=os.environ["AIOS_BRIDGE_SCOPE"])
+        await serve(reader, writer, plugins, node=os.environ["BRIDGE_ID"],
+                    peer=os.environ["BRIDGE_PEER"], scope=os.environ["BRIDGE_SCOPE"])
     finally:
         writer.close()

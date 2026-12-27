@@ -3,14 +3,16 @@
 version = 4
 
 [[package]]
-name = "aios-bridge"
+name = "bridge"
 version = "0.1.0"
 dependencies = [
  "futures-util",
+ "getrandom",
  "kernel",
  "plugin-sdk",
  "serde",
  "serde_json",
+ "siphasher",
  "tokio",
  "tokio-rustls",
  "tokio-util",
@@ -45,7 +47,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -305,6 +307,12 @@ dependencies = [
  "errno",
  "libc",
 ]
+
+[[package]]
+name = "siphasher"
+version = "1.0.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cec46f711611ccc34f2e73b2c8a1ae785dc993c84467a374c7f9f70cc30acfb5"
 
 [[package]]
 name = "slab"

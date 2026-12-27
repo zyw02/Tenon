@@ -34,17 +34,19 @@ impl Default for Limits {
     }
 }
 impl Limits {
-    pub(crate) fn validate(&self) -> Result<()> {
-        let valid_duration =
-            |d: Duration| d >= Duration::from_millis(1) && d <= Duration::from_secs(86400);
+    /// Check a proposed policy before starting a node. Node startup also
+    /// enforces these bounds. A valid policy does not guarantee peer health.
+    pub fn validate(&self) -> Result<()> {
         if !(1024..=16 << 20).contains(&self.max_frame)
             || !(self.max_frame..=(1 << 30).min(tokio::sync::Semaphore::MAX_PERMITS))
                 .contains(&self.buffered_bytes)
             || !(1..=65536).contains(&self.pending)
-            || ![self.heartbeat, self.idle, self.timeout, self.handshake]
-                .into_iter()
-                .all(valid_duration)
-            || self.idle <= self.heartbeat
+            || !crate::rules::valid_timing(
+                self.heartbeat.as_nanos(),
+                self.idle.as_nanos(),
+                self.timeout.as_nanos(),
+                self.handshake.as_nanos(),
+            )
         {
             return Err("invalid bridge limits".into());
         }
@@ -165,7 +167,23 @@ impl Peer {
         methods: &[Id],
         relay: bool,
     ) -> Result<&mut Self> {
-        let spec = Export::new::<S>(name, methods, relay)?;
+        self.insert_export(Export::new::<S>(name, methods, relay)?)
+    }
+    #[cfg(feature = "routing")]
+    pub(crate) fn export_methods_at_minor<S: WireService>(
+        &mut self,
+        name: Id,
+        methods: &[Id],
+        minor: u16,
+    ) -> Result<&mut Self> {
+        if minor > S::MINOR {
+            return Err("export revision exceeds its codec".into());
+        }
+        let mut spec = Export::new::<S>(Some(name), methods, false)?;
+        spec.shape.minor = minor;
+        self.insert_export(spec)
+    }
+    fn insert_export(&mut self, spec: Export) -> Result<&mut Self> {
         if self.exports.contains_key(&spec.shape.key) {
             return Err("duplicate export".into());
         }

@@ -4,7 +4,7 @@ set -eu
 cd "$(dirname "$0")/../.."
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/bridge/target}"
 export RUSTUP_TOOLCHAIN="${RUSTUP_TOOLCHAIN:-1.98.1}"
-export AIOS_BRIDGE_BURST=1
+export BRIDGE_BURST=1
 node="${PLUGIN_SDK_NODE:-node}"
 cordis=false
 dsh=false
@@ -44,6 +44,8 @@ if "$cordis"; then
     "$node" bridge/verification/cordis-peer.mjs "$demo"
 fi
 if "$only_ipc"; then exit 0; fi
+# Typical library users enable routing with default TLS, without the CLI.
+cargo clippy --manifest-path "$build" --locked --features routing --all-targets -- -D warnings
 cargo clippy --manifest-path "$build" --locked --all-features --all-targets -- -D warnings
 cargo test --manifest-path "$build" --locked --all-features --all-targets -- --nocapture
 cargo test --manifest-path "$build" --locked --all-features --doc
