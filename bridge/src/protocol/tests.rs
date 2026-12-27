@@ -455,14 +455,18 @@ async fn a_missing_deployment_ack_expires_and_releases_the_connection() -> Resul
     Ok(())
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn close_requires_both_markers_and_does_not_execute_trailing_requests() -> Result<()> {
     let (node, link, mut peer, count) = setup().await?;
-    let closing = tokio::spawn(link.close());
+    let mut closing = tokio::spawn(link.close());
     let marker = Frame::read(&mut peer, MTU).await?;
     assert_eq!((marker.tag, marker.serial), (Tag::Finish, 1));
-    tokio::task::yield_now().await;
-    assert!(!closing.is_finished());
+    assert!(
+        tokio::time::timeout(node.limits().handshake / 2, &mut closing)
+            .await
+            .is_err(),
+        "flushing the local marker cannot complete close before the peer replies"
+    );
     // A peer might have sent a heartbeat or a new invocation before seeing
     // Finish. Neither should start work or cause a write after the marker.
     Frame::new(Tag::Ping, 8, 0, vec![])

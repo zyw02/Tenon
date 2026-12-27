@@ -13,9 +13,10 @@ TESTS = [
      "lib", "channel::tests::expired_remote_budget_returns_negative_admission_receipt"),
     ("routing/handoff.rs", "if local.closed {", "if false {", "lib",
      "routing::handoff::tests::empty_seal_prevents_late_reads_but_preserves_earlier_pins"),
-    ("routing/handoff.rs", ".map(|v| v.calls).sum()", ".map(|v| v.calls.saturating_sub(1)).sum()", "lib",
+    ("routing/handoff.rs", "        local.groups.values().map(|v| v.calls).sum()\n",
+     "        local.groups.values().map(|v| v.calls.saturating_sub(1)).sum()\n", "lib",
      "routing::handoff::tests::empty_seal_prevents_late_reads_but_preserves_earlier_pins"),
-    ("rules.rs", "prior || (active == 0", "(active == 0", "lib",
+    ("routing/handoff.rs", "if !local.closed {", "if true {", "lib",
      "routing::handoff::tests::empty_seal_prevents_late_reads_but_preserves_earlier_pins"),
     ("rules.rs", "&& heartbeat < idle", "&& heartbeat <= idle", "lib",
      "protocol::tests::link_limits_keep_full_timer_precision_and_independent_deadlines"),
@@ -38,13 +39,14 @@ TESTS = [
     ("rules.rs", "} else if budget >= 3000 {\n        1000",
      "} else if budget >= 3000 {\n        100", "routing",
      "fanout::quiet_watch_joins_one_round_and_wakes_for_last_offer"),
-    ("routing/consumer.rs", "None if self.peers.is_empty() => return Err(RouteError::Unavailable.into()),",
+    ("routing/consumer.rs", "None if self.peers.is_empty() => return Ok(GrantObservation::Absent),",
      "None if self.peers.is_empty() => return Err(RouteError::Unsupported.into()),", "routing",
      "fanout::a_connected_dynamic_member_can_lose_its_last_provider"),
-    ("routing/consumer/inspect.rs", "unanswered.retain(|_, old| revalidate(old).is_some());",
+    ("routing/consumer/inspect.rs", "unanswered.retain(|_, (old, _)| revalidate(old).is_some());",
      "unanswered.retain(|_, _| true);", "routing",
      "fanout::withdrawn_unanswered_member_cannot_keep_a_locator"),
-    ("routing/consumer/inspect.rs", "replacements += 1;", "replacements += 0;", "routing",
+    ("routing/consumer/inspect.rs", "GrantObservation::Serving(_) => replacements += 1,",
+     "GrantObservation::Serving(_) => replacements += 0,", "routing",
      "fanout::a_live_replacement_stays_unconfirmed_until_its_own_probe"),
     ("routing/consumer/inspect.rs", "self.inspector.searches.for_peer(focus)",
      "self.inspector.searches.for_peer(None)", "routing",
@@ -135,7 +137,8 @@ TESTS = [
     ("routing/provider.rs", "Ok(Err(_)) => Reply::Unknown,",
      "Ok(Err(_)) => Reply::Rejected(RouteError::Unavailable),", "routing",
      "ambiguous_execution_is_never_replayed_or_treated_as_rejection"),
-    ("routing/consumer.rs", "if !next.same_members(&previous) {", "if next != previous {",
+    ("routing/consumer.rs", "if cursor_changed || !next.same_members(&previous) {",
+     "if cursor_changed || next != previous {",
      "routing", "membership::watch_skips_load_until_drain"),
     ("routing/members.rs", "!rules::membership_update(table.revision, pending, revision, same)",
      "false", "routing", "membership::one_plugin_local_and_remote_with_two_simultaneous_directions"),
@@ -155,8 +158,8 @@ TESTS = [
      "remote_mount_registers_and_withdraws_real_dependencies"),
     ("assembly.rs", "if !roots.is_empty() {", "if false {", "assembly",
      "disconnect_with_full_retirement_budget_keeps_the_local_branch_live"),
-    ("link.rs", "tokio::try_join!(\n            reader(&node, &wire, rx, &control, &events, &mut jobs),\n            writer\n        )?;",
-     "tokio::select! { result = reader(&node, &wire, rx, &control, &events, &mut jobs) => result?, "
+    ("link.rs", "tokio::try_join!(reader(&wire, rx, &control, &events, &mut jobs), writer)?;",
+     "tokio::select! { result = reader(&wire, rx, &control, &events, &mut jobs) => result?, "
      "result = writer => result?, }", "lib",
      "protocol::tests::close_requires_both_markers_and_does_not_execute_trailing_requests"),
 ]
@@ -196,15 +199,11 @@ AFFINITY_TESTS = [
 ]
 
 
-def run(base, suite=None, test=None, features="routing"):
+def run(base, suites, test=None, features="routing"):
     cmd = ["cargo", "test", "--offline", "--locked", "--features", features,
            "--manifest-path", str(base / "Cargo.toml")]
-    if suite is None:
-        cmd += ["--tests"]
-    elif suite == "lib":
-        cmd += ["--lib"]
-    else:
-        cmd += ["--test", suite]
+    for suite in suites:
+        cmd += ["--lib"] if suite == "lib" else ["--test", suite]
     options = dict(text=True, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                    env={**os.environ, "CARGO_PROFILE_TEST_DEBUG": "0",
                         "CARGO_TARGET_DIR": str(base / "target")})
@@ -224,23 +223,30 @@ def check_all(base, affinity_only=False):
     for name in ["src", "tests", "verification"]:
         shutil.copytree(ROOT / name, base / name)
     text = (ROOT / "Cargo.toml").read_text()
-    for path in ["..", "../sdk"]:
+    for path in ["..", "../sdk", "values"]:
         text = text.replace('path = "' + path + '"', 'path = ' + json.dumps(str((ROOT / path).resolve())))
     (base / "Cargo.toml").write_text(text)
     shutil.copyfile(ROOT / "Cargo.lock", base / "Cargo.lock")
     features = "routing,cli" if affinity_only else "routing"
     tests = AFFINITY_TESTS if affinity_only else TESTS
-    result = run(base, "routing" if affinity_only else None, features=features)
+    for path, old, _, _, test in tests:
+        if (base / "src" / path).read_text().count(old) != 1:
+            raise RuntimeError(f"Missing or ambiguous source marker: {path} / {test}")
+    # Run the selected native suites. A blanket --tests would also launch
+    # other language runtimes that exercise no control in this checker.
+    result = run(base, sorted({case[3] for case in tests}), features=features)
     if result.returncode:
         raise RuntimeError(result.stdout)
+    passed = set(result.stdout.splitlines())
+    for _, _, _, suite, test in tests:
+        if f"test {test} ... ok" not in passed:
+            raise RuntimeError(f"Missing unmodified baseline: {suite} / {test}")
     for path, old, new, suite, test in tests:
         dest = base / "src" / path
         src = dest.read_text()
-        if src.count(old) != 1 or f"test {test} ... ok" not in result.stdout:
-            raise RuntimeError(f"Missing source marker or unmodified baseline: {old} / {test}")
         try:
             dest.write_text(src.replace(old, new))
-            mutant = run(base, suite, test, features)
+            mutant = run(base, [suite], test, features)
         finally:
             dest.write_text(src)
         if (mutant.returncode != 101 or f"test {test} ... FAILED" not in mutant.stdout or
