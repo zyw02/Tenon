@@ -4,6 +4,8 @@ extern crate self as plugin_sdk;
 #[path = "../../../../sdk/src/lib.rs"]
 mod facade;
 pub use facade::*;
+// Lab::compiler supplies the entry macro through its direct ABI build.
+use plugin_abi::plugin;
 
 mod text_service;
 use text_service::TextService;
