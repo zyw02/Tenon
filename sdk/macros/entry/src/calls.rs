@@ -768,9 +768,13 @@ fn listener(call: &mut ExprMethodCall, author: bool) {
         // its arity and whether it returns a future from the event contract.
         *handler = parse_quote_spanned!(handler.span()=> {
             let __sdk_listener = #handler;
-            move |ctx, input| ::plugin_sdk::__callback::Listener::<#event, _>::call(
-                &__sdk_listener, ctx, input
-            )
+            move |ctx, input| {
+                #[allow(unused_imports)]
+                use ::plugin_sdk::__callback::Response as _;
+                ::plugin_sdk::__callback::Listener::<#event, _, _>::call(
+                    &__sdk_listener, ctx, input
+                ).into_response()
+            }
         });
         context = true;
     }

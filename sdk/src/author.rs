@@ -23,17 +23,26 @@ pub mod __callback {
     };
     use std::sync::Arc;
 
-    trait Response<T> {
-        fn into_response(self) -> T;
-    }
-    impl<T> Response<Result<T>> for Result<T> {
-        fn into_response(self) -> Self {
-            self
+    // Resolve the return type in the generated listener, where Rust knows
+    // whether the callback has already boxed its future. In that case the
+    // inherent method wins over the generic Future adapter.
+    pub struct Reply<R>(R);
+    impl<'a, T> Reply<ServiceFuture<'a, T>> {
+        pub fn into_response(self) -> ServiceFuture<'a, T> {
+            self.0
         }
     }
-    impl<'a, T, F: Future<Output = T> + Send + 'a> Response<ServiceFuture<'a, T>> for F {
+    pub trait Response<T> {
+        fn into_response(self) -> T;
+    }
+    impl<T> Response<Result<T>> for Reply<Result<T>> {
+        fn into_response(self) -> Result<T> {
+            self.0
+        }
+    }
+    impl<'a, T, F: Future<Output = T> + Send + 'a> Response<ServiceFuture<'a, T>> for Reply<F> {
         fn into_response(self) -> ServiceFuture<'a, T> {
-            Box::pin(self)
+            Box::pin(self.0)
         }
     }
 
@@ -41,37 +50,37 @@ pub mod __callback {
         message = "callback signature or result does not match event `{E}`",
         note = "use (), (&payload) or (&Ctx<'_, Call>, &payload), with async fn for async events"
     )]
-    pub trait Listener<'a, E: Event, const ARITY: u8> {
-        fn call(&self, ctx: &'a Ctx<'a, Call>, input: &'a Input<'a, E>) -> Output<'a, E>;
+    pub trait Listener<'a, E: Event, const ARITY: u8, R> {
+        fn call(&self, ctx: &'a Ctx<'a, Call>, input: &'a Input<'a, E>) -> Reply<R>;
     }
 
-    impl<'a, E: Event, F, R> Listener<'a, E, 0> for F
+    impl<'a, E: Event, F, R> Listener<'a, E, 0, R> for F
     where
         F: Fn() -> R,
-        R: Response<Output<'a, E>>,
+        Reply<R>: Response<Output<'a, E>>,
     {
-        fn call(&self, _: &'a Ctx<'a, Call>, _: &'a Input<'a, E>) -> Output<'a, E> {
-            self().into_response()
+        fn call(&self, _: &'a Ctx<'a, Call>, _: &'a Input<'a, E>) -> Reply<R> {
+            Reply(self())
         }
     }
 
-    impl<'a, E: Event, F, R> Listener<'a, E, 1> for F
+    impl<'a, E: Event, F, R> Listener<'a, E, 1, R> for F
     where
         F: Fn(&'a Input<'a, E>) -> R,
-        R: Response<Output<'a, E>>,
+        Reply<R>: Response<Output<'a, E>>,
     {
-        fn call(&self, _: &'a Ctx<'a, Call>, input: &'a Input<'a, E>) -> Output<'a, E> {
-            self(input).into_response()
+        fn call(&self, _: &'a Ctx<'a, Call>, input: &'a Input<'a, E>) -> Reply<R> {
+            Reply(self(input))
         }
     }
 
-    impl<'a, E: Event, F, R> Listener<'a, E, 2> for F
+    impl<'a, E: Event, F, R> Listener<'a, E, 2, R> for F
     where
         F: Fn(&'a Ctx<'a, Call>, &'a Input<'a, E>) -> R,
-        R: Response<Output<'a, E>>,
+        Reply<R>: Response<Output<'a, E>>,
     {
-        fn call(&self, ctx: &'a Ctx<'a, Call>, input: &'a Input<'a, E>) -> Output<'a, E> {
-            self(ctx, input).into_response()
+        fn call(&self, ctx: &'a Ctx<'a, Call>, input: &'a Input<'a, E>) -> Reply<R> {
+            Reply(self(ctx, input))
         }
     }
 

@@ -694,6 +694,7 @@ mod greeter {
         ctx.on::<Hello>(old)?;
         ctx.on(Hello, callbacks::zero)?;
         ctx.on::<Format>(callbacks::boxed)?;
+        ctx.on(Format, callbacks::boxed)?;
         ctx.on(Format, callbacks::format)?;
     }
     impl Greeter for Greeting {
@@ -739,7 +740,10 @@ pub fn always(_: &String) -> StartResult {
 pub fn zero() -> StartResult { Ok(()) }
 pub async fn zero_async() -> StartResult { Ok(()) }
 pub fn boxed(_: &String) -> ServiceFuture<'_, Result<Option<String>>> {
-    Box::pin(async { Ok(None) })
+    Box::pin(async {
+        COUNT.fetch_add(1, Relaxed);
+        Ok(None)
+    })
 }
 pub async fn format(_: &Ctx<'_, Call>, name: &String) -> Result<Option<String>> {
     std::future::ready(()).await;
@@ -760,8 +764,9 @@ pub async fn format(_: &Ctx<'_, Call>, name: &String) -> Result<Option<String>> 
     let request = |cmd: &[&str]| run(dir, &[cmd, &["--profile", "named"]].concat());
     request(&["load", "greeter"]);
     let greet = |name| request(&["call", "greeter", "greet", name])["result"].clone();
-    assert_eq!(greet(r#""Ada""#), "Ada 11");
-    assert_eq!(greet(r#""Eve""#), "Eve 12");
+    // One once-only listener (+10), one sync and both pre-boxed listeners (+3).
+    assert_eq!(greet(r#""Ada""#), "Ada 13");
+    assert_eq!(greet(r#""Eve""#), "Eve 16");
     request(&["remove", "greeter"]);
     request(&["stop"]);
     assert!(host.0.wait().unwrap().success());
