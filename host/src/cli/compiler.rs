@@ -56,8 +56,18 @@ pub(super) fn rustc_wrapper() -> Result<()> {
     if paths.is_none() && !bind {
         return Ok(());
     }
+    // Cargo forwards wrapper environment variables to build scripts too.
+    // A build script may use normal kernel commands, e.g. kernel sdk-id.
     let mut args = env::args_os().skip(1);
-    let rustc = args.next().ok_or("missing rustc command")?;
+    let Some(rustc) = args.next() else {
+        return Ok(());
+    };
+    if bind
+        && !Path::new(&rustc).ends_with("rustc")
+        && env::var_os("RUSTC").as_ref() != Some(&rustc)
+    {
+        return Ok(());
+    }
     let mut args = args.collect::<Vec<_>>();
     if bind {
         bind_externs(&mut args);

@@ -12,6 +12,18 @@ use std::{
     process::{Command, Stdio},
 };
 
+pub(super) enum Source {
+    File(PathBuf),
+    Cargo(Project),
+}
+
+pub(super) fn adjacent_manifest(source: &Path) -> Option<PathBuf> {
+    if !source.ends_with("src/lib.rs") {
+        return None;
+    }
+    Some(source.parent()?.parent()?.join("Cargo.toml"))
+}
+
 pub(super) struct Project {
     manifest: PathBuf,
     name: String,
@@ -47,24 +59,18 @@ fn field<'a>(value: &'a Value, key: &str) -> Result<&'a str> {
         .ok_or_else(|| format!("missing Cargo field: {key}").into())
 }
 
-impl Project {
-    pub(super) fn find(source: &Path, info: Option<&Path>) -> Result<Option<Self>> {
+impl Source {
+    pub(super) fn resolve(source: PathBuf, info: Option<&Path>) -> Result<Self> {
         let explicit = source.ends_with("Cargo.toml");
         let manifest = if explicit {
-            source.to_owned()
-        } else if source.ends_with("src/lib.rs") {
-            let path = source
-                .parent()
-                .unwrap()
-                .parent()
-                .unwrap()
-                .join("Cargo.toml");
+            source.clone()
+        } else if let Some(path) = adjacent_manifest(&source) {
             if !path.try_exists()? {
-                return Ok(None);
+                return Ok(Self::File(source));
             }
             path
         } else {
-            return Ok(None);
+            return Ok(Self::File(source));
         };
         let manifest = manifest.canonicalize()?;
         let mut inputs = BTreeSet::from([manifest.clone()]);
@@ -94,10 +100,16 @@ impl Project {
                     })
                 })
                 .ok_or("kernel build expects a library target, usually src/lib.rs")?;
-        let entry = Path::new(field(lib, "src_path")?).canonicalize()?;
+        let entry = Path::new(field(lib, "src_path")?);
+        inputs.insert(entry.to_owned());
+        for target in targets.iter().filter(|t| t["kind"][0] == "custom-build") {
+            inputs.insert(PathBuf::from(field(target, "src_path")?));
+        }
+        watch(info, &inputs)?;
+        let entry = entry.canonicalize()?;
         if !explicit && source != entry {
             // An unrelated --src file is never replaced by the project's lib.
-            return Ok(None);
+            return Ok(Self::File(source));
         }
         let deps = package["dependencies"]
             .as_array()
@@ -111,26 +123,23 @@ impl Project {
         });
         // Existing dual-use examples declare only resident SDK packages in
         // Cargo. Their dylib builds intentionally use the prepared copies.
-        if !explicit
-            && deps.iter().filter(normal).any(|dep| {
-                dep["name"] == "plugin-sdk"
-                    && dep["features"]
-                        .as_array()
-                        .is_some_and(|features| features.iter().any(|feature| feature == "wire"))
-            })
-            && deps.iter().filter(normal).all(|dep| {
-                dep["rename"].is_null()
-                    && matches!(
-                        dep["name"].as_str(),
-                        Some("plugin-sdk" | "plugin-contracts")
-                    )
-            })
-            && !targets.iter().any(|t| t["kind"][0] == "custom-build")
+        if deps.iter().filter(normal).any(|dep| {
+            dep["name"] == "plugin-sdk"
+                && dep["features"]
+                    .as_array()
+                    .is_some_and(|features| features.iter().any(|feature| feature == "wire"))
+        }) && deps.iter().filter(normal).all(|dep| {
+            dep["rename"].is_null()
+                && matches!(
+                    dep["name"].as_str(),
+                    Some("plugin-sdk" | "plugin-contracts")
+                )
+        }) && !targets.iter().any(|t| t["kind"][0] == "custom-build")
             && package["features"]
                 .as_object()
                 .is_some_and(|features| features.is_empty())
         {
-            return Ok(None);
+            return Ok(Self::File(entry));
         }
         let workspace = Path::new(field(&metadata, "workspace_root")?);
         inputs.extend([
@@ -147,7 +156,7 @@ impl Project {
             inputs.insert(Path::new(dep).join("src/lib.rs"));
         }
         watch(info, &inputs)?;
-        Ok(Some(Self {
+        Ok(Self::Cargo(Project {
             manifest,
             name: field(package, "name")?.to_owned(),
             target: Path::new(field(&metadata, "target_directory")?).join("kernel-plugins"),
@@ -155,7 +164,9 @@ impl Project {
             declared_sdk,
         }))
     }
+}
 
+impl Project {
     pub(super) fn build(
         mut self,
         home: &Path,

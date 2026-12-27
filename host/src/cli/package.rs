@@ -117,24 +117,27 @@ pub(super) fn compile(
             home.join(compiler::CONTRACT).display()
         ));
     }
-    if let Some(project) = cargo::Project::find(&source, dependencies)? {
-        project.build(home, &spec, &rustc, &image, dependencies)?;
-    } else {
-        if let Some(path) = dependencies {
-            rustc.arg(format!("--emit=link,dep-info={}", path.display()));
+    match cargo::Source::resolve(source, dependencies)? {
+        cargo::Source::Cargo(project) => {
+            project.build(home, &spec, &rustc, &image, dependencies)?
         }
-        compiler::run(
-            rustc
-                .args([
-                    "--crate-type",
-                    "dylib",
-                    "--crate-name",
-                    &name.replace('-', "_"),
-                ])
-                .arg(source)
-                .arg("-o")
-                .arg(&image),
-        )?;
+        cargo::Source::File(source) => {
+            if let Some(path) = dependencies {
+                rustc.arg(format!("--emit=link,dep-info={}", path.display()));
+            }
+            compiler::run(
+                rustc
+                    .args([
+                        "--crate-type",
+                        "dylib",
+                        "--crate-name",
+                        &name.replace('-', "_"),
+                    ])
+                    .arg(source)
+                    .arg("-o")
+                    .arg(&image),
+            )?;
+        }
     }
     let declaration = describe(home, &image)?;
     let mut doc = Host::package_manifest(name, declaration.clone())?;
@@ -334,7 +337,7 @@ impl Admission<'_> {
 pub(super) fn source(name: &str) -> Result<std::path::PathBuf> {
     ["plugins", "", "sdk/interop"]
         .iter()
-        .flat_map(|p| ["src/lib.rs", "Cargo.toml"].map(|file| Path::new(p).join(name).join(file)))
+        .flat_map(|p| ["Cargo.toml", "src/lib.rs"].map(|file| Path::new(p).join(name).join(file)))
         .find(|p| p.is_file())
         .ok_or_else(|| format!("missing source for {name}, specify --src FILE").into())
 }

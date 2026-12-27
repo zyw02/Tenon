@@ -149,9 +149,33 @@ fn cargo_plugin_uses_the_prepared_sdk_and_publishes_only_successful_builds() {
         .output()
         .unwrap();
     assert!(tests.status.success(), "{tests:?}");
+    // A custom lib target wins over a stale src/lib.rs on implicit lookup.
+    let manifest = "plugins/greeting/Cargo.toml";
+    let config = fs::read_to_string(root.join(manifest)).unwrap();
+    fs::write(
+        root.join(manifest),
+        format!("{config}\n[lib]\npath='src/entry.rs'\n"),
+    )
+    .unwrap();
+    let entry = dir.join("src/entry.rs");
+    fs::rename(&src, &entry).unwrap();
+    fs::write(&src, "compile_error!(\"wrong library\");").unwrap();
+    // Cargo build scripts inherit the compiler wrapper environment. A
+    // normal kernel invocation there still needs to dispatch normally.
+    fs::write(
+        dir.join("build.rs"),
+        r#"
+fn main() {
+    let kit = std::env::var_os("PLUGIN_SDK_HOME").unwrap();
+    let kernel = std::path::Path::new(&kit).join("kernel");
+    let id = std::process::Command::new(kernel).arg("sdk-id").output().unwrap();
+    assert!(id.status.success());
+}
+"#,
+    )
+    .unwrap();
     let built = run(&["build", "greeting"]);
     assert!(built.status.success(), "{built:?}");
-    let manifest = "plugins/greeting/Cargo.toml";
     let build = || run(&["build", "next", "--src", manifest]);
     let second = build();
     assert!(second.status.success(), "{second:?}");
@@ -162,7 +186,7 @@ fn cargo_plugin_uses_the_prepared_sdk_and_publishes_only_successful_builds() {
     assert_eq!(doc["id"], "greeting");
     assert_eq!(doc["package"], "next");
     let image = fs::read(package.join("next.so")).unwrap();
-    fs::write(&src, "compile_error!(\"broken edit\");").unwrap();
+    fs::write(&entry, "compile_error!(\"broken edit\");").unwrap();
     let failure = build();
     assert!(!failure.status.success());
     assert!(String::from_utf8_lossy(&failure.stderr).contains("broken edit"));

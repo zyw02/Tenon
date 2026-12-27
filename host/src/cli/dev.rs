@@ -342,7 +342,13 @@ impl Plugin {
             Err(_) if build.is_err() => String::new(),
             Err(e) => return Err(e.into()),
         };
-        let next = snapshot(dependencies(&info).chain([self.source.clone()]));
+        // A project can start as a single file and gain a manifest later,
+        // even when rustc failed before producing any dep-info.
+        let next = snapshot(
+            dependencies(&info)
+                .chain([self.source.clone()])
+                .chain(super::cargo::adjacent_manifest(&self.source)),
+        );
         if watch.needs_confirmation(next, build.is_ok()) {
             // Do not approve, publish or run a possibly stale first version.
             return Ok(true);
