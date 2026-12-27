@@ -53,7 +53,7 @@ kernel stop --dev
 
 ### Cargo 项目与单文件入口
 
-`kernel new` 生成的项目可直接用 Rust 1.98.1 的 Cargo 检查代码和运行单元测试。把生成的 `.sdk/` 随项目一起提交。它会从 `PLUGIN_SDK_HOME` 或 `PATH` 中的 `kernel` 找到本机 SDK。若设置 `PLUGIN_SDK_HOME`，请使用绝对路径。
+`kernel new` 生成的项目可直接用 Rust 1.98.1 的 Cargo 检查代码和运行单元测试。把生成的 `.sdk/` 随项目一起提交。它会从 `PLUGIN_SDK_HOME` 或 `PATH` 中的 `kernel` 找到本机 SDK，项目中不会记录开发者机器上的安装路径。若设置 `PLUGIN_SDK_HOME`，请使用绝对路径。
 
 ```sh
 cargo check --manifest-path plugins/greeting/Cargo.toml
@@ -63,9 +63,7 @@ kernel build greeting
 
 `kernel dev` 和 `kernel build` 优先读取 `plugins/NAME/Cargo.toml` 或 `NAME/Cargo.toml`。可以在清单的 `[dependencies]` 中添加依赖。例如，若已有相邻的 `common` 库，加入 `common = { path = "../common" }` 后，`dev` 也会监听构建用到的 `common` 源码。首次构建需要能从 Cargo 缓存或配置的源取得依赖。
 
-把生成的 `.sdk/` 和项目一起提交。里面的代码让 Cargo 从 `PLUGIN_SDK_HOME` 或 `PATH` 中的 `kernel` 找到配套的 SDK，项目中不会记录开发者机器上的安装路径。用 `cargo check` 检查代码，用 `cargo test` 跑项目测试。交付时运行 `kernel build`，由它生成可供宿主核验的动态库和清单。
-
-自定义入口路径时，可直接指定插件包的清单，例如 `kernel build greeting-v1 --src plugins/greeting/Cargo.toml`。在多包工作区中，请指向包含插件库目标的成员包。
+交付时运行 `kernel build` 生成可供宿主核验的动态库和清单。自定义入口路径时，可直接指定插件包的清单，例如 `kernel build greeting-v1 --src plugins/greeting/Cargo.toml`。在多包工作区中，请指向包含插件库目标的成员包。
 
 向服务传递 JSON 时，使用 SDK 导出的标准 `json!` 宏即可生成 `plugin_sdk::Value`。需要解析 JSON 文本时可以用 `plugin_sdk::serde_json::from_str`。
 
@@ -132,7 +130,9 @@ export PATH="$PLUGIN_SDK_HOME:$PATH"
 kernel sdk-id
 ~~~
 
-首次用 Cargo 编译命令行入口，`prepare` 随后生成配套的 `kernel`、ABI 库、标准库、SDK 和配置文件。以后可直接运行目录中的 `kernel`。若保留多个运行目录，请将目标目录放在 PATH 最前面，并使 `PLUGIN_SDK_HOME` 与该目录一致，或直接取消这个变量。
+首次构建或切换到新版 SDK 源码时，用上面的 `cargo run` 命令编译当前版本的入口，再由它准备配套的 `kernel`、ABI 库、标准库、SDK 和配置文件。旧版 `kernel` 可能缺少新版编译参数。平时开发插件直接使用已准备好的 `kernel` 即可。
+
+若保留多个运行目录，请将目标目录放在 PATH 最前面，并使 `PLUGIN_SDK_HOME` 与该目录一致，或直接取消这个变量。
 
 ### 不同单位独立构建
 

@@ -3,9 +3,12 @@
 //! The host and shared contract packages only link the underlying SDK.
 pub use plugin_entry::author_plugin as plugin;
 pub use plugin_entry::{config, event, service};
-pub use plugin_sdk::*;
+pub use plugin_image_sdk::*;
+// The image SDK (sdk/src/image.rs) exports plugin_abi's image_event and
+// image_service generators. Never route these aliases through the public
+// plugin_entry attributes above: they expand to __event and __service.
 #[doc(hidden)]
-pub use plugin_sdk::{event as __event, service as __service};
+pub use plugin_image_sdk::{event as __event, service as __service};
 pub use serde_json::{self, json};
 
 // Cargo dependencies compiled by a plugin can have a different crate
@@ -14,7 +17,7 @@ const _: fn(serde_json::Value) -> Value = |value| value;
 
 pub mod prelude {
     pub use crate::{config, event, plugin, service};
-    pub use plugin_sdk::prelude::*;
+    pub use plugin_image_sdk::prelude::*;
 }
 
 // Named functions need no macro-visible definition. Resolve their arguments

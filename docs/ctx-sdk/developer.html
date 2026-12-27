@@ -589,14 +589,13 @@ kernel stop --dev
 <p><strong>选择开发会话。</strong> <code>status</code>、<code>services</code>、<code>manifest</code>、<code>load</code>、<code>remove</code>、<code>call</code> 和 <code>stop</code> 都支持 <code>--dev</code>。它只选择使用同一份 SDK、在当前目录启动的唯一开发会话。找不到会话或有多个会话时，命令报错，不会连接正式宿主。多个会话并存时，取目标终端首行 JSON 的 <code>plugins</code> 路径作为 <code>DIR</code>，改用 <code>kernel status --plugins "$DIR"</code> 等命令。<code>--dev</code> 不能与 <code>--plugins</code> 或 <code>--profile</code> 同用。</p>
 <p>每个会话使用独立的临时 profile 和批准目录，正常退出时自动清理。开发期间的装卸与热替换不会修改正式安装记录。</p>
 <h4 id="handbook-runtime--cargo-项目与单文件入口">Cargo 项目与单文件入口</h4>
-<p><code>kernel new</code> 生成的项目可直接用 Rust 1.98.1 的 Cargo 检查代码和运行单元测试。把生成的 <code>.sdk/</code> 随项目一起提交。它会从 <code>PLUGIN_SDK_HOME</code> 或 <code>PATH</code> 中的 <code>kernel</code> 找到本机 SDK。若设置 <code>PLUGIN_SDK_HOME</code>，请使用绝对路径。</p>
+<p><code>kernel new</code> 生成的项目可直接用 Rust 1.98.1 的 Cargo 检查代码和运行单元测试。把生成的 <code>.sdk/</code> 随项目一起提交。它会从 <code>PLUGIN_SDK_HOME</code> 或 <code>PATH</code> 中的 <code>kernel</code> 找到本机 SDK，项目中不会记录开发者机器上的安装路径。若设置 <code>PLUGIN_SDK_HOME</code>，请使用绝对路径。</p>
 <div class="snippet"><div class="code-head">SH<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-sh">cargo check --manifest-path plugins/greeting/Cargo.toml
 cargo test --manifest-path plugins/greeting/Cargo.toml --lib
 kernel build greeting
 </code></pre></div>
 <p><code>kernel dev</code> 和 <code>kernel build</code> 优先读取 <code>plugins/NAME/Cargo.toml</code> 或 <code>NAME/Cargo.toml</code>。可以在清单的 <code>[dependencies]</code> 中添加依赖。例如，若已有相邻的 <code>common</code> 库，加入 <code>common = { path = "../common" }</code> 后，<code>dev</code> 也会监听构建用到的 <code>common</code> 源码。首次构建需要能从 Cargo 缓存或配置的源取得依赖。</p>
-<p>把生成的 <code>.sdk/</code> 和项目一起提交。里面的代码让 Cargo 从 <code>PLUGIN_SDK_HOME</code> 或 <code>PATH</code> 中的 <code>kernel</code> 找到配套的 SDK，项目中不会记录开发者机器上的安装路径。用 <code>cargo check</code> 检查代码，用 <code>cargo test</code> 跑项目测试。交付时运行 <code>kernel build</code>，由它生成可供宿主核验的动态库和清单。</p>
-<p>自定义入口路径时，可直接指定插件包的清单，例如 <code>kernel build greeting-v1 --src plugins/greeting/Cargo.toml</code>。在多包工作区中，请指向包含插件库目标的成员包。</p>
+<p>交付时运行 <code>kernel build</code> 生成可供宿主核验的动态库和清单。自定义入口路径时，可直接指定插件包的清单，例如 <code>kernel build greeting-v1 --src plugins/greeting/Cargo.toml</code>。在多包工作区中，请指向包含插件库目标的成员包。</p>
 <p>向服务传递 JSON 时，使用 SDK 导出的标准 <code>json!</code> 宏即可生成 <code>plugin_sdk::Value</code>。需要解析 JSON 文本时可以用 <code>plugin_sdk::serde_json::from_str</code>。</p>
 <div class="snippet"><div class="code-head">RUST<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-rust">use plugin_sdk::{Value, json};
 
@@ -738,7 +737,8 @@ cargo run --locked --bin kernel -- prepare --examples
 export PATH="$PLUGIN_SDK_HOME:$PATH"
 kernel sdk-id
 </code></pre></div>
-<p>首次用 Cargo 编译命令行入口，<code>prepare</code> 随后生成配套的 <code>kernel</code>、ABI 库、标准库、SDK 和配置文件。以后可直接运行目录中的 <code>kernel</code>。若保留多个运行目录，请将目标目录放在 PATH 最前面，并使 <code>PLUGIN_SDK_HOME</code> 与该目录一致，或直接取消这个变量。</p>
+<p>首次构建或切换到新版 SDK 源码时，用上面的 <code>cargo run</code> 命令编译当前版本的入口，再由它准备配套的 <code>kernel</code>、ABI 库、标准库、SDK 和配置文件。旧版 <code>kernel</code> 可能缺少新版编译参数。平时开发插件直接使用已准备好的 <code>kernel</code> 即可。</p>
+<p>若保留多个运行目录，请将目标目录放在 PATH 最前面，并使 <code>PLUGIN_SDK_HOME</code> 与该目录一致，或直接取消这个变量。</p>
 <h4 id="handbook-runtime--不同单位独立构建">不同单位独立构建</h4>
 <p>双方首次准备环境时按用途选择同一条构建命令。<code>prepare</code> 会初始化运行目录和默认 profile。已部署的底座只需查询现有 SDK 标识，<strong>新增插件、契约或服务时无需重新执行 <code>prepare</code></strong>。</p>
 <div class="table-wrap" tabindex="0"><table>

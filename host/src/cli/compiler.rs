@@ -372,7 +372,9 @@ fn compile_kit(home: &Path, examples: bool) -> Result<()> {
     // change its Rust metadata without changing any shared binary, including
     // the precompiled contracts in a kit prepared with --examples.
     fs::copy(release.join("libplugin_entry.so"), home.join(ENTRY))?;
-    run(library("plugin_author", "plugin_sdk", SDK)
+    // This private extern is the --cfg plugin_image build above. Only
+    // plugin authors see the completed facade under the name plugin_sdk.
+    run(library("plugin_author", "plugin_image_sdk", SDK)
         .arg("--extern")
         .arg(format!("plugin_entry={}", home.join(ENTRY).display()))
         .arg("--extern")
