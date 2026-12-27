@@ -55,15 +55,12 @@ impl Hold for Arc<HoldGate> {
 async fn origin(
     peer: &str,
     capacity: usize,
-    pending: usize,
+    limits: Limits,
     gate: Arc<HoldGate>,
 ) -> Result<(Node, Publisher)> {
     let saved = Arc::new(Mutex::new(None::<Publisher>));
     let mut builder = NodeBuilder::new("origin", "source");
-    builder.limits(Limits {
-        pending,
-        ..Limits::default()
-    });
+    builder.limits(limits);
     let scope = builder
         .peer(peer)
         .export::<EchoService>()?
@@ -88,7 +85,11 @@ async fn origin(
 }
 
 async fn reader() -> Result<Node> {
-    let mut builder = NodeBuilder::new("reader", "consumer");
+    reader_as("reader").await
+}
+
+async fn reader_as(id: &str) -> Result<Node> {
+    let mut builder = NodeBuilder::new(id, "consumer");
     builder
         .peer("relay")
         .import::<ReferencesService>("references")?
@@ -181,8 +182,25 @@ struct Trial {
 }
 impl Trial {
     async fn start(capacity: usize, relay_pending: usize) -> Result<Self> {
-        let (origin, publisher) =
-            origin("relay", capacity, 16, Arc::new(HoldGate::default())).await?;
+        Self::start_with_timeout(capacity, relay_pending, Limits::default().timeout).await
+    }
+
+    async fn start_with_timeout(
+        capacity: usize,
+        relay_pending: usize,
+        timeout: Duration,
+    ) -> Result<Self> {
+        let (origin, publisher) = origin(
+            "relay",
+            capacity,
+            Limits {
+                pending: 16,
+                timeout,
+                ..Limits::default()
+            },
+            Arc::new(HoldGate::default()),
+        )
+        .await?;
 
         let mut builder = NodeBuilder::new("relay", "relay");
         builder.limits(Limits {
@@ -191,6 +209,7 @@ impl Trial {
         });
         builder.peer("origin").transit_references();
         builder.peer("reader").transit_references();
+        builder.peer("sibling").transit_references();
         let relay = builder.start(Target::default()).await?;
         let reader = reader().await?;
 
@@ -263,7 +282,16 @@ impl Trial {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cleanup_retries_a_refused_release_across_two_relays() -> Result<()> {
     let hold = Arc::new(HoldGate::default());
-    let (origin, publisher) = origin("first", 2, 1, hold.clone()).await?;
+    let (origin, publisher) = origin(
+        "first",
+        2,
+        Limits {
+            pending: 1,
+            ..Limits::default()
+        },
+        hold.clone(),
+    )
+    .await?;
     let mut builder = NodeBuilder::new("first", "first");
     builder
         .peer("origin")
@@ -575,5 +603,130 @@ async fn cleanup_keeps_the_only_ordinary_request_slot_available() -> Result<()> 
         json!(["parent", null])
     );
     tokio::try_join!(reader.close(), relay.wait())?;
+    t.close().await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pressure_reuses_an_expired_reservation_without_reconnecting() -> Result<()> {
+    let ttl = Duration::from_millis(500);
+    let t = Trial::start_with_timeout(2, 1, ttl).await?;
+    let (reader, relay) = t.connect_reader().await?;
+    let downstream = t.relay.status("reader")?.epoch;
+    let upstream = t.relay.status("origin")?.epoch;
+    let parent = t.reference("parent")?;
+    let service = t
+        .reader
+        .kernel()
+        .service::<ReferencesService>(t.reader.scope())
+        .unwrap();
+    let refs = ReferencesService::bind(&service);
+    let expired = refs.reserve(parent.clone()).await?;
+    t.reader_idle().await?;
+    let before = t.relay.link_load("origin")?.unwrap().sent;
+    sleep(ttl + Duration::from_millis(30)).await;
+    assert_eq!(t.relay.link_load("origin")?.unwrap().sent, before);
+
+    // Force the issuer to reuse the expired slot before the relay has
+    // received any maintenance evidence for the original reservation.
+    let probe = t.reference("issuer")?;
+    t.publisher.revoke(&probe)?;
+    let fresh = timeout(Duration::from_secs(3), async {
+        loop {
+            if let Ok(grant) = refs.retain(parent.clone()).await {
+                break grant;
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await?;
+    assert_ne!(fresh, expired);
+    assert_eq!(t.relay.status("reader")?.epoch, downstream);
+    assert_eq!(t.relay.status("origin")?.epoch, upstream);
+    t.reader_idle().await?;
+    assert!(refs.claim(expired).await.is_err());
+    t.reader_idle().await?;
+    assert_eq!(
+        refs.invoke(fresh, Operation::Call(Value::Null)).await?,
+        json!(["parent", null])
+    );
+    tokio::try_join!(reader.close(), relay.wait())?;
+    t.close().await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pressure_from_another_branch_preserves_a_claimed_grant() -> Result<()> {
+    let ttl = Duration::from_millis(500);
+    let t = Trial::start_with_timeout(2, 1, ttl).await?;
+    let (reader, relay) = t.connect_reader().await?;
+    let sibling = reader_as("sibling").await?;
+    let (sibling_link, relay_sibling) = connect(&sibling, &t.relay).await?;
+    let mut status = sibling.watch("relay")?;
+    timeout(
+        Duration::from_secs(3),
+        status.wait_for(|_| {
+            sibling
+                .kernel()
+                .service::<ReferencesService>(sibling.scope())
+                .is_some()
+        }),
+    )
+    .await??;
+    let parent = t.reference("parent")?;
+    let service = t
+        .reader
+        .kernel()
+        .service::<ReferencesService>(t.reader.scope())
+        .unwrap();
+    let other = sibling
+        .kernel()
+        .service::<ReferencesService>(sibling.scope())
+        .unwrap();
+    let original = ReferencesService::bind(&service);
+    let refs = ReferencesService::bind(&other);
+    let pending = original.reserve(parent.clone()).await?;
+    refs.claim(pending.clone()).await?;
+    sleep(ttl + Duration::from_millis(30)).await;
+
+    let before = t.relay.link_load("origin")?.unwrap().sent;
+    assert!(refs.retain(parent.clone()).await.is_err());
+    timeout(Duration::from_secs(3), async {
+        loop {
+            let load = t.relay.link_load("origin").unwrap().unwrap();
+            if load.sent > before && load.outgoing == 0 {
+                break;
+            }
+            sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await?;
+    assert_eq!(
+        refs.invoke(pending.clone(), Operation::Call(Value::Null))
+            .await?,
+        json!(["parent", null])
+    );
+
+    timeout(Duration::from_secs(3), async {
+        while t.relay.link_load("sibling").unwrap().unwrap().incoming != 0 {
+            sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await?;
+    refs.release(pending.clone()).await?;
+    let fresh = timeout(Duration::from_secs(3), async {
+        loop {
+            if let Ok(grant) = refs.retain(parent.clone()).await {
+                break grant;
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await?;
+    assert_ne!(fresh, pending);
+    tokio::try_join!(
+        sibling_link.close(),
+        relay_sibling.wait(),
+        reader.close(),
+        relay.wait()
+    )?;
     t.close().await
 }

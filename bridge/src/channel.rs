@@ -2,7 +2,7 @@
 //! exchange, so it can borrow the real SDK Parent. A peer cannot synthesize it.
 use super::*;
 #[cfg(feature = "references")]
-use crate::relay::grants::{Cleanup, Observation};
+use crate::relay::grants::{Budget, Cleanup, Observation};
 use crate::{
     catalog::Inbound,
     protocol::{Frame, Tag},
@@ -127,7 +127,7 @@ pub struct LinkLoad {
 }
 pub(crate) struct Wire {
     #[cfg(feature = "references")]
-    pub(crate) relay_grants: Arc<Semaphore>,
+    pub(crate) relay_grants: Arc<Budget>,
     #[cfg(feature = "references")]
     pub(crate) reference_cleanup: Cleanup,
     #[cfg(feature = "routing")]
@@ -178,7 +178,7 @@ impl Wire {
         (
             Arc::new(Self {
                 #[cfg(feature = "references")]
-                relay_grants: Arc::new(Semaphore::new(limits.pending)),
+                relay_grants: Arc::new(Budget::new(limits.pending)),
                 #[cfg(feature = "references")]
                 reference_cleanup: Cleanup::default(),
                 #[cfg(feature = "routing")]

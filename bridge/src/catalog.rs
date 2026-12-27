@@ -349,6 +349,25 @@ impl Publisher {
                 &wire.local.identity()?,
                 &wire.peer.identity()?,
             )?;
+            #[cfg(feature = "references")]
+            let endpoint = match peer.references.as_ref() {
+                Some(scope)
+                    if key.service == crate::references::ReferencesService::KEY
+                        && key.major == 1
+                        && key.name.as_deref() == scope.name()
+                        && offer.path.len() == 1 =>
+                {
+                    if let Some(maintenance) = scope.maintenance(wire, endpoint.clone()) {
+                        offer
+                            .methods
+                            .insert(crate::references::REAP_RESERVATION.into(), 1);
+                        maintenance
+                    } else {
+                        endpoint
+                    }
+                }
+                _ => endpoint,
+            };
             self.lease = self
                 .lease
                 .checked_add(1)

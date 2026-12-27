@@ -146,7 +146,12 @@ impl Granted {
         #[cfg(feature = "references")]
         let grants = (offer.key.service == crate::references::ReferencesService::KEY
             && offer.key.major == 1)
-            .then(|| Arc::new(grants::Ledger::new(w)));
+            .then(|| {
+                Arc::new(grants::Ledger::new(
+                    w,
+                    offer.methods.get(crate::references::REAP_RESERVATION) == Some(&1),
+                ))
+            });
         Ok(Self {
             endpoint,
             local: w.local.clone(),

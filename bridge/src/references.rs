@@ -1,8 +1,13 @@
 //! Optional transferable callbacks, live objects and deferred results. This is an
 //! explicitly granted wire service. JSON is never searched for references.
 //! Each grant belongs both to one plugin activation and one actual link.
+use crate::catalog::Inbound;
 use crate::{Peer, Result, channel::Wire, lock, valid};
 use plugin_sdk::{Call, Ctx, ServiceFuture, Setup, service};
+use plugin_sdk::{
+    channel::Parent,
+    envelope::{Body, Envelope, Failure, Outcome, ReceivedEnvelope, Stage},
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
@@ -65,6 +70,100 @@ pub trait References {
     /// Activate a received token. Retrying this step never creates a new grant.
     async fn claim(&self, reference: Reference) -> Result<()>;
     async fn release(&self, reference: Reference) -> Result<()>;
+}
+
+pub(crate) const REAP_RESERVATION: &str = "reap_reservation";
+
+// The native Bridge advertises this maintenance operation alongside the same
+// reference lease. It is outside the application-facing References contract.
+#[service(
+    key = "bridge.references",
+    accessor = "native_reference_maintenance",
+    version = "1.0",
+    wire
+)]
+pub(crate) trait ReferenceMaintenance {
+    async fn reap_reservation(&self, reference: Reference) -> Result<bool>;
+}
+
+struct ReapEndpoint {
+    service: Arc<dyn Inbound>,
+    scope: Scope,
+    wire: Weak<Wire>,
+}
+
+impl Inbound for ReapEndpoint {
+    fn run<'a>(
+        &'a self,
+        input: ReceivedEnvelope,
+        parent: Option<&'a Parent<'_>>,
+        deadline: std::time::Instant,
+    ) -> ServiceFuture<'a, Result<Envelope>> {
+        let request = input.message();
+        let Body::Request { method, .. } = &request.body else {
+            return self.service.run(input, parent, deadline);
+        };
+        if method != REAP_RESERVATION {
+            return self.service.run(input, parent, deadline);
+        }
+        Box::pin(async move {
+            let request = input.message();
+            let Body::Request {
+                name,
+                request_id,
+                payload,
+                ..
+            } = &request.body
+            else {
+                return Err("expected a reference maintenance request".into());
+            };
+            let wire = self.wire.upgrade().ok_or("reference wire closed")?;
+            wire.peer.check(request)?;
+            let reject = |code: &str| Outcome::Error {
+                request_id: request_id.clone(),
+                error: Failure {
+                    code: code.into(),
+                    message: code.into(),
+                    stage: Stage::Admission,
+                    started: Some(false),
+                },
+            };
+            let outcome = if request
+                .check_service::<ReferenceMaintenanceService>()
+                .is_err()
+                || name.as_deref() != self.scope.name
+            {
+                reject("unsupported")
+            } else if !self.service.current() {
+                reject("revoked")
+            } else if let Ok(reference) = Reference::deserialize(payload) {
+                match self.scope.reap_expired(&wire, &reference) {
+                    Some(gone) => Outcome::Ok {
+                        request_id: request_id.clone(),
+                        payload: gone.into(),
+                    },
+                    None => reject("revoked"),
+                }
+            } else {
+                reject("invalid_payload")
+            };
+            Ok(wire
+                .local
+                .message(request.version.clone(), Body::Response(outcome)))
+        })
+    }
+
+    fn cancel(&self, frame: &[u8]) -> Result<bool> {
+        self.service.cancel(frame)
+    }
+
+    fn shutdown(&self) {
+        self.service.shutdown();
+    }
+
+    fn current(&self) -> bool {
+        self.service.current()
+    }
 }
 
 type Handler = dyn for<'a, 'c> Fn(&'a Ctx<'c, Call>, Operation) -> ServiceFuture<'a, Result<Value>>
@@ -193,6 +292,50 @@ impl Peer {
 }
 
 impl Scope {
+    pub(crate) fn maintenance(
+        &self,
+        wire: &Wire,
+        service: Arc<dyn Inbound>,
+    ) -> Option<Arc<dyn Inbound>> {
+        let bound = lock(&self.state).wire.clone();
+        std::ptr::eq(bound.as_ptr(), wire).then(|| {
+            Arc::new(ReapEndpoint {
+                service,
+                scope: self.clone(),
+                wire: bound,
+            }) as Arc<dyn Inbound>
+        })
+    }
+
+    pub(crate) fn name(&self) -> Option<&'static str> {
+        self.name
+    }
+
+    fn reap_expired(&self, wire: &Wire, reference: &Reference) -> Option<bool> {
+        let mut state = lock(&self.state);
+        if !std::ptr::eq(state.wire.as_ptr(), wire)
+            || wire.stop.is_cancelled()
+            || wire.finish.is_cancelled()
+        {
+            return None;
+        }
+        // Claim and reap check the same map under the same lock. An active
+        // grant is never changed by the maintenance operation.
+        if state.grants.contains_key(&reference.grant) {
+            return Some(false);
+        }
+        match state.reservations.tokens.get(&reference.grant) {
+            Some(pending) => {
+                if pending.source.identity != reference.identity || Instant::now() < pending.until {
+                    return Some(false);
+                }
+                state.reservations.remove(reference.grant);
+                Some(true)
+            }
+            None => Some(true),
+        }
+    }
+
     pub(crate) fn connected(&self, wire: &Arc<Wire>) {
         // Never run plugin destructors while holding a registry lock.
         let old = {
