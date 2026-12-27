@@ -478,6 +478,7 @@ struct Request {
     target: Arc<Target>,
     base: Option<RegistrySnapshot>,
     approval: Option<AssemblyPreview>,
+    retain: Vec<&'static str>,
 }
 
 impl Request {
@@ -801,6 +802,7 @@ impl Scope {
             target: managed.target.clone(),
             base: self.registry(name),
             approval: None,
+            retain: Vec::new(),
         })
     }
 
@@ -1020,6 +1022,7 @@ impl Kernel {
             base: Some(base),
             target: Arc::new(target),
             approval: Some(preview),
+            retain: Vec::new(),
         };
         Ok(poll_synchronous(self.drive_tree(request, false))?.revision)
     }
@@ -1027,7 +1030,7 @@ impl Kernel {
     /// Submit the whole desired assembly once. Availability reports and future
     /// registrations then drive this scope and the descendants that inherit it.
     pub fn set_target(&self, scope: &str, target: Target) -> Result<TargetReport, ReconcileError> {
-        poll_synchronous(self.submit_target(scope, target, false))
+        poll_synchronous(self.submit_target(scope, target, false, None))
     }
 
     /// Asynchronous equivalent for targets that use asynchronous startup factories.
@@ -1039,7 +1042,20 @@ impl Kernel {
         scope: &str,
         target: Target,
     ) -> Result<TargetReport, ReconcileError> {
-        self.submit_target(scope, target, true).await
+        self.submit_target(scope, target, true, None).await
+    }
+
+    /// Apply an operator's target against this registry view only if the exact
+    /// listed components would be retained. Later recovery is independent of
+    /// this edit's constraint. Indirect dependency restarts count as changes.
+    pub async fn set_target_retaining_at(
+        &self,
+        snapshot: &RegistrySnapshot,
+        target: Target,
+        retain: &[&'static str],
+    ) -> Result<TargetReport, ReconcileError> {
+        self.submit_target(snapshot.scope(), target, true, Some((snapshot, retain)))
+            .await
     }
 
     /// Immediately revoke selected entries and their required dependents,
@@ -1125,11 +1141,17 @@ impl Kernel {
         name: &str,
         mut target: Target,
         allow_async: bool,
+        constraint: Option<(&RegistrySnapshot, &[&'static str])>,
     ) -> Result<TargetReport, ReconcileError> {
         target.validate().map_err(ReconcileError::Prepare)?;
         let (base, old) = {
             let state = self.core.state.lock().expect("kernel state");
             let scope = state.scopes.get(name);
+            if let Some((snapshot, _)) = constraint
+                && !scope.is_some_and(|s| s.matches_registry(snapshot))
+            {
+                return Err(ReconcileError::Prepare(PrepareError::StaleRegistry));
+            }
             let base = scope.and_then(|scope| scope.registry(name));
             let old = scope
                 .and_then(|scope| scope.active.as_ref())
@@ -1152,6 +1174,7 @@ impl Kernel {
             base,
             target: Arc::new(target),
             approval: None,
+            retain: constraint.map_or_else(Vec::new, |(_, ids)| ids.to_vec()),
         };
         self.drive_tree(request, allow_async).await
     }
@@ -1214,11 +1237,22 @@ impl Kernel {
                 }
             }
         }
-        if request.approval.is_none() && !request.target.retain_on_refresh.is_empty() {
+        let mut retain = request
+            .retain
+            .iter()
+            .chain(
+                request
+                    .target
+                    .retain_on_refresh
+                    .iter()
+                    .filter(|_| request.approval.is_none()),
+            )
+            .peekable();
+        if retain.peek().is_some() {
             let changes = scope
                 .ok_or(PrepareError::StaleRegistry)?
                 .changes(&selection);
-            for &id in &request.target.retain_on_refresh {
+            for &id in retain {
                 if !changes.contains(&ComponentChange::Retain(id)) {
                     return Err(PrepareError::RetentionRequired(id));
                 }
@@ -1261,7 +1295,8 @@ impl Kernel {
                 .collect();
             s.availability.capture(&all)
         });
-        let work = self.reserve_preparation(&mut state, name, &selection, basis)?;
+        let mut work = self.reserve_preparation(&mut state, name, &selection, basis)?;
+        work.retain.clone_from(&request.retain);
         #[cfg(feature = "ctx")]
         let work = {
             let mut work = work;

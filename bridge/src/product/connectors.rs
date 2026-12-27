@@ -75,7 +75,7 @@ impl<'a> Planned<'a> {
         external: Option<&'a Driver>,
     ) -> Result<()> {
         #[cfg(feature = "tls")]
-        if row.name == "aios-bridge/listen"
+        if row.name == "bridge/listen"
             && let Some(addr) = s.address.as_ref()
         {
             for plan in plans.iter_mut() {
@@ -119,7 +119,7 @@ impl<'a> Planned<'a> {
             return Ok(Self::Driver(id, s.driver.clone(), dir.into(), driver));
         }
         #[cfg(feature = "process")]
-        if row.name == "aios-bridge/spawn" {
+        if row.name == "bridge/spawn" {
             if s.address.is_some() || s.uid.is_some() || s.tls.is_some() {
                 return Err("unexpected spawn settings".into());
             }
@@ -132,8 +132,8 @@ impl<'a> Planned<'a> {
             return Err("unexpected transport driver".into());
         }
         let listen = match row.name.as_str() {
-            "aios-bridge/listen" => true,
-            "aios-bridge/dial" => false,
+            "bridge/listen" => true,
+            "bridge/dial" => false,
             _ => return Err(format!("unsupported transport {}", row.name).into()),
         };
         let address = s.address.as_deref().ok_or("missing address")?;

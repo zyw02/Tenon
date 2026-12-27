@@ -13,10 +13,12 @@ path = "src/main.rs"
 doc = false
 
 [features]
-default = []
+default = ["bridge"]
+bridge = ["dep:bridge", "tokio/net"]
 examples = ["dep:plugin-contracts"]
 
 [dependencies]
+bridge = { path = "../bridge", optional = true, features = ["routing"] }
 plugin-sdk = { path = "../sdk", features = ["wire"] }
 dylib-loader = { package = "plugin-dylib-host", path = "../native/dylib", features = ["services"] }
 plugin-contracts = { path = "../sdk/interop/contracts", optional = true }
@@ -26,3 +28,13 @@ libc = "0.2"
 ring = "0.17"
 object = { version = "0.37", default-features = false, features = ["read_core", "elf", "std", "unaligned"] }
 tokio = { workspace = true, features = ["macros", "rt", "sync", "time", "signal", "io-std", "io-util"] }
+
+# Build the optional embedded acceptance client in this workspace so the
+# loader and the CLI-built images have the exact same Rust ABI.
+[[test]]
+name = "distributed_profile"
+path = "../verification/distributed-profile/acceptance.rs"
+required-features = ["bridge"]
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(verus_keep_ghost)'] }

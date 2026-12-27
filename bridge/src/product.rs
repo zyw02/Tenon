@@ -223,6 +223,37 @@ pub struct ProductBuilder {
     configured: BTreeMap<Id, Allowed>,
     drivers: BTreeMap<String, Driver>,
 }
+/// Local profile selections for adapters registered by the host.
+pub struct ProductSelections<'a> {
+    configured: &'a mut BTreeMap<Id, Allowed>,
+}
+impl ProductSelections<'_> {
+    /// Decode one selected component and its local dependency bindings.
+    /// The selection must belong to the factory named by the profile row.
+    pub fn selection(
+        &mut self,
+        id: Id,
+        configure: impl Fn(&Value) -> Result<ComponentSelection<'static>> + Send + Sync + 'static,
+    ) -> Result<()> {
+        if self.configured.contains_key(id) {
+            return Err("duplicate configuration decoder".into());
+        }
+        self.configured.insert(
+            id,
+            Allowed {
+                id,
+                configure: Arc::new(move |value| {
+                    let selection = configure(value)?;
+                    if selection.id() != id {
+                        return Err("selection changed the registered plugin id".into());
+                    }
+                    Ok(selection)
+                }),
+            },
+        );
+        Ok(())
+    }
+}
 impl Default for ProductBuilder {
     fn default() -> Self {
         Self::new()
@@ -252,18 +283,15 @@ impl ProductBuilder {
         id: Id,
         decode: impl Fn(&Value) -> Result<C> + Send + Sync + 'static,
     ) -> Result<&mut Self> {
-        if self.configured.contains_key(id) {
-            return Err("duplicate configuration decoder".into());
+        ProductSelections {
+            configured: &mut self.configured,
         }
-        self.configured.insert(
-            id,
-            Allowed {
-                id,
-                configure: Arc::new(move |v| Ok(ComponentSelection::configured(id, decode(v)?))),
-            },
-        );
+        .selection(id, move |value| {
+            Ok(ComponentSelection::configured(id, decode(value)?))
+        })?;
         Ok(self)
     }
+
     /// Optional transports are compiled into the host. Their settings can
     /// only come from a local connection row's driver field.
     pub fn driver(
@@ -273,7 +301,7 @@ impl ProductBuilder {
     ) -> Result<&mut Self> {
         if !valid(id)
             || id.contains(':')
-            || id.starts_with("aios-bridge/")
+            || id.starts_with("bridge/")
             || self.drivers.contains_key(id)
         {
             return Err("invalid or duplicate connection driver".into());
@@ -281,9 +309,28 @@ impl ProductBuilder {
         self.drivers.insert(id.to_string(), Box::new(start));
         Ok(self)
     }
-    pub async fn start(mut self, config: NodeConfig) -> Result<Product> {
+    pub async fn start(self, config: NodeConfig) -> Result<Product> {
+        self.start_with(config, |_, _| Ok(())).await
+    }
+
+    /// Install deployment-owned node adapters before selecting the profile.
+    /// Use the node builder to register routing pools and discovery sources.
+    /// Selection decoders can route named dependencies for those factories.
+    pub async fn start_with(
+        mut self,
+        config: NodeConfig,
+        install: impl FnOnce(&mut NodeBuilder, &mut ProductSelections<'_>) -> Result<()>,
+    ) -> Result<Product> {
         config.check()?;
         self.limits.validate()?;
+        let mut builder = NodeBuilder::from_builder(&config.id, config.scope(), self.kernel);
+        builder.limits(self.limits);
+        install(
+            &mut builder,
+            &mut ProductSelections {
+                configured: &mut self.configured,
+            },
+        )?;
         let mut inventory = Inventory {
             factories: BTreeMap::new(),
             links: Default::default(),
@@ -291,7 +338,7 @@ impl ProductBuilder {
             private: Default::default(),
             directory: config.directory.clone(),
         };
-        for m in self.kernel.manifests() {
+        for m in builder.kernel().manifests() {
             let id = m.id;
             let factory = self.configured.remove(id).unwrap_or_else(|| Allowed {
                 id,
@@ -309,19 +356,17 @@ impl ProductBuilder {
         if !self.configured.is_empty() {
             return Err("decoder without matching factory".into());
         }
-        let mut builder = NodeBuilder::from_builder(&config.id, config.scope(), self.kernel);
-        builder.limits(self.limits);
         let mut connections = Vec::new();
         for row in &config.rows {
             let external = self.drivers.get(&row.name);
-            if !row.name.starts_with("aios-bridge/") && external.is_none() {
+            if !row.name.starts_with("bridge/") && external.is_none() {
                 continue;
             }
             if row.id == config.id {
                 return Err("a node cannot connect to itself".into());
             }
             let settings: ConnectionSettings = serde_json::from_value(row.config.clone())?;
-            let peer = builder.peer(&row.id);
+            let mut peer = Peer::new(&row.id);
             if settings.takeover {
                 peer.takeover();
             }
@@ -350,6 +395,7 @@ impl ProductBuilder {
                 }
                 peer.plugins.insert(allowed.id, allowed.clone());
             }
+            builder.add_peer(peer)?;
             Planned::add(
                 &mut connections,
                 row,

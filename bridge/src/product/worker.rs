@@ -23,7 +23,7 @@ enum Side {
     Listen(TcpListener),
     Dial(String, String),
 }
-/// A dedicated mTLS endpoint for an AIOS/1 runtime using stdio. One
+/// A dedicated mTLS endpoint for a bridge/1 runtime using stdio. One
 /// authenticated controller owns this application for the life of a connection.
 pub struct Worker {
     id: String,

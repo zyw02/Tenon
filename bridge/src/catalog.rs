@@ -82,7 +82,7 @@ impl Catalog {
             || self.listeners.len() > 4096
             || (!self.listeners.is_empty() && !self.topics.contains(&events::marker()))
             || self.topics.iter().any(|t| {
-                (t.name == "aios.bridge.paths" && *t != events::marker())
+                (t.name == "bridge.paths" && *t != events::marker())
                     || !matches!(
                         t.mode.as_str(),
                         "emit" | "parallel" | "serial" | "bail" | "waterfall"
@@ -195,8 +195,16 @@ impl Peer {
     ) -> Result<()> {
         for (&local, &codec) in codecs {
             let key = Key::local(local);
-            if matches!(key.service.as_str(), "aios.bridge.inbox" | "aios.admission")
-                || self.private.contains(&key.service)
+            if matches!(
+                key.service.as_str(),
+                "bridge.inbox"
+                    | "aios.admission"
+                    | "bridge.routing"
+                    | "ctx.node-source"
+                    | "ctx.binding-store"
+                    | "ctx.binding-handoff"
+                    | "ctx.binding-recovery"
+            ) || self.private.contains(&key.service)
             {
                 continue;
             }
@@ -257,6 +265,8 @@ pub(crate) struct Published {
 
 pub(crate) struct Publisher {
     previous: BTreeMap<Key, Published>,
+    #[cfg(feature = "routing")]
+    draining: BTreeSet<Key>,
     events: (Vec<Topic>, Vec<ListenerRoute>),
     serial: u64,
     lease: u64,
@@ -265,6 +275,8 @@ impl Publisher {
     pub fn new() -> Self {
         Self {
             previous: BTreeMap::new(),
+            #[cfg(feature = "routing")]
+            draining: BTreeSet::new(),
             events: Default::default(),
             serial: 0,
             lease: 0,
@@ -395,7 +407,24 @@ impl Publisher {
             Some(bus) => bus.catalog(node, peer, snapshot)?,
             None => Default::default(),
         };
+        // A gateway can stop accepting new bindings without being replaced.
+        // Republish its authorized catalog once, preserving each lease and
+        // endpoint. Old peers can ignore this hint and continue to inspect.
+        #[cfg(feature = "routing")]
+        let refreshed = {
+            let draining = offers
+                .keys()
+                .filter(|key| node.members.draining(key))
+                .cloned()
+                .collect();
+            let changed = self.draining != draining;
+            self.draining = draining;
+            changed
+        };
+        #[cfg(not(feature = "routing"))]
+        let refreshed = false;
         if self.serial != 0
+            && !refreshed
             && events == self.events
             && offers.len() == self.previous.len()
             && offers.iter().all(|(key, value)| {

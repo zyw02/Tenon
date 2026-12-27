@@ -15,6 +15,8 @@ mod protocol;
 #[cfg(feature = "frame-codec")]
 pub mod protocol;
 mod relay;
+#[cfg(feature = "routing")]
+pub mod routing;
 mod rules;
 mod transport;
 
@@ -24,7 +26,7 @@ pub use link::{Connection, RemoteListener, RemoteService, Status};
 pub use policy::{Limits, Peer};
 #[cfg(all(feature = "tls", feature = "process"))]
 pub use product::Worker;
-pub use product::{NodeConfig, Product, ProductBuilder, Rollout, Row};
+pub use product::{NodeConfig, Product, ProductBuilder, ProductSelections, Rollout, Row};
 pub use transport::Supervisor;
 #[cfg(feature = "tls")]
 pub use transport::Tls;

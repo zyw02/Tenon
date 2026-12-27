@@ -309,7 +309,7 @@ impl BlockingPool {
         }
         let pool = self.clone();
         match std::thread::Builder::new()
-            .name("aios-blocking".into())
+            .name("blocking".into())
             .spawn(move || pool.work())
         {
             Ok(_) => state.workers += 1,

@@ -7,7 +7,7 @@ publish = false
 description = "One author API for Rust plugins, resident or independently loaded"
 
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(plugin_image)'] }
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(plugin_image)', 'cfg(verus_keep_ghost)'] }
 
 [features]
 default = ["scheduling"]

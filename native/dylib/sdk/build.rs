@@ -62,6 +62,8 @@ fn main() {
             }
         }
         inputs.push(PathBuf::from("src/services.rs"));
+        inputs.push(PathBuf::from("src/receipt.rs"));
+        inputs.push(PathBuf::from("src/routing.rs"));
         inputs.push(PathBuf::from("src/events.rs"));
         inputs.push(PathBuf::from("src/scope.rs"));
         inputs.push(PathBuf::from("src/config.rs"));
@@ -73,6 +75,9 @@ fn main() {
         inputs.push(PathBuf::from("src/cleanup.rs"));
         inputs.push(PathBuf::from("../../../sdk/src/property.rs"));
         inputs.push(PathBuf::from("../../../sdk/src/logging.rs"));
+        inputs.push(PathBuf::from("../../../sdk/src/routing_values.rs"));
+        inputs.push(PathBuf::from("../../../sdk/src/affinity_rules.rs"));
+        inputs.push(PathBuf::from("../../../sdk/src/affinity_values.rs"));
         inputs.push(PathBuf::from("src/provision.rs"));
         inputs.push(PathBuf::from("src/effects.rs"));
         inputs.push(PathBuf::from("../../../sdk/macros/src/lib.rs"));

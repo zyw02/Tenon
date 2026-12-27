@@ -241,6 +241,94 @@ fn advertisements_cannot_loop_duplicate_or_take_the_inbox_lease() {
         assert!(bad.validate("B", "A").is_err());
     }
 }
+#[test]
+fn link_limits_keep_full_timer_precision_and_independent_deadlines() {
+    let floor = Duration::from_millis(1);
+    let ns = Duration::from_nanos(1);
+    let day = Duration::from_secs(86_400);
+    let mut policy = Limits {
+        heartbeat: floor,
+        idle: floor + ns,
+        timeout: day,
+        handshake: floor,
+        ..limits()
+    };
+    assert!(policy.validate().is_ok());
+    for (beat, idle) in [
+        (floor - ns, day),
+        (floor, floor),
+        (day, floor),
+        (floor, day + ns),
+    ] {
+        policy.heartbeat = beat;
+        policy.idle = idle;
+        assert!(policy.validate().is_err(), "{beat:?}, {idle:?}");
+    }
+    policy.heartbeat = floor;
+    policy.idle = day;
+    policy.timeout = floor;
+    policy.handshake = day;
+    assert!(policy.validate().is_ok());
+    for invalid in [Duration::ZERO, floor - ns, day + ns, Duration::MAX] {
+        assert!(
+            Limits {
+                timeout: invalid,
+                ..policy
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            Limits {
+                handshake: invalid,
+                ..policy
+            }
+            .validate()
+            .is_err()
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn incomplete_input_and_local_pings_cannot_extend_the_read_deadline() -> Result<()> {
+    use tokio::{
+        io::AsyncWriteExt,
+        time::{Instant, advance, timeout},
+    };
+
+    let mut b = NodeBuilder::new("A", "local");
+    b.limits(Limits {
+        heartbeat: Duration::from_millis(50),
+        idle: Duration::from_millis(230),
+        timeout: Duration::from_secs(12),
+        ..limits()
+    });
+    host::register(b.kernel(), Manifest::new("trace"), |_| Ok(()))?;
+    b.peer("B");
+    let (node, link, mut peer) = open(b).await?;
+    Frame::read(&mut peer, MTU).await?;
+    sync(&link, &mut peer, &Catalog::default()).await?;
+    // Keep the link healthy well beyond one idle window.
+    for index in 1..=6 {
+        let sent = timeout(Duration::from_millis(75), Frame::read(&mut peer, MTU)).await??;
+        assert_eq!((sent.tag, sent.serial), (Tag::Ping, index));
+        Frame::new(Tag::Pong, index, 0, vec![])
+            .write(&mut peer, MTU)
+            .await?;
+        tokio::task::yield_now().await;
+    }
+    let start = Instant::now();
+    advance(Duration::from_millis(150)).await;
+    assert!(node.status("B")?.ready);
+    // A partial header cannot start the frame's idle timer over again.
+    peer.write_all(&[0, 0]).await?;
+    let end = timeout(Duration::from_millis(160), link.wait()).await?;
+    assert!(end.is_err());
+    assert!(start.elapsed() >= Duration::from_millis(230));
+    assert!(!node.status("B")?.connected);
+    Ok(())
+}
+
 #[tokio::test(start_paused = true)]
 async fn silent_peer_times_out_and_never_claims_a_ready_link() -> Result<()> {
     let mut b = NodeBuilder::new("A", "local");

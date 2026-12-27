@@ -271,7 +271,7 @@ impl Host {
             }
             let (tx, rx) = mpsc::sync_channel(1);
             let worker = thread::Builder::new()
-                .name(format!("aios-rust-{serial}"))
+                .name(format!("plugin-rust-{serial}"))
                 .spawn(move || {
                     // SAFETY: only unsafe Artifact::approved can supply the pinned
                     // digest. Image::prepare checks it before loading any bytes.

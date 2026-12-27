@@ -89,13 +89,13 @@ Rust 插件统一从 `plugin_sdk::prelude::*` 导入接口。`#[plugin]` 声明�
 | [JS / TS 接口](#sdk-10) | 日志格式 · Cordis | `Formatter`、`defaultFormatters`、`c16`、`c256` | 格式化日志消息及颜色 |
 | [JS / TS 接口](#sdk-10) | 上下文工具 · Cordis | `Tracker`、`symbols`、`isConstructor`、`isObject`、`joinPrototype`、`getPropertyDescriptor`、`getTraceable`、`withProps`、`createCallable` | 处理上下文代理、属性和对象类型 |
 | [JS / TS 接口](#sdk-10) | 错误工具 · Cordis | `composeError`、`buildOuterStack` | 组合错误信息与调用栈 |
-| [跨节点装配](#sdk-11) | 节点配置 · aios_bridge | `NodeConfig`、`ProductBuilder`、`Product`、`Rollout`、`Row` | 加载节点配置、更新选配项并获取结果 |
-| [跨节点装配](#sdk-11) | 节点授权 · aios_bridge | `NodeBuilder`、`Peer`、`Limits`、`Node` | 设置对端、授权边界和资源限制 |
-| [跨节点装配](#sdk-11) | 连接状态 · aios_bridge | `Connection`、`Supervisor`、`Status`、`LinkLoad`、`OutcomeUnknown` | 观察连接、负载和未确认的结果 |
-| [跨节点装配](#sdk-11) | 远端目录 · aios_bridge | `RemoteService`、`RemoteListener` | 查询可用服务与监听路径 |
-| [跨节点装配](#sdk-11) | 运行支持 · aios_bridge | `drive_sync`、`Result`、`sdk` | 驱动同步调用，复用 SDK 接口与结果类型 |
-| [跨节点装配](#sdk-11) | 可选传输 · aios_bridge | `Tls`、`Worker` | TLS 传输依赖 tls，子进程还需 process |
-| [跨节点装配](#sdk-11) | 帧编解码 · aios_bridge | `protocol` | 启用 frame-codec 时公开协议模块 |
+| [跨节点装配](#sdk-11) | 节点配置 · bridge | `NodeConfig`、`ProductBuilder`、`Product`、`Rollout`、`Row` | 加载节点配置、更新选配项并获取结果 |
+| [跨节点装配](#sdk-11) | 节点授权 · bridge | `NodeBuilder`、`Peer`、`Limits`、`Node` | 设置对端、授权边界和资源限制 |
+| [跨节点装配](#sdk-11) | 连接状态 · bridge | `Connection`、`Supervisor`、`Status`、`LinkLoad`、`OutcomeUnknown` | 观察连接、负载和未确认的结果 |
+| [跨节点装配](#sdk-11) | 远端目录 · bridge | `RemoteService`、`RemoteListener` | 查询可用服务与监听路径 |
+| [跨节点装配](#sdk-11) | 运行支持 · bridge | `drive_sync`、`Result`、`sdk` | 驱动同步调用，复用 SDK 接口与结果类型 |
+| [跨节点装配](#sdk-11) | 可选传输 · bridge | `Tls`、`Worker` | TLS 传输依赖 tls，子进程还需 process |
+| [跨节点装配](#sdk-11) | 帧编解码 · bridge | `protocol` | 启用 frame-codec 时公开协议模块 |
 | [跨节点装配](#sdk-11) | 帧与握手 · bridge · protocol | `Frame`、`Tag`、`Hello`、`Ack`、`VERSION`、`MAX_HOPS`、`HEADER`、`MAX_REVISION` | 描述帧、握手、确认和协议限制 |
 | [跨节点装配](#sdk-11) | 目录项 · bridge · protocol | `Key`、`Offer`、`Topic`、`Catalog`、`ListenerRoute` | 描述公开服务、主题和监听路径 |
 | [跨节点装配](#sdk-11) | JS 节点 · JS / TS 节点 | `CordisComponent`、`CordisPeerOptions`、`serveCordisPeer` | 配置本地工厂，建立节点通信 |
@@ -1137,7 +1137,7 @@ export function routeLocalServices(ctx: Context, options: DelegatedRouteOptions)
 
 ## 11　节点连接与远程装配
 
-`aios-bridge` 是可选的宿主模块。宿主将授权的远端服务绑定到本地作用域，插件通过 [ctx 服务接口](ctx.md#ctx-03) 调用。
+`bridge` 是可选的宿主模块。宿主将授权的远端服务绑定到本地作用域，插件通过 [ctx 服务接口](ctx.md#ctx-03) 调用。
 
 远端仅能提交已授权的插件别名与 JSON 配置。提供端管理插件工厂、配置校验、方法权限和资源上限。连接代次、序号与授权号由节点协议在信封外传递。
 
@@ -1218,7 +1218,7 @@ pub async fn start(self, config: NodeConfig) -> Result<Product>
 
 | 传输 | 接口 | 前置条件 |
 |---|---|---|
-| 同机子进程 | `aios-bridge/spawn` | 启用 `process` 特性，启动程序及参数由本地配置确定，标准输入输出专用于协议帧 |
+| 同机子进程 | `bridge/spawn` | 启用 `process` 特性，启动程序及参数由本地配置确定，标准输入输出专用于协议帧 |
 | Unix 域套接字 | `attach_local`、`listen_local`、`dial_local` | 核对对端 UID，限制套接字目录访问权限 |
 | 跨设备 TCP | `accept_tls`、`connect_tls`、`listen_tls`、`dial_tls` | 启用 `tls` 特性。双向证书认证，绑定节点身份和叶证书，拨号端校验服务名 |
 | 已认证字节流 | `attach_authenticated`、`serveCordisPeer` | 调用方保障对端身份、通信完整性及机密性 |

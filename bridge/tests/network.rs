@@ -1,5 +1,5 @@
 #![cfg(all(unix, feature = "tls"))]
-use aios_bridge::{Node, NodeBuilder, Result, Tls};
+use bridge::{Node, NodeBuilder, Result, Tls};
 use plugin_sdk::{
     host::{self, Target},
     prelude::*,
@@ -21,7 +21,7 @@ impl Certs {
     fn issue() -> Result<Self> {
         static N: AtomicUsize = AtomicUsize::new(0);
         let name = format!(
-            "aios-certs-{}-{}",
+            "certs-{}-{}",
             std::process::id(),
             N.fetch_add(1, Ordering::SeqCst)
         );
@@ -119,7 +119,7 @@ async fn tls_disconnect_revokes_both_ends_replays_only_selection_not_inflight_ca
     let err = timeout(Duration::from_secs(5), &mut work)
         .await?
         .expect_err("disconnected");
-    assert!(err.is::<aios_bridge::OutcomeUnknown>(), "{err:?}");
+    assert!(err.is::<bridge::OutcomeUnknown>(), "{err:?}");
     timeout(Duration::from_secs(5), async {
         while c.kernel().service::<WriterService>("account").is_some() {
             tokio::task::yield_now().await
@@ -177,13 +177,13 @@ async fn a_valid_ca_does_not_replace_host_or_peer_identity_checks() -> Result<()
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn configured_peers_share_one_listener_and_only_replace_their_own_generation() -> Result<()> {
-    use aios_bridge::{NodeConfig, ProductBuilder};
+    use bridge::{NodeConfig, ProductBuilder};
     use serde_json::json;
     let certs = Certs::issue()?;
     let root = certs.0.join("edge");
     let row = |id: &str, leaf: &str| {
         json!({
-            "id":id,"name":"aios-bridge/listen",
+            "id":id,"name":"bridge/listen",
             "config":{"address":"tls://127.0.0.1:0","scope":id,"takeover":true,
                 "tls":{"ca":root.join("ca.der"),"chain":[root.join("edge.der")],"key":root.join("edge.key.der"),"peer":root.join(format!("{leaf}.der"))}}
         })
@@ -240,4 +240,38 @@ async fn configured_peers_share_one_listener_and_only_replace_their_own_generati
     assert_eq!(edge.node().status("other")?.epoch, other);
     tokio::try_join!(third.close(), independent.close())?;
     edge.close().await
+}
+
+#[test]
+fn peer_pins_are_one_to_one_and_snapshot_local() -> Result<()> {
+    let certs = Certs::issue()?;
+    let initial = certs.identity("control", "edge", "edge")?;
+    let leaf = fs::read(certs.0.join("control/edge.der"))?;
+    let other = fs::read(certs.0.join("control/control.der"))?;
+    assert!(initial.clone().trust("duplicate", leaf).is_err());
+    assert!(initial.clone().trust("edge", other.clone()).is_err());
+    assert!(initial.clone().trust("empty", vec![]).is_err());
+    let changed = initial.clone().trust("second", other.clone())?;
+    assert!(changed.trust("another", other.clone()).is_err());
+    initial.trust("another", other)?;
+    Ok(())
+}
+
+#[test]
+#[ignore = "measure a large pin table, excluding handshakes"]
+fn measure_pin_index() -> Result<()> {
+    // Synthetic public pin bytes with a shared prefix. No connection or
+    // certificate validation is being timed here.
+    let certs = Certs::issue()?;
+    let base = certs.identity("control", "edge", "edge")?;
+    let start = std::time::Instant::now();
+    let mut tls = base;
+    for i in 0u32..4096 {
+        let mut pin = vec![0; 512];
+        pin[64..68].copy_from_slice(&i.to_be_bytes());
+        tls = tls.trust(&format!("peer-{i}"), pin)?;
+    }
+    println!("4096 pins registration-us={}", start.elapsed().as_micros());
+    assert!(tls.trust("other", vec![0; 512]).is_err());
+    Ok(())
 }

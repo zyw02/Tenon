@@ -1651,3 +1651,120 @@ mod peer_waits {
         }
     }
 }
+
+#[test]
+fn paired_clients_require_the_same_named_provider_and_do_not_retarget_siblings() {
+    use kernel::{ClientService, ComponentSelection, ServiceProxy};
+
+    struct Companion;
+    impl Service for Companion {
+        type Api = ();
+        const ID: ServiceId = ServiceId {
+            name: "companion",
+            major: 1,
+        };
+    }
+    impl ClientService for Companion {
+        type Client<'a> = ServiceProxy<'a, Self>;
+        fn client(proxy: ServiceProxy<'_, Self>) -> Self::Client<'_> {
+            proxy
+        }
+    }
+    let mut b = KernelBuilder::new();
+    b.register(
+        Manifest::new("pair")
+            .provide_named::<Companion>("pair", 0)
+            .provide_named::<Companion>("split", 0)
+            .provide_named::<Companion>("other", 0)
+            .provide_named::<Value>("pair", 0),
+        |ctx| {
+            ctx.provide_named::<Companion>("pair", Box::new(()))?;
+            ctx.provide_named::<Companion>("split", Box::new(()))?;
+            ctx.provide_named::<Companion>("other", Box::new(()))?;
+            ctx.provide_named::<Value>("pair", Box::new(7))
+        },
+    )
+    .unwrap();
+    b.register(
+        Manifest::new("unrelated").provide_named::<Value>("split", 0),
+        |ctx| ctx.provide_named::<Value>("split", Box::new(8)),
+    )
+    .unwrap();
+    b.register(
+        Manifest::new("caller")
+            .provide::<Value>(0)
+            .inject_named::<Companion>("pair", 0)
+            .inject_named::<Companion>("split", 0)
+            .inject_named::<Companion>("other", 0)
+            .inject_named::<Value>("pair", 0)
+            .inject_named::<Value>("split", 0)
+            .inject_named::<Value>("other", 0),
+        |ctx| ctx.provide::<Value>(Box::new(0)),
+    )
+    .unwrap();
+    let k = b.build();
+    k.set_target(
+        "s",
+        Target::new(&[
+            ComponentSelection::new("pair"),
+            ComponentSelection::new("unrelated"),
+            ComponentSelection::new("caller").bind_dependency::<Value>(Some("other"), Some("pair")),
+        ]),
+    )
+    .unwrap();
+    k.service::<Value>("s")
+        .unwrap()
+        .call(|_, ctx| {
+            let a = ctx.paired_client::<Value, Companion>("pair", 1_u8).unwrap();
+            let b = ctx.paired_client::<Value, Companion>("pair", 2_u8).unwrap();
+            let plain = ctx.get_named::<Value>("pair").unwrap().unwrap();
+            let read = |proxy: &ServiceProxy<'_, Value>| {
+                proxy
+                    .invoke(|v, call| {
+                        assert_eq!(*v, 7);
+                        call.call_attachment::<u8>().copied()
+                    })
+                    .unwrap()
+            };
+            assert_eq!((read(&a), read(&plain), read(&b)), (Some(1), None, Some(2)));
+            for name in ["split", "other", "undeclared"] {
+                assert!(ctx.paired_client::<Value, Companion>(name, 3_u8).is_err());
+            }
+        })
+        .unwrap();
+}
+
+#[cfg(feature = "scheduling")]
+#[test]
+fn checking_a_binding_does_not_pin_it_or_follow_a_reused_name() {
+    let mut builder = KernelBuilder::new();
+    for id in ["first", "second"] {
+        builder
+            .register(
+                Manifest::new(id).provide_named::<Value>("input", 0),
+                |ctx| ctx.provide_named::<Value>("input", Box::new(1)),
+            )
+            .unwrap();
+    }
+    builder
+        .register(Manifest::new("other"), |_| Ok(()))
+        .unwrap();
+    let kernel = builder.build();
+    let choose = |names| kernel.set_target("s", Target::from_ids(names)).unwrap();
+    choose(&["first"]);
+    let old = kernel.service_named::<Value>("s", "input").unwrap();
+    assert!(old.is_current());
+    choose(&["first", "other"]);
+    assert!(old.is_current());
+    choose(&["second"]);
+    assert!(!old.is_current());
+    choose(&[]);
+    choose(&["first"]);
+    assert!(!old.is_current());
+    assert!(
+        kernel
+            .service_named::<Value>("s", "input")
+            .unwrap()
+            .is_current()
+    );
+}

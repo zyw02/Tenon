@@ -6,7 +6,7 @@ use std::sync::Weak;
 
 pub(crate) fn marker() -> Topic {
     Topic {
-        name: "aios.bridge.paths".into(),
+        name: "bridge.paths".into(),
         major: 1,
         minor: 0,
         mode: "emit".into(),
@@ -107,7 +107,7 @@ impl Table {
                 p.transit
                     && !known.contains(s.key.service.as_str())
                     && !p.private.contains(&s.key.service)
-                    && !s.key.service.starts_with("aios.bridge.")
+                    && !s.key.service.starts_with("bridge.")
                     && s.key.service != "aios.admission"
             })
             .map(|offer| (offer.lease, offer.clone()))

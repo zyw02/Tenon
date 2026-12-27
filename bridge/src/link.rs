@@ -99,6 +99,9 @@ pub(crate) struct Port {
     attaching: tokio::sync::Mutex<()>,
 }
 impl Port {
+    pub(crate) fn snapshot(&self) -> Status {
+        self.status.borrow().clone()
+    }
     pub fn new(mut policy: Peer) -> Self {
         let desired = Mutex::new(std::mem::take(&mut policy.desired));
         Self {
@@ -110,6 +113,34 @@ impl Port {
             attaching: Default::default(),
         }
     }
+    #[cfg(feature = "routing")]
+    pub(crate) async fn wait_for_route(&self) {
+        let mut status = self.status.subscribe();
+        let _ = status
+            .wait_for(|s| s.connected && s.ready && !s.suspended)
+            .await;
+    }
+
+    #[cfg(feature = "routing")]
+    pub(crate) fn route_wire(&self) -> Option<Arc<Wire>> {
+        let wire = lock(&self.current).upgrade()?;
+        let status = self.status.borrow();
+        (status.ready
+            && status.connected
+            && !status.suspended
+            && status.epoch == wire.local.epoch
+            && !wire.stop.is_cancelled()
+            && !wire.finish.is_cancelled())
+        .then_some(wire)
+    }
+
+    #[cfg(feature = "routing")]
+    pub(crate) fn revoke(&self) {
+        if let Some(wire) = lock(&self.current).upgrade() {
+            wire.stop.cancel();
+        }
+    }
+
     fn open(&self, wire: &Arc<Wire>) -> mpsc::Receiver<Edit> {
         let (tx, rx) = mpsc::channel(1);
         *lock(&self.current) = Arc::downgrade(wire);
@@ -200,7 +231,7 @@ impl Connection {
 }
 
 impl Node {
-    /// Only names from the local configuration. No paths or credentials.
+    /// Only fixed peers from the local configuration. Dynamic members are separate.
     pub fn peers(&self) -> impl Iterator<Item = &str> {
         self.0.peers.keys().map(String::as_str)
     }
@@ -210,7 +241,7 @@ impl Node {
         Ok(lock(&self.0.port(id)?.current).upgrade().map(|w| w.load()))
     }
     pub fn status(&self, id: &str) -> Result<Status> {
-        Ok(self.0.port(id)?.status.borrow().clone())
+        Ok(self.0.port(id)?.snapshot())
     }
     /// Observe the latest peer state without polling. Slow receivers see
     /// the latest snapshot. There is no per-update message backlog.
@@ -234,6 +265,14 @@ impl Node {
     /// desired remote selection; never replay application calls on resume.
     /// Repeating the same operation also waits for a prior retirement.
     pub async fn set_peer_enabled(&self, id: &str, enabled: bool) -> Result<()> {
+        #[cfg(feature = "routing")]
+        if !self.0.peers.contains_key(id) {
+            return Err("update the membership snapshot for a routing member".into());
+        }
+        self.toggle_peer(id, enabled).await
+    }
+
+    pub(crate) async fn toggle_peer(&self, id: &str, enabled: bool) -> Result<()> {
         let port = self.0.port(id)?;
         let _guard = timeout(self.limits().handshake, port.attaching.lock()).await?;
         let suspended = port.status.borrow().suspended;
@@ -339,7 +378,13 @@ impl Node {
     where
         T: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     {
-        let port = self.0.port(id)?;
+        self.attach_port(self.0.port(id)?, stream).await
+    }
+
+    pub(crate) async fn attach_port<T>(&self, port: Arc<Port>, stream: T) -> Result<Connection>
+    where
+        T: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    {
         let activation = port.begin()?;
         let id = port.policy.id.clone();
         let mut limits = self.limits();
@@ -398,11 +443,15 @@ impl Node {
             scope: remote.scope,
             epoch: remote.epoch,
         };
-        let (wire, frames) = Wire::new(local, peer, limits);
+        let (wire, frames) = Wire::new(local, peer, limits, self.0.deadline_clock_skew);
         // Check the authenticated identity, scope and complete hello before
         // letting a replacement displace a live session. Serialize admission
         // per peer so two simultaneous reconnects cannot both publish.
         let _opening = timeout(limits.handshake, port.attaching.lock()).await?;
+        #[cfg(feature = "routing")]
+        if !Arc::ptr_eq(&port, &self.0.port(&id)?) || !self.0.members.admitting(&id) {
+            return Err("peer withdrawn during handshake".into());
+        }
         {
             let current = port.status.borrow();
             if !rules::admit_link(activation, current.activation, current.suspended) {
@@ -421,6 +470,10 @@ impl Node {
         }
         timeout(limits.handshake, self.0.join(&wire)).await??;
         let changes = port.open(&wire);
+        #[cfg(feature = "routing")]
+        if !self.0.members.admitting(&id) {
+            wire.stop.cancel();
+        }
         let status = port.status.subscribe();
         let stop = wire.stop.clone();
         let finish = wire.finish.clone();
@@ -439,6 +492,8 @@ impl Node {
             }
             let port = node.0.port(&id)?;
             port.close(&wire);
+            #[cfg(feature = "routing")]
+            node.0.members.link_changed(&wire, None);
             let cleanup = node.0.withdraw(&wire).await;
             let result = cleanup.and(result);
             if let Err(e) = &result {
@@ -534,7 +589,10 @@ async fn run(
     // the peer has read the frame. Keep draining the other direction until
     // both ends have sent their marker, including simultaneous close().
     let duplex = async {
-        tokio::try_join!(reader(&wire, rx, &control, &events, &mut jobs), writer)?;
+        tokio::try_join!(
+            reader(&node, &wire, rx, &control, &events, &mut jobs),
+            writer
+        )?;
         Ok(())
     };
     let closing = async {
@@ -560,6 +618,7 @@ async fn run(
 }
 
 async fn reader(
+    _node: &Node,
     wire: &Arc<Wire>,
     mut rx: impl AsyncRead + Unpin,
     ctrl: &mpsc::Sender<Frame>,
@@ -599,6 +658,12 @@ async fn reader(
         }
         match f.tag {
             Tag::Request => {
+                // A source may have been withdrawn while this socket is
+                // still draining. Check inbound admission before dispatch.
+                #[cfg(feature = "routing")]
+                if !_node.0.members.admitting(&wire.peer.id) {
+                    return Err("routing source withdrawn".into());
+                }
                 if f.serial <= seq {
                     return Err("replayed service request".into());
                 }

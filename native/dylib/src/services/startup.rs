@@ -88,7 +88,7 @@ impl<'ctx, 'imports> Bootstrap<'ctx, 'imports> {
             biased;
             _=result.closed()=>(),
             answer=Proxy::import_request(imports,&scoped,&service,op,payload,options)=>{
-                let _=result.send(answer.map_err(|e|e.to_string()));
+                let _=result.send(answer.map_err(super::classify::classify));
             }
         }
     }
