@@ -83,7 +83,9 @@ kernel call greeter greet '" Ada "' --plugins "$DIR"
 
 `--config` 接受一个 JSON 值。对象中的重复字段会被拒绝。可以传 `--config '"123"'` 得到字符串，或传 `--config '123'` 得到数字。结构体用法见[读取配置](dylib-api.md#读取配置)。
 
-`dev` 自动批准自己编译的本地代码，只适用于可信源码。默认会话仅含目标插件，使用临时 profile 和独立的批准目录，退出时自动清理。用 Ctrl+C 或 `kernel stop --plugins "$DIR"` 退出。正式交付继续使用 `build`、`check` 和 `install`。
+`dev` 自动批准自己编译的本地代码，只适用于可信源码。默认会话仅含目标插件，使用临时 profile 和独立的批准目录，退出时自动清理。用 Ctrl+C 或 `kernel stop --plugins "$DIR"` 退出。
+
+为了缩短保存后的等待时间，`dev` 只对会话内的临时插件关闭编译优化，调试断言和整数溢出检查与发布版保持一致。宿主、共享库和并发调度策略不变。测量性能和正式交付时请使用 `kernel build` 生成优化后的插件，再用 `kernel check` 和 `kernel install` 校验和安装。
 
 ### 编译插件
 

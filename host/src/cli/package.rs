@@ -101,7 +101,17 @@ pub(super) fn compile(
     let image = stage.0.join(&filename);
     rustc.env("PLUGIN_BUILD_NAME", name);
     if let Some(path) = dependencies {
-        rustc.arg(format!("--emit=link,dep-info={}", path.display()));
+        // Only dev builds disposable images. Keep release cfg and overflow
+        // semantics while saving the optimizer pass on every edit.
+        rustc
+            .args([
+                "-Copt-level=0",
+                "-Cdebug-assertions=no",
+                "-Coverflow-checks=no",
+            ])
+            .arg(format!("--emit=link,dep-info={}", path.display()));
+    } else {
+        rustc.arg(compiler::OPTIMIZE);
     }
     if !spec["contract"].is_null() {
         rustc.arg("--extern").arg(format!(

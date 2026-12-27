@@ -694,7 +694,8 @@ mod greeter {
 <p>开发进程监听入口和 rustc 记录的本地输入，合并连续保存。宿主在标准输出上逐行报告 JSON 状态，构建错误写到标准错误。编译失败、接口不兼容或新实例启动被拒时，旧实例继续服务。修改插件 ID 或契约集合时需要重新启动开发会话。</p>
 <p>如果 <code>--src</code> 指向符号链接，更换链接目标时，<code>dev</code> 会重新读取入口和新目录里的模块。首次编译失败时，rustc 可能尚未列出所需的文件，<code>dev</code> 还会检查入口所在目录下的嵌套 Rust 文件和目录变化。每轮最多检查 4096 个目录项，跳过隐藏目录、<code>target</code>、<code>node_modules</code> 和扫描中遇到的符号链接。修复扫描范围外的文件后，可在入口文件中补一行注释并保存，触发重新编译。</p>
 <p><code>--config</code> 接受一个 JSON 值。对象中的重复字段会被拒绝。可以传 <code>--config '"123"'</code> 得到字符串，或传 <code>--config '123'</code> 得到数字。结构体用法见<a href="#dylib-api--读取配置">读取配置</a>。</p>
-<p><code>dev</code> 自动批准自己编译的本地代码，只适用于可信源码。默认会话仅含目标插件，使用临时 profile 和独立的批准目录，退出时自动清理。用 Ctrl+C 或 <code>kernel stop --plugins "$DIR"</code> 退出。正式交付继续使用 <code>build</code>、<code>check</code> 和 <code>install</code>。</p>
+<p><code>dev</code> 自动批准自己编译的本地代码，只适用于可信源码。默认会话仅含目标插件，使用临时 profile 和独立的批准目录，退出时自动清理。用 Ctrl+C 或 <code>kernel stop --plugins "$DIR"</code> 退出。</p>
+<p>为了缩短保存后的等待时间，<code>dev</code> 只对会话内的临时插件关闭编译优化，调试断言和整数溢出检查与发布版保持一致。宿主、共享库和并发调度策略不变。测量性能和正式交付时请使用 <code>kernel build</code> 生成优化后的插件，再用 <code>kernel check</code> 和 <code>kernel install</code> 校验和安装。</p>
 <h4 id="handbook-runtime--编译插件">编译插件</h4>
 <p><code>build</code> 只编译目标插件。按 <code>plugins/NAME/src/lib.rs</code> 或 <code>NAME/src/lib.rs</code> 组织源码时可直接执行 <code>kernel build NAME</code>。第一个参数指定构建名称，<code>--src</code> 指定包含 <code>apply</code> 的入口文件，<code>--dist</code> 指定输出根目录。工具在独立进程中加载本次构建的动态库并读取声明，不调用 <code>apply</code>。只构建可信源码。</p>
 <p><strong>仅构建服务提供方。</strong> 将 <code>api.rs</code> 和 <code>echo.rs</code> 放在 <code>sdk/interop/basic/</code> 下，执行以下命令。编译器根据 <code>echo.rs</code> 中的 <code>mod api;</code> 自动引入 <code>api.rs</code>。</p>

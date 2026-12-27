@@ -18,6 +18,7 @@ pub(super) const SDK: &str = "libplugin_sdk.rlib";
 pub(super) const CONTRACT: &str = "libplugin_contracts.rlib";
 const ENTRY: &str = "metadata/libplugin_entry.so";
 const AUTHOR: &str = "metadata/libplugin_author.rlib";
+pub(super) const OPTIMIZE: &str = "-Copt-level=3";
 const TOOLCHAIN: &str = "1.98.1";
 const REMAP: &str = "PLUGIN_BUILD_REMAP";
 
@@ -229,12 +230,7 @@ fn copy_profiles(from: &Path, to: &Path) -> Result<()> {
 fn rustc(home: &Path, dep: &str, path: &str) -> Command {
     let mut cmd = Command::new("rustc");
     cmd.env("RUSTUP_TOOLCHAIN", TOOLCHAIN)
-        .args([
-            "--edition=2024",
-            "-Cprefer-dynamic",
-            "-Copt-level=3",
-            "-Cpanic=unwind",
-        ])
+        .args(["--edition=2024", "-Cprefer-dynamic", "-Cpanic=unwind"])
         .arg("-L")
         .arg(format!("dependency={}", home.display()))
         .arg("-L")
@@ -299,22 +295,19 @@ fn compile_kit(home: &Path, examples: bool) -> Result<()> {
         }
     }
     let root = env::current_dir()?;
-    run(rustc(home, "plugin_abi", ABI)
-        .args([
-            "--crate-name",
-            "plugin_sdk",
-            "--cfg",
-            "plugin_image",
-            "--crate-type",
-            "rlib",
-        ])
+    let library = |name: &str, dep: &str, path: &str| {
+        let mut cmd = rustc(home, dep, path);
+        cmd.args([OPTIMIZE, "--crate-name", name, "--crate-type", "rlib"]);
+        cmd
+    };
+    run(library("plugin_sdk", "plugin_abi", ABI)
+        .args(["--cfg", "plugin_image"])
         .arg(root.join("sdk/src/lib.rs"))
         .arg("-o")
         .arg(home.join(SDK))
         .args(&build.paths))?;
     let contract = if examples {
-        run(rustc(home, "plugin_sdk", SDK)
-            .args(["--crate-name", "plugin_contracts", "--crate-type", "rlib"])
+        run(library("plugin_contracts", "plugin_sdk", SDK)
             .arg(root.join("sdk/interop/contracts/src/lib.rs"))
             .arg("-o")
             .arg(home.join(CONTRACT))
@@ -327,8 +320,7 @@ fn compile_kit(home: &Path, examples: bool) -> Result<()> {
     // change its Rust metadata without changing any shared binary, including
     // the precompiled contracts in a kit prepared with --examples.
     fs::copy(release.join("libplugin_entry.so"), home.join(ENTRY))?;
-    run(rustc(home, "plugin_sdk", SDK)
-        .args(["--crate-name", "plugin_author", "--crate-type", "rlib"])
+    run(library("plugin_author", "plugin_sdk", SDK)
         .arg("--extern")
         .arg(format!("plugin_entry={}", home.join(ENTRY).display()))
         .arg(root.join("sdk/src/author.rs"))
