@@ -66,6 +66,40 @@ fn contract_arguments_use_the_existing_sdk_and_manifest() {
 }
 
 #[test]
+fn cleanup_callbacks_bind_their_own_context() {
+    let local: syn::Block = parse_quote!({
+        let ctx = Local;
+        ctx.logger("local");
+        ctx.defer(|ctx| ctx.logger("other"));
+    });
+    let (code, manifest) = lowered(parse_quote!({
+        ctx.defer(|ctx| {
+            ctx.logger("shutdown").info("done");
+            let _ = ctx.get_named(Store, "backup")?;
+            #local
+            Ok(())
+        });
+        ctx.defer(|cleanup| async move {
+            let _ = cleanup.get_group(Store, "all")?;
+            cleanup.service(Store).flush().await
+        });
+        ctx.defer_async(|retired| {
+            Box::pin(async move {
+                retired.logger("retired").info("done");
+                Ok(())
+            })
+        });
+    }));
+    assert!(manifest.is_empty());
+    assert!(code.contains(&quote!(#local).to_string()));
+    assert_eq!(code.matches("logger () . named").count(), 2);
+    assert_eq!(code.matches("defer_async").count(), 2);
+    assert!(code.contains("get_named :: < Store >"));
+    assert!(code.contains("get_group :: < Store >"));
+    assert!(code.contains("service :: < Store >"));
+}
+
+#[test]
 fn isolated_chains_check_keys_and_dispatch_does_not_grant_emit() {
     let (code, manifest) = lowered(parse_quote!({
         ctx.isolate(Local).provide(Public, service)?;

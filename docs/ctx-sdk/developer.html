@@ -7755,8 +7755,10 @@ fn apply(ctx: _, config: Config) {
 </tr>
 </tbody>
 </table></div>
+<p>退出时需要上下文，可以直接写 <code>ctx.defer(|ctx| { ctx.logger("shutdown").info("done"); Ok(()) })</code>。异步清理也能用相同的简写，例如 <code>ctx.defer(|ctx| async move { ctx.logger("shutdown").info("done"); Ok(()) })</code>。</p>
 <p>有初值时直接 <code>ctx.provide(S, value)?</code>，成功后由宿主管理撤销。若需要提前撤回，单实例的公开服务可用 <code>ctx.provide_with_handle::&lt;S&gt;(value)?</code>。预留时保存 <code>let slot = ctx.provide(S)?</code>，等挂载完成后再用 <code>slot.set(value).await?</code>。同一次 <code>apply</code> 中预留后立即 <code>set</code> 会失败。</p>
 <p>入口宏只处理能直接看到的 Rust 调用。在 <code>assert!</code>、<code>format!</code> 等宏中使用结果时，先写 <code>let listeners = ctx.events().dispatch(Ping)?;</code>，再写 <code>assert!(!listeners.is_empty());</code>。宏外可继续使用 <code>ctx.on::&lt;Ping&gt;(handler)</code>、<code>ctx.provide::&lt;S&gt;(value)</code> 等完整形式。</p>
+<p>如果父模块恰好有一个也叫 <code>Ctx</code> 的业务类型，请在插件模块中显式写 <code>use super::Ctx;</code> 或给它起别名。仅写 <code>use super::*;</code> 时，入口宏可能把它当作 SDK 的上下文。</p>
 <p><code>ctx.get(S)?</code> 是 <code>Get</code> 的方法，在入口宏之外也能用。旧模块可导入 <code>use plugin_sdk::compat::Get;</code> 保留 <code>ctx.get::&lt;S&gt;()?</code>。同一模块需要两种写法时，保留 <code>prelude::*</code>，旧调用可写 <code>plugin_sdk::compat::Get::get::&lt;S&gt;(ctx)?</code>。</p>
 <p>可重复触发的异步监听器需要为每次调用保留独立的捕获值。例如，把上面的 <code>Format</code> 监听器换成以下写法，每次进入异步块之前先复制一份日志标签。<code>Request</code> 使用同步的 <code>emit</code>，它的监听器直接返回 <code>Ok(())</code>。</p>
 <div class="snippet"><div class="code-head">RUST<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-rust">let label = "greeter".to_owned();

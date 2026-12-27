@@ -94,9 +94,13 @@ fn apply(ctx: _, config: Config) {
 | 注册异步资源与清理 | `ctx.effect(\|\| async { Ok(\|\| async { Ok(()) }) }).await?`，可在回调后传标签。仅登记退出动作可写 `ctx.defer(\|\| async { Ok(()) })`。 |
 | 等待异步 Hook | `ctx.waterfall(Wrap, id, \|\| async { … }).await?`，契约仍需 `asynchronous = true`。 |
 
+退出时需要上下文，可以直接写 `ctx.defer(|ctx| { ctx.logger("shutdown").info("done"); Ok(()) })`。异步清理也能用相同的简写，例如 `ctx.defer(|ctx| async move { ctx.logger("shutdown").info("done"); Ok(()) })`。
+
 有初值时直接 `ctx.provide(S, value)?`，成功后由宿主管理撤销。若需要提前撤回，单实例的公开服务可用 `ctx.provide_with_handle::<S>(value)?`。预留时保存 `let slot = ctx.provide(S)?`，等挂载完成后再用 `slot.set(value).await?`。同一次 `apply` 中预留后立即 `set` 会失败。
 
 入口宏只处理能直接看到的 Rust 调用。在 `assert!`、`format!` 等宏中使用结果时，先写 `let listeners = ctx.events().dispatch(Ping)?;`，再写 `assert!(!listeners.is_empty());`。宏外可继续使用 `ctx.on::<Ping>(handler)`、`ctx.provide::<S>(value)` 等完整形式。
+
+如果父模块恰好有一个也叫 `Ctx` 的业务类型，请在插件模块中显式写 `use super::Ctx;` 或给它起别名。仅写 `use super::*;` 时，入口宏可能把它当作 SDK 的上下文。
 
 `ctx.get(S)?` 是 `Get` 的方法，在入口宏之外也能用。旧模块可导入 `use plugin_sdk::compat::Get;` 保留 `ctx.get::<S>()?`。同一模块需要两种写法时，保留 `prelude::*`，旧调用可写 `plugin_sdk::compat::Get::get::<S>(ctx)?`。
 

@@ -547,6 +547,8 @@ impl VisitMut for Calls<'_> {
             "on_with_ctx"
                 | "once_with_ctx"
                 | "on_with_ctx_options"
+                | "defer"
+                | "defer_async"
                 | "inject"
                 | "plugin"
                 | "inject_configured"
