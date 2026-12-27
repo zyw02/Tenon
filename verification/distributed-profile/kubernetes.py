@@ -7,6 +7,7 @@ kernel CLI hosts as local processes, with a separate TLS link for each pair.
 
 import argparse
 from contextlib import ExitStack
+from itertools import combinations
 from ipaddress import IPv4Address
 import json
 import os
@@ -29,7 +30,7 @@ SERVICE = "agents"
 PORT = "bridge"
 
 
-def deployment(kubectl, addresses, ca, port):
+def deployment(kubectl, addresses, ca, port, nodes=NODES):
     def create(kind, name, extra, *, labels=None):
         meta = dict(name=name, namespace="lab", labels=labels or {})
         data = dict(apiVersion="v1", kind=kind, metadata=meta, **extra)
@@ -57,7 +58,7 @@ def deployment(kubectl, addresses, ca, port):
     cluster = dict(kind="explicit", server=f"https://127.0.0.1:{port}",
                    ca_file=str(ca), token_file=str(token))
     uids = {}
-    for name in NODES:
+    for name in nodes:
         _, endpoint = addresses[name].split(":")
         pod = create("Pod", name, dict(spec=dict(nodeName="test-host",
             automountServiceAccountToken=False, containers=[
@@ -88,10 +89,10 @@ def live_endpoints(kubectl):
     return found
 
 
-def reserve(address):
+def reserve(address, nodes=NODES):
     with ExitStack() as stack:
         ports = {}
-        for name in ("registry", "p1", *NODES):
+        for name in ("registry", "p1", *nodes):
             sock = stack.enter_context(socket.socket())
             sock.bind((address, 0))
             ports[name] = f"{address}:{sock.getsockname()[1]}"
@@ -133,6 +134,13 @@ def hosts(work, dist, images, addresses, cluster, uids):
     return {n: std.Host(work, n, c, dist, images) for n, c in configs.items()}
 
 
+def set_ready(kubectl, address, name, available=True):
+    status = dict(phase="Running", podIP=address, podIPs=[dict(ip=address)],
+                  conditions=[dict(type="Ready", status="True" if available else "False")])
+    kubectl("patch", "pod", name, "-n", "lab", "--subresource=status", "--type=merge",
+            "-p", json.dumps(dict(status=status)))
+
+
 def exercise(work, dist, images, kubectl, address, ca, port):
     addresses = reserve(address)
     cluster, uids, permissions = deployment(kubectl, addresses, ca, port)
@@ -141,10 +149,7 @@ def exercise(work, dist, images, kubectl, address, ca, port):
     stages = []
 
     def ready(name, available=True):
-        status = dict(phase="Running", podIP=address, podIPs=[dict(ip=address)],
-                      conditions=[dict(type="Ready", status="True" if available else "False")])
-        kubectl("patch", "pod", name, "-n", "lab", "--subresource=status", "--type=merge",
-                "-p", json.dumps(dict(status=status)))
+        set_ready(kubectl, address, name, available)
 
     def stage(entries, providers):
         active = set(entries) | set(providers)
@@ -226,6 +231,185 @@ def exercise(work, dist, images, kubectl, address, ca, port):
             host.kill()
 
 
+MESH_CONTROLLERS = ("c1", "w1")
+MESH_AGENTS = ("w1", "w2", "w3")
+MESH_NODES = ("c1", *MESH_AGENTS)
+
+
+def mesh_hosts(work, dist, images, addresses, cluster, uids):
+    certs = work / "identity"
+    subprocess.run(["sh", REPO / "bridge/verification/identities.sh", certs, "p1", *MESH_NODES],
+                   check=True, capture_output=True, timeout=30)
+    volume = work / "volume"
+    volume.mkdir()
+    lab.write_json(volume / "bindings", [])
+    configs = {"p1": std.profile("p1", addresses, volume, certs, fronts=("c1",))}
+    for name in MESH_NODES:
+        config = std.profile(name, addresses, volume, certs, fronts=("c1",))
+        config["execution"] = std.EXECUTION
+        config["plugins"][0] = std.row(SOURCE, config=dict(namespace="lab", service=SERVICE,
+            port=PORT, local=name, family="ipv4", poll_ms=500, request_timeout_ms=1000,
+            cluster=cluster))
+        network = config["bridge"]
+        if name == "w1":
+            config["plugins"].extend([std.row("controller", discover=["fixture.*"]), std.row("ingress")])
+            network["issuers"] = [dict(plugin="ingress", service="fixture.ingress", issuer="fixture")]
+            for pool in network["pools"]:
+                pool["callers"] = ["controller"]
+        pools = [pool["name"] for pool in network["pools"]]
+        del network["peers"]
+        pins = work / f"{name}-trust"
+        pins.mkdir()
+        network.update(source=SOURCE, listen=addresses[name], timeout_ms=8000,
+                       peer_group=dict(mesh=True, pins=str(pins), capacity=8, server_suffix="test",
+                           imports=pools if name in MESH_CONTROLLERS else [],
+                           exports=pools if name in MESH_AGENTS else [], retain_bound_calls=True))
+        for peer in MESH_NODES:
+            if peer != name:
+                cert = (certs / peer / f"{peer}.der").read_bytes()
+                (pins / f"{peer}.{uids[peer]}.der").write_bytes(cert)
+        require(all(addresses[peer] not in json.dumps(config) for peer in MESH_NODES if peer != name),
+                f"preconfigured remote address in {name}")
+        configs[name] = config
+    return {n: std.Host(work, n, c, dist, images) for n, c in configs.items()}
+
+
+def established_mesh_dials(nodes, active, addresses):
+    """Read only sockets owned by the tested hosts and bounded to mesh listeners."""
+    ports = {int(addresses[name].rsplit(":", 1)[1]): name for name in MESH_NODES}
+    owners = {}
+    for name in active:
+        for fd in Path(f"/proc/{nodes[name].process.pid}/fd").iterdir():
+            try:
+                target = os.readlink(fd)
+            except FileNotFoundError:
+                continue  # The process closed this descriptor after enumeration.
+            if target.startswith("socket:["):
+                owners[target[8:-1]] = name
+    found = []
+    for line in Path("/proc/net/tcp").read_text().splitlines()[1:]:
+        fields = line.split()
+        if fields[3] != "01" or fields[9] not in owners:
+            continue
+        peer = ports.get(int(fields[2].rsplit(":", 1)[1], 16))
+        if peer is not None:
+            found.append((owners[fields[9]], peer))
+    return sorted(found)
+
+
+def exercise_mesh(work, dist, images, kubectl, address, ca, port):
+    addresses = reserve(address, MESH_NODES)
+    cluster, uids, permissions = deployment(kubectl, addresses, ca, port, MESH_NODES)
+    nodes = mesh_hosts(work, dist, images, addresses, cluster, uids)
+    mixed, observer, initial_peer, added_peer = (nodes[name] for name in ("w1", "c1", "w2", "w3"))
+    stages = []
+
+    def ready(name, available=True):
+        set_ready(kubectl, address, name, available)
+
+    def stage(*names):
+        active = set(names)
+        controllers = sorted(active.intersection(MESH_CONTROLLERS))
+        agents = sorted(active.intersection(MESH_AGENTS))
+        require(len(controllers) <= len(agents), (controllers, agents))
+        endpoints = std.until(lambda: live_endpoints(kubectl), lambda rows: rows.keys() == active,
+                              "the EndpointSlice controller's ready mesh endpoints", seconds=20)
+        require(endpoints == {n: dict(uid=uids[n], address=addresses[n]) for n in active}, endpoints)
+        hosts = {}
+        for name in sorted(active):
+            host = nodes[name]
+            peers = active - {name}
+
+            def connected(info):
+                links = info["links"]
+                return (info["directory"] and info["source"]["state"] == "applied"
+                        and links.keys() == {"p1", *peers}
+                        and all(links[n]["ready"] and links[n]["incarnation"] == uids[n] for n in peers))
+
+            info = std.until(host.network, connected, f"{name} to establish its mesh links")
+            roles = ({"controller"} if name in controllers else set()) | ({"agent"} if name in agents else set())
+            boot = host.boots[-1]
+            require((boot["images"].keys() & {"controller", "agent"}) == roles
+                    and SOURCE in boot["images"], boot)
+            selected = host.status()["selected"]
+            require((selected.keys() & {"controller", "agent"}) == roles, selected)
+            hosts[name] = dict(boot=boot, selected=selected, source=info["source"],
+                               peers={n: info["links"][n] for n in sorted(peers)})
+        require(len({h["boot"]["pid"] for h in hosts.values()}) == len(active), hosts)
+        pairs = list(combinations(sorted(active), 2))
+        dials = std.until(lambda: established_mesh_dials(nodes, active, addresses), lambda x: x == pairs,
+                          "exactly one established TCP dial from smaller to larger ID for every mesh pair")
+        instances = {name: std.instance_map(nodes[name], len(agents)) for name in controllers}
+        first = instances[controllers[0]]
+        require(first.keys() == set(agents) and all(view == first for view in instances.values()), instances)
+        stages.append(dict(controllers=controllers, agents=agents, endpoints=endpoints, hosts=hosts,
+                           established_dials=dials, instances=instances))
+        print(f"mesh {len(controllers)}C{len(agents)}A {len(dials)} TCP pairs", flush=True)
+        return first
+
+    try:
+        for host in (nodes["p1"], initial_peer, mixed):
+            host.start()
+        mixed.ready()
+        require(not live_endpoints(kubectl) and mixed.network()["links"].keys() == {"p1"},
+                "unready Pods appeared in the mesh")
+        local_only = std.instance_map(mixed, 1)
+        require(local_only.keys() == {"w1"}, local_only)
+        local = std.create(mixed, "w1", local_only["w1"], key="local-session")
+        ready("w1")
+        ready("w2")
+        first = stage("w1", "w2")
+        require(first["w1"] == local["instance"], first)
+        remote = std.create(mixed, "w2", first["w2"], key="remote-session")
+
+        observer.start()
+        ready("c1")
+        require(stage("c1", "w1", "w2") == first, first)
+        require(observer.request("Lookup", "local-session", "red-two") == {"Owner": local}, local)
+        std.check_edit(observer, local, "w1", who="red-two")
+        std.check_edit(observer, remote, "w2", who="red-two")
+        require(all(std.count(host, first[name]) == 2 for host in (mixed, observer) for name in first), first)
+
+        added_peer.start()
+        added_peer.ready()
+        baseline = std.view(observer, 2)
+        growth = std.watch_change(observer, baseline, 3, lambda: ready("w3"))
+        expanded = stage("c1", "w1", "w2", "w3")
+        require(all(expanded[n] == i for n, i in first.items()), (first, expanded))
+        require({c["instance"] for c in growth[-1]["candidates"]} == set(expanded.values()), growth)
+
+        shrink = std.watch_change(mixed, std.view(mixed, 3), 2, lambda: ready("w2", False))
+        require(initial_peer.process.poll() is None and "agent" in initial_peer.status()["selected"],
+                "Agent exited before Kubernetes withdrew its route")
+        remaining = stage("c1", "w1", "w3")
+        require(remaining == {n: expanded[n] for n in ("w1", "w3")}, (expanded, remaining))
+        require({c["instance"] for c in shrink[-1]["candidates"]} == set(remaining.values()), shrink)
+        rejected = {host.name: dict(
+            target=std.reject(lambda: host.request({"Location": remote["instance"]}), "routing: Unavailable"),
+            binding=std.reject(lambda: host.request({"Replay": remote}, "remote-session"), "routing: Unavailable"),
+        ) for host in (mixed, observer)}
+        require(observer.request("Lookup", "remote-session") == {"Owner": remote}, remote)
+        std.check_edit(observer, local, "w1", who="red-two")
+        new = std.create(observer, "w3", remaining["w3"], key="after-scale", who="red-two")
+        std.check_edit(mixed, new, "w3")
+        counts = {name: std.count(observer, instance) for name, instance in remaining.items()}
+        require(counts == {"w1": 3, "w3": 2}, counts)
+        for host in (initial_peer, observer, mixed, added_peer, nodes["p1"]):
+            host.stop()
+        return dict(mode="mesh", stages=stages, local_only=local_only, bindings=dict(local=local, remote=remote, new=new),
+                    expanded_watch=growth, withdrawn_watch=shrink, rejected_old=rejected, role_edits=counts,
+                    role_permissions=permissions)
+    except Exception:
+        for name, host in nodes.items():
+            stderr = host.folder / "stderr"
+            if stderr.exists() and stderr.stat().st_size:
+                print(f"{name}: {stderr.read_text()[-1200:]}", file=sys.stderr)
+        raise
+    finally:
+        for host in nodes.values():
+            host.kill()
+
+
 def build_source(manifest, dist):
     # Resolve and compile the external Cargo graph through the released CLI.
     # A cold compilation can exceed the single-file fixture helper's deadline.
@@ -246,6 +430,8 @@ def main():
                         help="non-loopback IPv4 assigned to this machine for host listeners")
     parser.add_argument("--plugin", type=Path,
                         help="optional explicit Cargo.toml for a development build")
+    parser.add_argument("--mesh", action="store_true",
+                        help="also place a controller and an Agent on one mesh member")
     parser.add_argument("--report", type=Path, required=True)
     args = parser.parse_args()
     if args.address.is_loopback or args.address.is_multicast or args.address.is_unspecified:
@@ -273,7 +459,8 @@ def main():
         with plane.services(api, binaries) as (run, kubectl, processes):
             plane.start(run, kubectl, str(api / "admin.json"), ports,
                         failed=lambda: any(p.poll() is not None for p in processes.values()))
-            data = exercise(work, dist, images, kubectl, str(args.address), api / "ca.crt", ports[2])
+            run_exercise = exercise_mesh if args.mesh else exercise
+            data = run_exercise(work, dist, images, kubectl, str(args.address), api / "ca.crt", ports[2])
             data["control_plane"] = {name: child.pid for name, child in processes.items()}
     lab.write_json(args.report, dict(kernel=lab.sha(lab.PROGRAM), sdk=sdk, images=images, **data))
 
