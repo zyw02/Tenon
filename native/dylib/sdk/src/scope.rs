@@ -281,9 +281,10 @@ impl Child {
     pub fn is_async(&self) -> bool {
         matches!(self.apply.body, Body::Async(_))
     }
-    fn setup(&self, spec: &Description, config: &str) -> Setup {
+    fn setup(&self, spec: &Description, config: &str, scopes: &Scopes) -> Setup {
         let mut state = Setup::new(spec.clone(), config.into(), true, self.status.clone());
         state.fiber = Some(self.fiber.clone());
+        state.inherited = scopes.clone();
         state
     }
     pub fn start(
@@ -294,7 +295,7 @@ impl Child {
         value: &Value,
         startup: Option<Box<crate::services::ReturnPath>>,
     ) -> Result<Batch> {
-        let mut state = self.setup(spec, config);
+        let mut state = self.setup(spec, config, &scopes);
         state.effective = Some(value.clone());
         state.startup = startup;
         let Body::Sync(apply) = &self.apply.body else {
@@ -320,7 +321,7 @@ impl Child {
         value: Value,
         startup: Option<Box<crate::services::ReturnPath>>,
     ) -> Result<Batch> {
-        let mut state = self.setup(spec, config);
+        let mut state = self.setup(spec, config, &scopes);
         state.effective = Some(value.clone());
         state.startup = startup;
         let Body::Async(apply) = &self.apply.body else {

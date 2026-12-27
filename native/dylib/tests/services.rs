@@ -51,6 +51,30 @@ fn loader() -> (
     batch.install(&k).unwrap();
     (k, host, binding)
 }
+
+#[test]
+fn a_different_plugin_is_rejected_before_synchronous_apply() {
+    let lab = Lab::new();
+    let (k, h, binding) = loader();
+    let log = lab.0.join("applied");
+    let observer = lab.build("typed_observer.rs", "observer");
+    let path = log.to_str().unwrap();
+    let candidate = binding.select(SCOPE, artifact(&observer, path));
+    let error = k
+        .set_target(SCOPE, Target::new(&[candidate.selection()]))
+        .unwrap_err();
+    assert!(format!("{error:?}").contains("loaded image does not match registered plugin"));
+    assert!(!log.exists());
+    unload(&k, &h);
+
+    let (k, h) = support::host("text-tool", false);
+    let tool = selection("text-tool", &observer, path);
+    let error = k.set_target(SCOPE, Target::new(&[tool])).unwrap_err();
+    assert!(format!("{error:?}").contains("cannot bind a service image as a text tool"));
+    assert!(!log.exists());
+    unload(&k, &h);
+}
+
 #[tokio::test]
 async fn resident_consumer_discovers_and_releases_an_independent_dylib() {
     let lab = Lab::new();

@@ -4,6 +4,8 @@ use crate::{
     Reply, Request, Result, gate,
     image::{Handle, Image},
 };
+#[cfg(feature = "services")]
+use plugin_abi::services::Description;
 use plugin_abi::{
     Context, Stop,
     bridge::{Factory, Hook, Job, Registrar},
@@ -208,7 +210,7 @@ pub(super) struct Declared {
     pub hooks: bool,
     pub jobs: bool,
     #[cfg(feature = "services")]
-    pub services: Option<plugin_abi::services::Description>,
+    pub services: Option<Description>,
     #[cfg(feature = "services")]
     pub routes: Option<std::sync::Weak<plugin_abi::services::Routes>>,
 }
@@ -218,6 +220,8 @@ pub(super) struct Status {
     pub(super) config_format: plugin_abi::services::ConfigFormat,
     #[cfg(feature = "services")]
     pub(super) replica: usize,
+    #[cfg(feature = "services")]
+    pub(super) expected: Option<Arc<Description>>,
     #[cfg(feature = "services")]
     pub(super) identity: plugin_abi::InstanceId,
 }
@@ -251,6 +255,8 @@ impl Wake for Park {
 
 struct Registrations {
     #[cfg(feature = "services")]
+    expected: Option<Arc<Description>>,
+    #[cfg(feature = "services")]
     cleanup: plugin_abi::scope::CleanupStatus,
     shared: bool,
     root: Root,
@@ -260,6 +266,20 @@ struct Registrations {
     running: Vec<JoinHandle<Result<()>>>,
 }
 impl Registrar for Registrations {
+    #[cfg(feature = "services")]
+    fn check_description(&self, description: &Description) -> Result<()> {
+        let expected = self
+            .expected
+            .as_deref()
+            .ok_or("cannot bind a service image as a text tool")?;
+        if description != expected {
+            return Err(format!(
+                "loaded image does not match registered plugin {}",
+                expected.name
+            ));
+        }
+        Ok(())
+    }
     #[cfg(feature = "services")]
     fn cleanup_status(&self) -> plugin_abi::scope::CleanupStatus {
         self.cleanup.clone()
@@ -358,6 +378,8 @@ async fn run(
     let _closed = InboxClosed(&root.counts);
     let mut rx = rx;
     let mut ctx = Registrations {
+        #[cfg(feature = "services")]
+        expected: ready.expected.take(),
         #[cfg(feature = "services")]
         cleanup: plugin_abi::effects::Cleanup::new(
             crate::services::prepare_group,

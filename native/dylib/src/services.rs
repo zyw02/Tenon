@@ -548,11 +548,11 @@ fn append_entries(field: &mut Value, mut items: Vec<Value>) {
     }
 }
 
-struct Factory {
+pub(super) struct Factory {
     loader: Host,
     id: &'static str,
     replicated: bool,
-    spec: Arc<Description>,
+    pub(super) spec: Arc<Description>,
     addresses: Arc<scopes::Addresses>,
     events: Arc<Grants>,
     imports: Arc<Imports>,
@@ -634,11 +634,18 @@ impl Factory {
         });
         Ok(())
     }
+    fn origin<'a>(&'a self, ctx: &'a kernel::Context, index: usize) -> crate::host::Origin<'a> {
+        crate::host::Origin {
+            ctx,
+            index,
+            factory: self,
+        }
+    }
     // Initial activation and each ReplicaImages::get share this service entry.
     fn open(&self, image: &Artifact, origin: &kernel::Context, index: usize) -> Result<Arc<Proxy>> {
         let (instance, declared) =
             self.loader
-                .load_image(self.id, image, true, Some((origin, index)))?;
+                .load_image(self.id, image, Some(self.origin(origin, index)))?;
         self.validate(image, instance, declared)
     }
     // Async activation and Deployment::replace_or_select both enter here.
@@ -650,7 +657,7 @@ impl Factory {
     ) -> Result<Arc<Proxy>> {
         let (instance, declared) = self
             .loader
-            .load_image_async(self.id, image, origin, startup)
+            .load_image_async(self.id, image, self.origin(origin, 0), startup)
             .await?;
         self.validate(image, instance, declared)
     }
