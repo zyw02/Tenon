@@ -75,6 +75,19 @@
 
 [独立扩缩实验](../verification/distributed-profile/asymmetric.py)在同一台机器运行五轮，每轮 11 个阶段。中间五个阶段保持十个宿主进程和发现插件不变，只装卸业务插件。调用方和提供方数量依次为 5∶3、1∶3、4∶3、4∶1、4∶3。核对实际映射、连接代次、服务通告、实例 ID、绑定及提供方计数。混合流量共 930 次成功写入、930 次跨租户拒绝。另有 40 次旧绑定拒绝。控制器和有状态文档服务都是测试插件，未涵盖完整应用。
 
+### 可选 Bridge 与随底座交付的节点发现插件
+
+在单机上可以只加载业务插件。在 Profile 里启用 Bridge 后，部署人员按环境选择 `discovery-static` 或 `discovery-kubernetes`。两者都通过 `kernel build <名称> --standard` 构建。插件开发者仍通过 `ctx` 查询或调用服务。参见[使用方式](ctx-sdk/distributed-routing.md)与[能力对照](bridge-baseline.md)。
+
+| 对应准则 | 在什么情况下检查 | 核对什么 |
+| --- | --- | --- |
+| 1、2、8 | 正在处理请求时卸载插件，另一线程已经接手回收 | [宿主](../host/src/runtime.rs)等到相关版本的清理结束，清理失败仍会报告。旧授权不能影响后续激活。 |
+| 3、4、6、7 | 装配变更、节点增减、连接恢复 | [同链路实验](../verification/distributed-profile/combined.py)检查插件选择、双向调用和事件。身份、方法、插件别名和事件主题分别授权。 |
+| 5、9、10 | 本地和远端有同名服务，调用已发出但没有收到结果 | [混合实例池](../verification/distributed-profile/mixed_pool.py)核对相同目标的身份和排空。[故障实验](../bridge/tests/channel_faults.rs)用实际执行次数核对错误分类，重连不能擅自重放。 |
+| 11 | 插件互相调用、接收事件、主动退出 | 事件和服务都受所属激活的生命周期约束。[激活测试](../verification/distributed-profile/activation.py)检查授权拒绝、撤回和重新接入。 |
+
+相关模型和前提见[有限状态检查](reliability.md#有限状态检查)。
+
 ## 工程验收结果
 
 以下为各版本的历史验证记录。完整应用与对照评测已拆出，当前源码的复测范围见文末。

@@ -157,7 +157,19 @@ python3 -B verification/check_git_consumer.py "$uri" "$(git rev-parse HEAD)"
 
 ## 按 Profile 验证跨进程装配
 
-在 Linux x86_64 上运行 `./verify distributed` 可依次执行 `--standard`、`--asymmetric` 和 `--handoff`。测试会临时启动多个宿主，使用回环网络、OpenSSL 和临时存储，完成后释放。该专项独立于 `./verify all`。需要分别保留证据时，准备独立的 `PLUGIN_SDK_HOME` 并用 `kernel prepare` 构建后运行 `python3 -B verification/distributed-profile.py --standard --repeat 3 --report target/profile-tests`。`--standard-guests` 单独验证六个 Linux 内核。正式宿主与嵌入式补充实验分别记录，见[环境与断言](distributed-profile/README.md)。[Profile 模型](StandardProfile.tla)检查首次定向、授权、替换和完成，[本地信任模型](ProfileTrust.tla)检查挂起期间的独立撤权与恢复。
+运行 `./verify distributed` 时，每份 Profile 对应一个正式宿主进程。脚本分别验证连接故障、两组插件独立扩缩容、固定清单上的 TLS 与 WSS、跨节点事件、按授权启动插件、共用一条连接处理多种请求、计划交接和意外退出后的恢复。该专项独立于 `./verify all`。
+
+也可以在新的 `PLUGIN_SDK_HOME` 中执行 `kernel prepare`，然后分别运行下列命令。只需要 Linux x86_64、回环网络、OpenSSL 和本地测试依赖。
+
+~~~sh
+python3 -B verification/distributed-profile.py --standard --repeat 3 --report target/profile-tests
+python3 -B verification/distributed-profile.py --combined --report target/profile-combined
+python3 -B verification/distributed-profile.py --static --transport wss --report target/profile-wss
+~~~
+
+Kubernetes 实验另需本机控制面二进制文件。`kubernetes.py` 按角色分开部署，加 `--mesh` 后同时部署混合节点和单一角色节点。两种实验都通过随 SDK 交付的发现插件读取 EndpointSlice。测试进程仍运行在本机。环境、拓扑和断言见[实验说明](distributed-profile/README.md)。`--standard-guests` 使用六个独立的 Linux 内核。
+
+[Profile 模型](StandardProfile.tla)检查首次定向、授权、替换和完成。[本地信任模型](ProfileTrust.tla)检查撤权与恢复。[连接预算](DialBudget.tla)、[重试](DialRetry.tla)和[连接暂停](LinkSuspend.tla)检查并发开销、失败重连和旧握手失效。[实例混部](MixedPool.tla)检查本地和远端看到同一实例时的身份与退出状态。
 
 ## 可组合性与可靠性
 

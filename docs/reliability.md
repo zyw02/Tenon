@@ -433,6 +433,19 @@ Verus 检查 `join_search` 只允许同一组授权下的重叠冷查共享一�
 
 ### 有限状态检查
 
+**跨进程连接、权限与回收**
+
+| 需要保证的行为 | 检查范围 | 条件与边界 |
+| --- | --- | --- |
+| 一个节点失联不会无限占用其他节点的连接名额 | [DialBudget](../verification/DialBudget.tla) 检查同时建立的连接数和失效节点退出。[DialRetry](../verification/DialRetry.tla) 检查重试间隔和失败后恢复。[LinkSuspend](../verification/LinkSuspend.tla) 检查暂停前已发起的握手。 | 恢复要求网络、凭据最终可用且调度公平。模型不预测恢复用时。 |
+| 同一实例在本机和远端遵守相同的退出规则 | [MixedPool](../verification/MixedPool.tla) 检查请求是否命中指定实例、排空是否共享和其他实例能否继续服务。 | 实例 ID 表示一次激活。重连和重启是两种变化。 |
+| 连接和插件可以按授权启停 | [ApprovedSession](../verification/ApprovedSession.tla) 检查连接代次和释放。[NamedPeerAssembly](../verification/NamedPeerAssembly.tla) 检查提议、确认、撤回和重装。[ProfileEventSlots](../verification/ProfileEventSlots.tla) 检查事件的发送、接收和重新授权。 | 发现插件报告的地址不产生权限。远端发来的插件名必须经过本机批准。 |
+| 活动引用可以独立释放 | [ReferenceGrants](../verification/ReferenceGrants.tla) 检查对象共享和撤销。[ReferenceReservations](../verification/ReferenceReservations.tla) 检查确认之前不能调用、过期不能确认、重复确认不额外占用名额。[RelayReferenceGrants](../verification/RelayReferenceGrants.tla) 检查迟到的回执和断开时的清理。 | 过期的预留在需要名额时回收。中继清理要求原连接最终允许处理清理请求，或者原连接确认关闭。永久丢失的单步复制回执无法据此找回。 |
+| 卸载完成时尚未结束的工作不能被漏掉 | [RetirementReceipts](../verification/RetirementReceipts.tla) 检查不同线程接手清理、等待取消、事件退出和失败回执。 | 等待有时间上限。模型只处理插件系统向宿主报告的清理结果。某语言运行时自行吞掉的异常对宿主不可见。 |
+
+这些模型分别检查一小组状态和交错顺序。真实进程里的服务调用、事件和插件启停共用连接，还要运行[组合实验](../verification/distributed-profile/combined.py)。模型没有证明操作系统调度、TLS 库、插件代码或生产集群的可用性。
+
+
 [ScopedFibers](../verification/ScopedFibers.tla) 检查一个父插件、两个可替换的提供方、至多四轮提交下的局部挂载。检查依赖丢失和重现、显式撤销、未变更时不重复激活，以及旧视图最终排空。排空动作需要弱公平性。共 150 个不同状态，两组违规变体分别破坏撤销和排空。
 
 [FiberControl](../verification/FiberControl.tla) 以一个提供方、一个可变配置的局部挂载、最多四个修订和一个在途调用，检查服务就绪、候选回滚、显式撤销、在途绑定保护与最终释放。释放在途引用和清理待退役对象需要弱公平性。共 996 个不同状态，四个反例变体分别检查约束是否有效。
