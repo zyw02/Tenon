@@ -439,28 +439,11 @@ async fn child_grant_requires_receipt_and_cannot_survive_source_withdrawal() -> 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires Node.js and the locked Cordis dependencies"]
 async fn native_cordis_references_share_results_and_release_independent_grants() -> Result<()> {
-    use std::process::Stdio;
     let node = origin("reader", Last::default()).await?;
-    let mut child = tokio::process::Command::new(std::env::var("AIOS_NODE")?)
-        .arg("verification/approved-references.mjs")
-        .env_clear()
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()?;
-    let stream = tokio::io::join(child.stdout.take().unwrap(), child.stdin.take().unwrap());
-    let link = node.attach_authenticated("reader", stream).await?;
-    link.ready().await?;
     // Two passes through a three-slot publisher catch any leaked grants.
-    for _ in 0..2 {
-        node.deploy("reader", "probe", Value::Null).await?;
-        node.unmount("reader", "probe").await?;
-    }
-    link.close().await?;
-    assert!(
-        tokio::time::timeout(Duration::from_secs(5), child.wait())
-            .await??
-            .success()
-    );
-    Ok(())
+    cordis::twice(&node, "reader", "verification/approved-references.mjs").await
 }
+
+#[cfg(feature = "process")]
+#[path = "support/cordis.rs"]
+mod cordis;

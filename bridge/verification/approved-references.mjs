@@ -6,6 +6,7 @@ import { referenceGrant, references } from '../cordis/references.mjs'
 // Private pipes inherited from the parent Kernel test. Neither process listens
 // on a public address. The only grant is for this peer and this connection.
 const stream = Duplex.from({ readable: process.stdin, writable: process.stdout })
+let completed = 0
 await serveCordisPeer(stream, {
   id: 'reader', scope: 'consumer', peer: 'origin', peerScope: 'source',
   plugins: {
@@ -44,9 +45,11 @@ await serveCordisPeer(stream, {
             await future.release()
             assert.equal(await other.wait(), 42)
             await other.release()
+            completed++
           },
         })
       },
     },
   },
 })
+assert.equal(completed, 2)

@@ -78,22 +78,9 @@ async fn typed_values_and_frame_limits_over_a_native_bridge_socket() -> Result<(
 async fn exercise() -> Result<()> {
     let mut client = NodeBuilder::new("client", "client-app");
     client.peer("server").import::<ValuesService>("proxy")?;
-    let mut server = NodeBuilder::new("server", "server-app");
-    server.limits(Limits {
-        max_frame: PROVIDER_FRAME_LIMIT,
-        ..Limits::default()
-    });
-    server.peer("client").export::<ValuesService>()?;
     let calls = Arc::new(AtomicUsize::new(0));
-    let observed = calls.clone();
-    host::register(
-        server.kernel(),
-        Manifest::new("echo").provide::<ValuesService>(0),
-        move |ctx| ctx.provide::<ValuesService>(Echo(observed.clone())),
-    )?;
-
     let client = client.start(Target::default()).await?;
-    let server = server.start(Target::from_ids(&["echo"])).await?;
+    let server = provider(&calls).await?;
     let (socket, peer) = UnixStream::pair()?;
     let uid = socket.peer_cred()?.uid();
     let (outbound, inbound) = tokio::try_join!(
@@ -150,4 +137,36 @@ async fn exercise() -> Result<()> {
     assert_eq!(client.status("server")?.epoch, status.epoch);
     outbound.close().await?;
     inbound.wait().await
+}
+
+async fn provider(calls: &Arc<AtomicUsize>) -> Result<bridge::Node> {
+    let mut server = NodeBuilder::new("server", "server-app");
+    server.limits(Limits {
+        max_frame: PROVIDER_FRAME_LIMIT,
+        ..Limits::default()
+    });
+    server.peer("client").export::<ValuesService>()?;
+    let observed = Arc::clone(calls);
+    host::register(
+        server.kernel(),
+        Manifest::new("echo").provide::<ValuesService>(0),
+        move |ctx| ctx.provide::<ValuesService>(Echo(observed.clone())),
+    )?;
+
+    server.start(Target::from_ids(&["echo"])).await
+}
+
+#[cfg(feature = "process")]
+#[path = "support/cordis.rs"]
+mod cordis;
+
+#[cfg(feature = "process")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires Node.js and the locked Cordis dependencies"]
+async fn native_cordis_values_round_trip_without_changing_plain_json() -> Result<()> {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let node = provider(&calls).await?;
+    cordis::twice(&node, "client", "verification/approved-values.mjs").await?;
+    assert_eq!(calls.load(SeqCst), 2);
+    Ok(())
 }

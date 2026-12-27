@@ -5,7 +5,7 @@
 "bridge/compat5/src" = ["lib.rs", "session.rs", "transport.rs", "values.rs"]
 "bridge/compat5/src/session" = ["pump.rs", "rows.rs", "services.rs"]
 "bridge/compat5/tests" = ["peer.rs"]
-"bridge/cordis" = ["BINDINGS.md", "events.mjs", "generate-bindings.mjs", "index.d.mts", "index.mjs", "references.d.mts", "references.mjs", "stream.mjs"]
+"bridge/cordis" = ["BINDINGS.md", "events.mjs", "generate-bindings.mjs", "index.d.mts", "index.mjs", "references.d.mts", "references.mjs", "stream.mjs", "values.d.mts", "values.mjs"]
 "bridge/examples" = ["assembly.json", "node.rs"]
 "bridge/examples/lang" = ["Worker.swift", "lookup.mjs", "lookup.py", "worker.mjs", "worker.py"]
 "bridge/examples/node" = ["burst.rs", "events.rs"]
@@ -34,12 +34,13 @@
 "bridge/swift" = ["Bridge.swift", "MessageChannel.swift"]
 "bridge/tests" = ["assembly.rs", "channel_faults.rs", "events.rs", "host.rs", "language_events.rs", "languages.rs", "message_channel.rs", "mesh_events.rs",
     "network.rs", "pressure.rs", "product.rs", "references.rs", "routing.rs", "sessions.rs", "synchronous.rs", "typed_values.rs", "websocket.rs"]
+"bridge/tests/support" = ["cordis.rs"]
 "bridge/tests/routing" = ["affinity.rs", "application.rs", "cluster.rs", "fanout.rs", "ingress.rs",
     "inventory.rs", "membership.rs", "source.rs", "usage.rs"]
 "bridge/values" = ["Cargo.toml", "Cargo.lock"]
 "bridge/values/src" = ["lib.rs", "check.rs"]
 "bridge/values/tests" = ["contract.rs"]
-"bridge/verification" = ["SwiftChannel.swift", "SwiftEvents.swift", "approved-references.mjs", "approved-sessions.mjs", "cordis-bindings.test.mjs", "cordis-unload.test.mjs", "references.test.mjs", "go_events.sh", "python_events.py",
+"bridge/verification" = ["SwiftChannel.swift", "SwiftEvents.swift", "approved-references.mjs", "approved-sessions.mjs", "approved-values.mjs", "cordis-bindings.test.mjs", "cordis-unload.test.mjs", "references.test.mjs", "values.test.mjs", "go_events.sh", "python_events.py",
     "check.sh", "cordis-peer.mjs", "events.mjs", "events.test.mjs",
     "identities.sh", "languages.sh", "mesh-peer.mjs", "mutations.py", "processes.py", "routing.sh",
     "routing_cluster.py", "routing_guests.py", "routing_inventory.py", "routing_probe.py",
