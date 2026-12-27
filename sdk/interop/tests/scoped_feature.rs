@@ -177,11 +177,8 @@ pub fn apply(ctx: _) {
     {
         let mut private = ctx.isolate(MemoryService, label);
         private.provide(MemoryService, Private("first"))?;
-        assert!(
-            private
-                .provide(MemoryService, Private("duplicate"))
-                .is_err()
-        );
+        let duplicate = private.provide(MemoryService, Private("duplicate"));
+        assert!(duplicate.is_err());
         private.set(MemoryService, Private("private"))?;
         let counter = counts.clone();
         private.inject([MemoryService], move |_| {
