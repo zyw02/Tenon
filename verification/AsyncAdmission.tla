@@ -4,6 +4,8 @@ EXTENDS Naturals
 \* One activation with six pending requests. Its typed services and listeners
 \* share credits, including mixed methods and async Hooks. Shrinking the window
 \* never evicts a running handler. A fixed product override is authoritative.
+\* The model allows a larger probe after an earlier, completed expansion.
+\* Timing evidence and the memory veto are abstracted as nondeterminism.
 VARIABLES kind, cpu, cap, width, waiting, running, completed
 v == <<kind,cpu,cap,width,waiting,running,completed>>
 Min(a,b) == IF a < b THEN a ELSE b
@@ -25,7 +27,9 @@ Finish ==
     /\ IF running = 1 /\ waiting = 0
           THEN width' = Initial
           ELSE IF cap = 0 /\ running = width /\ waiting > 0
-               THEN width' \in Initial..Min(2 * width, Safe(kind))
+               THEN width' \in Initial..Min(
+                    IF width >= 2 * Initial /\ completed + 1 >= 3 * Initial
+                    THEN 4 * width ELSE 2 * width, Safe(kind))
                ELSE width' = width
     /\ UNCHANGED <<kind,cpu,cap,waiting>>
 Next == Admit \/ Finish

@@ -94,13 +94,20 @@ mod linux {
     }
 }
 
-pub(super) fn growth_allowed() -> bool {
+pub(super) fn growth_room() -> u64 {
     #[cfg(target_os = "linux")]
     {
-        linux::headroom().is_some_and(|(free, rss)| crate::rules::growth_room(free, rss))
+        let Some((free, rss)) = linux::headroom() else {
+            return 0;
+        };
+        if crate::rules::growth_room(free, rss) {
+            free / rss
+        } else {
+            0
+        }
     }
     #[cfg(not(target_os = "linux"))]
     {
-        false
+        0
     }
 }
