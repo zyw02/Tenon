@@ -388,6 +388,51 @@ mod tests {
     }
 
     #[test]
+    fn feedback_survives_handoff_until_the_last_reservation_is_cancelled() {
+        use super::super::ChannelScope;
+        use std::task::{Context, Waker};
+
+        let pool = ServicePool::new(ServiceSchedule {
+            per_replica: 8,
+            automatic: true,
+            backpressure: true,
+            ..ServiceSchedule::default()
+        });
+        let permit = pool.try_enter().unwrap();
+        let scope = ChannelScope {
+            name: "caller",
+            grant: None,
+        };
+        let mut waiting =
+            Box::pin(pool.enter(scope, "caller", Default::default(), None, || Ok(())));
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(waiting.as_mut().poll(&mut cx).is_pending());
+        {
+            let mut state = pool.state.lock().unwrap();
+            let c = state.feedback.as_mut().unwrap();
+            c.memory_limited = true;
+            c.backoff = 8;
+        }
+        drop(permit);
+        // The queue is empty but the woken caller still owns its slot.
+        {
+            let state = pool.state.lock().unwrap();
+            assert_eq!(state.load.pending(), 0);
+            assert_eq!(state.load.running, 1);
+            let c = state.feedback.as_ref().unwrap();
+            assert!(c.memory_limited);
+            assert_eq!(c.backoff, 8);
+        }
+        drop(waiting);
+        let mut state = pool.state.lock().unwrap();
+        assert_eq!(state.load.running, 0);
+        let c = state.feedback.as_mut().unwrap();
+        assert!(!c.memory_limited);
+        assert_eq!(c.backoff, 0);
+        assert_eq!(c.propose(1, 1, 100, 10), Some(10));
+    }
+
+    #[test]
     #[cfg(all(feature = "ctx", feature = "contract-metadata"))]
     fn only_memory_pressure_disables_prefetch_until_drain() {
         let pool = ServicePool::new(ServiceSchedule {

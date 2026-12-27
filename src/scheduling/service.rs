@@ -529,6 +529,8 @@ impl ServicePool {
         wakes: &mut WakeBatch,
     ) {
         state.release(&self.policy, slot, key, wakes);
+        // Reset the whole controller, including the memory veto and retry
+        // delay, only after the last permit exits. A handoff is still busy.
         if state.load.running == 0
             && state.load.pending() == 0
             && let Some(control) = &mut state.feedback
