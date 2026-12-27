@@ -9,7 +9,7 @@ use crate::{control, process};
 use plugin_host::Result;
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
@@ -45,7 +45,38 @@ type LocalSources = BTreeMap<PathBuf, Option<(std::time::SystemTime, u64)>>;
 
 struct Watch {
     inputs: Inputs,
-    fallback: Option<LocalSources>,
+    fallback: Option<Fallback>,
+}
+
+struct Fallback {
+    files: LocalSources,
+    pending: BTreeSet<PathBuf>,
+}
+
+impl Fallback {
+    fn new(source: &Path) -> Self {
+        Self {
+            files: local_sources(source),
+            pending: BTreeSet::new(),
+        }
+    }
+
+    // An input rustc never listed may have been fixed while the old plugin
+    // keeps writing beside it. Wait for one quiet poll on that path alone.
+    fn ready(&mut self, source: &Path) -> bool {
+        let files = local_sources(source);
+        let changed = |path: &PathBuf| self.files.get(path) != files.get(path);
+        let ready = self.pending.iter().any(|path| !changed(path));
+        self.pending = self
+            .files
+            .keys()
+            .chain(files.keys())
+            .filter(|path| changed(path))
+            .cloned()
+            .collect();
+        self.files = files;
+        ready
+    }
 }
 
 fn snapshot(paths: impl IntoIterator<Item = PathBuf>) -> Inputs {
@@ -90,18 +121,16 @@ impl Watch {
         changed
     }
 
-    fn changed(&mut self, source: &Path) -> bool {
+    fn ready(&mut self, source: &Path, dirty: &mut bool) -> bool {
         let current = snapshot(self.inputs.keys().cloned());
-        let changed = self.inputs != current;
-        self.inputs = current;
-        if let Some(previous) = &mut self.fallback {
-            let files = local_sources(source);
-            if *previous != files {
-                *previous = files;
-                return true;
-            }
+        if self.inputs != current {
+            self.inputs = current;
+            *dirty = true;
+            return false;
         }
-        changed
+        // A tracked edit or confirmation build need not wait for the whole
+        // fallback directory to settle.
+        std::mem::take(dirty) || self.fallback.as_mut().is_some_and(|f| f.ready(source))
     }
 }
 
@@ -232,7 +261,7 @@ impl Session<'_> {
         loop {
             // A syntax error can prevent dep-info. Start the fallback before
             // compiling so a fix saved during that failed attempt is visible.
-            watch.fallback = Some(local_sources(&self.source));
+            watch.fallback = Some(Fallback::new(&self.source));
             if !running(&stop) {
                 return;
             }
@@ -249,9 +278,7 @@ impl Session<'_> {
                 ) {
                     return;
                 }
-                if watch.changed(&self.source) {
-                    dirty = true;
-                } else if dirty {
+                if watch.ready(&self.source, &mut dirty) {
                     break;
                 }
             }
@@ -282,13 +309,15 @@ pub(super) fn run(home: &Path, name: &str, source: &Path, config: Option<Value>)
     // Bind before publishing the directory. A status request or a fast
     // first build can then queue even while the host is starting.
     let host = process::Mode::from_profile(directory, PROFILE, false)?;
-    process::send(
-        json!({"state":"watching","source":session.source,"plugins":directory,"profile":PROFILE}),
-    )?;
     thread::scope(|scope| {
         let (stop, rx) = mpsc::channel();
-        scope.spawn(move || session.watch(rx));
-        let result = host.run();
+        let result = host.run_with(|| {
+            process::send(
+                json!({"state":"watching","source":session.source,"plugins":directory,"profile":PROFILE}),
+            )?;
+            scope.spawn(move || session.watch(rx));
+            Ok(())
+        });
         drop(stop);
         result
     })
@@ -342,23 +371,55 @@ mod tests {
         fs::write(&body, "fn unfinished(").unwrap();
         fs::write(&log, "").unwrap();
         let mut watch = Watch::new(&source);
-        watch.fallback = Some(local_sources(&source));
+        watch.fallback = Some(Fallback::new(&source));
+        let mut dirty = false;
         assert!(!watch.needs_confirmation(snapshot([source.clone()]), false));
         drop(Stage::new(&temp.0).unwrap());
         fs::write(&log, "failed").unwrap();
-        assert!(!watch.changed(&source));
+        assert!(!watch.ready(&source, &mut dirty));
         fs::write(&body, "fn fixed() {}").unwrap();
-        assert!(watch.changed(&source));
-        assert!(!watch.changed(&source));
+        assert!(!watch.ready(&source, &mut dirty));
+        assert!(watch.ready(&source, &mut dirty));
+        assert!(!watch.ready(&source, &mut dirty));
         fs::write(temp.0.join("message.txt"), "ready").unwrap();
-        assert!(watch.changed(&source));
+        assert!(!watch.ready(&source, &mut dirty));
+        assert!(watch.ready(&source, &mut dirty));
         // A rejected activation should wait for a source edit, even when
         // the rejected plugin creates a new file on every attempt.
         assert!(!watch.needs_confirmation(snapshot([source.clone()]), true));
         fs::write(temp.0.join("attempt-1.log"), "rejected").unwrap();
-        assert!(!watch.changed(&source));
+        assert!(!watch.ready(&source, &mut dirty));
         fs::write(&source, "// fixed").unwrap();
-        assert!(watch.changed(&source));
+        assert!(!watch.ready(&source, &mut dirty));
+        assert!(watch.ready(&source, &mut dirty));
+    }
+
+    #[test]
+    fn busy_neighbor_neither_retries_a_failed_build_nor_blocks_a_fix() {
+        for fix in ["lib.rs", "body.inc"] {
+            let temp = Stage::new(&std::env::temp_dir()).unwrap();
+            let source = temp.0.join("lib.rs");
+            let heartbeat = temp.0.join("heartbeat.txt");
+            fs::write(&source, r#"include!("body.inc");"#).unwrap();
+            fs::write(temp.0.join("body.inc"), "fn unfinished(").unwrap();
+            let mut watch = Watch::new(&source);
+            watch.fallback = Some(Fallback::new(&source));
+            assert!(!watch.needs_confirmation(snapshot([source.clone()]), false));
+            let mut dirty = false;
+            let mut poll = |size| {
+                // Vary length on every poll, independent of mtime granularity.
+                fs::write(&heartbeat, vec![0; size]).unwrap();
+                watch.ready(&source, &mut dirty)
+            };
+            for size in 1..=3 {
+                assert!(!poll(size));
+            }
+            fs::write(temp.0.join(fix), "fn fixed(").unwrap();
+            assert!(!poll(4));
+            fs::write(temp.0.join(fix), "fn fixed() {}").unwrap();
+            assert!(!poll(5));
+            assert!(poll(6));
+        }
     }
 
     #[test]

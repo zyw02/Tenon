@@ -74,10 +74,14 @@ impl Mode {
     }
 
     pub(crate) fn run(self) -> Result<()> {
+        self.run_with(|| Ok(()))
+    }
+
+    pub(crate) fn run_with(self, start: impl FnOnce() -> Result<()>) -> Result<()> {
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?
-            .block_on(serve(self))
+            .block_on(serve(self, start))
     }
 }
 
@@ -93,11 +97,13 @@ fn summary(state: &str, status: HostStatus) -> Value {
            "loaded": status.loaded, "unmapped": status.unmapped})
 }
 
-async fn serve(mode: Mode) -> Result<()> {
+async fn serve(mode: Mode, start: impl FnOnce() -> Result<()>) -> Result<()> {
     // Install listeners before activation so a stop during startup cannot
     // interrupt a partially published assembly.
     let mut interrupt = signal(SignalKind::interrupt())?;
     let mut terminate = signal(SignalKind::terminate())?;
+    // The dev session can receive SIGINT as soon as it announces its directory.
+    start()?;
     let stop = async {
         tokio::select! {
             _ = interrupt.recv() => {},
