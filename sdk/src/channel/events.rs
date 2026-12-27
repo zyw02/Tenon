@@ -71,6 +71,14 @@ impl EventCodec {
     }
 }
 
+type AttachNamedEvent = fn(TopicId, &mut Ctx<'_, Setup>, Arc<dyn EventPort>) -> Result<()>;
+type InvokeNamedEvent = for<'a> fn(
+    TopicId,
+    &'a Ctx<'a, Call>,
+    Value,
+    Option<&'a dyn Resume>,
+) -> ServiceFuture<'a, Reply>;
+
 /// Approved resident topic for a dynamically loaded event. Its name and
 /// version are bound once by the host. Dispatch still goes through ctx.
 #[doc(hidden)]
@@ -80,13 +88,8 @@ pub struct NamedEventCodec {
     pub contract: TopicContract,
     pub minor: u16,
     pub mode: &'static str,
-    attach: fn(TopicId, &mut Ctx<'_, Setup>, Arc<dyn EventPort>) -> Result<()>,
-    invoke: for<'a> fn(
-        TopicId,
-        &'a Ctx<'a, Call>,
-        Value,
-        Option<&'a dyn Resume>,
-    ) -> ServiceFuture<'a, Reply>,
+    attach: AttachNamedEvent,
+    invoke: InvokeNamedEvent,
 }
 
 impl NamedEventCodec {
