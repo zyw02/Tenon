@@ -3,7 +3,10 @@
 use super::*;
 use bridge::{
     Limits, Node, NodeBuilder, Supervisor, Tls,
-    routing::{Drain, ImageContract, Member, Network, NodeRecord, Pool, SourceState, Subscription},
+    routing::{
+        Drain, ImageContract, Member, Network, NodeRecord, Pool, RetirementStatus, SourceState,
+        Subscription,
+    },
 };
 use plugin_sdk::{
     affinity::{BindingHandoffService, BindingStoreService},
@@ -292,7 +295,36 @@ pub(super) struct Running {
     directory: Option<Supervisor>,
 }
 
+#[derive(serde::Serialize)]
+struct PlannedRetirement<'a> {
+    pool: &'static str,
+    plugin: &'a str,
+    #[serde(flatten)]
+    activation: RetirementStatus,
+    reason: Option<&'static str>,
+}
+
+impl PlannedRetirement<'_> {
+    fn reason(status: &RetirementStatus) -> Option<&'static str> {
+        if !status.retiring {
+            Some("retirement_required")
+        } else if status.seal.is_none() {
+            Some("seal_unconfirmed")
+        } else if !status.admission_closed {
+            Some("bindings_remain")
+        } else if status.bound_calls != 0 {
+            Some("bound_calls_remain")
+        } else {
+            None
+        }
+    }
+}
+
 impl Running {
+    pub(super) fn protects_exports(&self) -> bool {
+        self.grants.spec.provides_handoff()
+    }
+
     /// The local stop signal survives a lost seal receipt. An operator may
     /// repeat this command for the exact same activation to reconcile it.
     pub(super) async fn retire(&self, pool: &str, id: &str) -> Result<Value> {
@@ -324,6 +356,122 @@ impl Running {
         next: &BTreeMap<&'static str, Selected>,
     ) -> Result<host::TargetReport> {
         self.node.set_target(self.roots.target(next)?).await
+    }
+
+    fn planned_retirements(&self) -> impl Iterator<Item = PlannedRetirement<'_>> {
+        self.roots
+            .exports
+            .iter()
+            .flat_map(|(&pool, (id, _, drain))| {
+                drain
+                    .retirement_status()
+                    .into_iter()
+                    .map(move |activation| {
+                        let reason = PlannedRetirement::reason(&activation);
+                        PlannedRetirement {
+                            pool,
+                            plugin: id,
+                            activation,
+                            reason,
+                        }
+                    })
+            })
+    }
+
+    fn blocked<'a>(
+        rows: impl IntoIterator<Item = PlannedRetirement<'a>>,
+    ) -> plugin_sdk::ComponentError {
+        let rows: Vec<_> = rows.into_iter().collect();
+        format!("planned plugin change blocked: {}", json!(rows)).into()
+    }
+
+    pub(super) async fn apply_planned(
+        &self,
+        next: &BTreeMap<&'static str, Selected>,
+    ) -> Result<host::TargetReport> {
+        if !self.protects_exports() {
+            return self.apply(next).await;
+        }
+        let kernel = self.node.kernel();
+        // Capture the registry before reading the activation ledgers. The
+        // edit cannot later consume a receipt against another generation.
+        let view = kernel
+            .registry(self.node.scope())
+            .ok_or("bridge scope unavailable")?;
+        let blocked: Vec<_> = self
+            .planned_retirements()
+            .filter(|row| row.reason.is_some())
+            .collect();
+        let mut retain = BTreeSet::new();
+        for row in &blocked {
+            let (_, component, _) = &self.roots.exports[row.pool];
+            let component = component.id();
+            if let Some(live) = view.components.iter().find(|entry| {
+                entry.component == component && entry.state == host::ComponentState::Active
+            }) {
+                retain.insert(live.component);
+            }
+        }
+        let local_authority = match &self.grants.spec.directory {
+            Some(Directory::Local { plugin } | Directory::Serve { plugin, .. })
+                if !blocked.is_empty() =>
+            {
+                view.services
+                    .iter()
+                    .find(|entry| {
+                        entry.available
+                            && entry.binding.key().service == BindingHandoffService::ID
+                            && entry.origin.component() == plugin
+                    })
+                    .map(|entry| entry.origin.component())
+            }
+            _ => None,
+        };
+        retain.extend(local_authority);
+        let target = self.roots.target(next)?;
+        let result = self
+            .node
+            .set_target_retaining_at(target, &view, &retain.into_iter().collect::<Vec<_>>())
+            .await;
+        if let Err(error) = &result
+            && let Some(host::ReconcileError::Prepare(host::PrepareError::RetentionRequired(
+                component,
+            ))) = error.downcast_ref::<host::ReconcileError>()
+        {
+            return Err(Self::blocked(blocked.into_iter().filter(|row| {
+                local_authority == Some(*component)
+                    || self.roots.exports[row.pool].1.id() == *component
+            })));
+        }
+        result
+    }
+
+    pub(super) fn check_planned_stop(&self) -> Result<()> {
+        let blocked: Vec<_> = self
+            .planned_retirements()
+            .filter(|row| row.reason.is_some())
+            .collect();
+        if blocked.is_empty() {
+            Ok(())
+        } else {
+            Err(Self::blocked(blocked))
+        }
+    }
+
+    pub(super) fn check_planned_plugin_change(&self, id: &str) -> Result<()> {
+        let authority = matches!(
+            &self.grants.spec.directory,
+            Some(Directory::Local { plugin } | Directory::Serve { plugin, .. }) if plugin == id
+        );
+        let blocked: Vec<_> = self
+            .planned_retirements()
+            .filter(|row| row.reason.is_some() && (row.plugin == id || authority))
+            .collect();
+        if blocked.is_empty() {
+            Ok(())
+        } else {
+            Err(Self::blocked(blocked))
+        }
     }
 
     fn connect(&mut self, listener: Option<Listener>, directory: Option<StoreLink>) -> Result<()> {
@@ -414,6 +562,7 @@ impl Running {
             .collect();
         json!({"id":self.node.id(),"scope":self.node.scope(),"source":source,"revision":revision,"timing":timing,"links":links,
             "handoff_exports": exports,
+            "planned_retirements": self.planned_retirements().collect::<Vec<_>>(),
             "directory":directory,
             "probes":stats.probes,"hits":stats.locator_hits,"misses":stats.locator_misses,
             "failed":stats.failed_probes,"deferred":stats.deferred_probes})

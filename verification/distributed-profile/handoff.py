@@ -6,6 +6,8 @@ plugins, not this driver, implement ownership and application write fencing.
 """
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
+import json
+import signal
 import time
 
 import lab
@@ -294,6 +296,20 @@ def orphaned(hosts, old, active, record):
     require(std.count(b, changed["w1"]) == 0, "old request ran on a replacement")
     record("same name never substitutes for the lost activation", new=changed["w1"],
            awaiting_quiescence=phase(c, old, "Draining"), unavailable=phase(b, active, "Active"))
+    return changed["w1"]
+
+
+def terminate_fixture(host):
+    """Clean up a disposable provider with intentionally live bindings."""
+    process = host.process
+    require(process is not None and process.poll() is None, f"{host.name} already stopped")
+    process.send_signal(signal.SIGTERM)
+    require(process.wait(timeout=12) == 0, (host.name, process.returncode))
+    report = json.loads(process.stdout.readline())
+    require(report["state"] == "stopped" and report["pid"] == process.pid
+            and not report["selected"] and not report["loaded"], report)
+    process.stdout.close()
+    host.process = None
 
 
 def volume_at(work):
@@ -316,7 +332,9 @@ async def remote(work, dist, images, record):
         with net.cut(("p1", "w1")):
             error = await send(std.reject, lambda: hosts["w1"].command(
                 "retire", "agents", current["w1"]), "retirement seal unconfirmed")
-            record("acknowledgement of retirement withheld", response=error)
+            blocked = await send(planned_refusal, hosts["w1"], current["w1"],
+                                 "seal_unconfirmed", "remove", "agent")
+            record("acknowledgement of retirement withheld", response=error, removal=blocked)
         await send(confirm_retirement, hosts, current["w1"], second, work, record)
         await send(blocked_poll, hosts, current, first, blue, volume, record)
         resumed = await send(recover_and_compete, hosts, current, first, work, record)
@@ -335,7 +353,7 @@ async def remote(work, dist, images, record):
             failed(await send(b.request, {"TimedPrepare": [old, 500]}, "stranded"), "unknown")
             await send(phase, hosts["c3"], old, "Draining")
             await send(hosts["w1"].kill)
-        await send(orphaned, hosts, old, active, record)
+        fresh = await send(orphaned, hosts, old, active, record)
         await send(phase, b, resumed, "Active")
         await send(std.check_edit, b, blue, "w2", False, "blue-one")
         rows = audit(volume)
@@ -344,7 +362,14 @@ async def remote(work, dist, images, record):
         require(values.count(("tenant", "case")) == 5 and values.count(("tenant-b", "case")) == 4
                 and values.count(("tenant", "lost")) == 4 and len(values) == 15, rows)
         record("application ledger", rows=rows, writes=len(values), fences=len(rows) - len(values))
-        for n in ("c2", "c3", *std.WORKERS, "p1", "registry"):
+        still_owns_sessions = {current["w2"], resumed["instance"]}
+        for n, instance in dict(current, w1=fresh).items():
+            if instance in still_owns_sessions:
+                await send(terminate_fixture, hosts[n])
+            else:
+                await send(retire, hosts[n], instance, 0)
+                await send(hosts[n].stop)
+        for n in ("c2", "c3", "p1", "registry"):
             await send(hosts[n].stop)
         return {n: h.boots for n, h in hosts.items()}
     finally:
@@ -403,7 +428,9 @@ def mounted(work, dist, images, record):
         current = successor(binding, workers["w2"])
         require(answer == {"Binding": current}, answer)
         drained = retire(hosts["w1"], workers["w1"], 0)
-        hosts["w1"].stop()
+        pid = hosts["w1"].process.pid
+        stopped = hosts["w1"].stop()
+        require(stopped["pid"] == pid, stopped)
         std.view(b, 1)
         std.check_edit(b, current, "w2", who="red-two")
         require(a.request({"Release": current}, "local") == {"Released": True}, current)
@@ -413,10 +440,116 @@ def mounted(work, dist, images, record):
         rows = audit(volume)
         require([r["value"] for r in rows] == [1, 2, 2, 3], rows)
         record("separate mounted directory adapters, full retirement and terminal close",
-               inventory=drained, nodes=observe(hosts, std.FRONTS, ("w2",), local=True), rows=rows)
+               inventory=drained, stopped=stopped,
+               nodes=observe(hosts, std.FRONTS, ("w2",), local=True), rows=rows)
+        retire(hosts["w2"], current["instance"], 0)
         for n in ("c1", "c2", "w2", "registry"):
             hosts[n].stop()
         return {n: h.boots for n, h in hosts.items() if h.boots}
+    finally:
+        for h in hosts.values():
+            h.kill()
+
+
+def planned_refusal(worker, instance, reason, *command):
+    def images(status):
+        return [(row["id"], row["inode"], row["serial"], row["quarantine"])
+                for row in status["mapped"]]
+
+    previous = worker.status()
+    response = std.reject(lambda: worker.command(*command), "planned plugin change blocked")
+    require(reason in response and instance in response and "agents" in response, response)
+    current = worker.status()
+    require(current["pid"] == previous["pid"] and current["selected"] == previous["selected"]
+            and images(current) == images(previous)
+            and current["bridge"]["handoff_exports"] == previous["bridge"]["handoff_exports"],
+            (previous, current))
+    return response
+
+
+def planned_rollout(work, dist, images):
+    """Exercise the host's guard on real replacement and removal commands."""
+    work.mkdir()
+    volume = volume_at(work)
+
+    def configure(name, profile):
+        configured(profile, name, volume)
+        if name in ("c1", "c2", "w1", "w2"):
+            profile["bridge"]["timeout_ms"] = 6000
+
+    hosts = std.prepare(work, dist, images, configure=configure)
+    a, b, w = (hosts[n] for n in ("c1", "c2", "w1"))
+    try:
+        for name in ("registry", "w1", "w2", "c1", "c2"):
+            hosts[name].start()
+        a.ready("w1", "w2")
+        b.ready("w1", "w2")
+        workers = std.instance_map(a, 2)
+        old = workers["w1"]
+        binding = std.create(a, "w1", old, "rollout")
+        require(images["agent"] != images["agent-v2"], "replacement image was not rebuilt")
+        lab.approve(dist, "agent-v2", images["agent-v2"], False, w.folder, w.name)
+
+        unchanged = w.command("load", "agent")
+        require(not unchanged["replaced"] and "revision" not in unchanged, unchanged)
+        before = [planned_refusal(w, old, "retirement_required", *command)
+                  for command in (("load", "agent-v2"), ("remove", "agent"), ("stop",))]
+        phase(a, binding, "Active")
+        active = retire(w, old, 1)
+        owning = planned_refusal(w, old, "bindings_remain", "load", "agent-v2")
+        require(b.request({"Prepare": binding}, "rollout") == "Prepared", binding)
+        checkpoint(a, binding, 1)
+        current = successor(binding, workers["w2"])
+        require(b.request({"Commit": [binding, workers["w2"]]}, "rollout")
+                == {"Binding": current}, current)
+        empty = retire(w, old, 0)
+        replaced = w.command("load", "agent-v2")
+        require(replaced["replaced"] and "revision" in replaced, replaced)
+        replacement = std.instance_map(b, 2)["w1"]
+        require(replacement != old and w.process.pid == replaced["state"]["pid"], replaced)
+        fresh = planned_refusal(w, replacement, "retirement_required", "remove", "agent")
+        std.check_edit(a, current, "w2")
+
+        # Closing a key leaves an already admitted method free to finish.
+        # This gives a separate test of the local gate after directory zero.
+        held = std.create(b, "w1", replacement, "held")
+        gate = volume / "hold"
+        gate.write_text("w1:held")
+        with ThreadPoolExecutor(1) as executor:
+            try:
+                edit = executor.submit(std.check_edit, a, held, "w1")
+                std.until(lambda: (volume / "inside").exists(), bool, "old edit entered")
+                require(lab.read(volume / "inside") == held, held)
+                require(b.request({"Release": held}, "held") == {"Released": True}, held)
+                require(b.request("State", "held") == {"State": "Closed"}, held)
+                busy = retire(w, replacement, 0, calls=1)
+                blocked = planned_refusal(w, replacement, "bound_calls_remain", "remove", "agent")
+                require(not edit.done(), busy)
+            finally:
+                gate.unlink(missing_ok=True)
+            edit.result(timeout=5)
+        ready = std.until(lambda: w.network()["planned_retirements"],
+                          lambda rows: any(row["instance"] == replacement
+                                           and row["admission_closed"]
+                                           and row["bound_calls"] == 0
+                                           and row["reason"] is None for row in rows),
+                          "the last invocation releases the closed activation")
+        removed = w.command("remove", "agent")
+        require(removed["removed"] == "agent" and removed["state"]["pid"] == w.process.pid,
+                removed)
+        require(std.instance_map(b, 1) == {"w2": current["instance"]}, current)
+        require(b.request("State", "held") == {"State": "Closed"}, held)
+        rows = audit(volume)
+        require([r["value"] for r in rows if r["binding"]["key"] == held["key"]] == [1, 2], rows)
+        phase(b, current, "Active")
+        terminate_fixture(hosts["w2"])
+        for name in ("c1", "c2", "w1", "registry"):
+            hosts[name].stop()
+        return dict(before=before, owning=owning, fresh=fresh, blocked=blocked,
+                    active=active, empty=empty, busy=busy, ready=ready,
+                    original=old, replacement=replacement,
+                    migrated=current, removed=removed, rows=rows,
+                    processes={name: h.boots for name, h in hosts.items() if h.boots})
     finally:
         for h in hosts.values():
             h.kill()
@@ -433,8 +566,10 @@ def exercise(work, dist, images, report, number):
 
     processes = asyncio.run(remote(work, dist, images, record))
     local = mounted(work / "local", dist, images, record)
+    rollout = planned_rollout(work / "rollout", dist, images)
+    print(f"{number} | planned replacement and removal waited for retirement", flush=True)
     record("completed", live=0)
     if report:
         lab.write_json(report / f"handoff-{number}.json",
                        dict(host=lab.sha(lab.PROGRAM), sdk=lab.cli("sdk-id"), images=images,
-                            processes=processes, local=local, steps=steps))
+                            processes=processes, local=local, rollout=rollout, steps=steps))

@@ -100,6 +100,7 @@ fn admission_respects_discovery_grants_and_legacy_allowlists() {
     let profile = work.0.join("profiles/lab");
     fs::create_dir_all(&profile).unwrap();
     let shape = |version: &str| ServiceDescription {
+        affinity: Default::default(),
         key: "memory".into(),
         version: version.into(),
         methods: [("search".into(), 1)].into(),
@@ -1287,6 +1288,7 @@ async fn preview_does_not_reserve_service_names() -> plugin_host::Result<()> {
     let spec = json!({"name":"reader","inject":[],"optional":[],"provide":[]});
     let record = work.0.join("reader.approved.json");
     let shape = |n| ServiceDescription {
+        affinity: Default::default(),
         key: format!("demo.item{n}"),
         version: "1.0".into(),
         methods: [("read".into(), 0)].into(),

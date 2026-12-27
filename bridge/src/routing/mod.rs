@@ -29,7 +29,7 @@ use plugin_sdk::{
     discovery::IncrementalServiceService as Incremental,
     host, service,
 };
-pub use provider::Drain;
+pub use provider::{Drain, RetirementStatus};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{

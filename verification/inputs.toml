@@ -193,6 +193,7 @@
     "Notifications.cfg", "Notifications.tla", "OfferLifecycle.cfg", "OfferLifecycle.tla",
     "OwnedPlugins.cfg", "OwnedPlugins.tla", "ProfileTrust.cfg", "ProfileTrust.tla", "README.md",
     "ReplicaRouting.cfg", "ReplicaRouting.tla", "RequestChannel.cfg", "RequestChannel.tla",
+    "PlannedDecommission.cfg", "PlannedDecommission.tla",
     "RetireSeal.cfg", "RetireSeal.tla", "RetirementWake.cfg", "RetirementWake.tla", "RoutedDeadline.cfg", "RoutedDeadline.tla",
     "RuntimeRestore.cfg", "RuntimeRestore.tla", "Scheduling.cfg", "Scheduling.tla",
     "ScopeLifetime.cfg", "ScopeLifetime.tla", "ScopedBindings.cfg", "ScopedBindings.tla",

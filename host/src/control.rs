@@ -145,7 +145,7 @@ fn accept(listener: UnixListener, tx: mpsc::Sender<(String, Reply)>) -> io::Resu
             break;
         };
         let _ = stream.write_all(response.to_string().as_bytes());
-        if stop {
+        if stop && response.get("ok").is_some() {
             break;
         }
     }
@@ -185,6 +185,10 @@ impl Endpoint {
                 req=requests.recv()=>req.ok_or("local control channel closed")?,
             };
             if line == "stop" {
+                if let Err(error) = host.prepare_planned_stop().await {
+                    let _ = reply.send(json!({"error":error.to_string()}));
+                    continue;
+                }
                 self.stop = Some(reply);
                 return Ok(());
             }

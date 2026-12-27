@@ -7,7 +7,7 @@ use crate::{
     link::Port,
     protocol::{Catalog, Key, Offer},
 };
-use kernel::{ComponentState, ReconcileError, ServiceKey};
+use kernel::{ComponentState, ReconcileError, RegistrySnapshot, ServiceKey};
 use tokio::sync::{Mutex as AsyncMutex, watch};
 
 pub struct NodeBuilder {
@@ -274,6 +274,28 @@ impl Node {
 
     /// Change the local product selection without forgetting connected peers.
     pub async fn set_target(&self, base: Target) -> Result<TargetReport> {
+        self.set_local_target(base, None).await
+    }
+
+    /// Change the local product selection only while the reviewed registry
+    /// is current and the named components would keep their activations.
+    pub async fn set_target_retaining_at(
+        &self,
+        base: Target,
+        snapshot: &RegistrySnapshot,
+        retain: &[&'static str],
+    ) -> Result<TargetReport> {
+        if snapshot.scope() != self.scope() {
+            return Err("snapshot belongs to another bridge scope".into());
+        }
+        self.set_local_target(base, Some((snapshot, retain))).await
+    }
+
+    async fn set_local_target(
+        &self,
+        base: Target,
+        constraint: Option<(&RegistrySnapshot, &[&'static str])>,
+    ) -> Result<TargetReport> {
         if self.0.reserved.iter().any(|id| base.contains_component(id)) {
             return Err("a peer-owned slot cannot be selected as a local root".into());
         }
@@ -288,7 +310,7 @@ impl Node {
         // Unrelated routes keep serving during the whole edit.
         #[cfg(feature = "routing")]
         lock(&self.0.isolated_routes).extend(self.0.members.isolated(&next.base));
-        let result = self.0.commit(&mut state, next).await;
+        let result = self.0.commit_target(&mut state, next, constraint).await;
         #[cfg(feature = "routing")]
         {
             *lock(&self.0.isolated_routes) = self.0.members.isolated(&state.base);
@@ -435,9 +457,25 @@ impl Core {
         });
         Ok(rx)
     }
-    async fn commit(&self, current: &mut State, mut next: State) -> Result<TargetReport> {
+    async fn commit(&self, current: &mut State, next: State) -> Result<TargetReport> {
+        self.commit_target(current, next, None).await
+    }
+
+    async fn commit_target(
+        &self,
+        current: &mut State,
+        mut next: State,
+        constraint: Option<(&RegistrySnapshot, &[&'static str])>,
+    ) -> Result<TargetReport> {
         let target = next.extend(&self.kernel, self.bus.is_some());
-        let result = self.kernel.set_target_async(&self.scope, target).await;
+        let result = match constraint {
+            Some((snapshot, retain)) => {
+                self.kernel
+                    .set_target_retaining_at(snapshot, target, retain)
+                    .await
+            }
+            None => self.kernel.set_target_async(&self.scope, target).await,
+        };
         // A child cleanup error may follow a successful parent publication.
         if matches!(
             result,

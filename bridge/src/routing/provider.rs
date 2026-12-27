@@ -13,6 +13,17 @@ pub struct Drain {
     on_drain: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
+/// Local state of one exact export activation. A zero directory seal closes
+/// its local pin gate permanently. The pins that entered earlier may remain.
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct RetirementStatus {
+    pub instance: InstanceId,
+    pub retiring: bool,
+    pub seal: Option<Retirement>,
+    pub bound_calls: usize,
+    pub admission_closed: bool,
+}
+
 const OPEN: u8 = 0;
 const EXISTING_ONLY: u8 = 1;
 const CLOSED: u8 = 2;
@@ -56,6 +67,13 @@ impl Drain {
     /// Local control plane only. No key, caller or tenant data.
     pub fn activations(&self) -> Vec<InstanceId> {
         lock(&self.activations).keys().cloned().collect()
+    }
+
+    pub fn retirement_status(&self) -> Vec<RetirementStatus> {
+        lock(&self.activations)
+            .iter()
+            .map(|(id, flights)| flights.retirement(id.clone()))
+            .collect()
     }
 
     /// Stop assigning one exact activation. Pair this local gate with

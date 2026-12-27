@@ -169,7 +169,7 @@ python3 -B native/dylib/verification/check.py --mutations
 python3 -B native/dylib/verification/runtime_mutations.py
 ```
 
-[计划内交接](AffinityHandoff.tla)检查旧调用延迟、等待者取消、同实例恢复和竞争提交。[退役封存](RetireSeal.tla)检查封存前发出的初次分配与交接请求在封存后的处理。两个模型把请求未知与已提交分开。目录事务判定直接调用[共享规则](../sdk/src/affinity_rules.rs)。源码反例与模型反例分别由 `sh verification/prove.sh --mutations` 和 `sh verification/check.sh --mutations` 执行。另运行 `python3 -B bridge/verification/mutations.py --affinity`，要求取消等待、跳过登记等违规改动先通过编译，再被指定的行为测试检出。三种检查的范围见[可靠性说明](../docs/reliability.md#计划内交接和实例退役)。
+[计划内交接](AffinityHandoff.tla)检查旧调用延迟、等待者取消、同实例恢复和竞争提交。[退役封存](RetireSeal.tla)检查封存前发出的初次分配与交接请求在封存后的处理。[计划下线](PlannedDecommission.tla)检查直接卸载和依赖变化对导出激活的影响，覆盖旧视图、故障换代和未排空调用。目录事务判定直接调用[共享规则](../sdk/src/affinity_rules.rs)。源码反例与模型反例分别由 `sh verification/prove.sh --mutations` 和 `sh verification/check.sh --mutations` 执行。另运行 `python3 -B bridge/verification/mutations.py --affinity`，要求取消等待、跳过登记等违规改动先通过编译，再被指定的行为测试检出。三种检查的范围见[可靠性说明](../docs/reliability.md#计划内交接和实例退役)。
 
 [节点发现插件](NodeSource.tla)检查来源激活、迟到响应、撤销和重新收敛。[业务实例发现](InstanceDiscovery.tla)检查定向选择、授权与排空。订阅实现的正向检查可运行 `sh bridge/verification/routing.sh`。另用 `python3 -B bridge/verification/mutations.py` 检查跨节点实现的可编译反例。容器、网络故障和独立 Linux 内核的运行条件见[复测说明](../docs/ctx-sdk/distributed-routing.md#复测)。
 

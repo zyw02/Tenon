@@ -351,7 +351,7 @@ impl Host {
         );
         runtime.registered = registered;
         if !next.is_empty() {
-            runtime.commit(next).await?;
+            runtime.commit(next, false).await?;
         }
         Ok(runtime)
     }
@@ -365,10 +365,23 @@ impl Host {
                 Engine::Local(_) => Ok(()),
                 Engine::Network(running) => running.close().await,
             };
-            self.commit(BTreeMap::new()).await?;
+            self.commit(BTreeMap::new(), false).await?;
             self.stopped = true;
             #[cfg(feature = "bridge")]
             close?;
+        }
+        Ok(())
+    }
+
+    /// Prepare a managed operator stop before terminating the process. Signals,
+    /// process exit and error cleanup still use shutdown directly.
+    pub async fn prepare_planned_stop(&mut self) -> Result<()> {
+        #[cfg(feature = "bridge")]
+        if let Engine::Network(running) = &self.kernel
+            && running.protects_exports()
+        {
+            running.check_planned_stop()?;
+            self.commit(BTreeMap::new(), true).await?;
         }
         Ok(())
     }
@@ -408,16 +421,23 @@ impl Host {
     fn commit(
         &mut self,
         next: BTreeMap<&'static str, Selected>,
+        planned: bool,
     ) -> std::pin::Pin<Box<dyn Future<Output = Result<u64>> + Send + '_>> {
-        Box::pin(self.apply_selection(next))
+        Box::pin(self.apply_selection(next, planned))
     }
 
-    async fn apply_selection(&mut self, next: BTreeMap<&'static str, Selected>) -> Result<u64> {
+    async fn apply_selection(
+        &mut self,
+        next: BTreeMap<&'static str, Selected>,
+        _planned: bool,
+    ) -> Result<u64> {
         let result: Result<host::TargetReport> = match &self.kernel {
             Engine::Local(kernel) => kernel
                 .set_target_async(self.scope(), selection_target(Target::default(), &next)?)
                 .await
                 .map_err(Into::into),
+            #[cfg(feature = "bridge")]
+            Engine::Network(running) if _planned => running.apply_planned(&next).await,
             #[cfg(feature = "bridge")]
             Engine::Network(running) => running.apply(&next).await,
         };
@@ -511,6 +531,16 @@ impl Host {
         };
         #[cfg(not(feature = "bridge"))]
         let force_activation = false;
+        #[cfg(feature = "bridge")]
+        if let Engine::Network(running) = &self.kernel
+            && self.active.get(id).is_some_and(|selected| {
+                !selected.image.same_input(&image)
+                    || selected.groups != row.groups
+                    || selected.owner != owner
+            })
+        {
+            running.check_planned_plugin_change(id)?;
+        }
         let mut staged = None;
         let mut first = None;
         if let Some(existing) = self.registered.get(id) {
@@ -612,7 +642,7 @@ impl Host {
                 owner,
             },
         );
-        let result = self.commit(next).await;
+        let result = self.commit(next, true).await;
         if let Some(catalog) = staged {
             // collect() can report a retirement failure after publication.
             // Roll back only if this candidate really was never published.
@@ -636,9 +666,13 @@ impl Host {
         // An operator must still be able to remove an already selected ID
         // after deleting it from the admission list.
         let (&id, _) = self.active.get_key_value(id).ok_or("plugin not selected")?;
+        #[cfg(feature = "bridge")]
+        if let Engine::Network(running) = &self.kernel {
+            running.check_planned_plugin_change(id)?;
+        }
         let mut next = self.active.clone();
         next.remove(id).ok_or("plugin not selected")?;
-        let revision = self.commit(next).await?;
+        let revision = self.commit(next, true).await?;
         self.kernel.unregister_components_async(&[id]).await?;
         self.registered.remove(id);
         Ok(revision)

@@ -31,6 +31,7 @@ struct Admissions {
     // Set only after this exact activation was permanently sealed at the
     // authority and its last ownership left. Never implied by a local zero.
     closed: bool,
+    seal: Option<Retirement>,
 }
 
 struct Pin {
@@ -52,9 +53,23 @@ impl Flights {
     // nonempty receipt must never reopen a completed retirement.
     pub(super) fn confirm(&self, report: &Retirement) -> usize {
         let mut local = lock(&self.local);
-        local.closed =
-            rules::retirement_closed(local.closed, report.active, report.draining, report.ready);
+        if !local.closed {
+            local.seal = Some(report.clone());
+            local.closed =
+                rules::retirement_closed(false, report.active, report.draining, report.ready);
+        }
         local.groups.values().map(|v| v.calls).sum()
+    }
+
+    pub(super) fn retirement(&self, instance: InstanceId) -> super::provider::RetirementStatus {
+        let local = lock(&self.local);
+        super::provider::RetirementStatus {
+            instance,
+            retiring: self.retiring(),
+            seal: local.seal.clone(),
+            bound_calls: local.groups.values().map(|v| v.calls).sum(),
+            admission_closed: local.closed,
+        }
     }
 
     // A request which can see Active must be visible here *before* it
@@ -174,18 +189,26 @@ mod tests {
             inventory(u64::MAX, 1, 0),
         ] {
             assert_eq!(flights.confirm(&previous), 0);
+            let status = flights.retirement(previous.instance.clone());
+            assert_eq!(status.seal.as_ref(), Some(&previous));
+            assert!(!status.admission_closed);
             drop(flights.pin(&b).unwrap());
         }
         let pre_close_read = flights.pin(&b).unwrap();
         let delivered = pre_close_read.clone();
         let empty = inventory(0, 0, 0);
         assert_eq!(flights.confirm(&empty), 1);
+        let status = flights.retirement(empty.instance.clone());
+        assert!(status.admission_closed);
+        assert_eq!(status.bound_calls, 1);
         drop(pre_close_read);
         assert!(flights.pin(&b).is_err());
         assert_eq!(flights.confirm(&empty), 1);
         drop(delivered);
+        assert_eq!(flights.retirement(empty.instance.clone()).bound_calls, 0);
         assert_eq!(flights.confirm(&empty), 0);
         assert_eq!(flights.confirm(&inventory(1, 0, 0)), 0);
+        assert_eq!(flights.retirement(empty.instance.clone()).seal, Some(empty));
         assert!(flights.pin(&binding("new", 2)).is_err());
         assert!(lock(&flights.local).groups.is_empty());
     }

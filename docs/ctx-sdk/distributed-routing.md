@@ -316,13 +316,21 @@ route.bound(&current)?.edit(patch).await?;
 
 ### 目录插件的约定
 
-交接默认关闭。嵌入式装配在 `Pool::affinity(...)` 后选择 `allow_handoff()?`。Profile 在受权的调用池及提供池分别设置 `"handoff": true`，仅能给已启用身份与绑定的池使用。调用池中获准的插件都能发起交接，应把调用权限限制到需要的插件，应用另做业务鉴权。独立目录的 `serve.clients` 只给执行交接的提供方身份添加 `"handoff": true`。入口侧通过路由发送交接请求，不需要目录的交接权限。挂载式目录使用 `local`。同一目录插件须实现 `BindingStoreService` 和 `BindingHandoffService`。
+交接默认关闭。嵌入式装配在 `Pool::affinity(...)` 后选择 `allow_handoff()?`。Profile 在受权的调用池及提供池分别设置 `"handoff": true`，仅能给已启用身份与绑定的池使用。调用池中获准的插件都能发起交接，应把调用权限限制到需要的插件，应用另做业务鉴权。独立目录的 `serve.clients` 只给执行交接的提供方身份添加 `"handoff": true`。入口侧通过路由发送交接请求，不需要目录的交接权限。挂载式目录使用 `local`。同一目录插件须实现 `BindingStoreService` 和 `BindingHandoffService`。 动态库在入口的 `#[plugin(provide(...))]` 中显式声明受选的目录或节点源契约，使构建产物保留对应的服务描述。
 
 目录的 `lookup`、`claim`、`close`、`advance` 和 `seal` 要共享一致的原子边界。`seal` 先永久封存完整激活 ID，再按同一快照返回仍归它的 `active`、`draining`、`ready` 数量。首次分配与接管都必须检查封存记录，覆盖封存前发出、封存后才到达的写入。目录在事务内读取当前状态，使用 `BindingState::advance(&expected, &step, destination_sealed)` 判断能否变更并持久化结果。原激活负责 `Freeze` 和 `Quiesce`，目标负责 `Activate`。不得向普通业务插件开放这些目录接口。目录信任得到此授权的宿主，部署方须防止把它授予无关节点。
 
 退役余量按激活汇总，包含仍在等待提交的 `Ready`。`bound_calls` 是随后采样的本机调用数量，含正在核验的请求。两者不构成全宿主的原子快照，也不含业务键清单、普通调用或外部任务。封存失败时本机不会重新开放。对同一激活重跑退役命令查证。目录故障恢复需要保留绑定、关闭记录及封存记录。这里只约定一致性语义，存储引擎由插件决定。
 
 当封存回执中的三个余量全部为零时，提供端先永久关闭该激活的绑定核验入口，再统计在途调用。已经登记的请求仍在计数中。后到的旧绑定会在查询目录前被拒绝。即使再次收到先前的非空回执，入口也不会重开。四项全为零后，这个激活的绑定工作才算结束。嵌入式宿主调用 `drain.retire(&id)?` 后，向同一权威目录请求封存，核对返回的完整实例 ID，再调用 `drain.confirm_retirement(&report)?` 获取在途数。单独停止本机新分配无法提供这个保证。
+
+### 正式宿主的计划下线
+
+在提供池启用 `"handoff": true` 后，`kernel remove`、会替换选中镜像的 `kernel load` 以及管理端的 `kernel stop` 和控制台的 `stop` 会检查当前导出激活。先用 `kernel retire POOL INSTANCE` 封存新分配，再由业务插件关闭或交接现有归属。宿主只在该激活的封存余量与本机绑定调用都清零后放行相应变更。依赖变更若会间接重启仍受保护的导出，也通过同一份装配计划检查。
+
+`kernel status` 的 `bridge.planned_retirements` 列出实例 ID、最近一次确认的封存回执、本机在途数量和阻塞原因。原因是 `retirement_required`、`seal_unconfirmed`、`bindings_remain` 或 `bound_calls_remain` 时，变更会被拒绝。新加载的激活要独立退役。宿主使用内核正常清理路径回收受管任务和镜像。部署方应在发送终止信号之前完成计划下线，信号、崩溃和强制退出仍按故障处理。
+
+每个导出激活只服务一个授权命名空间。一个进程或业务镜像可以承载多个池，各池的激活分别登记在途调用。授权、目录和业务恢复规则随各池的 Profile 装配。
 
 ### 版本与启用顺序
 
