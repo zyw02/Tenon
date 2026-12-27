@@ -504,21 +504,37 @@ impl Host {
             if let Some(view) = &snapshot {
                 self.kernel.wait_retired_work(view).await?;
             }
-            let retired = self.kernel.collect_retired_async().await;
-            // A Bridge worker can already own cleanup when the last call
-            // returns. Wait for its publication, never replay the edit.
+            let mut retired = self.kernel.collect_retired_async().await;
+            // A worker can already own cleanup when the last call returns.
+            // Its retired view may still hold instances reused by a later
+            // revision. Wait for the earliest receipt, then collect again
+            // so a newly unpinned revision can actually be reclaimed.
             let pending = &retired.pending_retirements;
             if let Some(through) = pending.iter().map(|r| r.revision).max() {
-                let Some(view) = snapshot.filter(|_| {
-                    pending
-                        .iter()
-                        .all(|r| r.scope == self.scope() && r.retained_components.is_empty())
-                }) else {
+                let Some(view) =
+                    snapshot.filter(|_| pending.iter().all(|r| r.scope == self.scope()))
+                else {
                     return Result::Err(
                         format!("retirement incomplete, inspect status: {retired:?}").into(),
                     );
                 };
-                self.kernel.wait_reclaimed_at(&view, through).await?;
+                while let Some(revision) = retired
+                    .pending_retirements
+                    .iter()
+                    .filter(|r| r.scope == self.scope() && r.revision <= through)
+                    .map(|r| r.revision)
+                    .min()
+                {
+                    self.kernel.wait_reclaimed_at(&view, revision).await?;
+                    if revision == through {
+                        break;
+                    }
+                    let mut next = self.kernel.collect_retired_async().await;
+                    retired.cleaned.append(&mut next.cleaned);
+                    retired.pending = next.pending;
+                    retired.pending_retirements = next.pending_retirements;
+                    retired.closed_scopes.append(&mut next.closed_scopes);
+                }
             }
             Ok(retired)
         })
@@ -753,6 +769,117 @@ impl Host {
 #[cfg(test)]
 mod retirement_tests {
     use super::*;
+    use std::{
+        sync::{
+            Arc, Mutex,
+            atomic::{AtomicBool, AtomicUsize},
+        },
+        task::{Context, Poll, Wake, Waker},
+    };
+
+    #[plugin_sdk::service(key = "test.retirement.discovery", version = "1.0")]
+    trait Discovery {
+        fn inspect(&self) -> Result<()>;
+    }
+
+    struct StaticDiscovery;
+    impl Discovery for StaticDiscovery {
+        fn inspect(&self) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    #[derive(Default)]
+    struct Receipt(AtomicBool);
+    impl Wake for Receipt {
+        fn wake(self: Arc<Self>) {
+            self.0.store(true, Ordering::Release);
+        }
+    }
+
+    #[tokio::test]
+    async fn collector_awaits_the_older_view_before_reclaiming_a_reused_component() -> Result<()> {
+        let (entered, mut cleanup_started) = tokio::sync::oneshot::channel();
+        let (release, resume) = tokio::sync::oneshot::channel();
+        let gate = Mutex::new(Some((entered, resume)));
+        let disposals = Arc::new(AtomicUsize::new(0));
+        let cleaned = disposals.clone();
+        let mut builder = host::builder();
+        host::register(
+            &mut builder,
+            plugin_sdk::Manifest::new("discovery-static").provide::<DiscoveryService>(0),
+            move |ctx| {
+                let cleaned = cleaned.clone();
+                ctx.defer(move |_| {
+                    cleaned.fetch_add(1, Ordering::Relaxed);
+                    Ok(())
+                });
+                ctx.provide::<DiscoveryService>(StaticDiscovery)
+            },
+        )?;
+        host::register(
+            &mut builder,
+            plugin_sdk::Manifest::new("peer").inject::<DiscoveryService>(0),
+            move |ctx| {
+                let (entered, resume) = gate.lock().unwrap().take().unwrap();
+                ctx.defer_async(move |_| {
+                    Box::pin(async move {
+                        entered.send(()).expect("observe the suspended cleanup");
+                        resume.await?;
+                        Ok(())
+                    })
+                });
+                Ok(())
+            },
+        )?;
+        let mut runtime = Host::start(None).await?;
+        runtime.kernel = Engine::Local(builder.build());
+        let scope = runtime.scope();
+        runtime
+            .kernel
+            .set_target_async(scope, Target::from_ids(&["discovery-static", "peer"]))
+            .await?;
+        {
+            let discovery = runtime
+                .kernel
+                .service::<DiscoveryService>(scope)
+                .expect("discovery active before retirement");
+            DiscoveryService::bind(&discovery).inspect()?;
+        }
+        let mut older = Box::pin(
+            runtime
+                .kernel
+                .set_target_async(scope, Target::from_ids(&["discovery-static"])),
+        );
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(older.as_mut().poll(&mut cx).is_pending());
+        cleanup_started.try_recv()?;
+        runtime
+            .kernel
+            .set_target_async(scope, Target::default())
+            .await?;
+        let report = runtime.kernel.collect_retired_async().await;
+        assert_eq!(report.pending, 2);
+        assert_eq!(
+            report.pending_retirements[1].retained_components,
+            ["discovery-static"]
+        );
+
+        let receipt = Arc::new(Receipt::default());
+        let waker = Waker::from(receipt.clone());
+        let mut waiting = Box::pin(runtime.collect());
+        assert!(matches!(
+            waiting.as_mut().poll(&mut Context::from_waker(&waker)),
+            Poll::Pending
+        ));
+        release.send(()).expect("cleanup is still draining");
+        older.await?;
+        assert!(receipt.0.load(Ordering::Acquire));
+        waiting.await?;
+        assert_eq!(runtime.kernel.scope_usage(scope).unwrap().retirements, 0);
+        assert_eq!(disposals.load(Ordering::Relaxed), 1);
+        runtime.shutdown().await
+    }
 
     #[tokio::test]
     async fn cleanup_finished_by_another_collector_is_reported_even_with_nothing_pending()
