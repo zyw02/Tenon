@@ -6,7 +6,7 @@ use plugin_sdk::{Call, Ctx, ServiceFuture, Setup, service};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fmt,
     sync::{
         Arc, Mutex, Weak,
@@ -14,6 +14,7 @@ use std::{
     },
     time::Duration,
 };
+use tokio::time::Instant;
 mod deferred;
 use deferred::Deferred;
 
@@ -87,7 +88,47 @@ enum Kind {
 
 struct Reservation {
     source: Reference,
-    until: tokio::time::Instant,
+    until: Instant,
+}
+
+#[derive(Default)]
+struct Reservations {
+    // Pending tokens never retain plugin code, objects or deferred work.
+    tokens: BTreeMap<Token, Reservation>,
+    deadlines: BTreeSet<(Instant, Token)>,
+    sources: BTreeSet<(Token, Token)>,
+}
+
+impl Reservations {
+    fn insert(&mut self, token: Token, reservation: Reservation) {
+        self.deadlines.insert((reservation.until, token));
+        self.sources.insert((reservation.source.grant, token));
+        let previous = self.tokens.insert(token, reservation);
+        debug_assert!(previous.is_none());
+    }
+
+    fn remove(&mut self, token: Token) {
+        let reservation = self.tokens.remove(&token).expect("indexed reservation");
+        self.deadlines.remove(&(reservation.until, token));
+        self.sources.remove(&(reservation.source.grant, token));
+    }
+
+    fn reclaim_expired(&mut self, now: Instant) -> bool {
+        if let Some(&(until, token)) = self.deadlines.first()
+            && until <= now
+        {
+            self.remove(token);
+            return true;
+        }
+        false
+    }
+
+    fn remove_source(&mut self, source: Token) {
+        let children = (source, [0; 16])..=(source, [u8::MAX; 16]);
+        while let Some((_, token)) = self.sources.range(children.clone()).next().copied() {
+            self.remove(token);
+        }
+    }
 }
 
 #[derive(Default)]
@@ -95,29 +136,19 @@ struct State {
     wire: Weak<Wire>,
     futures: Option<deferred::Budget>,
     grants: BTreeMap<Token, Grant>,
-    // Pending tokens never retain plugin code, objects or deferred work.
-    reservations: BTreeMap<Token, Reservation>,
+    reservations: Reservations,
 }
 
 impl State {
-    fn forget_stale(&mut self) {
-        let now = tokio::time::Instant::now();
-        self.reservations.retain(|_, reservation| {
-            now < reservation.until && self.grants.contains_key(&reservation.source.grant)
-        });
-    }
-
     fn allocate(&mut self, capacity: usize, key: &Token) -> Result<()> {
-        // Sweep on pressure. The first insert after a lost reply can reuse
-        // its expired slot without spawning timers per grant or scanning
-        // every time the application publishes a new object.
-        if self.grants.len() + self.reservations.len() >= capacity {
-            self.forget_stale();
-            if self.grants.len() + self.reservations.len() >= capacity {
-                return Err("reference capacity exhausted".into());
-            }
+        // Every insert needs just one slot. Back-to-back requests at capacity
+        // only inspect the earliest deadline and reclaim at most one entry.
+        if self.grants.len() + self.reservations.tokens.len() >= capacity
+            && !self.reservations.reclaim_expired(Instant::now())
+        {
+            return Err("reference capacity exhausted".into());
         }
-        if self.grants.contains_key(key) || self.reservations.contains_key(key) {
+        if self.grants.contains_key(key) || self.reservations.tokens.contains_key(key) {
             return Err("reference already in use".into());
         }
         Ok(())
@@ -168,8 +199,10 @@ impl Scope {
             let mut state = lock(&self.state);
             state.wire = Arc::downgrade(wire);
             state.futures = Some(deferred::Budget::new(wire, self.capacity));
-            state.reservations.clear();
-            std::mem::take(&mut state.grants)
+            (
+                std::mem::take(&mut state.grants),
+                std::mem::take(&mut state.reservations),
+            )
         };
         drop(old);
     }
@@ -182,8 +215,10 @@ impl Scope {
             }
             state.wire = Weak::new();
             state.futures = None;
-            state.reservations.clear();
-            std::mem::take(&mut state.grants)
+            (
+                std::mem::take(&mut state.grants),
+                std::mem::take(&mut state.reservations),
+            )
         };
         drop(old);
     }
@@ -325,7 +360,9 @@ impl Publisher {
             .grants
             .extract_if(.., |_, entry| Arc::ptr_eq(&entry.owner, &self.owner))
             .collect();
-        state.forget_stale();
+        for (key, _) in &retired {
+            state.reservations.remove_source(*key);
+        }
         drop(state);
         drop(retired);
     }
@@ -342,7 +379,9 @@ impl Publisher {
                 entry.identity == reference.identity && Arc::ptr_eq(&entry.owner, &self.owner)
             })
             .collect();
-        state.forget_stale();
+        for (key, _) in &retired {
+            state.reservations.remove_source(*key);
+        }
         drop(state);
         if retired.is_empty() {
             return Err("unknown or revoked reference".into());
@@ -396,7 +435,7 @@ impl References for Publisher {
         let key = random()?;
         let mut state = lock(&self.scope.state);
         self.get(&state, &source)?;
-        let until = tokio::time::Instant::now() + self.available(&state)?.limits.timeout;
+        let until = Instant::now() + self.available(&state)?.limits.timeout;
         state.allocate(self.scope.capacity, &key)?;
         let identity = source.identity;
         state
@@ -415,13 +454,12 @@ impl References for Publisher {
         }
         let reservation = state
             .reservations
+            .tokens
             .get(&reference.grant)
-            .filter(|r| {
-                r.source.identity == reference.identity && tokio::time::Instant::now() < r.until
-            })
+            .filter(|r| r.source.identity == reference.identity && Instant::now() < r.until)
             .ok_or("unknown or expired reservation")?;
         let entry = self.get(&state, &reservation.source)?.clone();
-        state.reservations.remove(&reference.grant);
+        state.reservations.remove(reference.grant);
         state.grants.insert(reference.grant, entry);
         Ok(())
     }
@@ -431,16 +469,17 @@ impl References for Publisher {
             let mut state = lock(&self.scope.state);
             if let Some(reservation) = state
                 .reservations
+                .tokens
                 .get(&reference.grant)
                 .filter(|r| r.source.identity == reference.identity)
             {
                 self.get(&state, &reservation.source)?;
-                state.reservations.remove(&reference.grant);
+                state.reservations.remove(reference.grant);
                 return Ok(());
             }
             self.get(&state, &reference)?;
             let removed = state.grants.remove(&reference.grant);
-            state.forget_stale();
+            state.reservations.remove_source(reference.grant);
             removed
         };
         drop(retired);
@@ -452,6 +491,56 @@ impl References for Publisher {
 mod tests {
     use super::*;
     use crate::{Limits, channel::Address};
+
+    #[tokio::test(start_paused = true)]
+    async fn full_registry_reclaims_only_one_expired_reservation_per_allocation() -> Result<()> {
+        let mut state = State::default();
+        let source = Reference {
+            identity: [10; 16],
+            grant: [11; 16],
+        };
+        let other = Reference {
+            identity: [20; 16],
+            grant: [21; 16],
+        };
+        let now = Instant::now();
+        let later = now + Duration::from_secs(60);
+        state.reservations.insert(
+            [1; 16],
+            Reservation {
+                source: other,
+                until: later,
+            },
+        );
+        for byte in 2..=3 {
+            state.reservations.insert(
+                [byte; 16],
+                Reservation {
+                    source: source.clone(),
+                    until: now,
+                },
+            );
+        }
+        for (expired, fresh) in [(2, 4), (3, 5)] {
+            state.allocate(3, &[fresh; 16])?;
+            assert!(!state.reservations.tokens.contains_key(&[expired; 16]));
+            assert_eq!(state.reservations.tokens.len(), 2);
+            state.reservations.insert(
+                [fresh; 16],
+                Reservation {
+                    source: source.clone(),
+                    until: later,
+                },
+            );
+        }
+        assert!(state.allocate(3, &[6; 16]).is_err());
+        state.reservations.remove_source(source.grant);
+        assert_eq!(state.reservations.tokens.len(), 1);
+        assert!(state.reservations.tokens.contains_key(&[1; 16]));
+        assert_eq!(state.reservations.deadlines.len(), 1);
+        assert_eq!(state.reservations.sources.len(), 1);
+        Ok(())
+    }
 
     #[tokio::test(start_paused = true)]
     async fn reservations_charge_capacity_without_holding_live_objects() -> Result<()> {
@@ -488,11 +577,25 @@ mod tests {
         owner.claim(live.clone()).await?;
         owner.claim(live.clone()).await?;
         owner.release(root).await?;
+        let cancelled = owner.reserve(live.clone()).await?;
+        owner.release(cancelled.clone()).await?;
+        assert!(owner.claim(cancelled).await.is_err());
         let pending = owner.reserve(live.clone()).await?;
         owner.release(live).await?;
         assert!(owner.claim(pending).await.is_err());
+        let root = owner.function(|_, v| Box::pin(async { Ok(v) }))?;
+        let pending = owner.reserve(root.clone()).await?;
+        owner.revoke(&root)?;
+        assert!(owner.claim(pending).await.is_err());
+        let root = owner.function(|_, v| Box::pin(async { Ok(v) }))?;
+        let pending = owner.reserve(root).await?;
+        owner.close();
+        assert!(owner.claim(pending).await.is_err());
         let state = lock(&scope.state);
-        assert!(state.grants.is_empty() && state.reservations.is_empty());
+        assert!(state.grants.is_empty());
+        assert!(state.reservations.tokens.is_empty());
+        assert!(state.reservations.deadlines.is_empty());
+        assert!(state.reservations.sources.is_empty());
         Ok(())
     }
 }
