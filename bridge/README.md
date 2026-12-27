@@ -20,6 +20,8 @@
 
 原生 WSS 使用 `/bridge` 和 `kernel.bridge.1` 子协议，两端仍校验证书链和配置的对端叶证书。标准宿主的默认 Bridge 构建包含 WSS，关闭宿主的 Bridge 特性时不引入它。
 
+当一组节点需要两两相连时，可以在各自的 Profile 中设置 `bridge.peer_group.mesh`，提供监听地址和服务名后缀。每对节点中 ID 字典序较小的一端发起连接，双方可以在这条连接上按权限收发请求。若所有节点都需要互连，`n` 个节点需要 `n × (n - 1) / 2` 条连接。按角色分组部署时可以只授权真正需要互访的节点。
+
 标准宿主配置见[按 Profile 启动](../docs/ctx-sdk/distributed-routing.md#用标准宿主按-profile-启动)。下面的运行配置用于可选的 Bridge 工具。
 
 ## 宿主如何接入已有连接

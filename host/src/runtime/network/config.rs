@@ -71,6 +71,9 @@ pub(super) struct PeerGroup {
     pub pins: PathBuf,
     pub capacity: usize,
     pub server_suffix: Option<String>,
+    /// Every member can accept; the smaller peer id initiates each pair.
+    #[serde(default)]
+    pub mesh: bool,
     #[serde(default)]
     pub imports: Vec<String>,
     #[serde(default)]
@@ -78,6 +81,38 @@ pub(super) struct PeerGroup {
     pub events: Option<Events>,
     #[serde(default)]
     pub retain_bound_calls: bool,
+}
+
+/// Choose one initiator independently on both nodes. Neither endpoint
+/// addresses nor deployment order participate in this decision.
+pub(super) enum GroupLinks {
+    Accept,
+    Dial(String),
+    Mesh { local: String, suffix: String },
+}
+
+impl GroupLinks {
+    pub(super) fn dial_suffix(&self, peer: &str) -> Option<&str> {
+        match self {
+            Self::Dial(suffix) => Some(suffix),
+            Self::Mesh { local, suffix } if local.as_str() < peer => Some(suffix),
+            _ => None,
+        }
+    }
+}
+
+impl PeerGroup {
+    pub(super) fn links(&self, local: &str) -> Result<GroupLinks> {
+        match (self.mesh, &self.server_suffix) {
+            (false, None) => Ok(GroupLinks::Accept),
+            (false, Some(suffix)) => Ok(GroupLinks::Dial(suffix.clone())),
+            (true, Some(suffix)) if label(local) => Ok(GroupLinks::Mesh {
+                local: local.to_owned(),
+                suffix: suffix.clone(),
+            }),
+            (true, _) => Err("mesh requires a local DNS label and a server suffix".into()),
+        }
+    }
 }
 
 #[derive(Clone, Deserialize, PartialEq, Eq)]
@@ -323,7 +358,7 @@ impl Spec {
         let inbound = self
             .peer_group
             .as_ref()
-            .is_some_and(|g| g.server_suffix.is_none())
+            .is_some_and(|g| g.mesh || g.server_suffix.is_none())
             || self.peers.iter().any(|p| p.server.is_none());
         if !identifier(&self.id)
             || !identifier(&self.scope)
@@ -423,6 +458,7 @@ impl Spec {
             {
                 return Err("invalid peer group".into());
             }
+            group.links(&self.id)?;
             imported.extend(group.imports.iter().cloned());
             exported.extend(group.exports.iter().cloned());
         }
@@ -590,5 +626,35 @@ mod tests {
         assert!(label("7bd1440f-16b3-44d1-ad98-ca6b78ce8be4"));
         assert!(label(&"n".repeat(63)));
         assert!(!label(&"n".repeat(64)));
+    }
+
+    #[test]
+    fn mesh_selects_one_initiator_even_when_every_node_exports_and_imports() {
+        let group = parse(json!({
+            "peer_group":{"capacity":8,"pins":"pins","server_suffix":"lab.test","mesh":true}
+        }))
+        .unwrap()
+        .peer_group
+        .unwrap();
+        let names = ["a", "a-1", "a-10", "a-2", "b"];
+        for u in names {
+            for v in names {
+                let left = group.links(u).unwrap().dial_suffix(v).is_some();
+                let right = group.links(v).unwrap().dial_suffix(u).is_some();
+                assert_eq!(left, u < v);
+                assert_eq!(left ^ right, u != v);
+            }
+        }
+        assert!(group.links("not.a.label").is_err());
+        let mut single = group;
+        single.server_suffix = None;
+        assert!(single.links("a").is_err());
+        single.mesh = false;
+        assert_eq!(single.links("a").unwrap().dial_suffix("b"), None);
+        single.server_suffix = Some("lab.test".into());
+        assert_eq!(
+            single.links("b").unwrap().dial_suffix("a"),
+            Some("lab.test")
+        );
     }
 }

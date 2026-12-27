@@ -71,7 +71,7 @@ struct Listener {
 struct Group {
     pins: PathBuf,
     template: Member,
-    suffix: Option<String>,
+    links: config::GroupLinks,
     reserved: BTreeSet<Vec<u8>>,
 }
 
@@ -113,7 +113,7 @@ impl Group {
         let mut member = self.template.clone();
         member.id.clone_from(&row.id);
         member.incarnation.clone_from(&row.incarnation);
-        Ok(Some(match &self.suffix {
+        Ok(Some(match self.links.dial_suffix(&row.id) {
             Some(suffix) => {
                 let address = row.address.as_deref().ok_or("missing remote endpoint")?;
                 address.parse::<std::net::SocketAddr>()?;
@@ -296,7 +296,7 @@ async fn prepare_links(
                 &group.exports,
                 group.retain_bound_calls,
             )?,
-            suffix: group.server_suffix.clone(),
+            links: group.links(&spec.id)?,
             reserved: identities,
         });
     }

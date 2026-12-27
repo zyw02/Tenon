@@ -99,6 +99,12 @@ def exercise(work, dist, images, report, number):
         invalid = deepcopy(one.config)
         invalid["bridge"]["peer_group"]["events"]["send"].append(TOPICS[0])
         std.reject(lambda: one.import_profile(invalid), "duplicate event grant")
+        invalid = deepcopy(one.config)
+        invalid["bridge"]["peer_group"]["mesh"] = True
+        std.reject(lambda: one.import_profile(invalid), "listener configuration")
+        invalid["bridge"]["listen"] = addresses["two"]
+        del invalid["bridge"]["peer_group"]["server_suffix"]
+        std.reject(lambda: one.import_profile(invalid), "mesh requires")
         one.import_profile(one.config)
         two.start()
         one.start()
