@@ -21,13 +21,110 @@ use std::{
 const PROFILE: &str = "default";
 const POLL: Duration = Duration::from_millis(250);
 
-struct Session<'a> {
-    home: &'a Path,
-    directory: &'a Path,
+struct Plugin {
+    name: String,
     source: PathBuf,
-    name: &'a str,
-    profile: PathBuf,
     config: Option<Value>,
+}
+
+// Each name starts a new group. Options before the name remain valid for
+// the original single-plugin command.
+fn plugins(args: Vec<String>) -> Result<Vec<Plugin>> {
+    let mut args = args.into_iter().peekable();
+    let leading_options = args.peek().is_some_and(|s| s.starts_with("--"));
+    let mut plugins: Vec<Plugin> = Vec::new();
+    loop {
+        let (mut name, mut source, mut config) = (None, None, None);
+        while let Some(arg) = args.next_if(|s| name.is_none() || s.starts_with("--")) {
+            let mut value = || {
+                args.next()
+                    .filter(|v| !v.is_empty() && !v.starts_with("--"))
+                    .ok_or_else(|| format!("missing value for {arg}"))
+            };
+            match arg.as_str() {
+                "--src" if source.is_none() => source = Some(PathBuf::from(value()?)),
+                "--config" if config.is_none() => {
+                    config = Some(
+                        manifest::parse(value()?.as_bytes())
+                            .map_err(|e| format!("invalid --config JSON: {e}"))?,
+                    );
+                }
+                _ if arg.starts_with("--") => {
+                    return Err(format!("unknown or duplicate option {arg}").into());
+                }
+                _ => name = Some(arg),
+            }
+        }
+        if leading_options && args.peek().is_some() {
+            return Err("place --src and --config after the corresponding plugin name".into());
+        }
+        let name = name.ok_or("expected a plugin name")?;
+        package::artifact(&name)?;
+        if plugins.iter().any(|p| p.name == name) {
+            return Err(format!("duplicate plugin name {name}").into());
+        }
+        let source = match source {
+            Some(source) => source,
+            None => package::source(&name)?,
+        };
+        // Validate now, but follow the supplied path on each build.
+        package::source_path(&source)?;
+        plugins.push(Plugin {
+            name,
+            source: std::path::absolute(source)?,
+            config,
+        });
+        if args.peek().is_none() {
+            return Ok(plugins);
+        }
+    }
+}
+
+fn marker() -> Result<String> {
+    let cwd = fs::metadata(".")?;
+    Ok(format!(".workspace-{}-{}", cwd.dev(), cwd.ino()))
+}
+
+fn root(home: &Path) -> Result<PathBuf> {
+    let root = home.join("dev");
+    match root.symlink_metadata() {
+        Ok(meta) if !meta.is_dir() => Err("expected a private dev directory".into()),
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+        _ => Ok(root),
+    }
+}
+
+// The kernel releases the exclusive marker lock even after a crash. Shared
+// probes never make stale sessions appear live to other clients.
+pub(super) fn directory(home: &Path) -> Result<PathBuf> {
+    let root = root(home)?;
+    let absent = "no active dev session in this directory for this SDK";
+    if !root.try_exists()? {
+        return Err(absent.into());
+    }
+    let marker = marker()?;
+    let mut active = None;
+    for entry in fs::read_dir(root)? {
+        let entry = entry?;
+        if !entry.file_type()?.is_dir()
+            || !entry.file_name().as_encoded_bytes().starts_with(b".stage-")
+        {
+            continue;
+        }
+        let path = entry.path().join(&marker);
+        if !path.try_exists()? {
+            continue;
+        }
+        match files::regular(&path)?.try_lock_shared() {
+            Ok(()) => continue,
+            Err(fs::TryLockError::WouldBlock) => (),
+            Err(e) => return Err(e.into()),
+        }
+        if active.replace(entry.path()).is_some() {
+            return Err("multiple dev sessions here. Use --plugins DIR with the plugins path from the desired session's first line".into());
+        }
+    }
+    active.ok_or_else(|| absent.into())
 }
 
 // rustc writes a phony make target per input, including mod, include! and
@@ -197,11 +294,49 @@ fn running(stop: &mpsc::Receiver<()>) -> bool {
     matches!(stop.try_recv(), Err(mpsc::TryRecvError::Empty))
 }
 
-impl Session<'_> {
-    fn rebuild(&self, watch: &mut Watch, stop: &mpsc::Receiver<()>) -> Result<bool> {
-        let dist = Stage::new(self.directory)?;
+impl Plugin {
+    fn register(&self, directory: &Path, dist: &Path, id: &str) -> Result<()> {
+        let profile = directory
+            .join("profiles")
+            .join(PROFILE)
+            .join("profile.json");
+        let mut current = manifest::read(&profile)?;
+        let rows = current.as_array_mut().ok_or("invalid dev profile")?;
+        if let Some(row) = rows.iter().find(|row| row["name"] == self.name) {
+            let previous = row["id"].as_str().ok_or("missing plugin id")?;
+            if previous != id {
+                return Err(format!(
+                    "plugin ID changed from {previous:?} to {id:?}. No instance was replaced. \
+                     Restore {previous:?} or restart {BIN} dev"
+                )
+                .into());
+            }
+            return Ok(());
+        }
+        if let Some(other) = rows.iter().find(|row| row["id"] == id) {
+            return Err(format!("plugin ID {id:?} already belongs to {}", other["name"]).into());
+        }
+        let mut row = json!({"id": id, "name": self.name, "disabled": true});
+        if let Some(config) = &self.config {
+            row["config"] = config.clone();
+        }
+        rows.push(row);
+        let draft = dist.join("profile.json");
+        files::write_json(&draft, &current)?;
+        fs::rename(draft, profile)?;
+        Ok(())
+    }
+
+    fn rebuild(
+        &self,
+        home: &Path,
+        directory: &Path,
+        watch: &mut Watch,
+        stop: &mpsc::Receiver<()>,
+    ) -> Result<bool> {
+        let dist = Stage::new(directory)?;
         let dep = dist.0.join("inputs.d");
-        let build = package::compile(self.home, self.name, &self.source, &dist.0, Some(&dep));
+        let build = package::compile(home, &self.name, &self.source, &dist.0, Some(&dep));
         let info = match fs::read_to_string(dep) {
             Ok(info) => info,
             Err(_) if build.is_err() => String::new(),
@@ -217,108 +352,103 @@ impl Session<'_> {
         if !running(stop) {
             return Ok(false);
         }
-        let doc = manifest::read(&dist.0.join(self.name).join("plugin.json"))?;
+        let doc = manifest::read(&dist.0.join(&self.name).join("plugin.json"))?;
         let id = doc["id"].as_str().ok_or("missing plugin id")?;
         let sha = doc["dylib"]["sha256"]
             .as_str()
             .ok_or("missing build digest")?;
-        let profile = manifest::read(&self.profile)?;
-        if profile == json!([]) {
-            let draft = dist.0.join("profile.json");
-            let mut row = json!({"id": id, "name": self.name, "disabled": true});
-            if let Some(config) = &self.config {
-                row["config"] = config.clone();
-            }
-            files::write_json(&draft, &Value::Array(vec![row]))?;
-            fs::rename(draft, &self.profile)?;
-        } else if let Some([row]) = profile.as_array().map(Vec::as_slice)
-            && let Some(previous) = row["id"].as_str()
-            && previous != id
-        {
-            return Err(format!(
-                "plugin ID changed from {previous:?} to {id:?}. No instance was replaced. \
-                 Restore {previous:?} or restart {BIN} dev"
-            )
-            .into());
-        }
+        self.register(directory, &dist.0, id)?;
         package::Admission {
-            home: self.home,
-            dest: self.directory,
+            home,
+            dest: directory,
             profile: PROFILE,
             dist: &dist.0,
             sha,
             shared: false,
         }
-        .verify(self.name, true)?;
+        .verify(&self.name, true)?;
         if running(stop) {
-            control::request(self.directory, PROFILE, &format!("load {}", self.name))?;
+            control::request(directory, PROFILE, &format!("load {}", self.name))?;
         }
         Ok(false)
     }
+}
 
-    fn watch(&self, stop: mpsc::Receiver<()>) {
-        let mut watch = Watch::new(&self.source);
-        loop {
-            // A syntax error can prevent dep-info. Start the fallback before
-            // compiling so a fix saved during that failed attempt is visible.
-            watch.fallback = Some(Fallback::new(&self.source));
+// Independent dependency snapshots, one writer for the disposable profile.
+fn watch(home: &Path, directory: &Path, plugins: &[Plugin], stop: mpsc::Receiver<()>) {
+    let mut watches: Vec<_> = plugins
+        .iter()
+        .map(|p| (p, Watch::new(&p.source), true))
+        .collect();
+    loop {
+        for (plugin, watch, dirty) in &mut watches {
             if !running(&stop) {
                 return;
             }
-            let mut dirty = self.rebuild(&mut watch, &stop).unwrap_or_else(|e| {
-                if running(&stop) {
-                    eprintln!("dev: {e}; waiting for changes");
-                }
-                false
-            });
-            loop {
-                if !matches!(
-                    stop.recv_timeout(POLL),
-                    Err(mpsc::RecvTimeoutError::Timeout)
-                ) {
-                    return;
-                }
-                if watch.ready(&self.source, &mut dirty) {
-                    break;
-                }
+            if !watch.ready(&plugin.source, dirty) {
+                continue;
             }
+            // A syntax error can prevent dep-info. Start the fallback before
+            // compiling so a fix saved during that failed attempt is visible.
+            watch.fallback = Some(Fallback::new(&plugin.source));
+            if !running(&stop) {
+                return;
+            }
+            *dirty = plugin
+                .rebuild(home, directory, watch, &stop)
+                .unwrap_or_else(|e| {
+                    if running(&stop) {
+                        eprintln!("dev {}: {e}; waiting for changes", plugin.name);
+                    }
+                    false
+                });
+        }
+        if !matches!(
+            stop.recv_timeout(POLL),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        ) {
+            return;
         }
     }
 }
 
-pub(super) fn run(home: &Path, name: &str, source: &Path, config: Option<Value>) -> Result<()> {
-    package::artifact(name)?;
-    // Validate now, but follow the path the developer supplied on each build.
-    package::source_path(source)?;
-    let source = std::path::absolute(source)?;
+pub(super) fn run(home: &Path, args: Vec<String>) -> Result<()> {
+    let _kit = super::ready_kit(home)?;
+    let plugins = plugins(args)?;
     compiler::plugin_compiler(home)?;
-    let stage = Stage::new(&home.join("dev"))?;
+    let stage = Stage::new(&root(home)?)?;
     let directory = &stage.0;
     let profiles = directory.join("profiles").join(PROFILE);
     fs::create_dir_all(&profiles)?;
     let profile = profiles.join("profile.json");
     files::write_json(&profile, &json!([]))?;
-    let session = Session {
-        home,
-        directory,
-        source,
-        name,
-        profile,
-        config,
-    };
     // Bind before publishing the directory. A status request or a fast
     // first build can then queue even while the host is starting.
     let host = process::Mode::from_profile(directory, PROFILE, false)?;
+    let active = fs::File::create_new(directory.join(marker()?))?;
+    active.try_lock()?;
     thread::scope(|scope| {
         let (stop, rx) = mpsc::channel();
         let result = host.run_with(|| {
-            process::send(
-                json!({"state":"watching","source":session.source,"plugins":directory,"profile":PROFILE}),
-            )?;
-            scope.spawn(move || session.watch(rx));
+            let mut header = json!({"state":"watching","plugins":directory,"profile":PROFILE,
+                                    "status":format!("{BIN} status --dev")});
+            if let [plugin] = plugins.as_slice() {
+                header["source"] = json!(plugin.source);
+            } else {
+                header["sources"] = json!(
+                    plugins
+                        .iter()
+                        .map(|p| (&p.name, &p.source))
+                        .collect::<BTreeMap<_, _>>()
+                );
+            }
+            process::send(header)?;
+            scope.spawn(move || watch(home, directory, &plugins, rx));
             Ok(())
         });
         drop(stop);
+        // An in-flight build may still be unwinding after control closes.
+        drop(active);
         result
     })
 }
@@ -326,6 +456,71 @@ pub(super) fn run(home: &Path, name: &str, source: &Path, config: Option<Value>)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn grouped_sources_keep_independent_configs_and_distinct_ids() {
+        let temp = Stage::new(&std::env::temp_dir()).unwrap();
+        let src = |name| temp.0.join(name);
+        let profile = src("profiles/default/profile.json");
+        fs::create_dir_all(profile.parent().unwrap()).unwrap();
+        files::write_json(&profile, &json!([])).unwrap();
+        fs::write(src("first.rs"), "").unwrap();
+        fs::write(src("second.rs"), "").unwrap();
+        let first = src("first.rs");
+        let second = src("second.rs");
+        let a = first.to_str().unwrap();
+        let b = second.to_str().unwrap();
+        let parse = |args: &[&str]| plugins(args.iter().map(|s| s.to_string()).collect());
+        assert_eq!(parse(&["--src", a, "first"]).unwrap()[0].source, first);
+        for invalid in [
+            &["--src", a, "first", "second"][..],
+            &["first", "--src", a, "first", "--src", b],
+            &["first", "--src", a, "--src", b],
+            &["first", "--src", a, "--config", "null", "--config", "0"],
+        ] {
+            assert!(parse(invalid).is_err());
+        }
+        let items = parse(&[
+            "first", "--src", a, "--config", "null", "second", "--config", r#""123""#, "--src", b,
+        ])
+        .unwrap();
+        assert_eq!(items[1].source, second);
+        let register = |i: usize, id: &str| items[i].register(&temp.0, &temp.0, id);
+        register(0, "one").unwrap();
+        assert!(register(1, "one").is_err());
+        register(1, "two").unwrap();
+        assert!(register(0, "changed").is_err());
+        register(0, "one").unwrap();
+        let rows = manifest::read(&profile).unwrap();
+        assert_eq!(rows.as_array().unwrap().len(), 2);
+        assert_eq!(rows[0].get("config"), Some(&Value::Null));
+        assert_eq!(rows[1]["config"], "123");
+    }
+
+    #[test]
+    fn only_a_unique_live_session_in_the_current_workspace_can_be_selected() {
+        let home = Stage::new(&std::env::temp_dir()).unwrap();
+        let root = home.0.join("dev");
+        let first = Stage::new(&root).unwrap();
+        let second = Stage::new(&root).unwrap();
+        let lock = |stage: &Stage| {
+            let file = fs::File::create_new(stage.0.join(marker().unwrap())).unwrap();
+            file.try_lock().unwrap();
+            file
+        };
+        let lookup = || directory(&home.0);
+        let active = lock(&first);
+        let other = lock(&second);
+        assert!(lookup().unwrap_err().to_string().contains("--plugins"));
+        drop(other);
+        assert_eq!(lookup().unwrap(), first.0);
+        drop(active);
+        // A stale directory and a symlink to a different destination are not sessions.
+        let elsewhere = Stage::new(&home.0).unwrap();
+        let _live = lock(&elsewhere);
+        std::os::unix::fs::symlink(&elsewhere.0, root.join(".stage-other")).unwrap();
+        assert!(lookup().is_err());
+    }
 
     #[test]
     fn a_new_input_edited_after_the_compiler_read_it_is_confirmed_once() {

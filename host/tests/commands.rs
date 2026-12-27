@@ -1228,6 +1228,44 @@ fn dev_rejects_duplicate_config_keys_before_compilation() {
 }
 
 #[test]
+fn dev_is_an_explicit_control_target_only() {
+    let work = Workspace(std::env::temp_dir().join(format!("dev targets {}", std::process::id())));
+    fs::create_dir(&work.0).unwrap();
+    for args in [
+        &["stop", "--plugins", ".", "--dev"][..],
+        &["services", "--dev", "--profile", "default"],
+        &["status", "--dev", "--dev"],
+        &["serve", "--dev"],
+        &["profile", "default", "--dev"],
+        &["install", "memory", "--dev", "--sha256", "abc"],
+        &["dev", "reader", "--dev"],
+    ] {
+        let reply = cli(&work.0).args(args).output().unwrap();
+        let error = String::from_utf8_lossy(&reply.stderr);
+        assert!(
+            !reply.status.success()
+                && (error.contains("--dev") || error.contains("invalid arguments")),
+            "{args:?}: {error}"
+        );
+    }
+    // A missing dev session cannot redirect stop to the default host.
+    let installed = work.0.join("plugins");
+    let profile = installed.join("profiles/default");
+    fs::create_dir_all(&profile).unwrap();
+    fs::write(profile.join("profile.json"), "[]").unwrap();
+    let mut host = start(&installed, "default");
+    let stop = cli(&work.0)
+        .env("PLUGIN_SDK_HOME", &work.0)
+        .args(["stop", "--dev"])
+        .output()
+        .unwrap();
+    assert!(!stop.status.success());
+    assert_eq!(run(&installed, &["status"])["pid"], host.0.id());
+    run(&installed, &["stop"]);
+    assert!(host.0.wait().unwrap().success());
+}
+
+#[test]
 fn missing_plugin_sources_report_the_path_and_option() {
     let work =
         Workspace(std::env::temp_dir().join(format!("kernel missing {}", std::process::id())));
@@ -1272,6 +1310,95 @@ fn dev_stop_during_the_first_build_does_not_retry_after_shutdown() {
     assert!(server.0.wait().unwrap().success(), "{log}");
     assert!(!log.contains("waiting for changes"), "{log}");
     assert!(!dir.exists());
+}
+
+#[test]
+#[ignore = "requires PLUGIN_SDK_HOME from kernel prepare and rustc on PATH"]
+fn dev_watches_two_plugins_and_keeps_the_reader_running_across_provider_edits() {
+    use std::time::{Duration, Instant};
+    let work = Workspace(std::env::temp_dir().join(format!("dev pair {}", std::process::id())));
+    let dir = &work.0;
+    let basic = Path::new(env!("CARGO_MANIFEST_DIR")).join("../sdk/interop/basic");
+    for (plugin, file) in [("reader", "recall.rs"), ("memory", "memory.rs")] {
+        let src = dir.join("plugins").join(plugin).join("src");
+        fs::create_dir_all(&src).unwrap();
+        fs::copy(basic.join("memory_api.rs"), src.join("memory_api.rs")).unwrap();
+        fs::copy(basic.join(file), src.join("lib.rs")).unwrap();
+    }
+    let errors = dir.join("errors.log");
+    let mut server = Resident(
+        prepared_kernel()
+            .current_dir(dir)
+            .args(["dev", "reader", "memory"])
+            .stderr(fs::File::create(&errors).unwrap())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let mut line = String::new();
+    BufReader::new(server.0.stdout.as_mut().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    let header: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(header["sources"].as_object().unwrap().len(), 2);
+    let request = |args: &[&str]| {
+        prepared_kernel()
+            .current_dir(dir)
+            .args(args)
+            .arg("--dev")
+            .output()
+            .unwrap()
+    };
+    let reader_serial = || {
+        let status: Value = serde_json::from_slice(&request(&["status"]).stdout).unwrap();
+        assert_eq!(status["pid"], server.0.id());
+        status["mapped"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|image| image["id"] == "reader")
+            .unwrap()["serial"]
+            .as_u64()
+            .unwrap()
+    };
+    let wait = |expected: &str, message: &str| {
+        let start = Instant::now();
+        loop {
+            let reply = request(&["call", "reader", "run", r#""project""#]);
+            let log = fs::read_to_string(&errors).unwrap();
+            if reply.status.success()
+                && log.contains(message)
+                && serde_json::from_slice::<Value>(&reply.stdout).unwrap()["result"] == expected
+            {
+                break;
+            }
+            assert!(start.elapsed() < Duration::from_secs(45), "{log} {reply:?}");
+            std::thread::sleep(Duration::from_millis(150));
+        }
+    };
+    wait("AIOS", "");
+    let original = reader_serial();
+    let source = dir.join("plugins/memory/src/lib.rs");
+    let text = fs::read_to_string(&source).unwrap();
+    fs::write(&source, r#"compile_error!("bad provider");"#).unwrap();
+    wait("AIOS", "dev memory:");
+    fs::write(&source, text.replace("AIOS", "updated")).unwrap();
+    wait("updated", "");
+    assert!(request(&["remove", "memory"]).status.success());
+    wait("basic", "");
+    assert!(request(&["load", "memory"]).status.success());
+    wait("updated", "");
+    assert_eq!(reader_serial(), original);
+    let elsewhere = prepared_kernel()
+        .current_dir(dir.join("plugins"))
+        .args(["status", "--dev"])
+        .output()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&elsewhere.stderr).contains("no active dev session"));
+    assert!(request(&["stop"]).status.success());
+    assert!(server.0.wait().unwrap().success());
+    assert!(!Path::new(header["plugins"].as_str().unwrap()).exists());
+    assert!(!request(&["status"]).status.success());
 }
 
 /// Run against the actual prepared kernel, including the compiler and loader.
