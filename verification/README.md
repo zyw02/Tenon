@@ -106,6 +106,21 @@ cargo test --locked --manifest-path verification/native-composition/Cargo.toml -
 
 [动态库检查](../tools/check_dylib.py)使用临时运行目录。[本机控制测试](../sdk/interop/tests/commands.py)在目标端清空 PATH，验证 `kernel` 可独立导入配置、校验和安装插件。在线调用、换版和撤下均由同一个常驻进程处理。动态库检查还会运行公开示例，验证独立编译、增量契约、服务与监听器替换、加载失败回退、依赖恢复、宿主单独更新和实际卸载。还会启用[嵌入式动态库测试](../host/tests/embedding.rs)，该测试在普通 Cargo 运行中因需要配套制品而跳过。
 
+**核对动态库入口宏。** 根工作区仍有五个成员。`plugin-entry` 是 `plugin-sdk` 的路径依赖，由根 `Cargo.lock` 锁定。Cargo 1.98.1 的 `--package` 可以按包 ID 选中已解析的依赖。`kernel prepare` 同时选中宿主与入口宏，这样可以直接复制这次构建的 `release/libplugin_entry.so`。在新目录验证，可排除旧产物的影响。
+
+```sh
+(
+    set -eu
+    scratch=$(mktemp -d)
+    export PLUGIN_SDK_HOME="$scratch/sdk" PLUGIN_SDK_TARGET="$scratch/build"
+    cargo pkgid --locked --offline --manifest-path host/Cargo.toml -p plugin-entry
+    cargo run --locked --offline --bin kernel -- prepare
+    cmp "$PLUGIN_SDK_TARGET/portable-v2/release/libplugin_entry.so" "$PLUGIN_SDK_HOME/metadata/libplugin_entry.so"
+    "$PLUGIN_SDK_HOME/kernel" rebuild-host
+    "$PLUGIN_SDK_HOME/kernel" build greeter --src sdk/interop/basic/dev.rs --dist "$scratch/dist"
+)
+```
+
 用两个独立源码目录验证交付时，在两个目录分别执行 `cargo fetch --locked` 和 `cargo run --locked --bin kernel -- prepare`。设置 `PLUGIN_SDK_HOME` 指向集成方本机的测试 SDK，然后执行以下命令。`AUTHOR_ROOT` 与 `AUTHOR_SDK` 分别指向另一份源码和从该源码构建的 SDK。
 
 ```sh
@@ -113,6 +128,24 @@ python3 -B sdk/interop/tests/delivery.py --author-root "$AUTHOR_ROOT" --author-s
 ```
 
 该测试只在临时目录中安装两个经审核的示例版本。安装端清空 `PATH`，验证没有 Rust 工具链时仍能核对标识和安装。检查项包括两文件交付、错误清单与错误制品拒绝、原服务可用性、热替换、回退和卸载。
+
+验证**更换入口宏后的双向交付**时，选用两份入口宏不同、运行库兼容的现成 SDK，均含 `kernel prepare` 生成的最小宿主和编译元数据。准备双方完整源码和配套的 rustc。进入集成方源码根目录，将上面三个变量设为绝对路径。先逐字节核对运行库和 SDK 相同、入口宏不同，再交换双方角色。每次交付前，测试都会调用两边的 `kernel sdk-id` 并要求结果相同。
+
+```sh
+(
+    set -eu
+    root=$PWD
+    sdk=$PLUGIN_SDK_HOME
+    cmp "$sdk/libplugin_abi.so" "$AUTHOR_SDK/libplugin_abi.so"
+    cmp "$sdk/libplugin_sdk.rlib" "$AUTHOR_SDK/libplugin_sdk.rlib"
+    status=0
+    cmp -s "$sdk/metadata/libplugin_entry.so" "$AUTHOR_SDK/metadata/libplugin_entry.so" || status=$?
+    test "$status" -eq 1
+    PLUGIN_SDK_HOME="$sdk" python3 -B sdk/interop/tests/delivery.py --author-root "$AUTHOR_ROOT" --author-sdk "$AUTHOR_SDK"
+    cd "$AUTHOR_ROOT"
+    PLUGIN_SDK_HOME="$AUTHOR_SDK" python3 -B sdk/interop/tests/delivery.py --author-root "$root" --author-sdk "$sdk"
+)
+```
 
 [跨包测试](native-composition/tests/product_profiles.rs)覆盖配置、服务切换与资源回收。对 Git 来源进行独立检查时，从当前仓库的已提交版本构建独立使用方。用文件 URI 表示目录，保留中文和空格。
 

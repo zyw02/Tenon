@@ -1,6 +1,7 @@
 //! One executable for source builds, offline admission and the running host.
 //! The library API stays independent of the name of this program.
 mod compiler;
+mod dev;
 pub(crate) mod files;
 mod manifest;
 mod package;
@@ -19,6 +20,7 @@ fn usage() {
         r#"{BIN} <command> [options]
 
 Build in a trusted source workspace
+  dev NAME [--src FILE] [--config JSON]  watch, build and reload trusted code in a private host
   prepare [--examples]                   create the runtime and SDK in target/{BIN}
   rebuild-host                           replace the executable only if the ABI matches
   sdk-id                                 print the local SDK compatibility ID
@@ -115,7 +117,11 @@ fn profile(directory: &Path, name: &str, file: Option<String>) -> Result<()> {
     Ok(())
 }
 
-fn require_ready(home: &Path) -> Result<()> {
+fn ready_kit(home: &Path) -> Result<fs::File> {
+    // Keep prepare from exchanging the SDK between reading compiler.json
+    // and building, checking or publishing a package.
+    let kit = files::lock_shared(home)?;
+    files::check_directory(&kit, home)?;
     // Never exec a binary discovered by walking an arbitrary current directory.
     // The operator explicitly chooses a prepared runtime on PATH or by path.
     let program = home.join(BIN);
@@ -126,7 +132,7 @@ fn require_ready(home: &Path) -> Result<()> {
         )
         .into());
     }
-    Ok(())
+    Ok(kit)
 }
 
 pub(crate) fn run() -> Result<()> {
@@ -189,11 +195,27 @@ pub(crate) fn run() -> Result<()> {
             println!("{}", compiler::id(&home)?);
             return Ok(());
         }
+        "dev" => {
+            let src = args.option("--src")?.map(PathBuf::from);
+            let config = args
+                .option("--config")?
+                .map(|v| {
+                    manifest::parse(v.as_bytes()).map_err(|e| format!("invalid --config JSON: {e}"))
+                })
+                .transpose()?;
+            let name = args.name()?;
+            let _kit = ready_kit(&home)?;
+            let source = match src {
+                Some(path) => path,
+                None => package::source(name)?,
+            };
+            return dev::run(&home, name, &source, config);
+        }
         "build" => {
             let src = args.option("--src")?.map(PathBuf::from);
             let dist = args.option("--dist")?.unwrap_or_else(|| "dist".into());
             let name = args.name()?;
-            require_ready(&home)?;
+            let _kit = ready_kit(&home)?;
             return package::build(
                 &home,
                 name,
@@ -232,8 +254,9 @@ pub(crate) fn run() -> Result<()> {
                 .ok_or("provide a reviewed digest with --sha256 HASH")?;
             let shared = command == "install" && args.take("--shared");
             let name = args.name()?;
-            require_ready(&home)?;
-            package::Admission {
+            let _kit = ready_kit(&home)?;
+            let install = command == "install";
+            let id = package::Admission {
                 home: &home,
                 dest: &directory,
                 profile: &selected,
@@ -241,16 +264,15 @@ pub(crate) fn run() -> Result<()> {
                 sha: &sha,
                 shared,
             }
-            .verify(name, command == "install")
+            .verify(name, install)?;
+            let action = if install { "installed" } else { "verified" };
+            println!("{action} {name} (id: {id}, profile: {selected})");
+            Ok(())
         }
         "serve" | "console" => {
             args.count(0)?;
-            require_ready(&home)?;
-            // Never move an active runtime out from under its operator socket.
-            let kit = fs::File::open(&home)?;
-            kit.try_lock_shared()
-                .map_err(|e| format!("runtime is being prepared: {e}"))?;
-            process::start(&directory, &selected, command == "console")
+            let _kit = ready_kit(&home)?;
+            process::Mode::from_profile(&directory, &selected, command == "console")?.run()
         }
         "status" | "services" | "stop" | "manifest" | "load" | "remove" | "call" => {
             let n = match command.as_str() {

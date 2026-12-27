@@ -1,8 +1,8 @@
 //! Host-resident JSON adapters. Only approved topic names are interned; guest
 //! types, functions, and payloads do not enter the contract catalog.
 use super::{
-    AsyncWaterfall, Bail, Descriptor, Direction, Emit, Event, EventShape, Parallel, Result, Serial,
-    TopicContract, TopicId, Value, Waterfall,
+    AsyncWaterfall, Bail, Descriptor, Direction, Emit, Event, EventShape, Parallel, Resolution,
+    Result, Serial, TopicContract, TopicId, Value, Waterfall,
 };
 use kernel::Topic;
 use std::{
@@ -54,9 +54,10 @@ impl Catalog {
     pub(super) fn resolve<T>(
         &self,
         declarations: &[(&EventShape, Direction)],
-        allow_new: bool,
+        mode: Resolution,
         resolve_services: impl FnOnce() -> Result<T>,
     ) -> Result<(Vec<Arc<Descriptor>>, T)> {
+        let allow_new = mode != Resolution::Replacement;
         let mut known = self.0.lock().expect("incremental events");
         let mut pending = BTreeMap::new();
         for &(shape, direction) in declarations {
@@ -92,6 +93,9 @@ impl Catalog {
         }
         // No mutations before the other part of this declaration has passed.
         let services = resolve_services()?;
+        if mode == Resolution::Preview {
+            return Ok((Vec::new(), services));
+        }
         if allow_new {
             for (key, candidate) in pending {
                 let entry = known.entry(key.into()).or_insert_with(|| {
@@ -194,6 +198,12 @@ macro_rules! wire_modes {
                 type Value = Value;
             }
         )+
+        pub(super) fn listener_contract(mode: &str) -> TopicContract {
+            match mode {
+                $($mode => TopicContract::of::<$ty>(),)+
+                _ => unreachable!("validated event mode"),
+            }
+        }
         fn descriptor(name: &'static str, candidate: &Pending<'_>) -> Descriptor {
             let (major, minor) = candidate.version;
             let id = TopicId { name, major };

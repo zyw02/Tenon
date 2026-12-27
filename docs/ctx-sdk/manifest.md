@@ -2,19 +2,22 @@
 
 插件清单声明服务、依赖、事件、Hook 和执行方式。Rust 插件用 `#[plugin]` 声明这些信息。内置构建由宏生成 `plugin_manifest()`，动态库构建自动导出插件声明。
 
-产品在 `profile.json` 选择插件并授予访问权限。`discover` 属于调用方的产品配置，不写入插件清单或 ctx 信封。它只授权按名发现，不建立必需依赖。未设置时，插件仍按 `inject` 和 `optional` 使用已声明的服务。
+产品在 `profile.json` 选择插件并授予访问权限。`discover` 属于调用方的产品配置，不写入插件清单或 ctx 信封。它同时限制动态库按名和按契约发现增量服务的范围。省略时沿用作用域可见性，空数组关闭发现。`inject` 和 `optional` 声明的服务沿用原绑定。
 
 ## 1. 插件声明与清单字段
 
 ### 1.1 声明服务和依赖
 
-以 `example.echo` 为例，提供方和调用方分别在各自的 `#[plugin]` 中声明服务。调用方根据插件能否在缺少该服务时运行，选择 `inject` 或 `optional`。
+以 `example.echo` 为例，动态库提供方在入口直接注册服务即可。调用方通常直接查询或挂载局部功能，只有整个插件都需要等待服务时才声明 `inject`。
 
 | 插件角色 | 宏声明 | 运行时行为 |
 |---|---|---|
-| 服务提供方 | `provide(EchoService)` | 在 `apply` 中调用 `ctx.provide::<EchoService>(EchoImpl)` 注册实现。 |
+| 服务提供方 | 动态库可省略 `provide(EchoService)` | 在 `apply` 中调用 `ctx.provide::<EchoService>(EchoImpl)` 注册实现。 |
 | 必需依赖的调用方 | `inject(EchoService)` | 服务就绪后启动插件。处理请求时通过 `ctx.echo()` 调用服务。 |
-| 可选依赖的调用方 | `optional(EchoService)` | 服务缺失时仍可启动。处理请求时通过 `ctx.get(EchoService)?` 检查服务是否可用。 |
+| 动态库局部功能 | 对已批准的增量服务无需声明 | `ctx.inject::<EchoService>(...)` 随服务启停，`ctx.get(EchoService)?` 返回当前可用的客户端。 |
+| 显式可选依赖的调用方 | `optional(EchoService)` | 服务缺失时仍可启动。处理请求时通过 `ctx.get(EchoService)?` 检查服务是否可用。 |
+
+提供方用 `ctx.provide_checked` 登记服务后，`ctx.get` 可以读到已绑定的实例。即使就绪检查还没通过，强类型查询和对同一绑定的按名查询也能取得客户端。`ctx.inject` 等检查通过才挂载子插件，检查再次失败时会撤下它。若调用方没有绑定该契约，只通过字符串发现服务，宿主只返回已就绪的实例。
 
 ### 1.2 插件清单字段
 
@@ -48,7 +51,7 @@
 | 字段 | 生成与校验规则 |
 |---|---|
 | `dylib.sha256` | 对应最终交付的动态库。安装时同时核对动态库内容和独立审核记录中的摘要。 |
-| `dylib.compatibility` | 包含目标平台 `target`、编译器 `rustc`，以及共享标准库 `std`、ABI 库 `abi`、SDK `sdk` 和示例契约库 `contract` 的摘要。未引入示例契约时 `contract` 为 `null`。 |
+| `dylib.compatibility` | 包含目标平台 `target`、编译器 `rustc`，以及共享标准库 `std`、ABI 库 `abi`、SDK `sdk` 和示例契约库 `contract` 的摘要。`prepare --examples` 生成的 SDK 会附带契约库摘要，普通 `prepare` 生成的 SDK 将 `contract` 设为 `null`。仅编译时使用的入口宏不写入制品兼容字段。 |
 | `dylib.description` | 保留服务方法签名、依赖、事件和 Hook 等原始声明。目标机据此解析接口，核对清单的公开字段。 |
 
 构建工具先将清单内容的摘要写入动态库的 `.plugin.manifest` 节，再计算最终动态库的 SHA-256 并填入 `dylib.sha256`。清单摘要覆盖除 `dylib.sha256` 外的所有字段。更改方法签名、版本或声明后应重新构建。

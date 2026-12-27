@@ -179,7 +179,7 @@ import { createHost, bindChannel, routeServices, routeLocalServices } from '@plu
 |---|---|---|
 | `key` | 字符串字面量 | 对外服务键 |
 | `version` | 字符串字面量 | 契约版本，格式为 `major.minor`。主版本须一致，provider 次版本须满足依赖下限 |
-| `accessor` | 字符串字面量，可选 | Rust 访问器名。服务键可直接用作标识符时可省略 |
+| `accessor` | 字符串字面量，可选 | Rust 访问器名。默认将键中的 `.`、`/`、`-` 替换为 `_`。名称冲突或遇到 Rust 关键字时可显式指定 |
 | `wire` | 可选标志 | 生成服务编解码、分发入口和远端代理。支持同步方法、异步方法或两者混合。需启用 SDK 的 `wire` 特性 |
 
 **方法属性**　`#[method(name = …)]` 指定对外方法名。`#[method(mixin = …)]` 生成上下文快捷方法。

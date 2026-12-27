@@ -5,7 +5,7 @@ use serde_json::Value;
 use std::{
     fs::{self, File},
     io::{Read, Write},
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
+    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
 };
@@ -53,6 +53,29 @@ pub(super) fn lock_shared(directory: &Path) -> Result<File> {
         .try_lock_shared()
         .map_err(|e| format!("{} is busy: {e}", directory.display()))?;
     Ok(handle)
+}
+
+// Another prepare may have exchanged the directory between open and lock.
+pub(super) fn check_directory(handle: &File, directory: &Path) -> Result<()> {
+    let held = handle.metadata()?;
+    let current = fs::metadata(directory)?;
+    if (held.dev(), held.ino()) != (current.dev(), current.ino()) {
+        return Err("runtime directory changed, retry the command".into());
+    }
+    Ok(())
+}
+
+#[test]
+fn a_lock_on_a_replaced_runtime_does_not_protect_its_successor() {
+    let root = Stage::new(&std::env::temp_dir()).unwrap();
+    let home = root.0.join("kit");
+    fs::create_dir(&home).unwrap();
+    let held = File::open(&home).unwrap();
+    fs::rename(&home, root.0.join("previous")).unwrap();
+    fs::create_dir(&home).unwrap();
+    held.try_lock_shared().unwrap();
+    assert!(check_directory(&held, &home).is_err());
+    check_directory(&lock_shared(&home).unwrap(), &home).unwrap();
 }
 
 pub(super) fn regular(path: &Path) -> Result<File> {

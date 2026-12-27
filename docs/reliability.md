@@ -47,7 +47,7 @@ FMEA 条目按功能记录失效、影响、处理与证据。严重程度取决
 | K30 | 提供者集合未变但依赖绑定已互换，导致错误复用消费者，或可选目标失效后接入未经选择的服务 | 规划时校验声明的依赖和实际地址，按消费者比较绑定。调用与清理读取接纳时所在修订的绑定。可选目标失效后保留已配置的地址 | `swapping_dependency_routes_rebuilds_consumers_and_preserves_admitted_views`、`optional_dependency_routes_keep_their_targets_after_provider_loss` |
 | K31 | 未发布候选的任务提早执行，准备失败后占满额度，或同修订候选的任务阻塞现行实例回收 | 准备期间占用同一作用域额度，线程等待提交结果。撤销候选时先结束等待线程。每次准备分配独立的任务归属身份 | TLA+ `TaskActivation`，以及 `an_activation_subscriber_receives_messages_and_wakes_when_withdrawn`、`startup_failure_returns_already_reserved_tasks_to_the_scope`、`parallel_candidates_share_task_budget_without_sharing_ownership` |
 | K32 | 事件在读空和登记等待之间发生而导致漏唤醒，或取消等待后额度未归还 | 检查并登记在同一状态锁内完成。按等待身份撤销登记，按主题和实例权限选择唤醒对象。宿主唤醒回调在状态锁之外执行 | `async_topic_wait_preserves_lag_and_releases_its_registration_on_cancellation`、`async_event_waits_wake_for_commits_withdrawal_and_scope_close` |
-| K33 | 服务组重排后仍按旧顺序接纳新请求，或某成员故障后被直接跳过 | 规划时校验全部成员，将有序地址纳入实例留用判断。每个成员都参加依赖检查和故障撤回，成员借用受本次调用视图约束 | `a_group_reorders_independently_of_its_providers_and_pins_admitted_order`、`group_plans_validate_members_and_allow_an_explicitly_empty_collection`，以及 `dependency_group` 的编译失败用例 |
+| K33 | 服务组重排后沿用旧顺序、跳过故障成员，或在隔离后仍能调用外层成员 | 规划时校验全部成员，将有序地址纳入实例留用判断。每个成员都参加依赖检查和故障撤回。调用时先检查组的导入权限，再按组地址判断是否隔离。Verus 检查 `visible_group_size` 在隔离时返回零，否则返回原长度 | `a_group_reorders_independently_of_its_providers_and_pins_admitted_order`、`group_plans_validate_members_and_allow_an_explicitly_empty_collection`、`scoped_discovery_excludes_other_scopes_self_and_group_members` 和 `dependency_group` 的编译失败用例 |
 | K34 | 关键任务失效后服务继续对外提供能力，或晚到的故障撤回了健康的替代实例 | 按任务所属实例检查现行和排空中的视图，沿必须依赖撤回。受影响的现行装配发布新的修订和故障通知。候选启动检查依赖的撤回状态 | `critical_activation_failure_revokes_reused_services_and_private_dependency_access`、`retired_critical_task_failure_leaves_a_replacement_with_the_same_id_active` |
 | K35 | 宿主批准的装配影响与实际启动不一致，或目标状态变化后仍使用旧预览 | 预览与准备共用同一套留用规则。准备时复核作用域身份和修订、目标组件登记和可用性变化记录 | `previews_match_instance_changes_without_starting_or_reserving_components`、`previews_detect_selected_availability_and_factory_changes_without_a_new_revision` |
 | K36 | 外部装配配置中的同名服务接到错误接口，或配置文本释放后依赖地址失效 | 通过已登记依赖的接口、主版本和角色解析地址。规划再次校验实际选择的提供者和最低次版本。计划只保存清单声明的地址 | `borrowed_route_names_are_checked_against_registered_contracts`、`runtime_configured_names_produce_the_same_bindings_as_typed_selections` |
@@ -391,17 +391,27 @@ Verus 对 [probe_width 与 growth_room](../src/rules.rs) 核验增幅不超过�
 
 [装配模型](../verification/extensions.rs)把契约抽象成标识，证明可见集合与允许列表取交集不会扩大范围，导入和导出映射所得的键和类型名不会出现在发现结果中，叠加过滤条件不会扩大可见范围，同一目录接受的两份契约在共同键上一致。模型假设输入已正确编码和筛选。实际授权、作用域和绑定行为分别由[内核测试](../tests/ctx.rs)及[SDK 查询测试](../sdk/tests/lookup.rs)验证。
 
+**宿主授权的动态库强类型查询**
+
+[动态库装配](../native/dylib/src/services.rs)从镜像携带的契约中选出发现策略允许的增量服务，排除显式依赖、具名路由、组、自身导出和宿主内置服务。选中的契约按可选导入规则登记。镜像带有编译契约时，变更发现权限需要重新调用 `resolve_with_discovery`，包括原授权为空的情况。这样收窄范围会移除旧导入，扩大范围也会先校验新增的契约。[装配模型](../verification/extensions.rs)将完整契约抽象成标识，验证省略限制时沿用作用域可见性、显式列表只能缩小范围、空数组关闭发现，以及同一目录接纳的双方契约一致。[激活规则](../src/rules.rs)保证查询不构成启动依赖。实际的 ELF 读取、模式匹配和签名比较由[跨库回归](../native/dylib/tests/services.rs)覆盖。该用例还检查服务缺失、到达、撤回、恢复和启动时的可见性。
+
 [宿主追加授权](../src/assembly.rs)时，`Catalog::grant_lookup` 在写入强类型导入的同时保留它的服务名。仅采用共享名称空间的适配器启用此规则。[局部注入](../src/service/scoped.rs)和[运行中挂载](../src/service/scoped/control.rs)都经过 `Registration::create`。依赖必须来自登记清单或当前隔离标签。`activate` 沿用原所有者清单，分支的依赖只用于选择绑定，不会新增公开授权。私有类型的隔离标签只在该视图中遮蔽同名发现，外层权限不变。
 
 回归 `injected_and_mounted_listeners_respect_a_late_typed_grant` 在 SDK 登记后追加强类型 `memory`，并提供同名增量服务。启动时注入和运行时挂载的监听都能使用强类型绑定，枚举只返回另一个获准名称。撤回和恢复提供方后，两处监听仍然遵循原来的限制。
 
 [局部隔离](../src/service/scoped.rs)也按 `ServiceKey::reserved_names` 解释地址。组件隔离 `other#local` 后，当前作用域的目录、`get_discovered` 和没有显式声明的 `get_named` 都不会返回公开的 `other`。外层仍可访问它。隔离完整地址时，显式具名查询可以取得私有实现。Rust 测试用 `demo.named2` 核对局部与外层各自返回的值。
 
+自定义宿主可能在注册动态库之后、构建内核之前，调用 `KernelBuilder::allow_lookup` 让插件按名称调用一个带编解码器的内置服务。比如，宿主额外允许了 `text`，那么插件在服务就绪后就能通过 `ctx.get("text")` 取得客户端。内联调用直接查询本次调用的上下文，独立线程从宿主收到相同的查询结果。实际读取服务说明和调用方法时，宿主会再次检查绑定。额外授权不会把服务加入发现目录，也不能替代装配时对动态库强类型契约的检查。两条路径的对照见[动态库服务测试](../native/dylib/tests/services.rs)。
+
 **动态库登记和换版**
 
 [宿主](../host/src/runtime.rs)在启动和首次执行 `load` 时都调用 `Plugin::register_async`。[加载器](../native/dylib/src/services.rs)的 `resolve_description` 先把服务、组和导出写入实际清单，再由 `Plugin::factory` 将这份清单交给 SDK 的 `host::register_with_async`。同步入口 `Plugin::register` 走 `host::register_with`。两者最终都通过 [`Catalog::register`](../src/assembly.rs) 安装组件。宿主和适配器的限制取交集，限制本身不能授予访问权。查询时只读已保存的规则，不会执行宿主回调。此时尚未打开动态库，也没有选择内联或所有者线程回调。
 
 换版时，宿主先比对登记的接口和授权。授权变更必须先移除再登记。`Deployment::replace_or_select` 只替换原服务的实现，或使用原工厂生成新的选择，两条路径都沿用已登记清单。[跨库回归](../sdk/interop/tests/discovery.py)在允许列表中显式加入调用者导出的 `demo.browser`，用同一份源文件和新配置替换调用者，分别验证两种回调的枚举、按名调用、自身排除和其他服务的正常访问。测试还验证修改授权不会改变当前实例，移除后重新装载才采用新授权。
+
+如果应用直接用加载器更换动态库，即使新旧插件对外提供的服务完全一样，插件内部调用的服务也可能变了。加载器会从已核对摘要且不可修改的动态库副本中读取契约，按注册时的授权重新检查绑定，再运行插件。比如，读者原来调用 `text@1`，新版本改用 `text@2`，就不能沿用旧的绑定。[换版测试](../native/dylib/tests/services.rs)验证了两种更新方式都会在调用新入口之前拒绝这次更新，原插件仍能服务，之后仍可更新到兼容版本。
+
+调用插件入口前，宿主还会检查插件自己的声明是否与注册时一致。例如，同一份服务契约既可以供插件按需查询，也可以显式列为可选依赖。两种插件的契约记录可能完全相同，声明却不同。宿主在执行同步或异步 `apply` 前拒绝这种变更，避免插件启动失败后留下文件等无法自动撤销的副作用。此检查只覆盖 SDK 的入口，动态库本身仍须来自可信来源。
 
 **宿主如何处理监听快照**
 

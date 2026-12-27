@@ -138,6 +138,43 @@ impl Description {
             scheduling: None,
         }
     }
+    // Inference runs after explicit declarations. Keep phases, and leave
+    // conflicting versions/signatures visible to host validation.
+    #[doc(hidden)]
+    pub fn infer_listener<E: Event>(mut self) -> Self {
+        let shape = EventShape::of::<E>();
+        if !self
+            .hooks
+            .iter()
+            .chain(&self.observes)
+            .any(|e| e.compatible(&shape))
+        {
+            match shape.mode.as_str() {
+                "emit" | "parallel" => self.observes.push(shape),
+                _ => self.hooks.push(shape),
+            }
+        }
+        self
+    }
+    #[doc(hidden)]
+    pub fn infer_emitter<E: Event>(mut self) -> Self {
+        let shape = EventShape::of::<E>();
+        if !self.emits.contains(&shape) {
+            self.emits.push(shape);
+        }
+        self
+    }
+    #[doc(hidden)]
+    pub fn infer_provider<S: Contract>(mut self, name: Option<&'static str>) -> Self {
+        let shape = match name {
+            Some(name) => Shape::binding::<S>(name).expect("invalid service binding"),
+            None => Shape::of::<S>(),
+        };
+        if !self.provide.contains(&shape) {
+            self.provide.push(shape);
+        }
+        self
+    }
     pub fn provide<S: Contract>(mut self) -> Self {
         self.provide.push(Shape::of::<S>());
         self
@@ -303,6 +340,9 @@ pub struct ReturnPath {
     pub cancellation: Option<Arc<dyn crate::view::Cancel>>,
     pub bindings: Vec<(String, bool)>,
     pub groups: Vec<(&'static str, usize)>,
+    // String lookups added by the host after the image was resolved.
+    // Do not advertise them in the catalog or as typed image contracts.
+    pub host_lookups: Vec<(&'static str, Result<bool>)>,
     // Sorted resident names. Never addresses owned by the plugin image.
     pub discovered: Vec<&'static str>,
     pub tx: Option<mpsc::Sender<Invocation>>,
@@ -333,6 +373,12 @@ impl ReturnPath {
         })
     }
     fn scoped(&self, scopes: &Scopes, key: &str) -> Result<Option<bool>> {
+        if !scopes.is_empty()
+            && let Some((base, _)) = key.split_once('#')
+            && scopes.iter().any(|(s, _)| s.key == base)
+        {
+            return Ok(self.declared(key).map(|_| false));
+        }
         if scopes.iter().any(|(s, _)| s.key == key) {
             return self
                 .control
@@ -407,6 +453,9 @@ pub struct Setup {
     config: String,
 }
 impl Setup {
+    pub(crate) fn imports(&self, shape: &Shape) -> bool {
+        self.description.imports(shape) || self.status.discovered.contains(shape)
+    }
     pub(crate) fn new(
         description: Description,
         config: String,
@@ -535,9 +584,17 @@ impl Ctx<'_, Call> {
     #[doc(hidden)]
     pub fn discovered_client(&self, key: &str) -> Result<Option<NamedClient<'_>>> {
         let present = match &self.0 {
-            View::Owner(path, _, scopes) => path
-                .scoped(scopes, key)?
-                .unwrap_or_else(|| path.discovered.binary_search(&key).is_ok()),
+            View::Owner(path, _, scopes) => {
+                if let Some(ready) = path.scoped(scopes, key)? {
+                    ready
+                } else if let Some((_, ready)) =
+                    path.host_lookups.iter().find(|(name, _)| *name == key)
+                {
+                    ready.clone()?
+                } else {
+                    path.discovered.binary_search(&key).is_ok()
+                }
+            }
             _ => self.portal()?.discoverable(key)?,
         };
         Ok(present.then(|| NamedClient(Source::Call(self), key.to_owned())))
@@ -598,12 +655,18 @@ impl Ctx<'_, Call> {
     pub fn get_group<S: Contract>(&self, name: &'static str) -> Result<Vec<S::Client<'_>>> {
         let key = named(S::KEY, name)?;
         let (key, count) = match &self.0 {
-            View::Owner(path, ..) => path
-                .groups
-                .iter()
-                .copied()
-                .find(|&(k, _)| k == key)
-                .ok_or_else(|| format!("undeclared group {key}"))?,
+            View::Owner(path, _, scopes) => {
+                let group = path
+                    .groups
+                    .iter()
+                    .copied()
+                    .find(|&(k, _)| k == key)
+                    .ok_or_else(|| format!("undeclared group {key}"))?;
+                if scopes.iter().any(|(s, _)| s.key == S::KEY) {
+                    return Ok(Vec::new());
+                }
+                group
+            }
             _ => self.portal()?.group(&key)?,
         };
         Ok((0..count)
@@ -730,12 +793,13 @@ impl Ctx<'_, Setup> {
             return Ok(path.declared(key).unwrap_or(false));
         }
         // Synchronously opened replicas have no startup port. An assembled
-        // import cannot be treated as absent in that case.
+        // import cannot be treated as absent just because it was implicit.
         if setup
             .description
             .inject
             .iter()
             .chain(&setup.description.optional)
+            .chain(setup.status.discovered.iter())
             .any(|s| s.key == key)
         {
             self.startup_path()?;

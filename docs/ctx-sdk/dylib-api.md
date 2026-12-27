@@ -7,27 +7,122 @@ Rust 插件统一使用 `plugin-sdk`。`kernel build` 生成一个交付目录�
 | 部署流程与 profile 字段 | [构建与安装插件](handbook-runtime.md#6-配置并安装插件) |
 | 清单生成及制品格式 | [构建插件](handbook-runtime.md#5-构建插件) |
 | 运行预算和副本授权 | [插件并发控制](channels.md) |
-| 可选依赖、子插件和资源回收 | [局部挂载与清理](#局部挂载与清理) |
+| 按需使用服务、子插件和资源回收 | [局部挂载与清理](#局部挂载与清理) |
 | 跨进程服务调用、超时与重试 | [跨进程服务调用与错误处理](protocol.md) |
 
 ## 1. 插件入口与声明
 
-`use plugin_sdk::prelude::*;` 导入常用宏和上下文类型。同步入口为 `pub fn apply(ctx: &mut Ctx<'_, Setup>) -> StartResult`。需要在初始化时等待依赖返回结果，使用 `pub async fn apply`。动态库的 `Result<T>` 使用 `String` 传递错误，`StartResult` 等价于 `Result<()>`。
+`use plugin_sdk::prelude::*;` 导入常用宏和上下文类型。用 `#[plugin]` 标注 `fn apply(ctx: _)`。启动时需要等待服务结果，可以写 `async fn apply(ctx: _)`。完整签名为 `pub fn apply(ctx: &mut Ctx<'_, Setup>) -> StartResult`，其中 `StartResult` 等价于 `Result<()>`，错误类型为 `String`。
 
 `ctx.get` 由 SDK 的 `Get` 扩展 trait 提供。使用 `prelude::*` 时可直接调用。按需导入时加上 `use plugin_sdk::Get;`。例如，`ctx.get(MemoryService)?` 返回可选的强类型客户端，`ctx.get("memory")?` 按服务名查找可选的动态客户端。两种查询都遵守作用域和授权规则。
 
 | 阶段 | 插件可以执行的操作 |
 |---|---|
-| `Setup` 启动 | 读取配置、调用已声明依赖、提供服务、登记监听和清理操作。异步装配完成前，新实例不接收外部请求。 |
+| `Setup` 启动 | 读取配置、调用已装配的服务、提供服务、登记监听和清理操作。异步装配完成前，新实例不接收外部请求。 |
 | `Call` 运行 | 调用服务、发布事件、触发 Hook、挂载子插件、调整局部配置、查询请求状态和管理子任务。 |
 | `Cleanup` 清理 | 在 `defer` 和 `defer_async` 中释放资源。可查询原实例绑定的依赖，需等待服务返回时用 `defer_async`。 |
 
+### 动态库简写
+
+先写操作，再传服务或事件契约。下面节选[可热加载的问候插件](handbook-runtime.md#本地开发与热加载)中 `#[plugin]` 模块的入口。完整示例把服务实现放在同一模块里，宏可以同时看到监听和发送。
+
+```rust
+fn apply(ctx: _, config: plugin_sdk::Value) {
+    let prefix = config["prefix"].as_str().unwrap_or("Hello");
+    ctx.provide(GreeterService, Greeting(prefix.to_owned()))?;
+    ctx.once(Request, |ctx, name| {
+        let log = ctx.logger("greeter");
+        log.info(format!("First request from {name}"));
+        Ok(())
+    })?;
+    ctx.on(Format, |name| async move { Ok(Some(name.trim().to_owned())) })?;
+}
+```
+
+- `kernel build NAME` 和 `kernel dev NAME` 使用 NAME 作为默认插件 ID。若同一插件有多个构建名，请显式指定稳定的 `name`。
+- `ctx: _` 由宏补全为启动上下文。配置参数可省略。省略返回类型时，入口可以用带分号的语句、`for`、`while` 或没有 `else` 的 `if` 结尾，宏会补上 `Ok(())`。在普通代码块、`#[cfg]` 代码块或 `if/else` 的各分支中也可以这样写。其他尾表达式须返回 `StartResult`，其中的错误会交给宿主处理。
+- 宏从入口上下文直接调用的 `provide(S, value)` 推导公开服务，从 `on`、`once` 等推导监听。根据事件的分发模式区分通知和 Hook。显式阶段保留，重复使用同一契约只生成一条对应方向的声明。隔离视图或子插件中的私有提供不会变成公开导出。
+- 若服务方法中还会 `emit`、`serial`、`bail` 或 `waterfall`，把 `#[plugin]` 放在包含 `apply` 和实现的内联模块上，例如 `#[plugin] mod greeter { … }`。宏能识别模块内非泛型函数和方法里直接使用 `Ctx`、`&Ctx` 或 `&mut Ctx` 参数的调用，包括 `plugin_async` 和 `inject_async` 按值传入的上下文。局部 `use`、类型别名和 `#[cfg]` 条件会保留。辅助函数中的公开服务、其他文件、动态别名、`cfg_attr` 或另一个宏生成的调用请显式声明。
+- 在内联模块里可使用预导入的 `Ctx` 或完整路径 `plugin_sdk::Ctx`。如果业务代码也有 `Ctx`，在模块内写 `use plugin_sdk::prelude::Ctx as CallCtx`，让宏识别 `&CallCtx`。只写 `use super::Ctx` 时，宏看不到类型来源，需显式声明事件。按条件切换上下文时，把声明和调用放在同一 `#[cfg(...)]` 块内，或使用不同的变量名。
+- 交换两个独立的 `ctx.provide` 调用不会改变推导出的服务清单。代码仍按书写顺序执行，手写声明保留原来的顺序。
+- 上述范围内的监听、异步 Hook 续体、局部挂载和清理回调可以直接返回 `async move { … }`。宏为它们补齐装箱，对 `inject`、`plugin` 和 `defer` 选择对应的异步接口。原有显式声明和 `Box::pin` 写法仍可使用。推导在编译期完成，宿主在启动前检查产物中的声明。
+
+### 读取配置
+
+`apply` 的第二个参数使用 `ctx.config_as::<T>()?` 读取。传入 JSON 对象时可以直接写成结构体。独立编译的插件从 SDK 导入 Serde，派生宏也要指向同一份依赖。
+
+```rust
+use plugin_sdk::prelude::*;
+
+#[derive(plugin_sdk::serde::Deserialize)]
+#[serde(crate = "plugin_sdk::serde")]
+struct Config {
+    #[serde(default)]
+    enabled: bool,
+}
+
+#[plugin]
+fn apply(ctx: _, config: Config) {
+    if config.enabled {
+        eprintln!("plugin enabled");
+        ctx.defer(|| {
+            eprintln!("plugin stopped");
+            Ok(())
+        });
+    }
+}
+```
+
+没有配置且没有旧版默认文本时，入口按 `{}` 反序列化。显式传入的 `null`、空字符串、`"123"` 和数字 `123` 各自保留原类型。配置与类型不匹配时，本次启动失败。结构体配置直接传 JSON 对象，不要再把对象编码成字符串。已有文本插件可继续用 `ctx.config()` 或 `ctx.config_text()` 读取去掉引号的字符串。
+
+### 常用写法
+
+以下写法用于动态库 `#[plugin]` 标注的入口或内联模块。宏根据直接传入的闭包选择接口，也能识别子插件的上下文和 `isolate`、`extend`、`filter`、`intercept` 返回的视图。挂载子插件时可以省略闭包末尾不用的参数。函数指针、宏外代码和内置构建仍可使用后文列出的完整接口。
+
+首参可以是契约名、导入的别名或路径，例如 `Ping` 或 `events::Ping`。`inject` 用列表表示依赖，列表中的服务全部就绪后才挂载。事件的载荷由 SDK 借用，调用后仍能使用原值。`publish` 向历史写入一条消息时会取得载荷的所有权。
+
+| 需要做的事 | 写法 |
+|---|---|
+| 忽略数据、接收数据、同时接收上下文 | `ctx.on(Ping, \|\| Ok(()))?`、`ctx.on(Ping, \|id\| …)?`、`ctx.on(Ping, \|ctx, id\| …)?` |
+| 只监听一次并排到前面 | `ctx.once(Ping, handler, true)?`。也可传 `EventOptions`，其中 `once: false` 不会取消单次限制。 |
+| 发送通知 | `ctx.emit(Ping, id)?`。载荷为 `()` 时可写 `ctx.emit(Ready)?`。 |
+| 等待监听器，或取第一个有效结果 | `ctx.parallel(Refresh, data).await?`、`ctx.bail(Before, data)?`、`ctx.serial(Recall, query).await?` |
+| 挂载带配置的子插件 | `ctx.plugin(\|child, cfg\| …, value)?`，同步闭包接收 `&C`，异步闭包接收 `Arc<C>`。 |
+| 随依赖启停并传配置 | `ctx.inject([A, B], \|mut child, cfg\| async move { … }, value)?` |
+| 服务登记 | `ctx.provide(S, value)?` 直接提供，`ctx.provide(S)?` 预留，`ctx.provide(S, value, check)?` 设置就绪检查。后两种返回 `Provision<S>`。 |
+| 隔离或替换服务 | `ctx.isolate(S)` 创建独立范围，`ctx.isolate(S, label)` 复用标签，`ctx.set(S, value)?` 替换自己的实现。 |
+| 注册异步资源与清理 | `ctx.effect(\|\| async { Ok(\|\| async { Ok(()) }) }).await?`，可在回调后传标签。仅登记退出动作可写 `ctx.defer(\|\| async { Ok(()) })`。 |
+| 等待异步 Hook | `ctx.waterfall(Wrap, id, \|\| async { … }).await?`，契约仍需 `asynchronous = true`。 |
+
+退出时需要上下文，可以直接写 `ctx.defer(|ctx| { ctx.logger("shutdown").info("done"); Ok(()) })`。异步清理也能用相同的简写，例如 `ctx.defer(|ctx| async move { ctx.logger("shutdown").info("done"); Ok(()) })`。
+
+有初值时直接 `ctx.provide(S, value)?`，成功后由宿主管理撤销。若需要提前撤回，单实例的公开服务可用 `ctx.provide_with_handle::<S>(value)?`。预留时保存 `let slot = ctx.provide(S)?`，等挂载完成后再用 `slot.set(value).await?`。同一次 `apply` 中预留后立即 `set` 会失败。
+
+入口宏看不到 `assert!`、`format!` 等其他宏的参数。使用简写时，先调用方法，再把结果传给其他宏。例如，测试同一作用域能否拒绝重复登记时，先写 `let duplicate = private.provide(S, another_value);`，再写 `assert!(duplicate.is_err());`。宏外可继续使用 `ctx.on::<Ping>(handler)`、`ctx.provide::<S>(value)` 等完整形式。
+
+如果父模块恰好有一个也叫 `Ctx` 的业务类型，请在插件模块中显式写 `use super::Ctx;` 或给它起别名。仅写 `use super::*;` 时，入口宏可能把它当作 SDK 的上下文。
+
+`ctx.get(S)?` 是 `Get` 的方法，在入口宏之外也能用。旧模块可导入 `use plugin_sdk::compat::Get;` 保留 `ctx.get::<S>()?`。同一模块需要两种写法时，保留 `prelude::*`，旧调用可写 `plugin_sdk::compat::Get::get::<S>(ctx)?`。
+
+可重复触发的异步监听器需要为每次调用保留独立的捕获值。例如，把上面的 `Format` 监听器换成以下写法，每次进入异步块之前先复制一份日志标签。`Request` 使用同步的 `emit`，它的监听器直接返回 `Ok(())`。
+
+```rust
+let label = "greeter".to_owned();
+ctx.on(Format, move |name| {
+    let label = label.clone();
+    async move {
+        eprintln!("{label}: {name}");
+        Ok(Some(name.trim().to_owned()))
+    }
+})?;
+```
+
 | `#[plugin(...)]` 参数 | 约束与作用 |
 |---|---|
-| `name = "id"` | 必填，插件 ID。须与 profile 的 `id` 一致。 |
-| `provide(S1, S2)` | 声明导出服务，分别在 `apply` 中调用 `ctx.provide::<S>()`。同一服务键不能重复登记。 |
+| `name = "id"` | 覆盖默认插件 ID，须与 profile 的 `id` 一致。 |
+| `provide(S1, S2)` | 在入口直接调用 `ctx.provide` 时可省略。如果提供代码在其他文件或辅助函数中，显式列出导出的服务。 |
 | `inject(S1, S2)` | 声明必需依赖。没有可用实现时插件等待，不调用入口；撤回依赖后重新装配受影响分支。 |
-| `optional(S1, S2)` | 声明可选依赖。调用时用 `ctx.get` 查询，或用 `ctx.inject` 让局部功能随依赖启停。 |
+| `optional(S1, S2)` | 显式保留可选绑定。默认可发现的增量服务可省略。 |
 | `provide_named(S, "a")`、`inject_named(S, "a")`、`optional_named(S, "a")` | 分别声明具名提供、必需依赖和可选依赖。`"a"` 是实现名，服务键仍由 `S` 定义。 |
 | `uses_group(S, "steps")` | 声明有序服务组。宿主从 profile 读取成员及次序。对组的访问权限不自动授予各成员的独立调用权限。 |
 | `emits(E1, E2)` | 声明允许发布、询问或触发的事件契约。 |
@@ -35,13 +130,21 @@ Rust 插件统一使用 `plugin-sdk`。`kernel build` 生成一个交付目录�
 | `hooks(E1, E2)`、`hook_phase(E, "before")` | 声明 Hook，后者额外约束阶段，可为不同 Hook 重复声明。物理触发位置由业务调用方负责。 |
 | `scheduling = Scheduling { … }` | 可选。动态库服务和异步监听默认自适应。显式使用 `Scheduling::SINGLE` 可限制单实例一次处理一项。 |
 
-以下入口在启动时读取已经声明的 `memory` 服务。`MemoryExt` 和 `MemoryService` 来自共享的记忆契约。`SummaryService` 由当前插件提供。
+### 服务什么时候需要声明
+
+| 你希望插件怎么运行 | 在动态库里怎么写 |
+|---|---|
+| 有服务就调用，没有就走自己的逻辑 | `if let Some(memory) = ctx.get(MemoryService)? { … }` |
+| 有服务时才启用某一项功能，服务撤下时清理它 | `ctx.inject([MemoryService], \|child\| { … })?` |
+| 入口必须等服务可用后才能执行 | `#[plugin(inject(MemoryService))]` |
+
+前两种写法适用于[当前作用域内允许发现的服务](handbook-runtime.md#按需查询服务)，无需再写 `optional(MemoryService)`。宿主在装配时检查契约和版本。第三种写法让整个插件等待。下面的插件要先读取项目信息才能提供 `SummaryService`，因此在入口声明 `inject`。`MemoryExt` 和 `MemoryService` 来自共享的记忆契约。
 
 ```rust
-#[plugin(name = "summary", inject(MemoryService), provide(SummaryService))]
-pub async fn apply(ctx: &mut Ctx<'_, Setup>) -> StartResult {
+#[plugin(name = "summary", inject(MemoryService))]
+async fn apply(ctx: _) {
     let project = ctx.memory().search("project".to_owned()).await?;
-    ctx.provide::<SummaryService>(Cached(project))
+    ctx.provide(SummaryService, Cached(project))
 }
 ```
 
@@ -68,9 +171,10 @@ pub trait Catalog {
 | 接口 | 阶段、返回与注意事项 |
 |---|---|
 | `ctx.config_text() -> String` | `Setup`。两种构建模式共用。动态库读取 profile 的文本配置，内置模式读取宿主提供的 `String`，未设置时返回空字符串。 |
-| `ctx.config_snapshot::<C>()` | `Setup`、`Call`、`Cleanup`。读取当前实例的配置快照。局部挂载使用 `PluginConfig<C>` 解析后的值。顶层 profile 配置以 `String` 提供，JSON 须由插件解析。 |
+| `ctx.config_as::<C>()?` | `Setup`。按指定类型读取 JSON 配置，保留字符串、数字和 `null` 的区别。内置 SDK 需启用 `wire`。 |
+| `ctx.config_snapshot::<C>()` | `Setup`、`Call`、`Cleanup`。读取当前实例的配置快照。局部挂载使用 `PluginConfig<C>` 解析后的值。 |
 | `ctx.config() -> &str` | 动态库的 `Setup` 提供原始文本。调用和清理阶段可用 `ctx.config::<C>()` 读取类型化配置。 |
-| `ctx.provide::<S>(implementation) -> StartResult` | `Setup`。对外提供的服务须在 `provide` 中声明。私有实现在 `isolate` 返回的视图中登记。重复登记会返回错误。 |
+| `ctx.provide::<S>(implementation) -> StartResult` | `Setup`。入口根上下文的直接提供可自动推导。私有实现在 `isolate` 返回的视图中登记。重复登记会返回错误。 |
 | `ctx.<accessor>() -> S::Client<'_>` | `Setup`、`Call`、`Cleanup`。按声明生成借用客户端，如 `ctx.memory()`。不要把它缓存到下次调用中。 |
 | `ctx.get(S) -> Result<Option<S::Client<'_>>>` | `Setup`、`Call`、`Cleanup`。`Ok(None)` 表示没有可用绑定。声明或上下文错误返回 `Err`。 |
 | `ctx.provide_named::<S>("a", value)`、`ctx.get_named::<S>("a")`、`ctx.get_group::<S>("steps")` | 启动时注册具名服务。启动、调用和清理时均可查询已绑定的具名服务或有序服务组。 |
@@ -83,7 +187,7 @@ pub trait Catalog {
 
 ### 按名称查询服务
 
-`ctx.get(key)` 接受契约中的服务键，如 `"catalog"`。启动时仅查询已经声明、已经装配的依赖。运行期间，产品可通过 `discover` 授权插件发现后装入的服务。缺失的可选依赖不会改用其他实现。调用方无需预先枚举服务。
+`ctx.get(key)` 接受契约中的服务键，如 `"catalog"`。启动时仅查询宿主已经装配的绑定。运行期间，动态库默认能发现当前作用域内后装入的可见增量服务。产品可以用 `discover` 限定范围。缺失的可选依赖不会改用其他实现。调用方无需预先枚举服务。
 
 | 接口 | 返回与用途 |
 |---|---|
@@ -124,27 +228,27 @@ ctx.provide_factory::<WorkerService>(None, |index| Ok(Replica(index).into()))
 
 ### 局部挂载与清理
 
-顶层 `inject(S)` 控制整个插件的启停。若只有一项功能依赖 `S`，声明 `optional(S)`，再用 `ctx.inject::<S>` 登记这项功能。参考[记忆召回示例](handbook-runtime.md#动态启停记忆召回)。
+顶层 `inject(S)` 控制整个插件的启停。若只有一项功能依赖可发现的增量服务 `S`，直接用 `ctx.inject([S], apply_child)` 登记。`ctx.get`、`ctx.inject`、`ctx.isolate` 和私有 `provide`、`set` 复用宿主装配时批准的契约。提供方尚未上线时局部功能等待，未授权时挂载会被拒绝。参考[记忆召回示例](handbook-runtime.md#动态启停记忆召回)。
 
 | 操作 | 在 `apply` 中使用 | 在异步服务或监听回调中使用 |
 |---|---|---|
 | 挂载本地子插件 | `ctx.plugin(apply_child)?` | `ctx.plugin(apply_child).await?` |
-| 按依赖启停 | `ctx.inject::<S>(apply_child)?` | `ctx.inject::<S>(apply_child).await?` |
+| 按依赖启停 | `ctx.inject([S], apply_child)?` | `ctx.inject([S], apply_child).await?` |
 | 异步子插件 | `ctx.plugin_async(start)?` | `ctx.plugin_async(start).await?` |
 | 异步依赖注入 | `ctx.inject_async::<S>(start)?` | `ctx.inject_async::<S>(start).await?` |
-| 隔离一项服务 | `ctx.isolate::<S>(Some(label))` | 用同一标签取得对应的调用视图 |
+| 隔离一项服务 | `ctx.isolate(S, label)` | 用同一标签取得对应的调用视图 |
 | 登记成对的申请和清理动作 | `ctx.effect(install)?` | `ctx.effect(install)?` |
 | 更新已提供的单实例服务 | `ctx.set::<S>(value)?` | `ctx.set::<S>(value)?` |
 
-异步回调接收子插件的 `Ctx<Setup>`，返回 `Box::pin(async move { … })`。`Setup` 中的 `?` 登记挂载，由宿主继续驱动初始化。`Call` 中的 `.await?` 等待本次挂载操作。不要在父插件的 `apply` 中等待尚未提交的子插件。
+异步回调接收子插件的 `Ctx<Setup>`。直接写 `|mut child| async move { … }` 即可。`Setup` 中的 `?` 登记挂载，由宿主继续驱动初始化。`Call` 中的 `.await?` 等待本次挂载操作。不要在父插件的 `apply` 中等待尚未提交的子插件。
 
-**独立配置。** 将 `PluginConfig::new(raw)` 传给 `plugin_configured` 或 `inject_configured`。异步回调使用 `plugin_configured_async` 或 `inject_configured_async`。配置可设置 `resolve`、`on_update` 和 `on_commit`。在 `Fiber` 上用 `raw_config`、`effective_config` 查询配置，用 `update` 或 `update_with` 提交变更。校验失败时原配置继续生效。
+**独立配置。** 普通值放在闭包后面。已经构造好的 `PluginConfig` 放在闭包前面，写作 `ctx.plugin(config, |child, cfg| …)` 或 `ctx.inject([S], config, |child, cfg| …)`。直接传具名函数时使用 `plugin_configured`、`inject_configured` 或对应的 `_async` 接口。配置可设置 `resolve`、`on_update` 和 `on_commit`。在 `Fiber` 上用 `raw_config`、`effective_config` 查询配置，用 `update` 或 `update_with` 提交变更。校验失败时原配置继续生效。
 
-**挂载。** `apply_child` 是同步函数或闭包，签名为 `Fn(&mut Ctx<'_, Setup>) -> StartResult`，满足 `Send + Sync + 'static`。依赖恢复时可能再次执行。多项依赖可写成 `ctx.inject::<(A, B)>(apply_child)?`，全部就绪后才激活。每项依赖都须已在插件声明中授权。局部挂载沿用父插件的权限，可登记监听、清理动作和隔离服务。对外新增插件及服务需经宿主装配。
+**挂载。** `apply_child` 是同步函数或闭包，签名为 `Fn(&mut Ctx<'_, Setup>) -> StartResult`，满足 `Send + Sync + 'static`。依赖恢复时可能再次执行。多项依赖可写成 `ctx.inject([A, B], apply_child)?`，全部就绪后才激活。宿主在装配时核对契约和授权。可发现的增量服务无需在清单里另写 `optional`。局部挂载沿用父插件的权限，可登记监听、清理动作和隔离服务。对外新增插件及服务需经宿主装配。
 
 **挂载句柄。** `ctx.plugin` 和 `ctx.inject` 返回 `Fiber`。在 `apply` 返回前，挂载仍可能处于 `Pending`。调用阶段可用 `fiber.state()` 查看状态，用 `fiber.settled().await?` 等待本轮变更完成。缺少依赖时仍可返回 `Pending`。`fiber.last_error()` 可查询启动错误，`fiber.restart().await?` 重启该挂载，`fiber.dispose_async().await?` 永久撤销它。丢弃句柄不会撤销挂载。
 
-**隔离与更新。** 用 `ScopeLabel::new()` 创建标签，在同一插件实例中复用标签即可访问同一份私有实现。`None` 每次创建新范围，查不到服务时不会回退至公共实现。私有服务需声明为依赖，并在隔离视图中 `provide`。`set` 只能由原登记者更新，不能覆盖其他插件或其他挂载的服务。已开始的调用保留原值，后续调用使用新值。运行时 `set` 不支持多副本服务。
+**隔离与更新。** 用 `ScopeLabel::new()` 创建标签，在同一插件实例中复用标签即可访问同一份私有实现。省略标签时每次创建新范围，查不到服务时不会回退至公共实现。用 `let mut local = ctx.isolate(S)` 建立隔离，在该视图中调用 `local.provide(S, value)?`。只要宿主已批准该契约，就不必另写依赖声明。`set` 只能由原登记者更新，不能覆盖其他插件或其他挂载的服务。已开始的调用保留原值，后续调用使用新值。运行时 `set` 不支持多副本服务。
 
 **清理。** `install` 成功时返回 `Ok(undo)`，其中 `undo` 满足 `FnOnce() -> StartResult + Send + 'static`。挂载撤销、依赖失效或插件退役时，底座执行相应的清理动作。需要提前释放时，在所属挂载的调用上下文中使用 `disposer.dispose(ctx)?`。首次成功返回 `true`，重复释放返回 `false`。
 
@@ -156,7 +260,7 @@ ctx.provide_factory::<WorkerService>(None, |index| Ok(Replica(index).into()))
 |---|---|
 | 暂停或恢复单项服务 | `provision.state()` 查询状态。`set(value).await` 发布或替换，`unset().await` 暂停，`notify().await` 重新判断条件，`dispose().await` 永久撤销本次登记。 |
 | 多个实现 | `ctx.set_named::<S>("a", value)` 只更新本挂载的指定实现。profile 的 `groups` 可以包含 `{"service":"format","name":"steps","members":["b","a"]}`，按 b、a 的次序返回客户端。 |
-| 计算属性 | 用 `#[accessor(key="counter", version="1.0", value=u32, writable)]` 声明可写属性。两种模式均可用 `get_async().await` 与 `set_async(value).await`。只读属性不提供写接口。 |
+| 计算属性 | 用 `#[accessor(key="counter", version="1.0", value=u32, writable)]` 声明可写属性。动态库入口直接调用 `ctx.accessor(Counter, …)` 或 `ctx.accessor_with_handle::<Counter>(…)` 会推导公开提供。调用方可用 `ctx.get(Counter)?` 或 `ctx.inject([Counter], …)`，发现范围和契约检查与普通服务一致。只读属性不提供写接口。动态库通过通用的 `provide`、`ctx.set` 或 `Provision::set` 注册和替换属性时，也会检查实现是否提供了声明所需的 setter。读写能力不匹配时返回错误，原有属性保持可用。 |
 | 本地信息与服务策略 | 用 `ctx.extend(value)` 派生视图，`ctx.meta::<T>()` 读取本地信息。`ctx.intercept::<P>(value)` 指定服务策略，服务方通过 `ctx.resolve_intercept::<P>()` 获取合并值。跨库策略应使用明确的 `ServicePolicy::KEY` 和可序列化的值。 |
 | 方法别名 | `#[method(mixin = "say")]` 生成快捷调用。`#[method(scoped_mixin = "short")]` 还须通过 `ctx.mixin` 启用。撤销别名不影响原有方法。 |
 | 局部挂载及资源 | `ctx.fiber()` 查看当前挂载，`ctx.registry()` 查询局部登记。`ctx.effect_group`、`ctx.effect_async`、`ctx.get_effects` 管理成组清理。`ctx.defer` 和 `ctx.defer_async` 在启动阶段登记退出回调。 |
@@ -197,9 +301,13 @@ pub struct Deny;
 | `waterfall` | `waterfall::<E>(&payload, terminal) -> Result<Value>` | `Fn(&Step<'_, E>) -> Result<Value>` |
 | 异步 `waterfall` | `waterfall_async::<E>(&payload, terminal).await -> Result<Value>` | `Fn(&AsyncStep<'_, E>) -> ServiceFuture<'_, Result<Value>>` |
 
-表中的 `Value` 指事件契约的 Rust 结果类型 `E::Value`，不是 `serde_json::Value`。异步回调通常返回 `Box::pin(async move { … })`。`bail` 和 `serial` 按顺序查找有效决定，调用方应分别处理无结果、明确决定和派发错误，不能把无结果视为同意。需要区分三种状态时，应在契约中定义明确的拒绝值。`Step` 和 `AsyncStep` 提供 `payload` 字段和 `next()`。每个处理器最多调用一次 `next()`；不调用时，直接返回本层结果。默认操作由触发方传入，SDK 不会自动推断。
+表中的 `Value` 指事件契约的 Rust 结果类型 `E::Value`。在动态库的 `#[plugin]` 入口中，异步监听器可以写成 `ctx.on(E, |input| async move { … })?`。宏无法处理的辅助函数仍可返回 `Box::pin(async move { … })`。
+
+`bail` 和 `serial` 按顺序查找有效决定。调用方应分别处理无结果、明确决定和派发错误，不能把无结果视为同意。需要区分三种状态时，应在契约中定义明确的拒绝值。`Step` 和 `AsyncStep` 提供 `payload` 字段和 `next()`。每个处理器最多调用一次 `next()`。不调用时直接返回本层结果。默认操作由触发方传入，SDK 不会自动推断。
 
 ### 3.1 监听登记和撤销
+
+在动态库入口中，优先用 `on` 和 `once`，根据需要传入数据、上下文和选项。下表也列出可用于宏外的完整接口。
 
 | 接口 | 阶段与语义 |
 |---|---|
@@ -212,14 +320,14 @@ pub struct Deny;
 ### 3.2 筛选、回调快照和历史
 
 - `with_receiver(value)` 派生携带接收对象的调用上下文，回调通过 `receiver::<T>() -> Option<&T>` 读取。`filter(|identity| …)` 按监听方身份筛选，可查 `component()`、`scope()` 和 `activation_revision()`。这些是事件派发视图，不改变服务访问授权。
-- `ctx.events().dispatch::<E>() -> Result<Vec<Callback<'_, E>>>` 向宿主请求当前回调快照。`Callback::component()` 返回所属插件。宿主在枚举时过滤已撤销和已领取的 `once` 监听。旧快照保留原来的候选项，执行时仍由宿主检查登记是否有效。保存快照不能锁定回调的执行权。
-- `publish::<E>(payload) -> Result<u64>` 与 `subscribe::<E>() -> Result<MessageSubscription<E>>` 只用于 `emit` 契约的有界消息历史。`emit` 自身不向历史写入。订阅者调用 `poll()`、`wait(duration)` 或 `wait_async().await` 得到 `MessageBatch`；处理 `lagged` 标记，不要假定消息历史无损。消息含 `sequence`、`revision`、`publisher`、`payload`。在异步服务或监听中优先使用 `wait_async`。
+- `ctx.events().dispatch(E)?` 向宿主请求当前回调快照，完整签名为 `ctx.events().dispatch::<E>() -> Result<Vec<Callback<'_, E>>>`。只读取快照的插件需要显式声明 `emits(E)`。宏不会从快照查询推导发布权限。`Callback::component()` 返回所属插件。宿主在枚举时过滤已撤销和已领取的 `once` 监听。旧快照保留原来的候选项，执行时仍由宿主检查登记是否有效。保存快照不能锁定回调的执行权。
+- `publish::<E>(payload) -> Result<u64>` 与 `subscribe::<E>() -> Result<MessageSubscription<E>>` 只用于 `emit` 契约的有界消息历史。直接调用 `publish` 会推导发布声明，调用 `subscribe` 会推导监听声明，即使用 `is_ok()` 判断结果也一样。`emit` 自身不向历史写入。订阅者调用 `poll()`、`wait(duration)` 或 `wait_async().await` 得到 `MessageBatch`；处理 `lagged` 标记，不要假定消息历史无损。消息含 `sequence`、`revision`、`publisher`、`payload`。在异步服务或监听中优先使用 `wait_async`。
 
 示例：[事件监听与 Hook 处理](../../sdk/interop/unit-guard/src/lib.rs)。
 
 ### 3.3 用 waterfall 控制后续调用
 
-触发方在插件声明中写 `emits(Label)`，处理方写 `hooks(Label)`。两边只共享同一份事件声明。触发方不需要知道将由哪个插件处理。
+触发方和处理方共享事件契约。`#[plugin]` 内联模块从 `ctx.waterfall` 和 `ctx.on` 分别推导触发与处理声明。调用在宏的识别范围外时，用完整泛型写法，触发方显式声明 `emits(Label)`，处理方显式声明 `hooks(Label)`。
 
 ```rust
 #[event(topic = "flow/label", version = "1.0", dispatch = "waterfall",
@@ -230,7 +338,7 @@ pub struct Label;
 处理方在 `apply` 中登记回调。调用 `step.next()?` 会继续执行，返回后可以处理结果。提前返回会跳过后续处理器和默认操作。
 
 ```rust
-ctx.on::<Label>(|step| {
+ctx.on(Label, |step| {
     if *step.payload == 0 {
         return Ok("blocked".into());
     }
@@ -241,14 +349,14 @@ ctx.on::<Label>(|step| {
 触发方在服务方法中提供默认操作。
 
 ```rust
-let label = ctx.waterfall::<Label>(&id, || Ok("ready".into()))?;
+let label = ctx.waterfall(Label, id, || Ok("ready".into()))?;
 ```
 
 没有处理器时返回 `ready`。装入上述处理器后，编号 42 返回 `v1/ready`，编号 0 返回 `blocked`。若默认操作需要等待其他服务，在契约中增加 `asynchronous = true`，两端同时使用异步形式。参见[异步 Hook 的调用与拦截](handbook-plugins.md#在调用方指定触发位置)。
 
 ### 3.4 在异步 Hook 中决定是否继续
 
-下面两段代码分别放在处理方的 `apply` 和触发方的异步服务方法中。双方使用同一份 `Execute` 声明。处理方声明 `hooks(Execute)`，触发方声明 `emits(Execute)` 并依赖报告服务。
+下面两段代码分别放在处理方的 `apply` 和触发方的异步服务方法中。双方使用同一份 `Execute` 声明。触发方依赖报告服务。下面的简写要求服务方法与入口同在 `#[plugin]` 标注的内联模块中。
 
 ~~~rust
 #[event(topic = "flow/execute", version = "1.0", dispatch = "waterfall",
@@ -257,20 +365,18 @@ pub struct Execute;
 ~~~
 
 ~~~rust
-ctx.on::<Execute>(|step| {
-    Box::pin(async move {
-        if *step.payload == 15 {
-            return Ok("blocked".into());
-        }
-        let output = step.next().await?;
-        Ok(format!("v1/{output}"))
-    })
+ctx.on(Execute, |step| async move {
+    if *step.payload == 15 {
+        return Ok("blocked".into());
+    }
+    let output = step.next().await?;
+    Ok(format!("v1/{output}"))
 })?;
 ~~~
 
 ~~~rust
-let output = ctx.waterfall_async::<Execute>(&id, || {
-    Box::pin(async { ctx.report().render(id).await })
+let output = ctx.waterfall(Execute, id, || async {
+    ctx.report().render(id).await
 }).await?;
 ~~~
 
@@ -309,7 +415,7 @@ let output = ctx.waterfall_async::<Execute>(&id, || {
 两种构建模式共享 `#[plugin]`、`#[service]`、`#[event]`、`#[accessor]` 和本页列出的插件操作。动态库具有以下约束。
 
 - 服务使用异步、可编解码的方法。同步服务、借用返回值和 Rust 进程内类型不能直接跨库传递。
-- 按名发现 `ctx.get("memory")` 仅在启动和调用阶段可用。`Cleanup` 允许查询原实例的类型化依赖，禁止发现新服务。顶层配置用 `config_text()` 读取，局部插件通过 `config_snapshot::<C>()` 读取配置。清理时按登记时的配置释放原资源。
+- 按名发现 `ctx.get("memory")` 仅在启动和调用阶段可用。`Cleanup` 允许查询原实例的类型化依赖，禁止发现新服务。顶层配置用 `config_as::<T>()?` 或 `config_text()` 读取，局部插件通过 `config_snapshot::<C>()` 读取配置。清理时按登记时的配置释放原资源。
 - 插件可在自己的权限范围内挂载子插件。独立制品的准入、跨作用域授权、实例数与执行预算由宿主管理。依赖发生变化或需要更新监听、清理登记时，宿主提交完整装配目标。
 - `plugin_sdk` 是稳定的源码导入名。宿主与插件仍需匹配 Rust 工具链、目标平台和 SDK 构建标识。更新底层 ABI 后需要重编动态库。仅新增业务契约且 ABI 未变时，仅构建引入该契约的新插件。
 

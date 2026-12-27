@@ -24,6 +24,7 @@ def public_names():
         "Cargo.toml": "kernel",
         "sdk/Cargo.toml": "plugin-sdk",
         "sdk/macros/Cargo.toml": "plugin-macros",
+        "sdk/macros/entry/Cargo.toml": "plugin-entry",
         "native/dylib/sdk/Cargo.toml": "plugin-abi",
         "sdk/interop/contracts/Cargo.toml": "plugin-contracts",
         "host/Cargo.toml": "plugin-host",
@@ -69,7 +70,7 @@ def public_names():
         assert (folder / dependencies["plugin-sdk"]["path"]).resolve() == ROOT / "sdk", folder
     for folder in [*authors, HERE.parent / "tutorial"]:
         for file in [*folder.glob("*.rs"), *folder.glob("src/**/*.rs")]:
-            assert not re.search(r"\b(?:aios_\w+|plugin_abi|plugin_macros|plugin_dylib_host|kernel)::",
+            assert not re.search(r"\b(?:aios_\w+|plugin_abi|plugin_entry|plugin_macros|plugin_dylib_host|kernel)::",
                                  file.read_text()), file
     print("One Rust author crate for all examples: plugin-sdk")
 

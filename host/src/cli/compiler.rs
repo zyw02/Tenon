@@ -16,6 +16,9 @@ use std::{
 pub(super) const ABI: &str = "libplugin_abi.so";
 pub(super) const SDK: &str = "libplugin_sdk.rlib";
 pub(super) const CONTRACT: &str = "libplugin_contracts.rlib";
+const ENTRY: &str = "metadata/libplugin_entry.so";
+const AUTHOR: &str = "metadata/libplugin_author.rlib";
+pub(super) const OPTIMIZE: &str = "-Copt-level=3";
 const TOOLCHAIN: &str = "1.98.1";
 const REMAP: &str = "PLUGIN_BUILD_REMAP";
 
@@ -121,6 +124,10 @@ fn compile_host(examples: bool, portable: bool) -> Result<Build> {
     let paths = remap(&root, &target)?;
     let stage = Stage::new(&target)?;
     let mut cargo = Command::new("cargo");
+    // Cargo 1.98.1 can select a resolved path dependency by package ID even
+    // when it isn't a workspace member. Selecting plugin-entry explicitly
+    // gives compile_kit a stable release/libplugin_entry.so instead of
+    // guessing which hashed copy in deps/ belongs to this build.
     cargo
         .args([
             "build",
@@ -129,6 +136,11 @@ fn compile_host(examples: bool, portable: bool) -> Result<Build> {
             "--offline",
             "--manifest-path",
             "host/Cargo.toml",
+            "--package",
+            "plugin-host",
+            "--package",
+            "plugin-entry",
+            "--lib",
             "--bin",
             BIN,
         ])
@@ -139,7 +151,7 @@ fn compile_host(examples: bool, portable: bool) -> Result<Build> {
         .env("PLUGIN_PORTABLE_HOST", "1")
         .env_remove("CARGO_ENCODED_RUSTFLAGS");
     if examples {
-        cargo.args(["--features", "examples"]);
+        cargo.args(["--features", "plugin-host/examples"]);
     }
     if portable {
         let script = stage.0.join("abi.ld");
@@ -219,20 +231,10 @@ fn copy_profiles(from: &Path, to: &Path) -> Result<()> {
     write_json(&to.join("default/profile.json"), &json!([]))
 }
 
-pub(super) fn rustc(home: &Path, sdk: bool) -> Command {
+fn rustc(home: &Path, dep: &str, path: &str) -> Command {
     let mut cmd = Command::new("rustc");
-    let (dep, path) = if sdk {
-        ("plugin_abi", ABI)
-    } else {
-        ("plugin_sdk", SDK)
-    };
     cmd.env("RUSTUP_TOOLCHAIN", TOOLCHAIN)
-        .args([
-            "--edition=2024",
-            "-Cprefer-dynamic",
-            "-Copt-level=3",
-            "-Cpanic=unwind",
-        ])
+        .args(["--edition=2024", "-Cprefer-dynamic", "-Cpanic=unwind"])
         .arg("-L")
         .arg(format!("dependency={}", home.display()))
         .arg("-L")
@@ -240,6 +242,22 @@ pub(super) fn rustc(home: &Path, sdk: bool) -> Command {
         .arg("--extern")
         .arg(format!("{dep}={}", home.join(path).display()));
     cmd
+}
+
+pub(super) fn plugin_compiler(home: &Path) -> Result<(Value, Command)> {
+    let spec = check(home, true)?;
+    // Only plugin builds need the author tools. Deployment and host
+    // rebuilds can use a runtime without the compiler metadata directory.
+    let api = if let Some(author) = spec.get("author") {
+        if author["entry"] != sha(&home.join(ENTRY))? || author["api"] != sha(&home.join(AUTHOR))? {
+            return Err("plugin compiler does not match this SDK, run kernel prepare".into());
+        }
+        AUTHOR
+    } else {
+        // Earlier kits exported the entry macro from the SDK itself.
+        SDK
+    };
+    Ok((spec, rustc(home, "plugin_sdk", api)))
 }
 
 fn compile_kit(home: &Path, examples: bool) -> Result<()> {
@@ -281,22 +299,19 @@ fn compile_kit(home: &Path, examples: bool) -> Result<()> {
         }
     }
     let root = env::current_dir()?;
-    run(rustc(home, true)
-        .args([
-            "--crate-name",
-            "plugin_sdk",
-            "--cfg",
-            "plugin_image",
-            "--crate-type",
-            "rlib",
-        ])
+    let library = |name: &str, dep: &str, path: &str| {
+        let mut cmd = rustc(home, dep, path);
+        cmd.args([OPTIMIZE, "--crate-name", name, "--crate-type", "rlib"]);
+        cmd
+    };
+    run(library("plugin_sdk", "plugin_abi", ABI)
+        .args(["--cfg", "plugin_image"])
         .arg(root.join("sdk/src/lib.rs"))
         .arg("-o")
         .arg(home.join(SDK))
         .args(&build.paths))?;
     let contract = if examples {
-        run(rustc(home, false)
-            .args(["--crate-name", "plugin_contracts", "--crate-type", "rlib"])
+        run(library("plugin_contracts", "plugin_sdk", SDK)
             .arg(root.join("sdk/interop/contracts/src/lib.rs"))
             .arg("-o")
             .arg(home.join(CONTRACT))
@@ -305,10 +320,22 @@ fn compile_kit(home: &Path, examples: bool) -> Result<()> {
     } else {
         None
     };
+    // Build the author facade last. A change to the entry syntax can then
+    // change its Rust metadata without changing any shared binary, including
+    // the precompiled contracts in a kit prepared with --examples.
+    fs::copy(release.join("libplugin_entry.so"), home.join(ENTRY))?;
+    run(library("plugin_author", "plugin_sdk", SDK)
+        .arg("--extern")
+        .arg(format!("plugin_entry={}", home.join(ENTRY).display()))
+        .arg(root.join("sdk/src/author.rs"))
+        .arg("-o")
+        .arg(home.join(AUTHOR))
+        .args(&build.paths))?;
     write_json(
         &home.join("compiler.json"),
         &json!({
             "rustc":query(&["-vV"])?,"hostBuild":"workspace","pathMapping":1,
+            "author":{"entry":sha(&home.join(ENTRY))?,"api":sha(&home.join(AUTHOR))?},
             "std":sha(&std)?,"abi":sha(&home.join(ABI))?,"sdk":sha(&home.join(SDK))?,"contract":contract
         }),
     )?;
@@ -368,7 +395,7 @@ pub(super) fn id(home: &Path) -> Result<String> {
 
 pub(super) fn prepare(home: &Path, examples: bool) -> Result<()> {
     let parent = home.parent().ok_or("expected a private build directory")?;
-    let _current = if home.try_exists()? {
+    let current = if home.try_exists()? {
         if !home.symlink_metadata()?.is_dir()
             || (!home.join("compiler.json").is_file() && fs::read_dir(home)?.next().is_some())
         {
@@ -395,6 +422,12 @@ pub(super) fn prepare(home: &Path, examples: bool) -> Result<()> {
     let _guard = files::lock(parent)?;
     let mut backup = None;
     if home.try_exists()? {
+        // Concurrent first-time prepares may both start with no directory.
+        // Only the first publisher may install without a runtime lock.
+        let locked = current
+            .as_ref()
+            .ok_or("runtime appeared during prepare, retry")?;
+        files::check_directory(locked, home)?;
         if !home.symlink_metadata()?.is_dir()
             || (!home.join("compiler.json").is_file() && fs::read_dir(home)?.next().is_some())
         {
@@ -414,6 +447,8 @@ pub(super) fn prepare(home: &Path, examples: bool) -> Result<()> {
         let dest = previous.join("runtime");
         fs::rename(home, &dest)?;
         backup = Some(dest);
+    } else if current.is_some() {
+        return Err("runtime disappeared during prepare, retry".into());
     }
     if let Err(err) = fs::rename(&kit, home) {
         if let Some(path) = backup {

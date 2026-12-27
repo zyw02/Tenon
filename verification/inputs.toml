@@ -40,7 +40,7 @@
 "examples/greeting-plugin/tests" = ["greeting.rs"]
 "host" = ["Cargo.toml", "build.rs"]
 "host/src" = ["console.rs", "control.rs", "lib.rs", "main.rs", "process.rs", "runtime.rs"]
-"host/src/cli" = ["compiler.rs", "files.rs", "manifest.rs", "mod.rs", "package.rs"]
+"host/src/cli" = ["compiler.rs", "dev.rs", "files.rs", "manifest.rs", "mod.rs", "package.rs"]
 "host/src/runtime" = ["control.rs", "profile.rs"]
 "host/tests" = ["commands.rs", "embedding.rs"]
 "native" = ["Cargo.lock", "Cargo.toml"]
@@ -55,14 +55,16 @@
 "native/dylib/src/events" = ["incremental.rs"]
 "native/dylib/src/services" = ["alarm.rs", "child.rs", "effects.rs", "incremental.rs", "metadata.rs",
     "provision.rs", "request.rs", "returns.rs", "scopes.rs", "startup.rs", "task.rs"]
-"native/dylib/tests" = ["events.rs", "failures.rs", "incremental_events.rs", "late_close.rs",
-    "lifecycle.rs", "parallel.rs", "preflight.rs", "scale.rs", "scheduled.rs", "services.rs",
-    "shared.rs"]
-"native/dylib/tests/fixtures" = ["bad.rs", "cooperative.rs", "echo.rs", "event_contracts.rs",
-    "event_image.rs", "failed_undo.rs", "handoff.rs", "incremental_emitter.rs", "incremental_gate.rs",
-    "incremental_listener.rs", "late.rs", "raw.rs", "scheduled.rs", "scheduled_service.rs",
-    "startup_load.rs", "text_service.rs", "text_service_ctx.rs", "traced.rs", "typed.rs",
-    "typed_async.rs", "typed_factory.rs", "typed_lifetime.rs", "typed_observer.rs", "typed_tasks.rs"]
+"native/dylib/tests" = ["event_capacity.rs", "events.rs", "failures.rs", "incremental_events.rs",
+    "late_close.rs", "lifecycle.rs", "parallel.rs", "preflight.rs", "scale.rs", "scheduled.rs",
+    "service_capacity.rs", "services.rs", "shared.rs"]
+"native/dylib/tests/fixtures" = ["bad.rs", "compact.rs", "cooperative.rs", "echo.rs",
+    "event_contracts.rs", "event_image.rs", "failed_undo.rs", "handoff.rs", "implicit_reader.rs",
+    "incremental_emitter.rs", "incremental_gate.rs", "incremental_listener.rs", "late.rs",
+    "late_wire.rs", "raw.rs", "scheduled.rs", "scheduled_service.rs", "startup_load.rs",
+    "text_service.rs", "text_service_ctx.rs", "traced.rs", "typed.rs", "typed_async.rs",
+    "typed_factory.rs", "typed_lifetime.rs", "typed_lookup.rs", "typed_observer.rs",
+    "typed_property.rs", "typed_reader_contract.rs", "typed_tasks.rs"]
 "native/dylib/tests/measure" = ["burst.rs", "swap.rs"]
 "native/dylib/tests/support" = ["mod.rs"]
 "native/dylib/verification" = ["EventSwitch.cfg", "EventSwitch.tla", "RustUnload.cfg",
@@ -86,8 +88,8 @@
     "cordis_load.rs", "injection_trace.rs", "memory.rs"]
 "sdk/interop" = ["README.md", "allowed-plugins.json"]
 "sdk/interop/basic" = ["Cargo.lock", "Cargo.toml", "api.rs", "browser.rs", "builtin.rs", "caller.rs",
-    "children.rs", "echo.rs", "events.rs", "listener.rs", "memory.rs", "memory_api.rs", "reader.rs",
-    "replicas.rs", "scoped_reader.rs"]
+    "children.rs", "dev.rs", "echo.rs", "events.rs", "listener.rs", "memory.rs", "memory_api.rs",
+    "reader.rs", "recall.rs", "replicas.rs", "scoped_reader.rs"]
 "sdk/interop/contracts" = ["Cargo.lock", "Cargo.toml"]
 "sdk/interop/contracts/src" = ["lib.rs"]
 "sdk/interop/profiles/basic" = ["profile.json"]
@@ -119,8 +121,10 @@
 "sdk/interop/unit-guard" = ["Cargo.lock", "Cargo.toml"]
 "sdk/interop/unit-guard/src" = ["lib.rs", "rules.rs"]
 "sdk/macros" = ["Cargo.toml"]
-"sdk/macros/src" = ["image.rs", "lib.rs", "plugin.rs"]
-"sdk/src" = ["accessor.rs", "channel.rs", "ctx.rs", "discovery.rs", "envelope.rs", "events.rs",
+"sdk/macros/src" = ["image.rs", "lib.rs"]
+"sdk/macros/entry" = ["Cargo.toml"]
+"sdk/macros/entry/src" = ["author_tests.rs", "calls.rs", "lib.rs", "plugin.rs", "tests.rs"]
+"sdk/src" = ["accessor.rs", "author.rs", "channel.rs", "ctx.rs", "discovery.rs", "envelope.rs", "events.rs",
     "image.rs", "lib.rs", "logging.rs", "lookup.rs", "manifest.rs", "mixin.rs", "policy.rs",
     "property.rs", "registration.rs", "registry.rs", "resident.rs", "timer.rs"]
 "sdk/src/channel" = ["codec.rs", "events.rs", "local.rs"]

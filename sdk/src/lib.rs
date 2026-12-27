@@ -42,13 +42,15 @@ pub mod discovery;
 /// Import the same plugin vocabulary in either build mode. Keep the portable
 /// surface here, so neither backend can grow a second author-facing prelude.
 pub mod prelude {
+    #[cfg(not(plugin_image))]
+    pub use crate::plugin;
     pub use crate::{
         Accessor, Cleanup, LogLevel, Logging, Scheduled, ServicePolicy, Setting, Timer, accessor,
     };
     pub use crate::{
         Call, Concurrency, Ctx, EffectDisposer, EventOptions, Execution, Fiber, FiberState,
         ListenerOptions, PluginConfig, Replication, Result, Scheduling, ScopeLabel, ServiceFuture,
-        Setup, StartResult, Update, event, plugin, service,
+        Setup, StartResult, Update, event, service,
     };
     #[cfg(not(plugin_image))]
     pub use crate::{CallError, EmitError, Manifest, Plugin, ScheduleError, export_plugin};

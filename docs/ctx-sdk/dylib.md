@@ -39,39 +39,41 @@ pub trait Report {
 
 - `#[service]` 生成类型化的服务标识与调用代理。通过 `CatalogService` 声明依赖，导入 `CatalogExt` 后可用 `ctx.catalog()` 调用。
 - 动态库服务使用可序列化的异步接口，构建时自动生成编解码代码。此处显式标注 `wire`，同一份声明也可用于内置构建。需要调用其他服务时，可在方法签名中接收本次调用的 `&Ctx<'_, Call>`。自定义数据通过 `plugin_sdk::serde` 派生序列化接口，参照同文件的 `ReviewRequest`。
-- 新服务和已有服务都使用 `provide`、`inject`、`optional` 和 SDK 生成的类型化访问器。调用方在必需服务就绪后激活，服务撤回后进入等待，恢复时重新激活。
+- 本例使用宿主预先登记的共享契约。要按需使用作用域内可发现的增量服务，直接写 `ctx.get(Service)?` 或 `ctx.inject([Service], …)`，无需额外声明 `optional`。参见[动态库常用写法](dylib-api.md#常用写法)。
 - 动态库与宿主使用[兼容标识一致的 SDK](handbook-runtime.md#不同单位独立构建)，双方可以分别构建。已登记的服务键继续按精确契约匹配。若要并行试用不兼容的接口，为新接口分配新的服务键。仅替换同一契约的实现时，调用方可以沿用。
 
 <a id="sdk-13-entry"></a>
 
 ## 2　插件入口与 ctx
 
-每个动态库通过 `#[plugin(...)]` 声明插件 ID 和权限，导出 `pub fn apply(ctx: &mut Ctx<'_, Setup>) -> StartResult` 或同签名的 `pub async fn apply`。宿主每次激活插件时调用 `apply`，插件在此读取配置、初始化实例并登记服务或监听。
+新写的动态库可以从 `#[plugin] fn apply(ctx: _) { … }` 开始。`kernel build NAME` 和 `kernel dev NAME` 默认使用 `NAME` 作为插件 ID。启动要等待服务返回时，写 `async fn apply(ctx: _)`。在入口里直接写 `ctx.provide`、`ctx.on` 和 `ctx.once`，宏会生成相应声明。参见[动态库简写](dylib-api.md#动态库简写)。
+
+下面的示例使用动态库入口的简写。如果同一份代码还要编译为内置插件，请参考 [unit-a](../../sdk/interop/unit-a/src/lib.rs) 和 [unit-b](../../sdk/interop/unit-b/src/lib.rs) 的完整入口，在属性中声明 `provide(Service)`，在 `apply` 里用 `ctx.provide::<Service>(实现)` 登记。
 
 | 声明或阶段 | 接口与行为 |
 |---|---|
-| `provide(Service)` | 在 `apply` 中用 `ctx.provide::<Service>(实现)` 登记。 |
+| `provide(Service)` | 在 `apply` 中用 `ctx.provide(Service, 实现)` 登记。动态库在入口直接提供时可省略这项声明。 |
 | `inject(Service)` | 声明必需依赖。服务就绪后宿主才激活插件。 |
-| `optional(Service)` | 声明可选依赖。用 `ctx.get(Service)?` 区分 `Some` 与 `None`。 |
+| `optional(Service)` | 显式保留一个允许缺席的绑定。动态库按需使用作用域内可发现的服务时，直接写 `ctx.get(Service)?`。 |
 | `emits(Event)` | 在服务方法或接收回调的 `Ctx<Call>` 中按契约触发事件。 |
 | `observes(Event)`、`hooks(Event)`、`hook_phase(Event, "before")` | 声明监听权限。在 `apply` 中用 `ctx.on` 或 `ctx.once` 登记。带阶段的 Hook 需与预登记或首次获准监听声明的阶段一致。 |
 | 启动 `Ctx<Setup>` | `ctx.config_text()` 读取产品配置。异步入口可等待声明依赖的调用结果。服务与监听登记完成后返回 `Ok(())`。返回错误时宿主放弃候选装配。 |
 | 调用 `Ctx<Call>` | 异步服务方法可接收本次调用的 ctx，通过生成的访问器或者 `ctx.get` 调用服务。运行中可 `ctx.on(...).await?` 登记监听，以返回的 `Fiber` 撤销。 |
 
-### provider
+### 服务提供方
 
-在插件自己的 `src/lib.rs` 实现公共 trait，再由 `apply` 调用 `ctx.provide`。下例与[目录插件 unit-b](../../sdk/interop/unit-b/src/lib.rs)一致。它提供 `CatalogService`，同时把报告服务声明为可选依赖，因此可以先启动。
+在插件自己的 `src/lib.rs` 实现公共 trait，再由 `apply` 调用 `ctx.provide`。下例用动态库简写实现[目录插件 unit-b](../../sdk/interop/unit-b/src/lib.rs)的功能。它提供 `CatalogService`，同时把报告服务声明为可选依赖，因此可以先启动。
 
 ~~~rust
 use plugin_contracts::{Catalog, CatalogService, ReportService};
 use plugin_sdk::prelude::*;
 
-#[plugin(name = "directory", provide(CatalogService), optional(ReportService))]
-pub fn apply(ctx: &mut Ctx<'_, Setup>) -> StartResult {
+#[plugin(name = "directory", optional(ReportService))]
+fn apply(ctx: _) {
     let config = ctx.config_text();
     let prefix = config.as_str();
     let prefix = if prefix.is_empty() { "item" } else { prefix };
-    ctx.provide::<CatalogService>(Directory(prefix.to_owned()))
+    ctx.provide(CatalogService, Directory(prefix.to_owned()))
 }
 
 struct Directory(String);
@@ -91,15 +93,15 @@ impl Catalog for Directory {
 
 ### 服务调用方
 
-下面是完整的 [unit-a 插件](../../sdk/interop/unit-a/src/lib.rs)。它依赖 `CatalogService`，发布 `ReportService`。
+下面用动态库简写实现 [unit-a 插件](../../sdk/interop/unit-a/src/lib.rs)。它依赖 `CatalogService`，发布 `ReportService`。
 
 ~~~rust
 use plugin_contracts::{CatalogExt, CatalogService, Report, ReportService};
 use plugin_sdk::prelude::*;
 
-#[plugin(name = "reports", inject(CatalogService), provide(ReportService))]
-pub fn apply(ctx: &mut Ctx<'_, Setup>) -> StartResult {
-    ctx.provide::<ReportService>(Reports)
+#[plugin(name = "reports", inject(CatalogService))]
+fn apply(ctx: _) {
+    ctx.provide(ReportService, Reports)
 }
 
 struct Reports;
@@ -139,21 +141,20 @@ use plugin_contracts::Deny;
 use plugin_sdk::prelude::*;
 
 #[plugin(name = "demo-guard", hook_phase(Deny, "before"))]
-pub fn apply(ctx: &mut Ctx<'_, Setup>) -> StartResult {
-    ctx.on::<Deny>(|id| Ok((*id == 13).then(|| "denied/demo".into())))?;
-    Ok(())
+fn apply(ctx: _) {
+    ctx.on(Deny, |id| Ok((*id == 13).then(|| "denied/demo".into())))?;
 }
 ~~~
 
-发起方需要声明 `emits(Deny)`，在执行实际操作前调用 `ctx.bail::<Deny>(&id)?` 并处理返回值。这里 `Some(reason)` 表示拒绝，`None` 表示没有监听器返回拒绝。业务是否还需显式批准，由发起方按契约判断。包内[流程插件](../../sdk/interop/unit-flow/src/lib.rs)同时执行拒绝检查和显式审批，[完整守卫示例](../../sdk/interop/unit-guard/src/rules.rs)实现两者。
+发起方在 `#[plugin]` 内联模块中调用 `ctx.bail(Deny, id)?`，宏会推导触发声明。在模块外调用时用 `ctx.bail::<Deny>(&id)?`，显式声明 `emits(Deny)`。这里 `Some(reason)` 表示拒绝，`None` 表示没有监听器返回拒绝。业务是否还需显式批准，由发起方按契约判断。包内[流程插件](../../sdk/interop/unit-flow/src/lib.rs)同时执行拒绝检查和显式审批，[完整守卫示例](../../sdk/interop/unit-guard/src/rules.rs)实现两者。
 
-将插件代码保存为 `demo-guard.rs`。在默认 `lab` profile 中加入 `{"id":"demo-guard","name":"demo-guard","disabled":true}`，按第 4 节编译并批准制品。启动控制台，依次装入 `unit-a`、`unit-b`、`unit-flow`、`demo-guard`，执行 `action 13` 将返回 `denied/demo`。
+将插件代码保存为 `demo-guard.rs`。在示例 `lab` profile 中加入 `{"id":"demo-guard","name":"demo-guard","disabled":true}`，按第 4 节编译并批准制品。启动 `kernel console --profile lab`，依次装入 `unit-a`、`unit-b`、`unit-flow`、`demo-guard`，执行 `action 13` 将返回 `denied/demo`。
 
 <a id="sdk-13-delivery"></a>
 
 ## 4　构建、交付和装配
 
-按[示例运行步骤](../../sdk/interop/README.md)准备示例契约并安装 `unit-a` 和 `unit-b`，然后运行 `kernel console --profile lab`。
+按[示例运行步骤](../../sdk/interop/README.md)准备示例契约并安装 `unit-a` 和 `unit-b`。运行第 3 节的 Hook 示例还需安装 `unit-flow`。然后运行 `kernel console --profile lab`。
 
 在控制台执行下面四行。先装入报告插件时，它会等待目录依赖。装入目录插件后，再触发一次服务调用。
 
@@ -218,7 +219,6 @@ kernel console --profile demo
 #[plugin(
     name = "reports",
     inject(CatalogService),
-    provide(ReportService),
     scheduling = Scheduling {
         concurrency: Concurrency::Limited(std::num::NonZeroUsize::new(8).unwrap()),
         replication: Replication::Singleton,

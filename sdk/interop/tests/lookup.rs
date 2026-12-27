@@ -39,7 +39,8 @@ impl Probe for Reader {
             return Err("a service leaked into the caller's scope".into());
         }
         let catalog = ctx.get("catalog")?;
-        if catalog.is_some() != legacy::present(ctx)? {
+        let old = plugin_sdk::compat::Get::get::<CatalogService>(ctx)?;
+        if catalog.is_some() != legacy::present(ctx)? || old.is_some() != catalog.is_some() {
             return Err("legacy lookup diverged".into());
         }
         let label = match (catalog, ctx.get(CatalogService)?) {

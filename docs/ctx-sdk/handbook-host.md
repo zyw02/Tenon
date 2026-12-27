@@ -66,7 +66,11 @@ kernel stop
 | 撤下指定插件 | `kernel remove ID --profile app` |
 | 退出并等待回收 | `kernel stop --profile app` |
 
-也可以单独启动 `kernel console --profile app`。命令直接写入控制台，例如 `status`、`load NAME`、`remove ID` 和 `stop`，关闭标准输入即可停机。控制台与常驻模式共用同一个程序和装配逻辑。只有 `serve` 打开本机管理通道。
+`kernel status` 中的 `workers` 是动态库插件的工作线程数，等于共享线程数 `shared_workers` 与专用线程数 `dedicated_workers` 之和。
+
+宿主通过 Linux 的 `/proc` 逐个读取进程记录。扫描成功时，`children_scan_ok` 为 `true`，`children` 列出观察到的直接子进程 PID。空数组 `[]` 只表示本次未观察到子进程，子进程可能在两次采样之间启动并退出。若 `/proc` 限制进程可见范围或扫描失败，`children_scan_ok` 为 `false`，`children` 为 `null`，宿主仍会报告线程数。
+
+`serve` 和 [`dev`](handbook-runtime.md#本地开发与热加载) 都会打开本机管理通道。也可以单独启动 `kernel console --profile app`。控制台与常驻模式共用同一个程序和装配逻辑，直接从标准输入读取 `status`、`load NAME`、`remove ID` 和 `stop` 等命令。关闭标准输入也可停机。
 
 ## 在应用中嵌入宿主
 
@@ -113,7 +117,9 @@ async unsafe fn open_host(directory: &Path) -> Result<Host> {
 | `host.remove(id).await` | 按插件 ID 撤下插件，重新计算依赖关系。 |
 | `host.shutdown().await` | 撤下全部选项并等待受管资源回收。停机后重新使用需创建新的宿主。 |
 
-**构建要求。** 宿主与插件必须使用配套的 ABI 库、工具链和标准库。独立 Cargo 工程的依赖与链接结果可能不同。先按[独立构建流程](handbook-runtime.md#不同单位独立构建)准备 SDK。嵌入应用时，应使用与目标 SDK 相同的依赖锁文件、路径映射和动态链接参数，并核对应用实际链接的 `libplugin_abi.so` 与插件 SDK 中该文件的 SHA-256。宿主控制接口只应向受信任的管理端开放。
+**构建要求。** 宿主与插件必须使用配套的 ABI 库、工具链和标准库。独立 Cargo 工程的依赖与链接结果可能不同。先按[独立构建流程](handbook-runtime.md#不同单位独立构建)准备 SDK。嵌入应用时，应使用与目标 SDK 相同的依赖锁文件、路径映射和动态链接参数。
+
+如果目标 SDK 由 `kernel prepare` 生成，给构建嵌入式宿主的 Cargo 命令设置 `PLUGIN_PORTABLE_HOST=1`，使宿主使用与 SDK 相同的 ABI 构建方式。这个变量只对该次构建生效即可。插件作者运行 `kernel build` 时无需设置。装载前核对应用实际链接的 `libplugin_abi.so` 与插件 SDK 中该文件的 SHA-256。宿主控制接口只应向受信任的管理端开放。
 
 **换版要求。** 逐次等待装载、移除和停机操作完成。新版本初始化失败时，原版本继续提供服务。若新版本已经发布，旧版本清理报错，先通过 `host.diagnostics()` 核对当前选择和隔离记录，再决定如何恢复。不要强制卸载仍有调用或任务的动态库。
 
@@ -154,7 +160,8 @@ cargo +1.98.1 run --locked --manifest-path sdk/Cargo.toml --example memory
 |---|---|
 | `Contracts::add` / `add_event` / `add_hook_phase` | 预先登记服务、事件和 Hook 阶段。 |
 | `with_incremental_services()` / `with_incremental_events()` | 分别允许已批准的插件声明新服务和新事件。 |
-| `Contracts::resolve` / `Plugin::register_async` | 校验插件声明并登记工厂。异步登记允许入口在初始化时调用已声明的依赖。 |
+| `Contracts::resolve` / `Plugin::register_async` | 校验插件声明并登记工厂。异步登记允许入口在初始化时调用已装配的服务。 |
+| `Contracts::resolve_with_discovery` | 结合镜像契约与调用方的发现策略校验绑定。`None` 沿用作用域可见性，`Some(&[])` 关闭发现。传入编译契约后，修改授权需要重新解析插件。 |
 | `Registered::select` / `Deployment::selection` | 为指定作用域选择插件版本，并生成对应的配置项。 |
 | `Deployment::replace_or_select` | 替换单项服务，或返回需要随完整装配目标提交的新版本。 |
 | `Kernel::set_target_async` | 提交装配目标。初始化成功后发布候选版本，失败则放弃本次变更。 |
@@ -175,7 +182,15 @@ let contracts = Contracts::new()
 
 **宿主如何调用新服务。** 使用强类型客户端调用 `ctx.echo().send(...)` 时，需要在编译时引用 `Echo`。通用管理入口可以使用 `contracts.services(&kernel, scope)` 查看已就绪的增量服务，再通过 `contracts.call(&kernel, scope, key, method, payload).await` 调用，无需引入业务契约。
 
-**插件如何获得发现权限。** 动态库模式由宿主读取调用方 profile 的 `discover`，将授权传给 `resolve` 返回的插件。内置模式下，宿主可以在登记入口前对调用方的声明设置相同授权。下面的 `browser` 使用[通用调用方源码](handbook-runtime.md#通用调用方源码)。
+**插件如何获得发现权限。** 动态库默认可发现当前作用域内可见的增量服务，profile 的 `discover` 可进一步限制范围。`kernel` 将授权和安装时读取的契约传给 `Contracts::resolve_with_discovery`，同时支持 `ctx.get("example.echo")?` 和 `ctx.get(EchoService)?`。内置模式下，宿主可以在登记入口前对调用方的声明设置相同授权。下面的 `browser` 使用[通用调用方源码](handbook-runtime.md#通用调用方源码)。
+
+新版 `kernel install` 会保存动态库的契约。在 `profile.json` 中省略 `discover`，新安装的插件可以发现当前作用域内可见的增量服务。旧批准记录没有 `contracts` 字段时，省略 `discover` 仍关闭发现。旧版 `cordis.json` 省略该项以及仅有 `allowed-plugins.json` 时也保持关闭。
+
+对没有 `contracts` 字段的旧记录，显式的 `discover` 列表只允许按名查询。比如，允许访问 `example.echo` 后，可以调用 `ctx.get("example.echo")?`。仅仅把 `EchoService` 编译进动态库并不会给旧插件新增强类型绑定。要用 `ctx.get(EchoService)?` 按需获取服务，先用当前 `kernel check` 核验原包。若原包通过检查并包含该契约，重新 `install`、撤下并加载实例即可。缺少契约或 ABI 不匹配时，须用目标 SDK 重新构建并审核制品。
+
+若要在重新安装后保持关闭，请先设置 `"discover": []`。如需启用新默认，使用 `profile.json` 并通过新版 `kernel install` 重新安装。已加载的插件若授权范围改变，须先撤下再加载。只调整 `discover` 列表的顺序或重复填写同一项，原实例会继续运行。
+
+`kernel check` 和 `kernel install` 会检查插件显式声明的服务，以及所选 profile 允许发现的服务。如果镜像为其中一个服务键编入了互相冲突的契约，宿主会拒绝安装并保留旧制品。关闭发现也会检查显式声明的服务。单个包通过检查后，宿主还会在装配和热加载时检查它与其他插件的契约是否一致。
 
 ```rust
 use plugin_sdk::{ManifestExt, host};
@@ -185,7 +200,7 @@ let manifest = browser::plugin_manifest().allow_discovery(&["example.*".into()])
 host::register(&mut builder, manifest, browser::apply)?;
 ```
 
-两种模式下插件都可直接调用 `ctx.get(key)`。已声明的依赖沿用原绑定。`discover` 仅扩展可访问的增量服务范围，由产品装配授权，插件不能自行扩大权限。
+两种模式下插件都可直接调用 `ctx.get(key)`。已声明的依赖沿用原绑定。动态库的 `discover` 限制未声明服务的发现范围。直接使用 `Contracts::resolve` 或内置 SDK 时，仍需显式授予发现权限。
 
 ## 跨进程装配
 

@@ -223,6 +223,8 @@ pub(super) struct Status {
     #[cfg(feature = "services")]
     pub(super) expected: Option<Arc<Description>>,
     #[cfg(feature = "services")]
+    pub(super) discovered: Arc<[plugin_abi::services::Shape]>,
+    #[cfg(feature = "services")]
     pub(super) identity: plugin_abi::InstanceId,
 }
 pub(super) enum Signal {
@@ -385,6 +387,7 @@ async fn run(
             crate::services::prepare_group,
             ready.identity.clone(),
             ready.replica,
+            ready.discovered.clone(),
             ready.config_format,
             match &mut ready.output {
                 Signal::Async(_, startup) => startup.take(),

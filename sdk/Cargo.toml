@@ -19,6 +19,7 @@ serde = { workspace = true, features = ["derive"], optional = true }
 serde_json = { workspace = true, optional = true }
 kernel = { path = "..", features = ["ctx", "scheduling"] }
 plugin-macros = { path = "macros" }
+plugin-entry = { path = "macros/entry" }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "sync", "time"] }

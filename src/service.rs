@@ -973,6 +973,13 @@ impl<'view> CallContext<'view> {
         let targets = bindings.routes[self.owner.id][&key]
             .group_targets()
             .expect("declared group in the service view");
+        // A group is a single declared route. Isolating that route hides
+        // its members without granting access to their individual names.
+        #[cfg(feature = "ctx")]
+        let targets = &targets[..crate::rules::visible_group_size(
+            targets.len(),
+            self.local.labels.lookup(key).is_some(),
+        )];
         let consumer = self.origin;
         #[cfg(feature = "scheduling")]
         let request = self.request;

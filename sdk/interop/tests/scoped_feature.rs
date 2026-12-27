@@ -160,28 +160,14 @@ impl Feature for Probe {
         }
     }
 }
-#[cfg_attr(
-    with_events,
-    plugin(
-        name = "probe",
-        provide(FeatureService),
-        optional(MemoryService, EchoService),
-        emits(Tick),
-        observes(Tick)
-    )
-)]
-#[cfg_attr(
-    not(with_events),
-    plugin(
-        name = "probe",
-        provide(FeatureService),
-        optional(MemoryService, EchoService)
-    )
-)]
-pub fn apply(ctx: &mut Ctx<'_, Setup>) -> StartResult {
+// Both routes use host-approved service contracts. Tick is behind cfg,
+// so keep its directional declarations explicit.
+#[cfg_attr(with_events, plugin(name = "probe", emits(Tick), observes(Tick)))]
+#[cfg_attr(not(with_events), plugin(name = "probe"))]
+pub fn apply(ctx: _) {
     let counts = Arc::new(Counts::default());
     let sibling = counts.clone();
-    ctx.inject::<()>(move |child| {
+    ctx.inject([], move |child| {
         sibling.sibling.fetch_add(1, Ordering::SeqCst);
         let cancelled = child.plugin(|_| Err("cancelled child activated".into()))?;
         assert!(cancelled.dispose()?);
@@ -189,22 +175,19 @@ pub fn apply(ctx: &mut Ctx<'_, Setup>) -> StartResult {
     })?;
     let label = ScopeLabel::new();
     {
-        let mut private = ctx.isolate::<MemoryService>(Some(label));
-        private.provide::<MemoryService>(Private("first"))?;
-        assert!(
-            private
-                .provide::<MemoryService>(Private("duplicate"))
-                .is_err()
-        );
-        private.set::<MemoryService>(Private("private"))?;
+        let mut private = ctx.isolate(MemoryService, label);
+        private.provide(MemoryService, Private("first"))?;
+        let duplicate = private.provide(MemoryService, Private("duplicate"));
+        assert!(duplicate.is_err());
+        private.set(MemoryService, Private("private"))?;
         let counter = counts.clone();
-        private.inject::<(MemoryService,)>(move |_| {
+        private.inject([MemoryService], move |_| {
             counter.private.fetch_add(1, Ordering::SeqCst);
             Ok(())
         })?;
     }
     let active = counts.clone();
-    let memory = ctx.inject::<MemoryService>(move |child| {
+    let memory = ctx.inject([MemoryService], move |child| {
         let counters = active.clone();
         child.effect(|| {
             counters.started.fetch_add(1, Ordering::SeqCst);
@@ -216,7 +199,7 @@ pub fn apply(ctx: &mut Ctx<'_, Setup>) -> StartResult {
         #[cfg(with_events)]
         {
             let counters = active.clone();
-            child.on::<Tick>(move |_| {
+            child.on(Tick, move |_| {
                 counters.tick.fetch_add(1, Ordering::SeqCst);
                 Ok(())
             })?;
@@ -224,7 +207,7 @@ pub fn apply(ctx: &mut Ctx<'_, Setup>) -> StartResult {
         Ok(())
     })?;
     let pair = counts.clone();
-    ctx.inject::<(MemoryService, EchoService)>(move |_| {
+    ctx.inject([MemoryService, EchoService], move |_| {
         pair.pair.fetch_add(1, Ordering::SeqCst);
         Ok(())
     })?;
@@ -234,6 +217,6 @@ pub fn apply(ctx: &mut Ctx<'_, Setup>) -> StartResult {
         label,
         runtime: Mutex::new(None),
     });
-    ctx.provide::<FeatureService>(Probe(state.clone(), 0))?;
-    ctx.set::<FeatureService>(Probe(state, 1))
+    ctx.provide(FeatureService, Probe(state.clone(), 0))?;
+    ctx.set(FeatureService, Probe(state, 1))
 }
