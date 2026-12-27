@@ -264,7 +264,7 @@ pub(super) fn run(home: &Path, name: &str, source: &Path, config: Option<Value>)
     // Validate now, but follow the path the developer supplied on each build.
     package::source_path(source)?;
     let source = std::path::absolute(source)?;
-    compiler::check(home, true)?;
+    compiler::plugin_compiler(home)?;
     let stage = Stage::new(&home.join("dev"))?;
     let directory = &stage.0;
     let profiles = directory.join("profiles").join(PROFILE);

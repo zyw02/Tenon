@@ -88,14 +88,15 @@ pub async fn apply(ctx: _) {
     })?;
     let label = ScopeLabel::new();
     {
-        let mut ctx = ctx.isolate::<TextService>(Some(label));
-        ctx.provide::<TextService>(Private)?;
-        ctx.set::<TextService>(Private)?;
+        type Local = TextService;
+        let mut ctx = ctx.isolate(TextService, label);
+        ctx.provide(Local, Private)?;
+        ctx.set(TextService, Private)?;
         // Publication is pending. Never fall through to the public provider.
         assert!(ctx.get::<TextService>()?.is_none());
         assert!(ctx.discovered_client("text")?.is_none());
         assert!(ctx.text().read_value(1).await.is_err());
-        ctx.inject::<TextService>(move |mut child| async move {
+        ctx.inject([TextService], move |mut child| async move {
             let bound = child.get::<TextService>()?.ok_or("missing child binding")?;
             assert_eq!(bound.read_value(2).await?, "private-2");
             assert_eq!(child.text().read_value(3).await?, "private-3");
@@ -104,10 +105,10 @@ pub async fn apply(ctx: _) {
                 .ok_or("missing named binding")?;
             assert_eq!(by_name.call("readValue", 4.into()).await?, "private-4");
             {
-                let same = child.isolate::<TextService>(Some(label));
+                let same = child.isolate(TextService, label);
                 assert!(same.get::<TextService>()?.is_some());
             }
-            let fresh = child.isolate::<TextService>(None);
+            let fresh = child.isolate(TextService);
             assert!(fresh.get::<TextService>()?.is_none());
             assert!(fresh.discovered_client("text")?.is_none());
             assert!(fresh.text().read_value(5).await.is_err());

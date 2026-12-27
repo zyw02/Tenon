@@ -546,6 +546,57 @@ fn denied_request(dir: &Path, profile: &str, cmd: &[&str], reason: &str) {
 
 #[test]
 #[ignore = "requires PLUGIN_SDK_HOME from kernel prepare and rustc on PATH"]
+fn handbook_recall_hook_tracks_memory_without_restarting_the_reader() {
+    use serde_json::json;
+
+    const PROFILE: &str = "memory";
+    let work =
+        Workspace(std::env::temp_dir().join(format!("kernel recall {}", std::process::id())));
+    let dir = &work.0;
+    fs::create_dir(dir).unwrap();
+    let rows = json!([
+        {"id":"memory","name":"memory","disabled":true},
+        {"id":"reader","name":"reader","disabled":true}
+    ]);
+    fs::write(dir.join("rows.json"), rows.to_string()).unwrap();
+    run(dir, &["profile", PROFILE, "--file", "rows.json"]);
+    let basic = Path::new(env!("CARGO_MANIFEST_DIR")).join("../sdk/interop/basic");
+    install_source(dir, PROFILE, "memory", &basic.join("memory.rs"));
+    install_source(dir, PROFILE, "scoped-reader", &basic.join("recall.rs"));
+    let approval: Value =
+        serde_json::from_slice(&fs::read(dir.join("scoped-reader.approved.json")).unwrap())
+            .unwrap();
+    assert_eq!(approval["description"]["inject"], json!([]));
+    assert_eq!(approval["description"]["optional"], json!([]));
+
+    let mut host = start_with(prepared_kernel(), dir, PROFILE);
+    let request = |cmd: &[&str]| run(dir, &[cmd, &["--profile", PROFILE]].concat());
+    request(&["load", "scoped-reader"]);
+    let reader = || {
+        let status = request(&["status"]);
+        status["mapped"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|image| image["id"] == "reader")
+            .unwrap()["serial"]
+            .as_u64()
+            .unwrap()
+    };
+    let original = reader();
+    let read = || request(&["call", "reader", "run", r#""project""#])["result"].clone();
+    assert_eq!(read(), "basic");
+    for (command, expected) in [("load", "AIOS"), ("remove", "basic"), ("load", "AIOS")] {
+        request(&[command, "memory"]);
+        assert_eq!(read(), expected);
+        assert_eq!(reader(), original);
+    }
+    request(&["stop"]);
+    assert!(host.0.wait().unwrap().success());
+}
+
+#[test]
+#[ignore = "requires PLUGIN_SDK_HOME from kernel prepare and rustc on PATH"]
 fn startup_uses_approved_clients_and_rejects_an_incompatible_replacement() {
     use serde_json::json;
 
@@ -1026,6 +1077,56 @@ fn preparing_a_runtime_excludes_package_operations() {
 }
 
 #[test]
+#[ignore = "requires PLUGIN_SDK_HOME from kernel prepare and rustc on PATH"]
+fn compiler_metadata_only_gates_plugin_builds() {
+    use std::os::unix::fs::symlink;
+
+    let work = Workspace(std::env::temp_dir().join(format!("kernel-tools-{}", std::process::id())));
+    let dir = &work.0;
+    fs::create_dir(dir).unwrap();
+    let kernel = prepared_kernel();
+    let home = Path::new(kernel.get_program()).parent().unwrap();
+    // Keep the installed kit untouched, including its compiler metadata.
+    for entry in fs::read_dir(home).unwrap() {
+        let entry = entry.unwrap();
+        if entry.path().is_file() {
+            symlink(entry.path(), dir.join(entry.file_name())).unwrap();
+        }
+    }
+    let execute = |args: &[&str]| {
+        prepared_kernel()
+            .current_dir(dir)
+            .env("PLUGIN_SDK_HOME", dir)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let original = execute(&["sdk-id"]);
+    assert!(original.status.success());
+    fs::create_dir(dir.join("metadata")).unwrap();
+    fs::write(dir.join("demo.rs"), "").unwrap();
+    let tools = ["libplugin_entry.so", "libplugin_author.rlib"];
+    for name in tools {
+        let path = Path::new("metadata").join(name);
+        fs::copy(home.join(&path), dir.join(&path)).unwrap();
+    }
+    for name in tools {
+        let path = Path::new("metadata").join(name);
+        fs::write(dir.join(&path), "different compiler").unwrap();
+        let result = execute(&["build", "demo", "--src", "demo.rs"]);
+        let error = String::from_utf8_lossy(&result.stderr);
+        assert!(
+            !result.status.success() && error.contains("plugin compiler does not match"),
+            "{error}"
+        );
+        assert_eq!(execute(&["sdk-id"]).stdout, original.stdout);
+        fs::copy(home.join(&path), dir.join(&path)).unwrap();
+    }
+    assert!(!dir.join("dist").exists());
+    assert!(!dir.join("dev").exists());
+}
+
+#[test]
 fn dev_rejects_duplicate_config_keys_before_compilation() {
     let result = cli(&std::env::temp_dir())
         .args([
@@ -1110,8 +1211,9 @@ fn dev_reloads_dependencies_and_recovers_without_losing_the_last_generation() {
     std::os::unix::fs::symlink("original.rs", &source).unwrap();
     fs::write(parts.join("mod.rs"), "include!(\"body.inc\");").unwrap();
     let example = example.lines().skip(1).collect::<Vec<_>>().join("\n");
-    let primary = "ctx.provide::<GreeterService>(Greeting(prefix.to_owned()))?;";
-    let backup = r#"ctx.provide_named::<GreeterService>("backup", Greeting("Backup".into()))?;"#;
+    let primary = "ctx.provide(GreeterService, Greeting(prefix.to_owned()))?;";
+    let backup = r#"ctx.provide_named(GreeterService, "backup", Greeting("Backup".into()))?;"#;
+    assert!(example.contains(primary));
     let example = example.replace(primary, &format!("{backup}\n{primary}"));
     // A parse error can prevent rustc from writing dep-info on the first build.
     fs::write(&body, "pub fn unfinished(").unwrap();

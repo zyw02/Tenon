@@ -162,7 +162,7 @@ done
 | 找不到 `.approved.json` | `name` 是否写成了具体制品名，而不是插件 ID；该制品是否已批准到这个运行目录。默认启用的行在启动前就要批准。 |
 | `incompatible SDK or contract` | 用当前宿主配套的 SDK、目标平台和工具链重新构建，检查共享契约是否匹配。 |
 | `report unavailable` | 检查 `status` 中的 `selected`、`catalog` 和 `report`。如果已选择 `reports` 但 `catalog` 为 `false`，先恢复目录服务。 |
-| `incompatible plugin interface` | 同一 ID 的新制品声明须与当前宿主首次登记的声明一致。`remove` 保留已登记契约。对契约改版使用审核后的新 ID，或重启宿主，按新版契约重新装配消费者和提供者。 |
+| `incompatible plugin interface` | 热替换需要保持声明一致。声明变化时先撤下旧实例，再按原插件 ID 加载已审核的新版。同一服务键的契约不兼容时，改用新的服务键，或在重启后按新版契约一起装配提供方和调用方。仅改插件 ID 无法解决服务键冲突。 |
 | `restart_required` / `quarantine` | 查看 `status` 的 `mapped` 和 `outstanding`。内核未能确认旧库安全退役；不要把隔离当成卸载成功。 |
 
 [动态库模式](dylib-api.md) · [内置模式](release-api.md) · [动态库开发与交付](dylib.md)

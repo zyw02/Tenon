@@ -5,9 +5,7 @@ use proc_macro2::TokenStream as Tokens;
 use quote::{format_ident, quote};
 use syn::{Error, FnArg, Ident, ItemTrait, LitStr, Pat, ReturnType, TraitItem, Type, parse_quote};
 
-mod calls;
 mod image;
-mod plugin;
 
 // All expansions refer to the same public crate in either build mode.
 // The backend only selects the host or image implementation.
@@ -25,15 +23,7 @@ impl Backend {
 }
 
 macro_rules! entries {
-    ($plugin:ident,$service:ident,$event:ident,$image:expr) => {
-        /// Generate the declaration and the entry point from a single apply.
-        #[proc_macro_attribute]
-        pub fn $plugin(args: TokenStream, item: TokenStream) -> TokenStream {
-            let entry = syn::parse_macro_input!(item as syn::Item);
-            plugin::expand(args.into(), entry, $image, &Backend::new($image).sdk)
-                .unwrap_or_else(Error::into_compile_error)
-                .into()
-        }
+    ($service:ident,$event:ident,$image:expr) => {
         /// Generate a service contract and its scoped client.
         #[proc_macro_attribute]
         pub fn $service(args: TokenStream, item: TokenStream) -> TokenStream {
@@ -46,8 +36,8 @@ macro_rules! entries {
         }
     };
 }
-entries!(plugin, service, event, false);
-entries!(image_plugin, image_service, image_event, true);
+entries!(service, event, false);
+entries!(image_service, image_event, true);
 
 // Only the Rust spelling changes. Keep all namespace components so that
 // "site.labels" and "user.labels" do not both introduce ctx.labels().

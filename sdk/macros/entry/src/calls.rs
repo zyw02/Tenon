@@ -95,6 +95,7 @@ pub(super) enum Binding {
     Root,
     Isolated(usize),
     View,
+    Events,
     Other,
     Conditional,
 }
@@ -119,6 +120,86 @@ fn contract_path(call: &ExprMethodCall) -> Option<&syn::TypePath> {
 }
 
 impl Calls<'_> {
+    // A marker in the first position names a type, just like the type
+    // parameter in the explicit form. Never consume an expression that
+    // would otherwise run code, or reinterpret a local value as a type.
+    fn marker<'a>(&self, expr: &'a Expr) -> Option<&'a syn::ExprPath> {
+        let Expr::Path(p) = expr else { return None };
+        if !p.attrs.is_empty()
+            || p.path.is_ident("self")
+            || self.bindings.iter().any(|(id, _)| p.path.is_ident(id))
+        {
+            return None;
+        }
+        Some(p)
+    }
+
+    fn contract_argument(&self, call: &mut ExprMethodCall, name: &str) {
+        if call.turbofish.is_some() {
+            return;
+        }
+        let arity = match name {
+            "on" | "once" | "inject" => 2..=3,
+            "provide" => 1..=3,
+            "isolate" | "emit" | "parallel" | "bail" | "serial" => 1..=2,
+            "set" | "accessor" | "publish" | "intercept" | "get_named" | "get_group" => 2..=2,
+            "waterfall" | "mixin" | "provide_named" | "set_named" => 3..=3,
+            "subscribe" | "dispatch" | "service" => 1..=1,
+            _ => return,
+        };
+        if !arity.contains(&call.args.len()) {
+            return;
+        }
+        let first = &call.args[0];
+        call.turbofish = if name == "inject"
+            && let Expr::Array(deps) = first
+            && deps.attrs.is_empty()
+        {
+            let Some(paths) = deps
+                .elems
+                .iter()
+                .map(|e| self.marker(e))
+                .collect::<Option<Vec<_>>>()
+            else {
+                return;
+            };
+            // The SDK already implements Dependencies for tuples, including ().
+            Some(match paths.as_slice() {
+                [dep] => parse_quote!(::<(#dep,)>),
+                _ => parse_quote!(::<(#(#paths),*)>),
+            })
+        } else if let Some(path) = self.marker(first) {
+            Some(parse_quote!(::<#path>))
+        } else {
+            return;
+        };
+        call.args = std::mem::take(&mut call.args)
+            .into_pairs()
+            .skip(1)
+            .collect();
+        match name {
+            "isolate" if call.args.is_empty() => {
+                call.args.push(parse_quote!(::core::option::Option::None));
+            }
+            "isolate" => {
+                let label = &mut call.args[0];
+                *label = parse_quote!(::core::convert::Into::into(#label));
+            }
+            "emit" | "parallel" | "bail" | "serial" | "waterfall" => {
+                // Event handlers borrow the payload. A notification with
+                // no data has the unit payload. publish instead takes ownership.
+                if let Some(value) = call.args.first_mut() {
+                    if !matches!(value, Expr::Reference(_)) {
+                        *value = parse_quote!(&(#value));
+                    }
+                } else {
+                    call.args.push(parse_quote!(&()));
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn receiver(&mut self, expr: &Expr) -> Binding {
         match expr {
             Expr::Path(p) => self
@@ -128,6 +209,10 @@ impl Calls<'_> {
                 .find(|(name, _)| p.path.is_ident(name))
                 .map_or(Binding::Other, |(_, kind)| *kind),
             Expr::MethodCall(c) => match c.method.to_string().as_str() {
+                "events" if c.args.is_empty() => match self.receiver(&c.receiver) {
+                    Binding::Root | Binding::Isolated(_) | Binding::View => Binding::Events,
+                    other => other,
+                },
                 "extend" | "intercept" => self.receiver(&c.receiver),
                 "isolate" => match self.receiver(&c.receiver) {
                     owner @ (Binding::Root | Binding::Isolated(_)) => {
@@ -426,6 +511,9 @@ impl VisitMut for Calls<'_> {
         self.closure(closure, false);
     }
     fn visit_expr_method_call_mut(&mut self, call: &mut ExprMethodCall) {
+        // Resolve inner isolate calls first. Chained and named views must
+        // infer exactly the same public and private service declarations.
+        self.visit_expr_mut(&mut call.receiver);
         let kind = self.receiver(&call.receiver);
         if kind == Binding::Conditional {
             let error = syn::Error::new_spanned(
@@ -435,11 +523,24 @@ impl VisitMut for Calls<'_> {
             self.inferred.push(error);
             return;
         }
-        if kind == Binding::Other {
-            return visit_mut::visit_expr_method_call_mut(self, call);
+        if kind == Binding::Events && call.method == "dispatch" {
+            // A snapshot does not authorize the caller to emit the event.
+            self.contract_argument(call, "dispatch");
         }
-        self.visit_expr_mut(&mut call.receiver);
-        lower(call);
+        if matches!(kind, Binding::Other | Binding::Events) {
+            if let Some(generics) = &mut call.turbofish {
+                self.visit_angle_bracketed_generic_arguments_mut(generics);
+            }
+            for arg in &mut call.args {
+                self.visit_expr_mut(arg);
+            }
+            return;
+        }
+        let name = call.method.to_string();
+        if name != "dispatch" {
+            self.contract_argument(call, &name);
+        }
+        lower(call, &name);
         self.declare(call, kind);
         let takes_ctx = matches!(
             call.method.to_string().as_str(),
@@ -675,9 +776,19 @@ fn mount(call: &mut ExprMethodCall) {
     call.method = format_ident!("{}_configured", call.method);
 }
 
-fn lower(call: &mut ExprMethodCall) {
-    let method = call.method.to_string();
-    match method.as_str() {
+fn lower(call: &mut ExprMethodCall, method: &str) {
+    match method {
+        "inject" | "provide" | "on" | "once" if call.turbofish.is_none() => return,
+        "logger" if call.args.len() == 1 && call.turbofish.is_none() => {
+            let receiver = &call.receiver;
+            call.receiver = parse_quote!(#receiver.logger());
+            call.method = parse_quote!(named);
+            return;
+        }
+        "throttle" if call.args.len() == 2 => {
+            call.args.push(parse_quote!(false));
+            return;
+        }
         "on" | "once" => listener(call),
         "plugin" | "inject" => mount(call),
         "provide" => {
@@ -742,7 +853,7 @@ fn lower(call: &mut ExprMethodCall) {
     }
     *tail = parse_quote!(::std::boxed::Box::pin(#tail));
     if matches!(
-        method.as_str(),
+        method,
         "inject" | "plugin" | "inject_configured" | "plugin_configured" | "waterfall" | "defer"
     ) {
         call.method = format_ident!("{}_async", call.method);

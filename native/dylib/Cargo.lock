@@ -100,6 +100,7 @@ checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 name = "plugin-abi"
 version = "0.1.0"
 dependencies = [
+ "plugin-entry",
  "plugin-macros",
  "ring",
  "serde",
@@ -124,6 +125,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "plugin-entry"
+version = "0.4.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "plugin-macros"
 version = "0.4.0"
 dependencies = [
@@ -137,6 +147,7 @@ name = "plugin-sdk"
 version = "0.4.0"
 dependencies = [
  "kernel",
+ "plugin-entry",
  "plugin-macros",
  "serde",
  "serde_json",

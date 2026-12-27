@@ -103,7 +103,7 @@ plugin-sdk.workspace = true
 ```rust
 #[plugin(name = "echo")]
 fn apply(ctx: _) {
-    ctx.provide::<EchoService>(EchoImpl)?;
+    ctx.provide(EchoService, EchoImpl)?;
 }
 ```
 
@@ -192,8 +192,8 @@ async fn try_send(ctx: &Ctx<'_, Call>, text: String) -> Result<Option<String>> {
 假设 `reader` 在没有记忆服务时仍需工作。动态库中引入授权范围内的增量契约后，直接用 `ctx.inject` 把记忆召回 Hook 登记在局部上下文 `child` 上。
 
 ~~~rust
-ctx.inject::<MemoryService>(|child| {
-    child.on::<Recall>(|ctx, query| async move {
+ctx.inject([MemoryService], |child| {
+    child.on(Recall, |ctx, query| async move {
         Ok(Some(ctx.memory().search(query.clone()).await?))
     })?;
     Ok(())
@@ -234,7 +234,7 @@ async fn forward(ctx: &Ctx<'_, Call>, key: &str, method: &str,
 
 调用方通过 `emits(Ping, Wrap)` 声明允许触发的事件和 Hook。执行 `run` 时，插件先调用 `ctx.emit` 发送 `Ping`，再调用 `ctx.waterfall_async` 触发 `Wrap`。
 
-动态库的 `#[plugin] mod` 里也可以写 `ctx.waterfall::<Wrap>(&id, || async { … }).await?`。下方双模式示例中的 `waterfall_async` 的第二个参数是执行默认操作的闭包。示例将 `send` 调用放在闭包内，因此 Hook 处理器可以决定是否执行它。如果将 `send` 移到 `waterfall_async` 之前，处理器开始执行时，服务调用就已经完成。
+动态库的 `#[plugin] mod` 里也可以写 `ctx.waterfall(Wrap, id, || async { … }).await?`。下方双模式示例中的 `waterfall_async` 的第二个参数是执行默认操作的闭包。示例将 `send` 调用放在闭包内，因此 Hook 处理器可以决定是否执行它。如果将 `send` 移到 `waterfall_async` 之前，处理器开始执行时，服务调用就已经完成。
 
 以下是调用方的完整代码。示例宿主通过 `plugin_contracts` 包中的 `Flow` 接口处理控制台命令。`stats` 命令调用 `stats` 方法，`action 42` 命令调用 `run` 方法并传入 `42`。`Flow` 是示例控制台使用的业务契约，其他插件可以在自己的服务方法或监听回调中发起调用。
 
@@ -255,7 +255,7 @@ async fn forward(ctx: &Ctx<'_, Call>, key: &str, method: &str,
 
 ### 其他监听和派发方式
 
-需要持续监听时使用 `ctx.on`，只监听一次时使用 `ctx.once`。动态库入口可用 `ctx.on::<Ping>(|| Ok(()))` 忽略参数，用 `|id|` 接收数据，或用 `|ctx, id|` 获取监听插件自己的调用上下文。`once` 支持相同的写法。宿主在卸载插件时移除其回调。若要提前取消监听，可保存 `ctx.on` 返回的句柄并调用 `dispose()`。
+需要持续监听时使用 `ctx.on`，只监听一次时使用 `ctx.once`。动态库入口可用 `ctx.on(Ping, || Ok(()))` 忽略参数，用 `|id|` 接收数据，或用 `|ctx, id|` 获取监听插件自己的调用上下文。`once` 支持相同的写法。宿主在卸载插件时移除其回调。若要提前取消监听，可保存 `ctx.on` 返回的句柄并调用 `dispose()`。
 
 | 处理要求 | 契约中的 `dispatch` | 触发方法 |
 |---|---|---|

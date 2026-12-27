@@ -6,6 +6,8 @@
 
 **Rust 插件统一使用 `plugin-sdk`。** 内置插件和动态库插件均通过 `ctx` 登记、查询和调用服务。以[内置示例](quickstart.md)的同步服务为例，按契约查询用 `ctx.get(MemoryService)?`，已声明启动依赖时可直接调用 `ctx.memory().search(query)?`。[动态库按需查询](handbook-runtime.md#按需查询服务)也支持按名称写 `ctx.get("memory")?`。
 
+开发动态库时，在 `#[plugin]` 入口或内联模块中把服务或事件放在第一个参数，例如 `ctx.provide(MemoryService, store)?`、`ctx.inject([MemoryService], apply)?` 和 `ctx.on(Recall, handler)?`。共享契约负责类型检查。可直接运行[记忆召回示例](handbook-runtime.md#动态启停记忆召回)。
+
 | 接入方式 | 开发者使用的接口 | 要求 |
 |---|---|---|
 | AIOS 原生插件（新开发） | `plugin-sdk` 的 `Ctx`、契约声明、服务客户端和事件类型 | 用 AIOS 接口编写插件；`apply`、`inject`、`provide`、`on`、`emit` 等采用熟悉的命名和语义，不要求导入 Cordis |
@@ -13,7 +15,7 @@
 | 现有 DSH 插件（兼容接入） | 原插件及其既有 Cordis 接口，通过适配层运行 | 在已覆盖的范围内不改源码、不新增必填字段；对照原有服务、事件、Hook、错误及撤销行为。原来依赖 Cordis timer 的插件保留原接法 |
 
 - **调用方照常写。** 宿主启用并发控制后，仍通过 AIOS `Ctx` 上的原服务方法、原业务参数调用，不必申请名额、提交任务或传入调度对象。
-- **provider 按需声明。** 并发和副本是 AIOS 原生能力。只有安全支持多路执行或副本的插件才声明，队列、预算、超时和副本范围由产品宿主配置。
+- **provider 按需声明。** 并发和副本是 AIOS 原生能力。动态库异步服务和监听默认共用自适应并发额度。需要互斥时用 `Scheduling::SINGLE`，队列、预算、超时和副本范围由产品宿主配置。
 - **原生接口和兼容层分别验收。** AIOS 原生插件验证契约、热装和调度；现有 DSH 插件验证结果、错误、Hook 顺序与短路以及撤销是否等价。兼容层不把同步方法或 Hook 悄悄改成异步，也不把跨进程对象身份和借用的 `next` 算作透明兼容。跨进程服务按[通信协议](protocol.md)返回结构化错误。
 
 开发 Rust 插件请从[统一的 plugin-sdk 入口](handbook-plugins.md)开始。可选择[内置构建](quickstart.md)或[动态库构建](handbook-runtime.md)，条件见[接口范围](dylib-api.md)。本地试运行动态库插件可用 [`kernel dev`](handbook-runtime.md#本地开发与热加载)。调用运行期间新增的服务，参见[按名发现示例](handbook-runtime.md#已运行的插件如何调用新服务)。接入已有 DSH/JS 插件时，参见[兼容范围](compatibility.md)与 [@plugin-sdk/cordis 适配层](../../sdk/cordis/README.md)。

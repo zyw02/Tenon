@@ -34,12 +34,12 @@ mod compact {
     }
     #[cfg(not(business_ctx))]
     fn listen(ctx: &mut Ctx<'_, Setup>) -> StartResult {
-        ctx.on::<Record>(|| Ok(()))?;
+        ctx.on(Record, || Ok(()))?;
         Ok(())
     }
     impl Audit {
         fn send<'a>(ctx: &'a CallCtx<'_, Call>, id: &'a u64) -> ServiceFuture<'a, StartResult> {
-            Box::pin(async move { ctx.emit::<Self>(id) })
+            Box::pin(async move { ctx.emit(Self, id) })
         }
     }
 
@@ -69,7 +69,7 @@ mod compact {
 
         #[cfg(any())]
         for _ in 0..1 {
-            ctx.on::<NotCompiled>(|| Ok(()))?;
+            ctx.on(NotCompiled, || Ok(()))?;
         }
         match () {
             #[cfg(any())]
@@ -97,12 +97,14 @@ mod compact {
             ctx.on(|_, _| {});
         }
         let hits = Arc::new(AtomicUsize::new(0));
+        let timer = ctx.throttle(|_: u64| Ok(()), std::time::Duration::from_secs(1))?;
+        assert!(timer.dispose());
         #[cfg(business_ctx)]
         ctx.on::<Record>(|| Ok(()))?;
         #[cfg(not(business_ctx))]
         listen(ctx)?;
         ctx.plugin(|| Ok(()))?;
-        ctx.inject::<()>(PluginConfig::new(4usize), |child| {
+        ctx.inject([], PluginConfig::new(4usize), |child| {
             assert_eq!(*child.config_snapshot::<usize>().unwrap(), 4);
             Ok(())
         })?;
@@ -118,7 +120,8 @@ mod compact {
                 let step = *step;
                 let every = every.clone();
                 #[cfg(all())]
-                child.on::<Topic>(
+                child.on(
+                    Topic,
                     move || {
                         every.fetch_add(step, SeqCst);
                         Ok(())
@@ -133,18 +136,20 @@ mod compact {
             1usize,
         )?;
         let once = hits.clone();
-        ctx.inject::<()>(
+        ctx.inject(
+            [],
             move |mut child, step| {
                 let once = once.clone();
                 async move {
-                    child.once::<Audit>(
+                    child.once(
+                        Audit,
                         {
                             use super::Record as Topic;
                             let step = *step;
                             move |call, id| {
                                 assert_eq!(call.receiver::<u64>(), Some(id));
                                 once.fetch_add(step, SeqCst);
-                                call.emit::<Topic>(id)
+                                call.emit(Topic, id)
                             }
                         },
                         EventOptions {
@@ -162,7 +167,7 @@ mod compact {
         {
             type Layer = LocalHook;
             let mut extended = ctx.extend(42usize);
-            extended.on::<Layer>({
+            extended.on(Layer, {
                 let component = "bridge";
                 async move |call, step| -> Result<String> {
                     assert_eq!(call.component(), component);
@@ -170,7 +175,7 @@ mod compact {
                 }
             })?;
         }
-        ctx.provide::<PortService>(Image(hits), || true)?;
+        ctx.provide(PortService, Image(hits), || true)?;
         #[cfg(all())]
         {
             if ctx.config() == "check" {
@@ -183,11 +188,15 @@ mod compact {
         async fn attempt(&self, ctx: &CallCtx<'_, Call>, id: u64) -> Result<String> {
             let filtered = ctx.filter(|_| true);
             let view = filtered.with_receiver(id);
+            let denied = view.events().dispatch(Secret).is_err();
+            let listeners = view.events().dispatch(Audit)?.len();
+            assert!(denied);
+            assert!(listeners > 0);
             Audit::send(&view, &id).await?;
             let group = ctx.effect(|| async { Ok(|| async { Ok(()) }) }).await?;
             assert!(group.dispose().await?);
             let value = self.0.load(SeqCst);
-            ctx.waterfall::<Around>(&id, || async move { Ok(value.to_string()) })
+            ctx.waterfall(Around, id, || async move { Ok(value.to_string()) })
                 .await
         }
     }

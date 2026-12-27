@@ -16,6 +16,8 @@ use std::{
 pub(super) const ABI: &str = "libplugin_abi.so";
 pub(super) const SDK: &str = "libplugin_sdk.rlib";
 pub(super) const CONTRACT: &str = "libplugin_contracts.rlib";
+const ENTRY: &str = "metadata/libplugin_entry.so";
+const AUTHOR: &str = "metadata/libplugin_author.rlib";
 const TOOLCHAIN: &str = "1.98.1";
 const REMAP: &str = "PLUGIN_BUILD_REMAP";
 
@@ -129,6 +131,11 @@ fn compile_host(examples: bool, portable: bool) -> Result<Build> {
             "--offline",
             "--manifest-path",
             "host/Cargo.toml",
+            "--package",
+            "plugin-host",
+            "--package",
+            "plugin-entry",
+            "--lib",
             "--bin",
             BIN,
         ])
@@ -139,7 +146,7 @@ fn compile_host(examples: bool, portable: bool) -> Result<Build> {
         .env("PLUGIN_PORTABLE_HOST", "1")
         .env_remove("CARGO_ENCODED_RUSTFLAGS");
     if examples {
-        cargo.args(["--features", "examples"]);
+        cargo.args(["--features", "plugin-host/examples"]);
     }
     if portable {
         let script = stage.0.join("abi.ld");
@@ -219,13 +226,8 @@ fn copy_profiles(from: &Path, to: &Path) -> Result<()> {
     write_json(&to.join("default/profile.json"), &json!([]))
 }
 
-pub(super) fn rustc(home: &Path, sdk: bool) -> Command {
+fn rustc(home: &Path, dep: &str, path: &str) -> Command {
     let mut cmd = Command::new("rustc");
-    let (dep, path) = if sdk {
-        ("plugin_abi", ABI)
-    } else {
-        ("plugin_sdk", SDK)
-    };
     cmd.env("RUSTUP_TOOLCHAIN", TOOLCHAIN)
         .args([
             "--edition=2024",
@@ -240,6 +242,22 @@ pub(super) fn rustc(home: &Path, sdk: bool) -> Command {
         .arg("--extern")
         .arg(format!("{dep}={}", home.join(path).display()));
     cmd
+}
+
+pub(super) fn plugin_compiler(home: &Path) -> Result<(Value, Command)> {
+    let spec = check(home, true)?;
+    // Only plugin builds need the author tools. Deployment and host
+    // rebuilds can use a runtime without the compiler metadata directory.
+    let api = if let Some(author) = spec.get("author") {
+        if author["entry"] != sha(&home.join(ENTRY))? || author["api"] != sha(&home.join(AUTHOR))? {
+            return Err("plugin compiler does not match this SDK, run kernel prepare".into());
+        }
+        AUTHOR
+    } else {
+        // Earlier kits exported the entry macro from the SDK itself.
+        SDK
+    };
+    Ok((spec, rustc(home, "plugin_sdk", api)))
 }
 
 fn compile_kit(home: &Path, examples: bool) -> Result<()> {
@@ -281,7 +299,7 @@ fn compile_kit(home: &Path, examples: bool) -> Result<()> {
         }
     }
     let root = env::current_dir()?;
-    run(rustc(home, true)
+    run(rustc(home, "plugin_abi", ABI)
         .args([
             "--crate-name",
             "plugin_sdk",
@@ -295,7 +313,7 @@ fn compile_kit(home: &Path, examples: bool) -> Result<()> {
         .arg(home.join(SDK))
         .args(&build.paths))?;
     let contract = if examples {
-        run(rustc(home, false)
+        run(rustc(home, "plugin_sdk", SDK)
             .args(["--crate-name", "plugin_contracts", "--crate-type", "rlib"])
             .arg(root.join("sdk/interop/contracts/src/lib.rs"))
             .arg("-o")
@@ -305,10 +323,23 @@ fn compile_kit(home: &Path, examples: bool) -> Result<()> {
     } else {
         None
     };
+    // Build the author facade last. A change to the entry syntax can then
+    // change its Rust metadata without changing any shared binary, including
+    // the precompiled contracts in a kit prepared with --examples.
+    fs::copy(release.join("libplugin_entry.so"), home.join(ENTRY))?;
+    run(rustc(home, "plugin_sdk", SDK)
+        .args(["--crate-name", "plugin_author", "--crate-type", "rlib"])
+        .arg("--extern")
+        .arg(format!("plugin_entry={}", home.join(ENTRY).display()))
+        .arg(root.join("sdk/src/author.rs"))
+        .arg("-o")
+        .arg(home.join(AUTHOR))
+        .args(&build.paths))?;
     write_json(
         &home.join("compiler.json"),
         &json!({
             "rustc":query(&["-vV"])?,"hostBuild":"workspace","pathMapping":1,
+            "author":{"entry":sha(&home.join(ENTRY))?,"api":sha(&home.join(AUTHOR))?},
             "std":sha(&std)?,"abi":sha(&home.join(ABI))?,"sdk":sha(&home.join(SDK))?,"contract":contract
         }),
     )?;

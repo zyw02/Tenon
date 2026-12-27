@@ -92,14 +92,13 @@ pub(super) fn compile(
 ) -> Result<()> {
     artifact(name)?;
     let source = source_path(source)?;
-    let spec = compiler::check(home, true)?;
+    let (spec, mut rustc) = compiler::plugin_compiler(home)?;
     fs::create_dir_all(dist)?;
     let dist = dist.canonicalize()?;
     let stage = Stage::new(&dist)?;
     let output = dist.join(name);
     let filename = format!("{name}.so");
     let image = stage.0.join(&filename);
-    let mut rustc = compiler::rustc(home, false);
     rustc.env("PLUGIN_BUILD_NAME", name);
     if let Some(path) = dependencies {
         rustc.arg(format!("--emit=link,dep-info={}", path.display()));

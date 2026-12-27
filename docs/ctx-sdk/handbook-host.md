@@ -184,7 +184,7 @@ let contracts = Contracts::new()
 
 新版 `kernel install` 会保存动态库的契约。在 `profile.json` 中省略 `discover`，新安装的插件可以发现当前作用域内可见的增量服务。旧批准记录没有 `contracts` 字段时，省略 `discover` 仍关闭发现。旧版 `cordis.json` 省略该项以及仅有 `allowed-plugins.json` 时也保持关闭。
 
-对没有 `contracts` 字段的旧记录，显式的 `discover` 列表只允许按名查询。比如，允许访问 `example.echo` 后，可以调用 `ctx.get("example.echo")?`。仅仅把 `EchoService` 编译进动态库并不会给旧插件新增强类型绑定。要用 `ctx.get(EchoService)?` 按需获取服务，请用匹配的 SDK 重编并安装，再撤下旧实例并加载新版。
+对没有 `contracts` 字段的旧记录，显式的 `discover` 列表只允许按名查询。比如，允许访问 `example.echo` 后，可以调用 `ctx.get("example.echo")?`。仅仅把 `EchoService` 编译进动态库并不会给旧插件新增强类型绑定。要用 `ctx.get(EchoService)?` 按需获取服务，先用当前 `kernel check` 核验原包。若原包通过检查并包含该契约，重新 `install`、撤下并加载实例即可。缺少契约或 ABI 不匹配时，须用目标 SDK 重新构建并审核制品。
 
 若要在重新安装后保持关闭，请先设置 `"discover": []`。如需启用新默认，使用 `profile.json` 并通过新版 `kernel install` 重新安装。已加载的插件若授权范围改变，须先撤下再加载。只调整 `discover` 列表的顺序或重复填写同一项，原实例会继续运行。
 

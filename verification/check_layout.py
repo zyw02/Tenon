@@ -26,6 +26,7 @@ MEMBERS = {
     "greeting-plugin": "examples/greeting-plugin/Cargo.toml",
     "plugin-sdk": "sdk/Cargo.toml",
     "plugin-macros": "sdk/macros/Cargo.toml",
+    "plugin-entry": "sdk/macros/entry/Cargo.toml",
 }
 ADAPTER_FIXTURES = {
     f"adapter/ecosystems/claude-code/tests/fixtures/{name}/.claude-plugin/plugin.json"

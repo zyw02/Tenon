@@ -42,6 +42,8 @@ impl Probe for Reader {
     async fn inspect(&self, ctx: &Ctx<'_, Call>) -> Result<String> {
         let typed = ctx.get(MemoryService)?.map(|c| c.search("q")).transpose()?;
         assert_eq!(previous::read(ctx)?, typed);
+        let old = plugin_sdk::compat::Get::get::<MemoryService>(ctx)?;
+        assert_eq!(old.is_some(), typed.is_some());
         if let Some(expected) = &typed {
             assert_eq!(&ctx.memory().search("q")?, expected);
             assert_eq!(

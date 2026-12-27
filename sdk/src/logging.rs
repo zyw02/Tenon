@@ -56,7 +56,10 @@ pub struct Logger<'a> {
     output: Option<&'a Logging>,
 }
 impl<'a> Logger<'a> {
-    pub fn named<'b>(&'b self, name: &'b str) -> Logger<'b> {
+    pub fn named<'b>(&self, name: &'b str) -> Logger<'b>
+    where
+        'a: 'b,
+    {
         Logger {
             instance: self.instance.clone(),
             name,

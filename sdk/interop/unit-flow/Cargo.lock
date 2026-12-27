@@ -34,6 +34,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "plugin-entry"
+version = "0.4.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "plugin-macros"
 version = "0.4.0"
 dependencies = [
@@ -47,6 +56,7 @@ name = "plugin-sdk"
 version = "0.4.0"
 dependencies = [
  "kernel",
+ "plugin-entry",
  "plugin-macros",
  "serde",
  "serde_json",

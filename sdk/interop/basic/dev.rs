@@ -21,18 +21,22 @@ mod greeter {
 
     fn apply(ctx: _, config: plugin_sdk::Value) {
         let prefix = config["prefix"].as_str().unwrap_or("Hello");
-        ctx.provide::<GreeterService>(Greeting(prefix.to_owned()))?;
-        ctx.once::<Request>(|ctx, name| {
-            eprintln!("{} received its first request from {name}", ctx.component());
+        ctx.provide(GreeterService, Greeting(prefix.to_owned()))?;
+        ctx.once(Request, |ctx, name| {
+            let log = ctx.logger("greeter");
+            log.info(format!("First request from {name}"));
             Ok(())
         })?;
-        ctx.on::<Format>(|name| async move { Ok(Some(name.trim().to_owned())) })?;
+        ctx.on(
+            Format,
+            |name| async move { Ok(Some(name.trim().to_owned())) },
+        )?;
     }
 
     impl Greeter for Greeting {
         async fn greet(&self, ctx: &Ctx<'_, Call>, name: String) -> Result<String> {
-            ctx.emit::<Request>(&name)?;
-            let name = ctx.serial::<Format>(&name).await?.unwrap_or(name);
+            ctx.emit(Request, name)?;
+            let name = ctx.serial(Format, name).await?.unwrap_or(name);
             Ok(format!("{}, {name}!", self.0))
         }
     }

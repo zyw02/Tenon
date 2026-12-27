@@ -59,7 +59,7 @@ kernel sdk-id
 
 ### 本地开发与热加载
 
-准备 SDK 后，在仓库根目录运行以下命令。示例源码位于 `sdk/interop/basic/dev.rs`，使用[动态库简写](dylib-api.md#动态库简写)。
+准备 SDK 后，在仓库根目录运行以下命令。示例使用[动态库简写](dylib-api.md#动态库简写)。源码可直接编译，保存一次修改就能观察热加载。
 
 ```sh
 kernel dev greeter --src sdk/interop/basic/dev.rs --config '{"prefix":"Hello"}'
@@ -72,6 +72,8 @@ export PATH="$PWD/target/kernel-basic:$PATH"
 DIR='替换为首行 JSON 中的 plugins 路径'
 kernel call greeter greet '" Ada "' --plugins "$DIR"
 ```
+
+[问候服务和消息处理](../../sdk/interop/basic/dev.rs)
 
 首次返回 `Hello, Ada!`。把 `greet` 方法里的 `"{}, {name}!"` 改为 `"{}, {name}!!"` 并保存。等第一个终端报告装入成功，再执行同一条 `kernel call`，应返回 `Hello, Ada!!`。命令行的 `--config` 已指定前缀，修改源码里的默认前缀不会改变这次调用的结果。
 
@@ -156,7 +158,7 @@ echo-v1/
 
 插件引入共享的 `#[service]` 契约后，直接写 `ctx.get(EchoService)?`。无需声明 `optional(EchoService)`。服务在当前上下文不可见时返回 `None`，提供方上线后，下次查询即可取得客户端。服务键来自配置时也可以写 `ctx.get("example.echo")?`。
 
-局部挂载和服务隔离使用同一组契约，直接写 `ctx.inject::<EchoService>(...)` 或 `ctx.isolate::<EchoService>(...)`。未获批准的契约不能用于挂载或登记私有实现。默认只需要在 profile 中选择插件。
+局部挂载和服务隔离使用同一组契约，在动态库入口中直接写 `ctx.inject([EchoService], apply)` 或 `ctx.isolate(EchoService)`。未获批准的契约不能用于挂载或登记私有实现。默认只需要在 profile 中选择插件。
 
 ```json
 { "id": "reader", "name": "reader-v1" }
@@ -168,7 +170,7 @@ echo-v1/
 
 `kernel build` 将编入动态库的服务契约随镜像打包。`kernel install` 校验镜像摘要后读取契约。宿主装配时只为授权范围内的增量服务建立默认绑定，并检查版本、方法名、参数个数和签名。宿主会检查发现范围内编入库中的全部契约，即使当前分支没有调用它们。显式声明的同键契约在首次装载和热替换时都要一致，关闭发现也不能跳过校验。已有的显式依赖、具名路由、组和自身导出优先。只声明具名实现时，`ctx.get("memory")` 和 `ctx.get(MemoryService)` 都不会从其他提供方补上默认实现。宿主内置服务仍沿用原声明。
 
-更改授权或已绑定的契约集合时，先撤回调用方，再重新加载。更换动态库 SDK 时，用 `kernel sdk-id` 核对兼容性并按目标 SDK 重编插件。
+更改授权或已绑定的契约集合时，先撤回调用方，再重新加载。升级 SDK 时，先用 `kernel sdk-id` 比较兼容标识，再用目标宿主的 `kernel check` 核验原包。详见[本次变更需要编译什么](#本次变更需要编译什么)。
 
 ### 校验并安装插件
 
@@ -244,7 +246,10 @@ kernel console --profile basic
 | 新定义事件或 Hook | 编写或修改相应声明的发布方、订阅方 | 无关插件和已启用增量契约的宿主无需重编 |
 | 切换已批准的实现、移除后恢复、修改发现授权 | 无 | 操作控制台或调整 profile 后重新加载相关插件 |
 | 仅更新宿主程序，ABI 库完全一致 | 仅重建宿主程序 | 保留已批准的插件、SDK 与 profile，重启宿主后新程序生效 |
+| 仅更新 `#[plugin]` 入口的参数或闭包简写，兼容标识不变 | 只在开发机准备新工具。需要使用新语法时再编译相应插件 | 通过 `kernel check` 的原包可继续使用 |
 | Rust 工具链或底层 ABI 变化 | 重新构建匹配的宿主、SDK 和动态库 | 按整套运行环境升级 |
+
+`kernel sdk-id` 汇总运行所需的兼容信息。入口宏和编译辅助库各有独立摘要，`kernel build` 和 `kernel dev` 在编译前校验它们。只更新这部分代码不会要求所有作者重编。服务与事件契约生成器、依赖锁文件、工具链或共享库变化时，请重新核对兼容标识。
 
 ### 只更新宿主程序
 
@@ -261,7 +266,7 @@ kernel rebuild-host
 
 该命令核对已安装 SDK 的编译器、制品摘要和本次构建的 ABI 库、共享标准库。校验通过后只替换磁盘上的 `kernel`。运行中的宿主仍使用原程序，需按正常流程停机再启动。校验失败时保留原程序，不会自动修改审批记录。
 
-如确需升级底层 ABI，应在独立运行目录执行 `prepare` 并重新构建、审核插件。保留原环境以便回退。
+如确需升级底层 ABI，应在独立运行目录执行 `prepare` 并重新构建、审核插件。保留原运行目录和对应的批准记录、配置与制品。如需回退，切回完整的原目录，避免旧宿主读取新格式的批准记录。
 
 ### 新插件如何调用后装入的服务
 
@@ -288,36 +293,10 @@ kernel console --profile memory
 
 如果只在某次调用中使用记忆服务，直接写 `if let Some(memory) = ctx.get(MemoryService)? { … }`。如果希望记忆服务上线时挂载召回 Hook，撤下时自动清理，用 `ctx.inject`。这两种写法都不需要为作用域内允许发现的增量服务再写 `optional`。
 
-沿用 [scoped_reader.rs](../../sdk/interop/basic/scoped_reader.rs) 开头的导入、`Recall` 和 `Reader` 定义。只构建动态库时，从 `struct Lookup;` 起可以改写成下面的模块。宏会从 `ctx.provide`、`child.on` 和 `ctx.serial` 推导清单。
-
-~~~rust
-#[plugin(name = "reader")]
-mod reader {
-    use super::*;
-
-    fn apply(ctx: _) {
-        ctx.provide::<ReaderService>(Lookup)?;
-        ctx.inject::<MemoryService>(|child| {
-            child.on::<Recall>(|ctx, query| async move {
-                Ok(Some(ctx.memory().search(query.clone()).await?))
-            })?;
-            Ok(())
-        })?;
-    }
-
-    struct Lookup;
-    impl Reader for Lookup {
-        async fn run(&self, ctx: &Ctx<'_, Call>, query: String) -> Result<String> {
-            Ok(ctx.serial::<Recall>(&query).await?.unwrap_or_else(|| "basic".into()))
-        }
-    }
-}
-~~~
-
-仓库中的原文件同时用于内置构建，因此保留显式声明。两种写法都可沿用 `memory` 配置和下面的构建命令。
+沿用上节的 `memory` 配置。下面的动态库直接使用 `ctx.inject([MemoryService], …)`。服务缺席时 `reader` 仍能响应请求。宿主只启停子插件登记的 `child.on(Recall, …)`。`ctx.serial(Recall, query)` 没有收到结果时，调用方返回 `basic`。
 
 ~~~sh
-kernel build scoped-reader --src sdk/interop/basic/scoped_reader.rs
+kernel build scoped-reader --src sdk/interop/basic/recall.rs
 digest=$(sha256sum dist/scoped-reader/scoped-reader.so)
 kernel install scoped-reader --profile memory --sha256 "${digest%% *}"
 kernel console --profile memory
@@ -332,11 +311,13 @@ kernel console --profile memory
 | 撤下 `memory` | `basic` | 自动撤销 |
 | 重新装入 `memory` | `AIOS` | 重新启用 |
 
-`basic` 是示例插件自行定义的默认结果。底座只管理依赖和登记，不处理记忆查询的业务逻辑。将以下两个文件放在同一目录，编译入口为 `scoped_reader.rs`。
+入口和服务实现位于同一个 `#[plugin]` 内联模块，宏从 `provide`、`on` 和 `serial` 推导服务、监听和触发声明。将以下两份源码放在同一目录，入口为 `recall.rs`。
 
 [记忆服务契约](../../sdk/interop/basic/memory_api.rs)
 
-[调用方与召回 Hook](../../sdk/interop/basic/scoped_reader.rs)
+[动态库调用方与召回 Hook](../../sdk/interop/basic/recall.rs)
+
+同时支持内置构建时，可参考[保留显式声明的跨模式版本](../../sdk/interop/basic/scoped_reader.rs)。
 
 ### 已运行的插件如何调用新服务
 

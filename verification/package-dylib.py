@@ -35,7 +35,7 @@ def assemble(destination: Path, runtime: Path) -> None:
         deps.extend(runtime / "plugins" / (target + suffix)
                     for suffix in (".so", ".approved.json", ".plugin.json"))
     for p in (runtime / "metadata").iterdir():
-        if not re.fullmatch(r"lib(?:plugin_macros|serde_derive|tokio_macros)-[0-9a-f]+\.so|lib(?:serde|serde_json|serde_core|tokio|pin_project_lite|itoa|zmij|memchr|bytes|libc|mio|signal_hook_registry|errno)-[0-9a-f]+\.rmeta", p.name):
+        if not re.fullmatch(r"libplugin_entry\.so|libplugin_author\.rlib|lib(?:plugin_macros|serde_derive|tokio_macros)-[0-9a-f]+\.so|lib(?:serde|serde_json|serde_core|tokio|pin_project_lite|itoa|zmij|memchr|bytes|libc|mio|signal_hook_registry|errno)-[0-9a-f]+\.rmeta", p.name):
             raise ValueError(f"unexpected dev metadata {p.name}")
         deps.append(p)
     for src in deps:

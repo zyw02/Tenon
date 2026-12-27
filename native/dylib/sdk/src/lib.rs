@@ -65,10 +65,13 @@ pub mod services;
 pub use events::{
     Event, EventOptions, ListenerDisposer, ListenerOptions, MessageSubscription, ServiceFuture,
 };
+// Low-level fixtures import this crate directly. In a prepared kit only
+// the compiler facade should depend on the entry macro's Rust metadata.
+#[cfg(all(feature = "services", not(plugin_sdk_runtime)))]
+pub use plugin_entry::image_plugin as plugin;
 #[cfg(feature = "services")]
 pub use plugin_macros::{
-    image_accessor as accessor, image_event as event, image_plugin as plugin,
-    image_service as service,
+    image_accessor as accessor, image_event as event, image_service as service,
 };
 #[cfg(feature = "services")]
 pub use scope::{Dependencies, EffectDisposer, Fiber, FiberState, Registry, ScopeLabel};
@@ -80,12 +83,14 @@ pub use services::{
 };
 #[cfg(feature = "services")]
 pub mod prelude {
+    #[cfg(not(plugin_sdk_runtime))]
+    pub use crate::plugin;
     pub use crate::services::TypedGet;
     pub use crate::{Accessor, Cleanup, EffectGroup, EffectInfo, LogLevel, Logging, accessor};
     pub use crate::{
         Call, Concurrency, Ctx, EffectDisposer, EventOptions, Execution, Fiber, FiberState,
         ListenerOptions, PluginConfig, Replication, Result, Scheduling, ScopeLabel, ServiceFuture,
-        Setup, StartResult, Update, event, plugin, service,
+        Setup, StartResult, Update, event, service,
     };
     pub use crate::{Provision, ProvisionState};
 }

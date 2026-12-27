@@ -56,14 +56,14 @@ pub async fn apply(ctx: &mut Ctx<'_, Setup>) -> StartResult {
         for step in ctx.get_group::<FormatService>("steps")? {
             assert!(matches!(step.suffix().await?.as_str(), "A" | "B"));
         }
-        let mut local = ctx.isolate::<FormatService>(None);
-        if let Some(outer) = local.get_named::<FormatService>("a")? {
+        let mut local = ctx.isolate(FormatService);
+        if let Some(outer) = local.get_named(FormatService, "a")? {
             return Err(format!(
                 "isolated primary leaked {:?}",
                 outer.suffix().await
             ));
         }
-        if let Some(outer) = local.get_group::<FormatService>("steps")?.first() {
+        if let Some(outer) = local.get_group(FormatService, "steps")?.first() {
             return Err(format!("isolated group leaked {:?}", outer.suffix().await));
         }
         local.plugin(|child| {

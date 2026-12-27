@@ -51,7 +51,7 @@
 | 字段 | 生成与校验规则 |
 |---|---|
 | `dylib.sha256` | 对应最终交付的动态库。安装时同时核对动态库内容和独立审核记录中的摘要。 |
-| `dylib.compatibility` | 包含目标平台 `target`、编译器 `rustc`，以及共享标准库 `std`、ABI 库 `abi`、SDK `sdk` 和示例契约库 `contract` 的摘要。未引入示例契约时 `contract` 为 `null`。 |
+| `dylib.compatibility` | 包含目标平台 `target`、编译器 `rustc`，以及共享标准库 `std`、ABI 库 `abi`、SDK `sdk` 和示例契约库 `contract` 的摘要。`prepare --examples` 生成的 SDK 会附带契约库摘要，普通 `prepare` 生成的 SDK 将 `contract` 设为 `null`。仅编译时使用的入口宏不写入制品兼容字段。 |
 | `dylib.description` | 保留服务方法签名、依赖、事件和 Hook 等原始声明。目标机据此解析接口，核对清单的公开字段。 |
 
 构建工具先将清单内容的摘要写入动态库的 `.plugin.manifest` 节，再计算最终动态库的 SHA-256 并填入 `dylib.sha256`。清单摘要覆盖除 `dylib.sha256` 外的所有字段。更改方法签名、版本或声明后应重新构建。

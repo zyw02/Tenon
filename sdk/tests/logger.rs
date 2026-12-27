@@ -11,7 +11,8 @@ struct Reporter;
 impl Probe for Reporter {
     fn run(&self, c: &Ctx<'_, Call>) -> Result<()> {
         c.logger().debug("suppressed");
-        c.logger().named("audit").warn("observed");
+        let audit = c.logger().named("audit");
+        audit.warn("observed");
         Ok(())
     }
 }

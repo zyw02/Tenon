@@ -1,0 +1,151 @@
+use super::*;
+
+fn lowered(mut block: syn::Block) -> (String, String) {
+    let mut inferred = vec![];
+    calls::expand(
+        &mut block,
+        [(parse_quote!(ctx), Binding::Root)],
+        None,
+        &mut inferred,
+    );
+    (
+        quote!(#block).to_string(),
+        quote!(#(#inferred)*).to_string(),
+    )
+}
+
+#[test]
+fn contract_arguments_use_the_existing_sdk_and_manifest() {
+    let natural = lowered(parse_quote!({
+        ctx.provide(ReaderService, Reader)?;
+        let slot = ctx.provide(api::Slot)?;
+        ctx.provide(Checked, value, ready)?;
+        ctx.set(ReaderService, replacement)?;
+        ctx.inject(
+            [A, services::B],
+            |child, cfg| {
+                child.on(Ready, || Ok(()))?;
+                child.once(api::Input, |call, id| call.emit(Reply, id), true)?;
+            },
+            config,
+        )?;
+        ctx.inject([], || Ok(()))?;
+        ctx.emit(Ready)?;
+        ctx.parallel(Prepare, &value).await?;
+        ctx.bail(Before, next())?;
+        ctx.serial(Decide, query).await?;
+        ctx.waterfall(Around, query, || async { Ok(()) }).await?;
+        ctx.publish(Progress, message)?;
+        ctx.subscribe(Progress)?;
+    }));
+    let explicit = lowered(parse_quote!({
+        ctx.provide::<ReaderService>(Reader)?;
+        let slot = ctx.provide::<api::Slot>()?;
+        ctx.provide::<Checked>(value, ready)?;
+        ctx.set::<ReaderService>(replacement)?;
+        ctx.inject::<(A, services::B)>(
+            |child, cfg| {
+                child.on::<Ready>(|| Ok(()))?;
+                child.once::<api::Input>(|call, id| call.emit::<Reply>(&(id)), true)?;
+            },
+            config,
+        )?;
+        ctx.inject::<()>(|| Ok(()))?;
+        ctx.emit::<Ready>(&())?;
+        ctx.parallel::<Prepare>(&value).await?;
+        ctx.bail::<Before>(&(next()))?;
+        ctx.serial::<Decide>(&(query)).await?;
+        ctx.waterfall::<Around>(&(query), || async { Ok(()) })
+            .await?;
+        ctx.publish::<Progress>(message)?;
+        ctx.subscribe::<Progress>()?;
+    }));
+    assert_eq!(natural, explicit);
+    assert_eq!(natural.1.matches("infer_provider").count(), 3);
+    assert!(!natural.1.contains("optional"));
+}
+
+#[test]
+fn isolated_chains_check_keys_and_dispatch_does_not_grant_emit() {
+    let (code, manifest) = lowered(parse_quote!({
+        ctx.isolate(Local).provide(Public, service)?;
+        let view = ctx.isolate(Second, label);
+        view.isolate(Third).provide(Second, private)?;
+        ctx.events().dispatch(Inspect)?;
+        let events = ctx.events();
+        events.dispatch(Snapshot)?;
+        ctx.logger("worker").info(value);
+        ctx.throttle(handler, delay)?;
+    }));
+    assert_eq!(manifest.matches("infer_provider").count(), 2);
+    assert_eq!(manifest.matches("KEY").count(), 5);
+    assert!(!manifest.contains("infer_emitter"));
+    assert!(code.contains("dispatch :: < Inspect > ()"));
+    assert!(code.contains("dispatch :: < Snapshot > ()"));
+    assert!(code.contains("logger () . named"));
+    assert!(code.contains("throttle (handler , delay , false)"));
+}
+
+#[test]
+fn only_static_markers_on_an_identifiable_context_are_rewritten() {
+    let block: syn::Block = parse_quote!({
+        let key = choose();
+        ctx.emit(key, payload)?;
+        ctx.inject([A, pick()], callback)?;
+        ctx.store().set(Key, value);
+        {
+            let ctx = Local;
+            ctx.on(Event, handler);
+        }
+    });
+    assert_eq!(
+        lowered(block.clone()),
+        (quote!(#block).to_string(), String::new())
+    );
+    for (imports, expected) in [
+        (
+            quote!(
+                use crate::business::*;
+            ),
+            0,
+        ),
+        (
+            quote!(
+                use crate::business::Ctx;
+                use plugin_sdk::prelude::*;
+            ),
+            0,
+        ),
+        (
+            quote!(
+                use super::*;
+                use plugin_contracts::*;
+            ),
+            1,
+        ),
+        (
+            quote!(
+                use super::{Topic, *};
+            ),
+            1,
+        ),
+        (
+            quote!(
+                use plugin_sdk::prelude::*;
+            ),
+            1,
+        ),
+    ] {
+        let module = parse_quote! {
+            mod plugin {
+                #imports
+                fn apply(ctx: _) {}
+                fn helper(bus: &Ctx) { bus.emit(Topic, data); }
+            }
+        };
+        let expanded = expand(quote!(), module, true, &parse_quote!(plugin_sdk))
+            .unwrap()
+            .to_string();
+        assert_eq!(expanded.matches("infer_emitter").count(), expected);
+    }
+}

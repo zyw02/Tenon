@@ -4,6 +4,8 @@
 
 两种构建模式下，`ctx.plugin` 挂载子插件，`ctx.inject` 按依赖启停局部功能，`ctx.isolate` 隔离服务，`ctx.set` 更新实现，`ctx.effect` 登记清理。独立交付时请查阅[阶段和返回值](developer.html#dylib-api--局部挂载与清理)。
 
+**编写动态库时**，在 `#[plugin]` 的入口或内联模块中直接写 `ctx.on(Ping, handler)`、`ctx.emit(Ping, value)` 和 `ctx.inject([MemoryService], apply)`。回调需要调用上下文时，写 `ctx.on(Ping, |ctx, value| …)`。下文的显式泛型和 `on_with_ctx` 等方法仍可用于宏外代码及内置插件。详见[动态库常用写法](developer.html#dylib-api--常用写法)。
+
 跨节点调用沿用本地接口，宿主负责[节点装配](sdk.md#sdk-11)与[事件转发](sdk.md#sdk-12)。
 
 <a id="ctx-01"></a>
@@ -2619,14 +2621,19 @@ debounce<F extends (...args: any[]) => any>(callback: F, delay: number): Schedul
 
 以下以[动态库示例](developer.html#handbook-runtime--动态启停记忆召回)中的 `memory` 服务为例。按需查询或局部挂载时，作用域内可发现的增量服务无需另写依赖声明。
 
-| Cordis 插件 | Rust 插件 | 接口说明 |
+| Cordis 插件 | Rust 动态库的 `#[plugin]` 内联模块 | 接口说明 |
 |---|---|---|
-| `ctx.provide('memory', store)` | `ctx.provide::<MemoryService>(Store)?` | 字符串键对应共享契约，需单独撤回时用带句柄版本 |
+| `ctx.provide('memory', store)` | `ctx.provide(MemoryService, Store)?` | 字符串键对应共享契约，需单独撤回时用带句柄版本 |
 | `ctx.memory.search(q)` | `ctx.memory().search(q).await?` | 导入 `MemoryExt`，在声明了启动依赖的插件或 `ctx.inject` 回调中调用 |
 | `ctx.get('memory')` | `ctx.get("memory")?` 或 `ctx.get(MemoryService)?` | 前者按名查询，后者返回强类型客户端。不可见时均返回 `None`，不开放 `strict = false` |
-| `ctx.inject(['memory'], apply)` | `ctx.inject::<MemoryService>(apply)?` | 右侧为启动阶段，调用阶段需 await |
-| `ctx.isolate('memory')` | `ctx.isolate::<MemoryService>(None)` | 两端均有独立服务域，标签类型不同 |
-| `ctx.on(name, fn)` | `ctx.on::<E>(handler)?` | Rust 模式由事件契约固定 |
+| `ctx.inject(['memory'], apply)` | `ctx.inject([MemoryService], apply)?` | 右侧为启动阶段，调用阶段需 await |
+| `ctx.isolate('memory')` | `ctx.isolate(MemoryService)` | 两端均有独立服务域，标签类型不同 |
+| `ctx.set('memory', other)` | `ctx.set(MemoryService, other)?` | 更新当前挂载自己的单实例实现 |
+| `ctx.on('ping', fn)` | `ctx.on(Ping, handler)?` | 事件契约决定派发方式 |
+| `ctx.once('ping', fn, true)` | `ctx.once(Ping, handler, true)?` | 优先执行，最多一次 |
+| `ctx.emit('ping', id)` | `ctx.emit(Ping, id)?` | 通知借用数据，调用后仍可使用 `id` |
+| `await ctx.serial('reader/recall', query)` | `ctx.serial(Recall, query).await?` | 没有处理结果时返回 `None` |
+| `ctx.logger('reader')` | `ctx.logger("reader")` | 使用指定名称记录日志 |
 | `ctx.registry` | `ctx.registry()` | JS 按插件查询运行对象，Rust 按 UID 查询直接子登记快照 |
 
 原生 JS 调用是否进入 AIOS 通道，取决于宿主为哪个作用域建立了路由。详见[服务调用与通信](sdk.md#sdk-08)。

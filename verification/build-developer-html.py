@@ -30,7 +30,7 @@ EXAMPLES = {
     ROOT / "examples/dynamic-assembly/commands.txt": "text",
     **{ROOT / f'sdk/interop/basic/{name}.rs': 'rust'
        for name in ('api', 'echo', 'events', 'caller', 'listener', 'browser', 'builtin',
-                    'memory_api', 'scoped_reader', 'children', 'replicas')},
+                    'memory_api', 'recall', 'scoped_reader', 'dev', 'children', 'replicas')},
     ROOT / 'sdk/interop/basic/Cargo.toml': 'toml',
     ROOT / 'sdk/interop/profiles/basic/profile.json': 'json',
     ROOT / 'sdk/interop/profiles/discovery/profile.json': 'json',

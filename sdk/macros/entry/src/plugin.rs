@@ -389,9 +389,7 @@ impl Contexts {
     fn new(items: &[Item], sdk: &Ident) -> Self {
         let mut contexts = Self {
             roots: sdk_roots(items, sdk),
-            // Keep the normal prelude and use super::* spellings. Explicit
-            // imports and module items take precedence over wildcard imports.
-            names: BTreeSet::from([parse_quote!(Ctx)]),
+            names: BTreeSet::new(),
             sdk_ctx: vec![],
             shadow_ctx: vec![],
         };
@@ -449,6 +447,16 @@ impl Contexts {
             UseTree::Name(n) => (&n.ident, &n.ident),
             UseTree::Rename(r) => (&r.ident, &r.rename),
             UseTree::Path(p) => {
+                // The conventional inline plugin inherits its SDK prelude
+                // via super::*. An unrelated glob alone is not evidence of
+                // an SDK Ctx. Leave those methods to the user's own type.
+                if sdk.is_none()
+                    && p.ident == "super"
+                    && (matches!(&*p.tree, UseTree::Glob(_))
+                        || matches!(&*p.tree, UseTree::Group(g) if g.items.iter().any(|i| matches!(i, UseTree::Glob(_)))))
+                {
+                    self.names.insert(parse_quote!(Ctx));
+                }
                 let from_sdk = match sdk {
                     None => self.roots.contains(&p.ident),
                     Some(known) => known && (p.ident == "prelude" || p.ident == "services"),
@@ -463,6 +471,7 @@ impl Contexts {
             }
             UseTree::Glob(_) => {
                 if sdk == Some(true) {
+                    self.names.insert(parse_quote!(Ctx));
                     self.sdk_ctx.extend(predicate(attrs));
                 }
                 return;
@@ -470,6 +479,7 @@ impl Contexts {
         };
         if source == "Ctx" && sdk == Some(true) {
             if local == "Ctx" {
+                self.names.insert(local.clone());
                 self.sdk_ctx.extend(predicate(attrs));
             }
             if !calls::conditional(attrs) {
@@ -554,6 +564,10 @@ fn scan_helper(
     }
     calls::guard(inferred, start, attrs);
 }
+
+#[cfg(test)]
+#[path = "author_tests.rs"]
+mod author_tests;
 
 #[cfg(test)]
 mod tests {

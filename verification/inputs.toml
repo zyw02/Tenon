@@ -40,7 +40,7 @@
 "examples/greeting-plugin/tests" = ["greeting.rs"]
 "host" = ["Cargo.toml", "build.rs"]
 "host/src" = ["console.rs", "control.rs", "lib.rs", "main.rs", "process.rs", "runtime.rs"]
-"host/src/cli" = ["compiler.rs", "files.rs", "manifest.rs", "mod.rs", "package.rs"]
+"host/src/cli" = ["compiler.rs", "dev.rs", "files.rs", "manifest.rs", "mod.rs", "package.rs"]
 "host/src/runtime" = ["control.rs", "profile.rs"]
 "host/tests" = ["commands.rs", "embedding.rs"]
 "native" = ["Cargo.lock", "Cargo.toml"]
@@ -86,8 +86,8 @@
     "cordis_load.rs", "injection_trace.rs", "memory.rs"]
 "sdk/interop" = ["README.md", "allowed-plugins.json"]
 "sdk/interop/basic" = ["Cargo.lock", "Cargo.toml", "api.rs", "browser.rs", "builtin.rs", "caller.rs",
-    "children.rs", "echo.rs", "events.rs", "listener.rs", "memory.rs", "memory_api.rs", "reader.rs",
-    "replicas.rs", "scoped_reader.rs"]
+    "children.rs", "dev.rs", "echo.rs", "events.rs", "listener.rs", "memory.rs", "memory_api.rs",
+    "reader.rs", "recall.rs", "replicas.rs", "scoped_reader.rs"]
 "sdk/interop/contracts" = ["Cargo.lock", "Cargo.toml"]
 "sdk/interop/contracts/src" = ["lib.rs"]
 "sdk/interop/profiles/basic" = ["profile.json"]
@@ -119,8 +119,10 @@
 "sdk/interop/unit-guard" = ["Cargo.lock", "Cargo.toml"]
 "sdk/interop/unit-guard/src" = ["lib.rs", "rules.rs"]
 "sdk/macros" = ["Cargo.toml"]
-"sdk/macros/src" = ["image.rs", "lib.rs", "plugin.rs"]
-"sdk/src" = ["accessor.rs", "channel.rs", "ctx.rs", "discovery.rs", "envelope.rs", "events.rs",
+"sdk/macros/src" = ["image.rs", "lib.rs"]
+"sdk/macros/entry" = ["Cargo.toml"]
+"sdk/macros/entry/src" = ["author_tests.rs", "calls.rs", "lib.rs", "plugin.rs"]
+"sdk/src" = ["accessor.rs", "author.rs", "channel.rs", "ctx.rs", "discovery.rs", "envelope.rs", "events.rs",
     "image.rs", "lib.rs", "logging.rs", "lookup.rs", "manifest.rs", "mixin.rs", "policy.rs",
     "property.rs", "registration.rs", "registry.rs", "resident.rs", "timer.rs"]
 "sdk/src/channel" = ["codec.rs", "events.rs", "local.rs"]

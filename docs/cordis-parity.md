@@ -64,6 +64,8 @@ node sdk/cordis/examples/burst.mjs "${CARGO_TARGET_DIR:-target}/debug/examples/c
 
 ## 代码热更新
 
+动态库的 `#[plugin]` 内联模块用 `ctx.inject([MemoryService], apply)`、`ctx.on(Recall, handler)` 和 `ctx.serial(Recall, query).await?` 表达 Cordis 的局部挂载、监听和顺序询问。[动态库示例](../sdk/interop/basic/recall.rs)由[宿主命令测试](../host/tests/commands.rs)直接编译和加载。宏只处理静态契约名和可识别的上下文，事件按契约定型。旧式显式泛型仍可用。
+
 [局部依赖对照](../sdk/interop/tests/scoped_reference.mjs)使用同一组服务装入、撤回和恢复操作，比较 Cordis 4.2.1 与最小 Rust 宿主的查询结果。在动态库中，`ctx.inject`、`ctx.isolate` 和私有 `provide`、`set` 共用 `ctx.get` 的已批准增量契约，不需要额外的 `optional`。`ctx.inject` 登记的召回 Hook 随 `memory` 启停，父插件持续可用。两侧均返回 `basic → AIOS → basic → AIOS`。第二组对照覆盖私有实现与公共实现共存、拒绝修改他人的服务、更新私有值与当前挂载提供的服务，以及移除公共服务后的私有访问。另用[四组 Rust 测试](../sdk/interop/tests/scopes.py)检查局部重启、清理与动态库换版。
 
 [单进程服务联调](../sdk/interop/tests/cordis.mjs)用原版 Cordis 4.2.1 和 Rust 动态库分别执行同一组操作。核对必需服务缺失时等待、双向调用、同一提供方更新、撤回后停用、重新挂载和可选服务缺失，共八项可观测结果。Rust 的 get_label 和 get_source 对外保留 getLabel 和 getSource。同一用例还对照 12 项事件与 Hook 结果，涵盖无监听时的应用决策、emit、once、parallel、bail、serial、同步及异步 waterfall、换版和撤销。明确拒绝、未获得同意和未调用 next 均不进入示例中的实际操作。无监听时拒绝执行是流程插件的选择，底座没有预设业务决策。二进制装载、旧库回收和类型校验另行验证。
