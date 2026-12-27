@@ -19,7 +19,8 @@
 requirements = [3, 6, 7, 8, 11]
 paths = ["src/assembly.rs", "src/availability.rs", "src/runtime.rs", "src/runtime/composition*",
          "src/preparation_cancellation.rs", "src/component_batch.rs", "src/registry.rs",
-         "tests/assembly*.rs", "tests/extension_contract.rs", "tests/target_overlay.rs"]
+         "tests/assembly*.rs", "tests/extension_contract.rs", "tests/target_overlay.rs",
+         "tests/runtime.rs", "tests/behavior_compare.rs", "verification/extensions.rs"]
 models = ["Assembly", "Availability", "InstanceReuse", "TaskActivation", "InstanceCapacity",
           "StartupWake", "ManagedAssembly", "CatalogWake", "CapacityResume", "ComponentRegistry",
           "ComposedLifecycle", "TreeHandoff", "OwnedPlugins", "ScopedFibers", "FiberControl"]
@@ -35,7 +36,9 @@ suites = ["target_overlay", "extension_contract", "composability"]
 [contract.cleanup]
 requirements = [1, 2, 5, 7, 8, 11]
 paths = ["src/runtime*", "src/resource.rs", "src/effect*", "src/exclusive.rs", "src/event.rs",
-         "src/inline_event.rs", "src/message.rs", "tests/composability.rs", "tests/inline_events.rs"]
+         "src/inline_event.rs", "src/message.rs", "tests/composability.rs", "tests/inline_events.rs",
+         "tests/runtime.rs", "tests/behavior_compare.rs", "tests/events.rs",
+         "verification/extensions.rs", "verification/scope_proof.rs"]
 models = ["EffectCleanup", "RetirementWake", "ScopeLifetime", "EffectSlots", "CollectorHandoff",
           "FailureRecovery", "Notifications", "MessageRetention", "ExclusiveResources", "GateDrain"]
 proofs = ["release with pending work", "forget cleanup", "miss the final retirement wake",
@@ -51,7 +54,9 @@ suites = ["composability", "inline_events", "extension_contract"]
 [contract.binding]
 requirements = [2, 4, 5, 7, 8, 9, 10]
 paths = ["src/context.rs", "src/configuration.rs", "src/interception.rs", "src/service*",
-         "src/runtime*", "tests/ctx.rs", "tests/extension_contract.rs", "sdk/src/*"]
+         "src/runtime*", "tests/ctx.rs", "tests/extension_contract.rs", "sdk/src/*",
+         "tests/runtime.rs", "tests/behavior_compare.rs", "tests/events.rs",
+         "verification/extensions.rs", "verification/scope_proof.rs"]
 models = ["ScopedBindings", "ScopedCalls", "ImageBranches", "ImageImports", "SlotReplacement",
           "CodeUpdate", "GrantDrain", "ScopedFibers", "FiberControl"]
 proofs = ["redirect an old call", "cross isolation", "admit revoked", "revoke another scope",
@@ -90,7 +95,8 @@ suites = ["scheduling", "replica_routing", "task_scope", "local_channel", "joint
 
 [contract.transport]
 requirements = [1, 4, 9]
-paths = ["src/transport*", "src/channel.rs", "tests/transport.rs", "tests/dispatch.rs"]
+paths = ["src/transport*", "src/channel.rs", "tests/transport.rs", "tests/dispatch.rs",
+         "tests/dispatch_refill.rs"]
 models = ["FiniteDispatch", "RequestChannel", "SenderBackpressure", "CreditHandoff", "InboxOrder"]
 proofs = ["ignore a due fair turn", "omit queued payload", "ignore queue depth",
           "double spend a local budget", "delegate before draining the queue",
@@ -111,7 +117,8 @@ integration = ["check", "interop"]
 
 [contract.bridge]
 requirements = [3, 4, 5, 9, 11]
-paths = ["bridge/*", "sdk/cordis/*", "verification/concurrency/cordis-sdk/*"]
+paths = ["bridge/*", "sdk/cordis/*", "verification/concurrency/cordis-sdk/*",
+         "verification/concurrency/dsh-contract.test.mjs", "verification/concurrency/envelope.test.mjs"]
 models = ["LinkSuspend", "InboxOrder", "ListenerMesh", "RuntimeRestore", "NodeLink",
           "GrantDrain", "AsyncCallback", "CallbackQueue"]
 proofs = ["bridge: accept a handshake begun before suspension", "bridge: allow old snapshot",
@@ -124,7 +131,8 @@ integration = ["check", "interop"]
 
 [contract.delivery]
 requirements = [1, 4, 5, 9, 11]
-paths = ["host/*", "sdk/*", "examples/*", "docs/ctx-sdk/*", "tools/check_dylib.py"]
+paths = ["host/*", "sdk/*", "examples/*", "docs/ctx-sdk/*", "tools/check_dylib.py",
+         "verification/concurrency/manifest.test.mjs", "native/dylib/verification/late_listener.py"]
 integration = ["check", "interop"]
 
 [contract.adapter]
@@ -135,3 +143,10 @@ integration = ["check"]
 [contract.documentation]
 requirements = []
 paths = ["README.md", "docs/*.md", "verification/README.md"]
+
+# The acceptance checklist includes test descriptions and historical records.
+# Changes to the normative architecture or proof assumptions still expand fully.
+[contract.checklist]
+requirements = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+paths = ["docs/composability-status.md"]
+suites = ["extension_contract", "composability"]

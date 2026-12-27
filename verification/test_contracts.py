@@ -72,6 +72,22 @@ class Routing(unittest.TestCase):
             work = make(mode, "verification/NativeUnload.tla")
             self.assertIn("tlc.java", work["deferred" if mode == "pr" else "required"])
 
+    def test_history_and_integration_scripts_do_not_weaken_spec_changes(self):
+        checklist = make("merge", "docs/composability-status.md")
+        self.assertFalse(checklist["fallback"])
+        for suite in ("extension_contract", "composability"):
+            for label, *_ in contracts.runtime.SUITES[suite]:
+                self.assertIn(contracts.runtime.runtime_id(label), checklist["required"])
+        listener = make("merge", "native/dylib/verification/late_listener.py")
+        self.assertFalse(listener["fallback"])
+        self.assertTrue({"check", "interop", "dylib.EventSwitch", "dylib.RustUnload"} <= set(listener["required"]))
+        for path in ("docs/reliability.md", "docs/architecture.md", "native/dylib/verification/new.py"):
+            self.assertFalse(make("merge", path)["unselected_formal"])
+        edits = make("merge", "verification/extensions.rs")
+        self.assertTrue({"activation", "binding", "cleanup"} <= edits["contracts"].keys())
+        self.assertTrue({"model.TaskActivation", "model.StartupWake", "proof.resume-a-stale-future"}
+                        <= set(edits["required"]))
+
     def test_physical_test_and_mutation_sites_override_domain_boundaries(self):
         for suite, cases in contracts.runtime.SUITES.items():
             tested = make("merge", f"tests/{suite}.rs")
@@ -176,8 +192,15 @@ class Results(unittest.TestCase):
         self.assertEqual(verdict("tlc", 1, witness, "Unsafe is violated", True), "ERROR")
         self.assertEqual(verdict("tlc", 13, "Error: Temporal properties were violated.",
                                  "Temporal properties were violated", True), "PASS")
-        self.assertEqual(verdict("tlc", 0, "Model checking completed. No error has been found.",
-                                 "Unsafe is violated", True), "FAIL")
+        initial = "Error: Invariant Serial is violated by the initial state:\n/\\ width = 4"
+        self.assertEqual(verdict("tlc", 12, initial, "Serial is violated", True), "PASS")
+        self.assertEqual(verdict("tlc", 12, initial, "DefaultWidth is violated", True), "FAIL")
+        done = ("Model checking completed. No error has been found.\n"
+                "22 states generated, 9 distinct states found, 0 states left on queue.")
+        self.assertEqual(verdict("tlc", 0, done, "Unsafe is violated", True), "FAIL")
+        self.assertEqual(verdict("tlc", 0, done, None, False), "PASS")
+        self.assertEqual(verdict("tlc", 0, done.replace("0 states left", "1 states left"),
+                                 "Unsafe is violated", True), "ERROR")
         self.assertEqual(verdict("tlc", 1, "syntax error", "Safe is violated", True), "ERROR")
         self.assertEqual(verdict("tlc", 0, "Model checking completed. No error has been found.", None, False),
                          "ERROR")
@@ -187,6 +210,9 @@ class Results(unittest.TestCase):
         self.assertEqual(verdict("rust", 101, failed, "one", True), "PASS")
         self.assertEqual(verdict("rust", 101, failed, "two", True), "FAIL")
         self.assertEqual(verdict("rust", 101, "compile failure", "one", True), "ERROR")
+        self.assertEqual(verdict("rust", 0, "test result: ok. 0 passed; 0 failed;", "one", True), "ERROR")
+        survived = "test one ... ok\ntest result: ok. 1 passed; 0 failed;"
+        self.assertEqual(verdict("rust", 0, survived, "one", True), "FAIL")
         self.assertEqual(verdict("rust", 0, "test result: ok. 0 passed; 0 failed;", ["one"], False), "ERROR")
         self.assertEqual(verdict("rust", 0, "test result: ok. 1 passed; 0 failed;", ["one"], False), "ERROR")
 

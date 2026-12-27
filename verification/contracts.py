@@ -167,8 +167,9 @@ def plan(mode, rev, raw=None):
             if path in inputs or any(fnmatchcase(path, pat) for pat in area["paths"]):
                 matches.append(name)
         if (not matches or Path(path).name in {"Cargo.toml", "Cargo.lock", "build.rs", "config.toml"}
-                or path.startswith("native/dylib/verification/") and path.endswith(".py")
-                or path in {"docs/architecture.md", "docs/reliability.md", "docs/composability-status.md"}):
+                or (path.startswith("native/dylib/verification/") and path.endswith(".py")
+                    and path != "native/dylib/verification/late_listener.py")
+                or path in {"docs/architecture.md", "docs/reliability.md"}):
             fallback.append(path)
         for name in matches:
             affected.setdefault(name, []).append(path)

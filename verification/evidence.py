@@ -67,24 +67,30 @@ def verdict(kind, code, text, expected, mutation):
         # Match the diagnostic itself. A suffix of a different invariant, or
         # the intended name appearing later in a state trace, is insufficient.
         violations = re.findall(
-            r"^Error: (?:(?:Invariant|Action property) )?(\w+ is violated|Temporal properties were violated)\.$",
-            text, re.M)
+            r"^Error: (?:(?:Invariant|Action property) )?(\w+ is violated|Temporal properties were violated)"
+            r"(?:\.| by the initial state:)$", text, re.M)
+        complete = ("Model checking completed. No error has been found." in text
+                    and re.search(r"^\d+ states generated, \d+ distinct states found, 0 states left on queue\.",
+                                  text, re.M))
+        if code == 0:
+            if not complete or violations:
+                return "ERROR"
+            return "FAIL" if mutation else "PASS"
         if mutation:
-            if code == 0:
-                return "FAIL" if "Model checking completed. No error has been found." in text else "ERROR"
             if code not in (12, 13) or len(violations) != 1:
                 return "ERROR"
             ok = re.fullmatch(expected, violations[0])
         else:
-            ok = (code == 0 and "Model checking completed. No error has been found." in text
-                  and re.search(r"^\d+ states generated, \d+ distinct states found, 0 states left on queue\.", text, re.M))
-            if not ok and not (violations or "Deadlock reached" in text):
-                return "ERROR"
+            return "FAIL" if violations or "Deadlock reached" in text else "ERROR"
     elif kind == "rust":
         if code not in (0, 101) or not re.search(r"^test result: (?:ok|FAILED)\.", text, re.M):
             return "ERROR"
         if mutation:
-            ok = (code == 101 and f"test {expected} ... FAILED" in text.splitlines()
+            if code == 0:
+                ran = (f"test {expected} ... ok" in text.splitlines()
+                       and "test result: ok. 1 passed; 0 failed;" in text)
+                return "FAIL" if ran else "ERROR"
+            ok = (f"test {expected} ... FAILED" in text.splitlines()
                   and "test result: FAILED. 0 passed; 1 failed;" in text)
         else:
             lines = set(text.splitlines())
