@@ -23,16 +23,11 @@ formal_workspace() {
     cd "$1"
 }
 
-formal() (
-    echo '==> Verus, TLC and runtime counterexamples'
-    formal_tools
-    formal_workspace "$scratch/formal"
-    sh verification/prove.sh --mutations
-    sh verification/check.sh --mutations
-    python3 -B verification/runtime_mutations.py
-    cargo fetch --manifest-path native/dylib/Cargo.toml --locked
-    python3 -B native/dylib/verification/check.py --mutations
-    python3 -B native/dylib/verification/runtime_mutations.py
+contract_checks() (
+    # Keep a stable project path for incremental PR builds. Mutants only ever
+    # see a private snapshot, including the peer directories under native/.
+    if [[ $1 != pr ]]; then formal_workspace "$scratch/formal"; fi
+    python3 -IB verification/acceptance.py "$root" "$targets" "$@"
 )
 
 benchmark() (
@@ -550,6 +545,7 @@ native_checks() (
 
 check() (
     echo '==> Rust workspace and public SDK'
+    python3 -IB verification/test_contracts.py
     cargo fmt --all --check
     cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
     cargo run --locked -- --help

@@ -181,11 +181,12 @@
     "ScopedFibers.cfg", "ScopedFibers.tla", "SenderBackpressure.cfg", "SenderBackpressure.tla",
     "SerialWaits.cfg", "SerialWaits.tla", "SlotReplacement.cfg", "SlotReplacement.tla",
     "StartupWake.cfg", "StartupWake.tla", "TaskActivation.cfg", "TaskActivation.tla", "TaskScope.cfg",
-    "TaskScope.tla", "TreeHandoff.cfg", "TreeHandoff.tla", "admissions.rs", "check.sh",
-    "check_git_consumer.py", "check_layout.py", "cleanup_order.rs", "extensions.rs",
+    "TaskScope.tla", "TreeHandoff.cfg", "TreeHandoff.tla", "acceptance.py", "admissions.rs", "check.sh",
+    "check_git_consumer.py", "check_layout.py", "cleanup_order.rs", "contracts.py", "contracts.toml",
+    "evidence.py", "extensions.rs",
     "kernel_proof.rs", "model_mutations.py", "native_unload.rs", "ordering.rs", "ownership.rs",
     "package-dylib.py", "package-sdk.py", "proof_mutations.py", "prove.sh", "runtime_mutations.py",
-    "scope_proof.rs", "snapshots.rs", "suites.sh"]
+    "scope_proof.rs", "snapshots.rs", "suites.sh", "test_contracts.py"]
 "verification/adapter-env" = ["package.json", "package-lock.json"]
 "verification/concurrency" = ["Cargo.lock", "Cargo.toml", "dsh-contract.test.mjs",
     "envelope.test.mjs", "manifest.test.mjs"]

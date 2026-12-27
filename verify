@@ -8,6 +8,8 @@ project=(Cargo.toml Cargo.lock rust-toolchain.toml README.md verify src host nat
 usage() {
     cat <<'HELP'
 Usage: ./verify COMMAND
+  pr [--plan [--json]] [--base REF]      Fast proofs and joint contract tests
+  merge [--plan [--json]] [--base REF]   Check a combined candidate and affected contracts
   fetch       Cache locked Rust and JavaScript dependencies for offline runs
   build       Build the runtime and SDK in target/kernel
   test        Run workspace tests and check assembly order
@@ -24,6 +26,7 @@ HELP
 }
 case "$#:${1:-}" in
     0:|1:-h|1:--help) usage; exit 0 ;;
+    *:pr|*:merge) ;;
     1:fetch|1:build|1:test|1:check|1:adapter|1:dylib|1:interop|1:benchmark|1:formal|1:all|1:source) ;;
     *) usage >&2; exit 2 ;;
 esac
@@ -45,6 +48,13 @@ for path in verify verification/check_layout.py verification/suites.sh; do
         echo "Expected a regular local file: $path" >&2; exit 1
     fi
 done
+if [[ $1 == pr || $1 == merge || $1 == formal || $1 == all ]]; then
+    for path in verification/{acceptance,contracts,evidence}.py verification/contracts.toml; do
+        if [[ ! -f $path || -L $path ]]; then
+            echo "Expected a regular local file: $path" >&2; exit 1
+        fi
+    done
+fi
 if [[ $1 == source ]]; then
     exec python3 -IB verification/check_layout.py --export "${project[@]}"
 fi
@@ -104,6 +114,14 @@ if [[ -n ${CARGO_BUILD_TARGET:-} ]]; then
     [[ $CARGO_BUILD_TARGET == "$host" ]] || { echo "Use the native target: $host" >&2; exit 2; }
     unset CARGO_BUILD_TARGET
 fi
+# Planning is read-only and needs neither Cargo nor the proof tools.
+if [[ $1 == pr || $1 == merge ]]; then
+    for arg in "$@"; do
+        if [[ $arg == --plan ]]; then
+            exec python3 -IB verification/acceptance.py "$root" "$targets" "$@"
+        fi
+    done
+fi
 # Validate all inputs before the first Cargo command, including a build-only run.
 python3 -IB verification/check_layout.py
 if [[ $1 == build ]]; then
@@ -122,12 +140,12 @@ case "$1" in
     dylib) interop ;;
     interop) interop --cordis ;;
     benchmark) benchmark ;;
-    formal) formal ;;
+    pr|merge|formal) contract_checks "$@" ;;
     all)
         formal_tools
         check
         interop --cordis
-        formal
+        contract_checks formal
         benchmark
         ;;
 esac
