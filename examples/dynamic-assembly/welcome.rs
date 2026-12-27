@@ -5,7 +5,7 @@ mod api;
 use api::{GreetingExt, GreetingService};
 use plugin_sdk::prelude::*;
 
-#[service(key = "welcome", version = "1.0", wire)]
+#[service("welcome")]
 pub trait Welcome {
     async fn render(&self, ctx: &Ctx<'_, Call>, name: String) -> Result<String>;
 }
@@ -18,7 +18,7 @@ impl Welcome for Page {
     }
 }
 
-#[plugin(name = "welcome", inject(GreetingService), provide(WelcomeService))]
-pub fn apply(ctx: &mut Ctx<'_, Setup>) -> StartResult {
-    ctx.provide::<WelcomeService>(Page)
+#[plugin(name = "welcome", inject(GreetingService))]
+fn apply(ctx: _) {
+    ctx.provide(WelcomeService, Page)?;
 }

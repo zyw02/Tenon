@@ -1,10 +1,31 @@
 # Kernel
 
-一个用 Rust 实现的插件运行时。插件声明自己提供和依赖的服务，底座依据 profile 装配插件。运行中可以加入新的服务、事件和 Hook，也可以替换已经上线的实现。
+一个用 Rust 实现的插件运行时。插件通过 `ctx` 注册服务、查询依赖和监听事件。宿主可以在运行中装入、替换和撤回动态库。
 
 [开发手册](docs/ctx-sdk/handbook-plugins.md) · [离线 HTML](docs/ctx-sdk/developer.html) · [插件示例](examples/README.md) · [SDK 接口](docs/ctx-sdk/sdk.md) · [ctx 方法](docs/ctx-sdk/ctx.md) · [验证指南](verification/README.md)
 
 ## 快速开始
+
+用动态库写一个问候服务。首次从源码构建时，先[准备运行目录](#准备运行目录)。让两个终端都能通过 PATH 找到同一份 `kernel`，再进入同一个空目录。
+
+在第一个终端创建插件并启动开发宿主。
+
+```sh
+kernel new greeting
+kernel dev greeting
+```
+
+等首次构建和加载完成，在第二个终端调用 `greeting` 服务的 `greet` 方法。
+
+```sh
+kernel call greeting greet '"Ada"' --dev
+```
+
+预期返回 `Hello, Ada!`。打开 `plugins/greeting/src/lib.rs`，改一下问候语并保存。等 `kernel dev` 重新加载后，再次调用就能看到新结果。按 Ctrl+C 停止开发宿主。
+
+插件在 `apply` 里用 `ctx.provide` 注册服务。引入同一契约的调用方可以用 `ctx.get(GreetingService)?` 查询当前作用域内可见的服务。参见[第一个动态库插件](examples/greeting-plugin/README.md)。
+
+## 准备运行目录
 
 在 64 位 GNU/Linux 上安装 Rustup 和系统链接器。仓库使用 [Rust 1.98.1](rust-toolchain.toml)。在源码根目录执行一次以下命令。
 
@@ -15,7 +36,9 @@ export PATH="$PWD/target/kernel:$PATH"
 kernel --help
 ```
 
-`kernel` 是底座的唯一可执行程序。直接运行 `kernel` 可启动空底座，按 Ctrl+C 停机。要在运行期间管理插件，先用 `kernel serve` 启动常驻进程，再在另一终端执行 `kernel status` 和 `kernel stop`。两个终端使用同一运行目录和 profile。
+新终端也要在源码根目录执行一次上面的 `export PATH`，再切换到自己的插件项目目录。
+
+`kernel` 是底座的唯一可执行程序。直接运行 `kernel` 可启动空底座，按 Ctrl+C 停机。要在运行期间管理已安装的插件，先用 `kernel serve` 启动常驻进程，再在另一终端执行 `kernel status` 和 `kernel stop`。两个终端使用同一运行目录和 profile。
 
 ## 本地验证与源码同步
 
@@ -25,7 +48,7 @@ kernel --help
 
 ## 编写插件与动态装配
 
-插件只依赖 `plugin-sdk`，入口为 `apply`。使用 [greeting 插件](examples/greeting-plugin/README.md)练习服务注册与调用，再按[动态装配示例](examples/dynamic-assembly/README.md)在同一进程内完成换版与回退。
+插件只依赖 `plugin-sdk`，入口为 `apply`。下面的命令在源码根目录执行，使用仓库随附的 [greeting 插件](examples/greeting-plugin/README.md)。按[动态装配示例](examples/dynamic-assembly/README.md)可在同一进程内完成换版与回退。
 
 | 操作 | 命令 |
 |---|---|
