@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 // Sampling the same number of recent groups at every retry prevents a
 // longer backoff from biasing the reference toward rare fast responses.
 const MIN_COOLDOWN: u8 = 4;
+const MAX_LIGHT_POLL: Duration = Duration::from_micros(32);
 
 // A cooldown and a growth probe never overlap. Keep two low-width
 // observations, then use their storage for the next probe.
@@ -20,7 +21,15 @@ struct Probe {
     width: usize,
     mean: u128,
     confirming: bool,
+    accelerated: bool,
     retry: Option<RetrySample>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PollProfile {
+    Ready,
+    Light,
+    Other,
 }
 
 enum Outcome {
@@ -102,6 +111,11 @@ pub(super) struct Feedback {
     completed: usize,
     elapsed: u128,
     active: u128,
+    light_samples: usize,
+    shortest: u128,
+    longest: u128,
+    faster_growth: bool,
+    faster_veto: bool,
     trial: Option<Trial>,
     backoff: u8,
     cooldown: u8,
@@ -120,6 +134,7 @@ impl Feedback {
         self.cooldown = windows.clamp(u128::from(MIN_COOLDOWN), u128::from(self.backoff)) as u8;
     }
 
+    #[cfg(test)]
     fn propose(
         &mut self,
         current: usize,
@@ -128,10 +143,46 @@ impl Feedback {
         active: u128,
         end: Instant,
     ) -> Option<usize> {
+        self.sample(current, base, elapsed, active, end, PollProfile::Other)
+    }
+
+    fn sample(
+        &mut self,
+        current: usize,
+        base: usize,
+        elapsed: u128,
+        active: u128,
+        end: Instant,
+        poll: PollProfile,
+    ) -> Option<usize> {
         if self.checking_memory {
             return None;
         }
+        if poll == PollProfile::Ready
+            && let Some(Trial::Growth(probe)) = self.trial.take_if(|trial| {
+                matches!(trial, Trial::Growth(probe) if probe.accelerated && elapsed < probe.mean / 8)
+            })
+        {
+            // Fast synchronous replies may be overload. Stop replacing work
+            // in the larger probe before collecting another full window.
+            self.completed = 0;
+            self.elapsed = 0;
+            self.active = 0;
+            self.light_samples = 0;
+            self.faster_growth = false;
+            self.faster_veto = true;
+            self.back_off(&probe);
+            return Some(probe.width);
+        }
         self.completed += 1;
+        if self.completed == 1 {
+            self.shortest = elapsed;
+            self.longest = elapsed;
+        } else {
+            self.shortest = self.shortest.min(elapsed);
+            self.longest = self.longest.max(elapsed);
+        }
+        self.light_samples += usize::from(poll == PollProfile::Light);
         if let Some(Trial::Growth(probe)) = &mut self.trial
             && probe.confirming
             && let Some(retry) = &mut probe.retry
@@ -147,6 +198,12 @@ impl Feedback {
         self.completed = 0;
         let elapsed = std::mem::take(&mut self.elapsed);
         let active = std::mem::take(&mut self.active);
+        // Require every handler to suspend and the group to have similar
+        // residence times. A short poll by itself can be a downstream wait.
+        let light = std::mem::take(&mut self.light_samples) == current
+            && self.longest - self.shortest <= self.shortest / 4
+            && active <= elapsed / 128;
+        self.faster_growth = false;
         if self.memory_limited {
             // Nested waits may have prevented the last contraction.
             return (current > base).then_some(base);
@@ -186,7 +243,15 @@ impl Feedback {
                     self.back_off(&probe);
                     return Some(probe.width);
                 }
-                Outcome::Improved => self.backoff = 0,
+                Outcome::Improved => {
+                    self.faster_growth = light
+                        && !self.faster_veto
+                        && !probe.confirming
+                        && self.backoff == 0
+                        && current >= probe.width.saturating_mul(2)
+                        && mean.abs_diff(probe.mean) <= probe.mean / 8;
+                    self.backoff = 0;
+                }
             }
         }
         if self.cooldown > 0 {
@@ -222,6 +287,7 @@ impl Feedback {
             width: current,
             mean,
             confirming: false,
+            accelerated: false,
             retry,
         }));
         Some(estimate)
@@ -240,20 +306,32 @@ impl Permit<'_> {
         };
         let start = Instant::now();
         let mut active = Duration::ZERO;
+        let mut longest_poll = Duration::ZERO;
         let mut suspended = false;
         let (result, end) = std::future::poll_fn(|cx| {
             let begin = if suspended { Instant::now() } else { start };
             let answer = std::pin::Pin::new(&mut work).poll(cx);
             let end = Instant::now();
-            active = active.saturating_add(end.saturating_duration_since(begin));
+            let spent = end.saturating_duration_since(begin);
+            active = active.saturating_add(spent);
+            longest_poll = longest_poll.max(spent);
             suspended |= answer.is_pending();
             answer.map(|value| (value, end))
         })
         .await;
         let elapsed = end.saturating_duration_since(start);
-        permit
-            .pool
-            .observe(elapsed.as_nanos(), active.as_nanos(), end);
+        permit.pool.observe(
+            elapsed.as_nanos(),
+            active.as_nanos(),
+            end,
+            if !suspended {
+                PollProfile::Ready
+            } else if longest_poll <= MAX_LIGHT_POLL {
+                PollProfile::Light
+            } else {
+                PollProfile::Other
+            },
+        );
         result
     }
 }
@@ -270,7 +348,7 @@ impl State {
 }
 
 impl ServicePool {
-    fn observe(&self, elapsed: u128, active: u128, end: Instant) {
+    fn observe(&self, elapsed: u128, active: u128, end: Instant, poll: PollProfile) {
         let base = self.policy.max_in_flight;
         let mut state = self.state.lock().expect("service queue");
         let width = state.window;
@@ -280,7 +358,7 @@ impl ServicePool {
         let Some(control) = &mut state.feedback else {
             return;
         };
-        let Some(proposal) = control.propose(width, base, elapsed, active, end) else {
+        let Some(proposal) = control.sample(width, base, elapsed, active, end, poll) else {
             return;
         };
         let next = crate::rules::probe_width(base, width, proposal, self.policy.per_replica);
@@ -290,23 +368,35 @@ impl ServicePool {
             return;
         }
         control.checking_memory = true;
+        let faster = control.faster_growth && state.load.pending() > next - width;
         drop(state);
         // Never access the OS under a provider or runtime lock.
-        let room = super::memory::growth_allowed();
+        let room = super::memory::growth_room();
+        let widened = if faster && room >= 3 {
+            crate::rules::probe_width(base, next, proposal, self.policy.per_replica)
+        } else {
+            next
+        };
         let mut wakes = WakeBatch::default();
         let mut state = self.state.lock().expect("service queue");
+        let pending = state.load.pending() > 0;
         let Some(control) = &mut state.feedback else {
             return;
         };
         control.checking_memory = false;
-        if !room {
+        if room == 0 {
             control.memory_limited = true;
             control.trial = None;
             state.adjust_window(base);
             return;
         }
-        if state.load.pending() > 0 {
-            state.adjust_window(next);
+        if pending {
+            if widened > next
+                && let Some(Trial::Growth(probe)) = &mut control.trial
+            {
+                probe.accelerated = true;
+            }
+            state.adjust_window(widened);
             state.distribute(&self.policy, &mut wakes);
         }
     }
@@ -352,6 +442,65 @@ mod tests {
             assert_eq!(c.propose(width, 2, elapsed, active, end), None);
         }
         c.propose(width, 2, elapsed, active, end)
+    }
+
+    #[test]
+    fn quick_growth_requires_a_completed_expansion_with_consistent_short_polls() {
+        let end = Instant::now();
+        let initial = 10_000_000;
+        for (elapsed, active, light, expected) in [
+            (initial, 1_000, true, true),
+            (initial, 1_000, false, false),
+            (initial, 1_000_000, true, false),
+            (initial * 2, 1_000, true, false),
+            (initial / 10, 500, false, false),
+        ] {
+            let mut control = Feedback::default();
+            for completed in 1..=4 {
+                let proposal = control.sample(4, 4, initial, 1_000, end, PollProfile::Light);
+                assert_eq!(proposal, (completed == 4).then_some(40_000));
+                assert!(!control.faster_growth);
+            }
+            for completed in 1..=8 {
+                let last = completed == 8;
+                control.sample(
+                    8,
+                    4,
+                    if last { elapsed } else { initial },
+                    if last { active } else { 1_000 },
+                    end,
+                    if !last || light {
+                        PollProfile::Light
+                    } else {
+                        PollProfile::Other
+                    },
+                );
+                assert_eq!(control.faster_growth, last && expected);
+            }
+        }
+    }
+
+    #[test]
+    fn a_quick_ready_reply_stops_the_larger_probe_before_a_full_sample() {
+        let end = Instant::now();
+        let mut control = Feedback::default();
+        assert_eq!(round(&mut control, 4, 1_000, 1), Some(2_000));
+        let Some(Trial::Growth(probe)) = &mut control.trial else {
+            panic!("growth trial")
+        };
+        probe.accelerated = true;
+        assert_eq!(
+            control.sample(16, 2, 1_000, 1, end, PollProfile::Light),
+            None
+        );
+        assert_eq!(
+            control.sample(16, 2, 60, 60, end, PollProfile::Ready),
+            Some(4)
+        );
+        assert_eq!(control.completed, 0);
+        assert!(control.faster_veto);
+        assert!(!control.faster_growth);
+        assert_eq!(round(&mut control, 4, 1_000, 1), None);
     }
 
     fn retry_after(cooldown: [u128; 8], last: u128) -> Feedback {
