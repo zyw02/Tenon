@@ -12,9 +12,9 @@
 | --- | --- | --- |
 | 连接进程、设备和应用自有通道 | 支持子进程管道、Unix 套接字、双向 TLS、WSS 和已认证字节流。应用可以接入 Rust 或 Swift 消息通道。内存通道和网络通道共用装配逻辑。 | [内存通道](../bridge/tests/message_channel.rs)、[原生 WSS](../bridge/tests/websocket.rs)、[Swift 应用](../bridge/verification/SwiftChannel.swift) |
 | 在同一连接上双向调用服务 | 两端分别声明允许使用的服务和方法。接口匹配后插件照常通过 `ctx` 调用。授权撤回、服务换代或断线时，旧句柄失效。允许中继时会核对路径并避免循环。 | [装配、同名服务与换代](../bridge/tests/assembly.rs)、[多节点事件](../bridge/tests/mesh_events.rs) |
-| 让远端启动指定插件 | 正式宿主按具名对端核对 `start_plugins` 和 `allow_plugins`。另一端只能选择已安装、已批准的插件。本机决定镜像和配置。嵌入式宿主可用 `Node::deploy` 与 `unmount`。 | [两进程启停](../verification/distributed-profile/activation.py)、[同链路组合](../verification/distributed-profile/combined.py) |
+| 让远端启动指定插件 | 正式宿主按具名对端核对 `start_plugins` 和 `allow_plugins`。另一端只能选择已安装、已批准的插件。本机决定镜像和配置。嵌入式宿主可用 `Node::deploy` 与 `unmount`。 | `--activation`、`--combined` |
 | 插件按需建立连接 | 嵌入式宿主用 `ProductBuilder::grant_sessions` 授予指定连接访问 `open`、`run`、`close` 的权限。插件选择已配置的连接和别名，不能改地址和证书。原连接撤回后，旧句柄不能控制新连接。 | [三进程启停](../bridge/tests/sessions.rs) |
-| 事件总线 | 原生 Rust 支持 `emit`、`parallel`、`serial`、`bail`，以及同步和异步 `waterfall`。Profile 按主题和方向授权。私有主题留在本机。 | [正式宿主事件](../verification/distributed-profile/events.py)、[语言运行时](../bridge/tests/language_events.rs) |
+| 事件总线 | 原生 Rust 支持 `emit`、`parallel`、`serial`、`bail`，以及同步和异步 `waterfall`。Profile 按主题和方向授权。私有主题留在本机。 | `--events`、[语言运行时](../bridge/tests/language_events.rs) |
 | 复杂值、回调、对象与异步结果 | 用 `WireValue` 表示十种扩展值。插件显式授予函数或对象引用。多个等待者可共享一个异步结果。普通 JSON 不会自动变为可调用的对象。 | [值契约](../bridge/values/tests/contract.rs)、[引用的持有与撤回](../bridge/tests/references.rs) |
 | 多语言插件与 Cordis | Node.js、Bun、Python、Go、Swift 可作为原生 Bridge 端点。Cordis 绑定生成器从 TypeScript 声明生成 Rust 服务契约，支持同步和异步方法、枚举、品牌类型、可选字段和显式空值。 | [语言测试](../bridge/verification/languages.sh)、[真实插件及生成代码](../bridge/verification/cordis-bindings.test.mjs)、[卸载顺序](../bridge/verification/cordis-unload.test.mjs) |
 | 失败、取消和回收 | 请求已经交给传输层后丢失结果，不能当作确定未执行。连接重建不重放写入。插件可显式传回 `ApplicationError`，内部异常和堆栈留在本机。 | [丢回执、半开连接和子进程回收](../bridge/tests/channel_faults.rs)、[错误格式](../sdk/src/channel/fault.rs) |
@@ -28,7 +28,7 @@
 
 ## 怎样验证两份底座能独立工作
 
-用正式的 `plugin-host` 启动两个进程，每份底座各自读取 Profile，各自加载插件。先检查本地调用，再让另一份底座发布同名服务，核对服务清单、按实例调用、双向事件和按权限启停插件。撤回连接后检查旧句柄失效，重新连接后核对实例身份。测试入口是 [combined.py](../verification/distributed-profile/combined.py)。
+用正式的 `plugin-host` 启动两个进程，每份底座各自读取 Profile，各自加载插件。先检查本地调用，再让另一份底座发布同名服务，核对服务清单、按实例调用、双向事件和按权限启停插件。撤回连接后检查旧句柄失效，重新连接后核对实例身份。在完整仓库中运行 `python3 -B verification/distributed-profile.py --combined` 即可复测。
 
 需要宿主主动授权的能力单独验收。例如，跨进程引用和按需建立连接由宿主授予，启用节点发现并不会自动开启它们。
 
@@ -42,4 +42,9 @@
 | 换一个入口后如何沿用原来的实例 | 插件可以通过 `ctx` 读取身份、记录键与实例的绑定，并核对绑定版本和实例代次。相同的服务进程重连保留 ID，插件重新启动后获得新 ID。 | 插件定义键的含义、租户范围、共享目录及存储方式。底座不指定数据库。 |
 | 缩容后如何避免重复执行 | 计划退出时停止接收新工作，等待在途工作结束，再核对交接条件。旧代次不能通过重连重新写入。 | 插件负责保存业务进度、确认外部写入屏障和决定能否恢复。缺少证据时保持不可用。 |
 
-配置和接口见 [ctx 分布式调用手册](ctx-sdk/distributed-routing.md)。验收入口见[单机多进程验证](../verification/distributed-profile/README.md)。进程隔离、真实 Kubernetes 控制面和虚拟机模拟能检验路由与生命周期。生产集群仍需实测跨机器时延、目录高可用、断网恢复和长期负载。
+配置和接口见 [ctx 分布式调用手册](ctx-sdk/distributed-routing.md)。进程隔离、真实 Kubernetes 控制面和虚拟机模拟能检验路由与生命周期。生产集群仍需实测跨机器时延、目录高可用、断网恢复和长期负载。
+
+
+<!-- repository-only -->
+[完整仓库的单机多进程验证说明](../verification/distributed-profile/README.md)列出了每组实验的拓扑、预期结果和报告格式。
+<!-- /repository-only -->
