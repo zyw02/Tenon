@@ -39,7 +39,7 @@ pub trait Report {
 
 - `#[service]` 生成类型化的服务标识与调用代理。通过 `CatalogService` 声明依赖，导入 `CatalogExt` 后可用 `ctx.catalog()` 调用。
 - 动态库服务使用可序列化的异步接口，构建时自动生成编解码代码。此处显式标注 `wire`，同一份声明也可用于内置构建。需要调用其他服务时，可在方法签名中接收本次调用的 `&Ctx<'_, Call>`。自定义数据通过 `plugin_sdk::serde` 派生序列化接口，参照同文件的 `ReviewRequest`。
-- 本例使用宿主预先登记的共享契约。新插件只需按需查询作用域内的增量服务时，直接使用 `ctx.get(Service)?` 或 `ctx.inject([Service], …)`，无需额外声明 `optional`。参见[动态库常用写法](dylib-api.md#常用写法)。
+- 本例使用宿主预先登记的共享契约。要按需使用作用域内可发现的增量服务，直接写 `ctx.get(Service)?` 或 `ctx.inject([Service], …)`，无需额外声明 `optional`。参见[动态库常用写法](dylib-api.md#常用写法)。
 - 动态库与宿主使用[兼容标识一致的 SDK](handbook-runtime.md#不同单位独立构建)，双方可以分别构建。已登记的服务键继续按精确契约匹配。若要并行试用不兼容的接口，为新接口分配新的服务键。仅替换同一契约的实现时，调用方可以沿用。
 
 <a id="sdk-13-entry"></a>
@@ -48,7 +48,7 @@ pub trait Report {
 
 新写的动态库可以从 `#[plugin] fn apply(ctx: _) { … }` 开始。`kernel build NAME` 和 `kernel dev NAME` 默认使用 `NAME` 作为插件 ID。启动要等待服务返回时，写 `async fn apply(ctx: _)`。在入口里直接写 `ctx.provide`、`ctx.on` 和 `ctx.once`，宏会生成相应声明。参见[动态库简写](dylib-api.md#动态库简写)。
 
-下表和示例同时面向内置与动态库构建，保留两种模式通用的完整写法。
+下面的示例使用动态库入口的简写。如果同一份代码还要编译为内置插件，请参考 [unit-a](../../sdk/interop/unit-a/src/lib.rs) 和 [unit-b](../../sdk/interop/unit-b/src/lib.rs) 的完整入口，在属性中声明 `provide(Service)`，在 `apply` 里用 `ctx.provide::<Service>(实现)` 登记。
 
 | 声明或阶段 | 接口与行为 |
 |---|---|
@@ -60,7 +60,7 @@ pub trait Report {
 | 启动 `Ctx<Setup>` | `ctx.config_text()` 读取产品配置。异步入口可等待声明依赖的调用结果。服务与监听登记完成后返回 `Ok(())`。返回错误时宿主放弃候选装配。 |
 | 调用 `Ctx<Call>` | 异步服务方法可接收本次调用的 ctx，通过生成的访问器或者 `ctx.get` 调用服务。运行中可 `ctx.on(...).await?` 登记监听，以返回的 `Fiber` 撤销。 |
 
-### provider
+### 服务提供方
 
 在插件自己的 `src/lib.rs` 实现公共 trait，再由 `apply` 调用 `ctx.provide`。下例用动态库简写实现[目录插件 unit-b](../../sdk/interop/unit-b/src/lib.rs)的功能。它提供 `CatalogService`，同时把报告服务声明为可选依赖，因此可以先启动。
 
@@ -100,8 +100,8 @@ use plugin_contracts::{CatalogExt, CatalogService, Report, ReportService};
 use plugin_sdk::prelude::*;
 
 #[plugin(name = "reports", inject(CatalogService))]
-pub fn apply(ctx: &mut Ctx<'_, Setup>) -> StartResult {
-    ctx.provide::<ReportService>(Reports)
+fn apply(ctx: _) {
+    ctx.provide(ReportService, Reports)
 }
 
 struct Reports;

@@ -98,7 +98,7 @@ fn apply(ctx: _, config: Config) {
 
 有初值时直接 `ctx.provide(S, value)?`，成功后由宿主管理撤销。若需要提前撤回，单实例的公开服务可用 `ctx.provide_with_handle::<S>(value)?`。预留时保存 `let slot = ctx.provide(S)?`，等挂载完成后再用 `slot.set(value).await?`。同一次 `apply` 中预留后立即 `set` 会失败。
 
-入口宏只处理能直接看到的 Rust 调用。在 `assert!`、`format!` 等宏中使用结果时，先写 `let listeners = ctx.events().dispatch(Ping)?;`，再写 `assert!(!listeners.is_empty());`。宏外可继续使用 `ctx.on::<Ping>(handler)`、`ctx.provide::<S>(value)` 等完整形式。
+入口宏看不到 `assert!`、`format!` 等其他宏的参数。使用简写时，先调用方法，再把结果传给其他宏。例如，测试同一作用域能否拒绝重复登记时，先写 `let duplicate = private.provide(S, another_value);`，再写 `assert!(duplicate.is_err());`。宏外可继续使用 `ctx.on::<Ping>(handler)`、`ctx.provide::<S>(value)` 等完整形式。
 
 如果父模块恰好有一个也叫 `Ctx` 的业务类型，请在插件模块中显式写 `use super::Ctx;` 或给它起别名。仅写 `use super::*;` 时，入口宏可能把它当作 SDK 的上下文。
 

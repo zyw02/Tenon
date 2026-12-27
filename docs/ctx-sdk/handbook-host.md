@@ -190,7 +190,7 @@ let contracts = Contracts::new()
 
 若要在重新安装后保持关闭，请先设置 `"discover": []`。如需启用新默认，使用 `profile.json` 并通过新版 `kernel install` 重新安装。已加载的插件若授权范围改变，须先撤下再加载。只调整 `discover` 列表的顺序或重复填写同一项，原实例会继续运行。
 
-`kernel check` 与 `kernel install` 按所选 profile 检查镜像中的契约。一个镜像为同一服务编入冲突契约时，安装会在替换旧制品前失败。宿主在装配和热加载时还会校验当前目录中的其他插件，单个包通过校验后仍可能与运行中的服务冲突。
+`kernel check` 和 `kernel install` 会检查插件显式声明的服务，以及所选 profile 允许发现的服务。如果镜像为其中一个服务键编入了互相冲突的契约，宿主会拒绝安装并保留旧制品。关闭发现也会检查显式声明的服务。单个包通过检查后，宿主还会在装配和热加载时检查它与其他插件的契约是否一致。
 
 ```rust
 use plugin_sdk::{ManifestExt, host};
