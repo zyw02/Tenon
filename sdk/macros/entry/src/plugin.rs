@@ -23,15 +23,22 @@ pub(super) fn check_binding(alias: &LitStr) -> syn::Result<()> {
     Ok(())
 }
 
-pub fn expand(
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Target {
+    Resident,
+    Image,
+    Author,
+}
+
+pub(super) fn expand(
     args: TokenStream,
     item: Item,
-    image: bool,
+    target: Target,
     sdk: &syn::Ident,
 ) -> syn::Result<TokenStream> {
     match item {
-        Item::Fn(entry) => expand_entry(args, entry, image, sdk, Vec::new()),
-        Item::Mod(mut module) if image => {
+        Item::Fn(entry) => expand_entry(args, entry, target, sdk, Vec::new()),
+        Item::Mod(mut module) if target != Target::Resident => {
             let Some((_, items)) = &mut module.content else {
                 return Err(Error::new_spanned(module, "expected inline plugin module"));
             };
@@ -57,20 +64,27 @@ pub fn expand(
                                     &contexts,
                                     Some(&block.self_ty),
                                     &mut extra,
+                                    target,
                                 );
                             }
                         }
                         calls::guard(&mut extra, start, &block.attrs);
                     }
-                    Item::Fn(f) => {
-                        scan_helper(&f.sig, &mut f.block, &f.attrs, &contexts, None, &mut extra)
-                    }
+                    Item::Fn(f) => scan_helper(
+                        &f.sig,
+                        &mut f.block,
+                        &f.attrs,
+                        &contexts,
+                        None,
+                        &mut extra,
+                        target,
+                    ),
                     _ => {}
                 }
             }
             items.insert(
                 index,
-                Item::Verbatim(expand_entry(args, entry, true, sdk, extra)?),
+                Item::Verbatim(expand_entry(args, entry, target, sdk, extra)?),
             );
             Ok(quote!(#module))
         }
@@ -81,11 +95,12 @@ pub fn expand(
 fn expand_entry(
     args: TokenStream,
     mut entry: ItemFn,
-    image: bool,
+    target: Target,
     sdk: &Ident,
     extra: Vec<TokenStream>,
 ) -> syn::Result<TokenStream> {
     use syn::parse::Parser;
+    let image = target != Target::Resident;
     let mut name: Option<LitStr> = None;
     let mut declarations = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
@@ -178,7 +193,7 @@ fn expand_entry(
     parser.parse2(args)?;
     let mut inferred = Vec::new();
     if image {
-        prepare(&mut entry, sdk, &mut inferred)?;
+        prepare(&mut entry, sdk, &mut inferred, target)?;
         inferred.extend(extra);
     }
     let sig = &entry.sig;
@@ -263,7 +278,12 @@ fn expand_entry(
     })
 }
 
-fn prepare(entry: &mut ItemFn, sdk: &Ident, inferred: &mut Vec<TokenStream>) -> syn::Result<()> {
+fn prepare(
+    entry: &mut ItemFn,
+    sdk: &Ident,
+    inferred: &mut Vec<TokenStream>,
+    target: Target,
+) -> syn::Result<()> {
     let sig = &mut entry.sig;
     let config = if sig.inputs.len() == 2 {
         sig.inputs.pop().map(|v| v.into_value())
@@ -289,6 +309,7 @@ fn prepare(entry: &mut ItemFn, sdk: &Ident, inferred: &mut Vec<TokenStream>) -> 
             [(ident.clone(), Binding::Root)],
             None,
             inferred,
+            target,
         );
     } else if config.is_some() {
         return Err(Error::new_spanned(
@@ -520,6 +541,7 @@ fn scan_helper(
     contexts: &Contexts,
     owner: Option<&Type>,
     inferred: &mut Vec<TokenStream>,
+    target: Target,
 ) {
     // ServiceFuture callbacks often name the borrow shared by the
     // context, payload and result. Type/const parameters stay local.
@@ -550,17 +572,17 @@ fn scan_helper(
         let shadow = &contexts.shadow_ctx;
         let test = quote!(all(any(#(#known),*), not(any(#(#shadow),*))));
         let mut other = body.clone();
-        calls::expand(&mut other, arguments(false), owner, inferred);
+        calls::expand(&mut other, arguments(false), owner, inferred, target);
         calls::guard(inferred, start, &[parse_quote!(#[cfg(not(#test))])]);
         let here = inferred.len();
-        calls::expand(body, arguments(true), owner, inferred);
+        calls::expand(body, arguments(true), owner, inferred, target);
         calls::guard(inferred, here, &[parse_quote!(#[cfg(#test)])]);
         *body = parse_quote!({
             #[cfg(not(#test))] #other
             #[cfg(#test)] #body
         });
     } else {
-        calls::expand(body, arguments(true), owner, inferred);
+        calls::expand(body, arguments(true), owner, inferred, target);
     }
     calls::guard(inferred, start, attrs);
 }
@@ -577,7 +599,13 @@ mod tests {
     fn setup_blocks_accept_statements_without_discarding_results() {
         fn expanded(tail: TokenStream) -> usize {
             let mut entry = parse_quote!(fn apply(ctx: _) { #tail });
-            prepare(&mut entry, &parse_quote!(plugin_sdk), &mut vec![]).unwrap();
+            prepare(
+                &mut entry,
+                &parse_quote!(plugin_sdk),
+                &mut vec![],
+                Target::Image,
+            )
+            .unwrap();
             entry.block.stmts.len()
         }
         assert_eq!(
@@ -624,6 +652,7 @@ mod tests {
             [(parse_quote!(ctx), Binding::Root)],
             None,
             &mut inferred,
+            Target::Image,
         );
         assert_eq!(inferred.len(), 2);
         for entry in inferred {
@@ -653,6 +682,7 @@ mod tests {
             [(parse_quote!(ctx), Binding::Root)],
             None,
             &mut inferred,
+            Target::Image,
         );
         assert_eq!(inferred.len(), 2);
         assert!(inferred[0].to_string().contains("cfg (any ())"));
@@ -680,7 +710,7 @@ mod tests {
                 }
             }
         };
-        let expanded = expand(quote!(), module, true, &parse_quote!(plugin_sdk))
+        let expanded = expand(quote!(), module, Target::Image, &parse_quote!(plugin_sdk))
             .unwrap()
             .to_string();
         assert_eq!(expanded.matches("infer_listener").count(), 2);
@@ -708,7 +738,7 @@ mod tests {
                 }
             }
         };
-        let expanded = expand(quote!(), module, true, &parse_quote!(plugin_sdk))
+        let expanded = expand(quote!(), module, Target::Image, &parse_quote!(plugin_sdk))
             .unwrap()
             .to_string();
         assert_eq!(expanded.matches("infer_listener").count(), 1);
@@ -755,6 +785,7 @@ mod tests {
             [(parse_quote!(ctx), Binding::Root)],
             None,
             &mut inferred,
+            Target::Image,
         );
         assert_eq!(inferred.len(), 2);
         assert!(inferred[1].to_string().contains("Output"));
@@ -778,7 +809,13 @@ mod tests {
         });
         let ctx: Ident = parse_quote!(ctx);
         let mut inferred = vec![];
-        calls::expand(&mut block, [(ctx, Binding::Root)], None, &mut inferred);
+        calls::expand(
+            &mut block,
+            [(ctx, Binding::Root)],
+            None,
+            &mut inferred,
+            Target::Image,
+        );
         assert_eq!(inferred.len(), 4);
         for (item, name) in inferred.iter().zip(["Public", "Writable"]) {
             let item = item.to_string();
@@ -803,7 +840,13 @@ mod tests {
             let mut block = parse_quote!({ #call?; });
             let ctx: Ident = parse_quote!(ctx);
             let mut inferred = vec![];
-            calls::expand(&mut block, [(ctx, Binding::Root)], None, &mut inferred);
+            calls::expand(
+                &mut block,
+                [(ctx, Binding::Root)],
+                None,
+                &mut inferred,
+                Target::Image,
+            );
             assert_eq!(inferred.len(), 1);
             assert!(
                 inferred[0]
