@@ -1,10 +1,12 @@
 //! One executable for source builds, offline admission and the running host.
 //! The library API stays independent of the name of this program.
+mod cargo;
 mod compiler;
 mod dev;
 pub(crate) mod files;
 mod manifest;
 mod package;
+mod scaffold;
 
 use crate::{control, process};
 use plugin_host::{PluginSource, Result};
@@ -20,11 +22,12 @@ fn usage() {
         r#"{BIN} <command> [options]
 
 Build in a trusted source workspace
+  new NAME                               create a Cargo plugin in plugins/NAME
   dev NAME [--src FILE] [--config JSON]  watch, build and reload trusted code in a private host
   prepare [--examples]                   create the runtime and SDK in target/{BIN}
   rebuild-host                           replace the executable only if the ABI matches
   sdk-id                                 print the local SDK compatibility ID
-  build NAME [--src FILE] [--dist DIR]   write dist/NAME/{{NAME.so,plugin.json}}
+  build NAME [--src FILE] [--dist DIR]   compile a Rust file or Cargo.toml into dist/NAME
 
 Configure and install
   profile NAME [--file FILE]             show or import a profile for future loads
@@ -178,6 +181,7 @@ pub(crate) fn run() -> Result<()> {
     }
     let home = home(command == "prepare")?;
     match command.as_str() {
+        "new" => return scaffold::create(args.name()?),
         "prepare" => {
             let examples = args.take("--examples");
             if !examples {

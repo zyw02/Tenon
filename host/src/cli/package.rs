@@ -1,5 +1,5 @@
 use super::{
-    BIN, compiler,
+    BIN, cargo, compiler,
     files::{self, Stage, regular, write_json},
     manifest,
 };
@@ -100,16 +100,14 @@ pub(super) fn compile(
     let filename = format!("{name}.so");
     let image = stage.0.join(&filename);
     rustc.env("PLUGIN_BUILD_NAME", name);
-    if let Some(path) = dependencies {
+    if dependencies.is_some() {
         // Only dev builds disposable images. Keep release cfg and overflow
         // semantics while saving the optimizer pass on every edit.
-        rustc
-            .args([
-                "-Copt-level=0",
-                "-Cdebug-assertions=no",
-                "-Coverflow-checks=no",
-            ])
-            .arg(format!("--emit=link,dep-info={}", path.display()));
+        rustc.args([
+            "-Copt-level=0",
+            "-Cdebug-assertions=no",
+            "-Coverflow-checks=no",
+        ]);
     } else {
         rustc.arg(compiler::OPTIMIZE);
     }
@@ -119,18 +117,25 @@ pub(super) fn compile(
             home.join(compiler::CONTRACT).display()
         ));
     }
-    compiler::run(
-        rustc
-            .args([
-                "--crate-type",
-                "dylib",
-                "--crate-name",
-                &name.replace('-', "_"),
-            ])
-            .arg(source)
-            .arg("-o")
-            .arg(&image),
-    )?;
+    if let Some(project) = cargo::Project::find(&source, dependencies)? {
+        project.build(home, &spec, &rustc, &image, dependencies)?;
+    } else {
+        if let Some(path) = dependencies {
+            rustc.arg(format!("--emit=link,dep-info={}", path.display()));
+        }
+        compiler::run(
+            rustc
+                .args([
+                    "--crate-type",
+                    "dylib",
+                    "--crate-name",
+                    &name.replace('-', "_"),
+                ])
+                .arg(source)
+                .arg("-o")
+                .arg(&image),
+        )?;
+    }
     let declaration = describe(home, &image)?;
     let mut doc = Host::package_manifest(name, declaration.clone())?;
     doc["dylib"] =
@@ -167,6 +172,9 @@ pub(super) fn compile(
             output.join(filename).display(),
             output.join("plugin.json").display()
         );
+        if let Some(id) = doc["id"].as_str().filter(|id| *id != name) {
+            eprintln!("built {name} for plugin {id}");
+        }
     }
     Ok(())
 }
@@ -326,7 +334,7 @@ impl Admission<'_> {
 pub(super) fn source(name: &str) -> Result<std::path::PathBuf> {
     ["plugins", "", "sdk/interop"]
         .iter()
-        .map(|p| Path::new(p).join(name).join("src/lib.rs"))
+        .flat_map(|p| ["src/lib.rs", "Cargo.toml"].map(|file| Path::new(p).join(name).join(file)))
         .find(|p| p.is_file())
         .ok_or_else(|| format!("missing source for {name}, specify --src FILE").into())
 }

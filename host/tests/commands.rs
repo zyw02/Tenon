@@ -91,6 +91,86 @@ fn start_with(mut command: Command, dir: &Path, profile: &str) -> Resident {
 }
 
 #[test]
+fn new_creates_a_portable_plugin_without_overwriting_existing_work() {
+    let work = Workspace(std::env::temp_dir().join(format!("new plugin {}", std::process::id())));
+    fs::create_dir(&work.0).unwrap();
+    let new = |name: &str| cli(&work.0).args(["new", name]).output().unwrap();
+    assert!(!new("../escape").status.success());
+    assert!(new("my-plugin").status.success());
+    let plugin = work.0.join("plugins/my-plugin");
+    let manifest = fs::read_to_string(plugin.join("Cargo.toml")).unwrap();
+    assert!(manifest.contains(r#"path = ".sdk""#));
+    let entry = plugin.join("src/lib.rs");
+    assert!(
+        fs::read_to_string(&entry)
+            .unwrap()
+            .contains(r#"#[service("my-plugin")]"#)
+    );
+    fs::write(&entry, "work in progress").unwrap();
+    assert!(!new("my-plugin").status.success());
+    assert_eq!(fs::read_to_string(entry).unwrap(), "work in progress");
+}
+
+#[test]
+#[ignore = "requires PLUGIN_SDK_HOME from kernel prepare and Cargo on PATH"]
+fn cargo_plugin_uses_the_prepared_sdk_and_publishes_only_successful_builds() {
+    let work =
+        Workspace(std::env::temp_dir().join(format!("cargo project {}", std::process::id())));
+    let root = &work.0;
+    fs::create_dir(root).unwrap();
+    let target = root.join("target");
+    let run = |args: &[&str]| {
+        prepared_kernel()
+            .current_dir(root)
+            .env("CARGO_TARGET_DIR", &target)
+            .env("CARGO_NET_OFFLINE", "true")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let new = run(&["new", "greeting"]);
+    assert!(new.status.success(), "{new:?}");
+    let dir = root.join("plugins/greeting");
+    let src = dir.join("src/lib.rs");
+    let code = fs::read_to_string(&src).unwrap();
+    fs::write(
+        &src,
+        format!("{code}\n#[test]\nfn id() {{ assert_eq!(plugin_manifest().name, \"greeting\"); }}"),
+    )
+    .unwrap();
+    let tests = Command::new("cargo")
+        .current_dir(&dir)
+        .env(
+            "PLUGIN_SDK_HOME",
+            Path::new(prepared_kernel().get_program()).parent().unwrap(),
+        )
+        .env("CARGO_TARGET_DIR", &target)
+        .args(["test", "--offline", "--lib"])
+        .output()
+        .unwrap();
+    assert!(tests.status.success(), "{tests:?}");
+    let built = run(&["build", "greeting"]);
+    assert!(built.status.success(), "{built:?}");
+    let manifest = "plugins/greeting/Cargo.toml";
+    let build = || run(&["build", "next", "--src", manifest]);
+    let second = build();
+    assert!(second.status.success(), "{second:?}");
+    let package = root.join("dist/next");
+    let read = || fs::read(package.join("plugin.json")).unwrap();
+    let good = read();
+    let doc: Value = serde_json::from_slice(&good).unwrap();
+    assert_eq!(doc["id"], "greeting");
+    assert_eq!(doc["package"], "next");
+    let image = fs::read(package.join("next.so")).unwrap();
+    fs::write(&src, "compile_error!(\"broken edit\");").unwrap();
+    let failure = build();
+    assert!(!failure.status.success());
+    assert!(String::from_utf8_lossy(&failure.stderr).contains("broken edit"));
+    assert_eq!(read(), good);
+    assert!(fs::read(package.join("next.so")).unwrap() == image);
+}
+
+#[test]
 fn admission_respects_discovery_grants_and_legacy_allowlists() {
     use plugin_host::{PluginSource, ServiceDescription};
     use serde_json::json;
