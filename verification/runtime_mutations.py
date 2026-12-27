@@ -422,8 +422,7 @@ JOINT = "all_eleven_hold_across_a_partial_start_a_replacement_and_a_withdrawal"
 
 
 def run(directory: Path, suite: str, test: str | None = None) -> subprocess.CompletedProcess:
-    command = ["cargo", "test", "--offline", "--locked", "--test", suite,
-               "--", "--test-threads=1", "--color", "never"]
+    command = ["cargo", "test", "--offline", "--locked", "--test", suite]
     feature = {"replica_routing": "scheduling", "task_scope": "scheduling", "dispatch": "transport",
                "joint_scheduling": "joint-scheduling"}.get(suite, suite)
     if suite == "scheduling":
@@ -434,14 +433,19 @@ def run(directory: Path, suite: str, test: str | None = None) -> subprocess.Comp
         command[2:2] = ["--features", "ctx,scheduling"]
     elif feature in ("scheduling", "transport", "joint-scheduling"):
         command[2:2] = ["--features", feature]
-    if test:
-        command += ["--exact", test]
-    return subprocess.run(
-        command, cwd=directory, text=True, stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT, timeout=120,
+    options = dict(
+        cwd=directory, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         env={**os.environ, "CARGO_TARGET_DIR": str(directory / "target"),
              "CARGO_INCREMENTAL": "0", "CARGO_PROFILE_TEST_DEBUG": "0"},
     )
+    compiled = subprocess.run([*command, "--no-run"], timeout=900, **options)
+    if compiled.returncode:
+        return compiled
+
+    command += ["--", "--test-threads=1", "--color", "never"]
+    if test:
+        command += ["--exact", test]
+    return subprocess.run(command, timeout=120, **options)
 
 
 def check() -> None:
