@@ -2946,6 +2946,29 @@ impl Kernel {
         &self,
         snapshot: &RegistrySnapshot,
     ) -> Result<(), RetirementWaitError> {
+        self.wait_retirements(snapshot, None).await
+    }
+
+    /// Wait until existing retirements through `revision` have left this
+    /// scope's registry, including cleanups already owned by another collector.
+    /// Later publications and a new incarnation of the same name are separate.
+    /// Does not run cleanup. A managed scope or a separate collector must
+    /// drive it. Bound the wait when other views may still retain resources.
+    /// Check the collector's report or the managed target's reclamation
+    /// failure for callback errors. Uses the same wait budget as event readers.
+    pub async fn wait_reclaimed_at(
+        &self,
+        snapshot: &RegistrySnapshot,
+        revision: u64,
+    ) -> Result<(), RetirementWaitError> {
+        self.wait_retirements(snapshot, Some(revision)).await
+    }
+
+    async fn wait_retirements(
+        &self,
+        snapshot: &RegistrySnapshot,
+        reclaim_through: Option<u64>,
+    ) -> Result<(), RetirementWaitError> {
         let name = &snapshot.scope;
         let through_revision = {
             let state = self.core.state.lock().expect("kernel state");
@@ -2961,6 +2984,7 @@ impl Kernel {
         let Some(through_revision) = through_revision else {
             return Ok(());
         };
+        let through_revision = through_revision.min(reclaim_through.unwrap_or(u64::MAX));
         let mut registration = WaitRegistration::new(Arc::downgrade(&self.core.state), name);
         poll_fn(|cx| {
             let mut waker = Some(cx.waker().clone());
@@ -2980,7 +3004,7 @@ impl Kernel {
                 .retired
                 .iter()
                 .take_while(|retired| retired.generation.revision <= through_revision)
-                .all(Retirement::work_is_idle)
+                .all(|retired| reclaim_through.is_none() && retired.work_is_idle())
             {
                 return Poll::Ready(Ok(()));
             }

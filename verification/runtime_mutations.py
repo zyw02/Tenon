@@ -17,6 +17,9 @@ from cargo_workspace import reduce_workspace
 ROOT = Path(__file__).resolve().parents[1]
 EFFECTS = "effects_are_private_until_commit_and_withdraw_only_their_own_contribution"
 BASE_CASES = [
+    ("1. finish cleanup without waking the waiting host", "runtime/reaper.rs",
+     "scope.event_waits.wake_retirement(&mut wakes);", "let _ = &mut wakes;",
+     "an_explicit_collector_waits_for_another_cleanup_owner_only_within_budget"),
     ("1. ignore a running collector", "runtime/reaper.rs",
      "&& !budget.is_zero() && state.owner != Some(me)", "&& budget.is_zero() && state.owner != Some(me)",
      "an_explicit_collector_waits_for_another_cleanup_owner_only_within_budget"),
@@ -46,6 +49,9 @@ BASE_CASES = [
 ]
 
 EXTENSION_CASES = [
+    ("7. publish a private activation after host permission is withdrawn", "runtime/composition.rs",
+     "request.admit(&report)?;\n            report.revision =", "report.revision =",
+     "a_withdrawn_host_edit_cannot_publish_a_private_activation_or_change_a_later_edit"),
     ("1. let a different owner dispose an effect", "effect.rs",
      "if !entry.owner.same_instance(ctx.plugin()) {", "if false {",
      "early_effect_disposal_is_instance_local_and_races_only_once"),

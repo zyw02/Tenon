@@ -1,0 +1,237 @@
+"""Exercise the kit's fixed inventory through real kernel commands.
+
+The embedded driver cannot observe a prepared SDK or an independently
+restarted process. This module only provisions hosts and checks results.
+"""
+from copy import deepcopy
+import socket
+import ssl
+import subprocess
+
+import lab
+from lab import require
+import standard as std
+
+SOURCE = "discovery-static"
+
+
+def build(dist):
+    # Explicit selection ignores same-named files in the working directory.
+    lab.cli("build", SOURCE, "--standard", "--dist", dist)
+    image, _ = lab.package_files(dist, SOURCE)
+    digest = lab.sha(image)
+    require(lab.package_manifest(dist, SOURCE)["dylib"]["sha256"] == digest, SOURCE)
+    std.reject(lambda: lab.cli("build", "absent", "--standard", "--dist", dist),
+               "not in this SDK")
+    std.reject(lambda: lab.cli("build", SOURCE, "--standard", "--src", "absent"),
+               "cannot be combined")
+    files = {name: std.SOURCES / f"{name}.rs" for name in ("controller", "agent", "ingress", "store", "reader")}
+    files["site-provider"] = lab.ROOT / "sdk/interop/tests/site_provider.rs"
+    return {SOURCE: digest, **{name: lab.build(name, path, dist) for name, path in files.items()}}
+
+
+def check_wss_listener(work, identities, address):
+    client = identities / "c1"
+    cert = work / "probe-cert.pem"
+    key = work / "probe-key.pem"
+    cert.write_text(ssl.DER_cert_to_PEM_cert((client / "c1.der").read_bytes()))
+    subprocess.run(["openssl", "pkey", "-inform", "DER", "-in", client / "c1.key.der",
+                    "-out", key], check=True, capture_output=True)
+    context = ssl.create_default_context(cadata=ssl.DER_cert_to_PEM_cert((client / "ca.der").read_bytes()))
+    context.minimum_version = ssl.TLSVersion.TLSv1_3
+    context.load_cert_chain(cert, key)
+    host, port = address.rsplit(":", 1)
+
+    def probe(protocol):
+        context.set_alpn_protocols([protocol])
+        with socket.create_connection((host, int(port)), timeout=3) as connection:
+            with context.wrap_socket(connection, server_hostname="w1.test") as tls:
+                return tls.selected_alpn_protocol()
+
+    require(probe("http/1.1") == "http/1.1", "expected WebSocket TLS ALPN")
+    try:
+        probe("bridge/1")
+    except ssl.SSLError:
+        return
+    raise RuntimeError("WSS listener accepted the direct Bridge TLS ALPN")
+
+
+def exercise(work, dist, images, report, number, *, transport="tls"):
+    # No registry process. The only stable input is the operator's inventory.
+    identities = work / "identities"
+    subprocess.run(["sh", lab.ROOT / "bridge/verification/identities.sh", identities,
+                    "p1", *std.CLIENTS], check=True, capture_output=True)
+    volume = work / "volume"
+    volume.mkdir()
+    lab.write_json(volume / "bindings", [])
+    addresses = std.ports()
+    del addresses["registry"]
+    hosts, stages = {}, []
+
+    def rows(peers):
+        return [dict(id=p, incarnation=p + "-1",
+                     **(dict(address=addresses[p]) if p in addresses else {})) for p in peers]
+
+    def config(name, peers, *, labels=False):
+        p = std.profile(name, dict(addresses, registry="unused"), volume, identities)
+        if name != "p1":
+            p["plugins"][0].update(id=SOURCE, name=SOURCE, config=dict(nodes=rows(peers)))
+            bridge = p["bridge"]
+            bridge["source"] = SOURCE
+            if transport == "wss":
+                bridge["transport"] = "wss"
+            if labels:
+                # A completely different contract with no identity provider,
+                # directory, affinity API, controller or agent.
+                del bridge["directory"]
+                bridge.pop("issuers", None)
+                front = name in std.FRONTS
+                grant = dict(callers=["reader"]) if front else dict(provider="site-provider")
+                bridge["pools"] = [dict(name="labels", service="site.labels", methods=["lookup"],
+                                        namespace="site", **grant)]
+                for peer in bridge["peers"]:
+                    peer["imports" if front else "exports"] = ["labels"]
+                p["plugins"][1:] = [std.row("reader") if front else std.row("site-provider", config=name)]
+        return p
+
+    def load_source(h, entries):
+        p = deepcopy(h.config)
+        p["plugins"][0]["config"] = dict(nodes=entries)
+        h.import_profile(p)
+        h.command("load", SOURCE)
+        h.config = p
+        std.until(h.network, lambda n: n["source"]["state"] == "applied" and
+                  n["source"]["plugin"] == SOURCE, "apply fixed inventory")
+
+    def stage(label, controllers, agents):
+        require(len(controllers) <= len(agents), label)
+        observed = {}
+        for name, h in hosts.items():
+            if h.process is None:
+                continue
+            status = h.status()
+            selected = set(status["selected"])
+            require(("controller" in selected) == (name in controllers)
+                    and ("agent" in selected) == (name in agents)
+                    and (SOURCE in selected) == (name != "p1")
+                    and "inventory" not in selected and "registry" not in selected, status)
+            observed[name] = dict(pid=status["pid"], plugins=sorted(selected))
+        require(set(observed) == {*controllers, *agents, "p1"}, observed)
+        views = {name: std.instance_map(hosts[name], len(agents)) for name in controllers}
+        first = views[controllers[0]]
+        require(set(first) == set(agents) and all(v == first for v in views.values()), views)
+        stages.append(dict(step=label, controllers=len(controllers), agents=len(agents),
+                           hosts=observed, views=views))
+        print(number, label, len(controllers), "controllers", len(agents), "agents", flush=True)
+        return first
+
+    local = std.Host(work, "local", [std.row("site-provider", config="local")], dist, images)
+    try:
+        local.start()
+        require(not local.status().get("bridge") and local.call("site.labels", "lookup", 45) == "local-45",
+                local.status())
+        local.stop()
+    finally:
+        local.kill()
+
+    for name in ("p1", *std.CLIENTS):
+        peers = std.WORKERS[:2] if name in std.FRONTS else std.FRONTS
+        hosts[name] = std.Host(work, name, config(name, peers), dist, images)
+    a, b, x, y, z = [hosts[n] for n in std.CLIENTS]
+    try:
+        hosts["p1"].start()
+        x.start()
+        y.start()
+        if transport == "wss":
+            std.until(x.network, lambda n: n["transport"] == "wss" and
+                      (n.get("source") or {}).get("state") == "applied", "activate the WSS listener")
+            check_wss_listener(work, identities, addresses["w1"])
+        a.start().ready("w1", "w2")
+        first = stage("initial", ("c1",), ("w1", "w2"))
+        red = std.create(a, "w1", first["w1"], "shared")
+        blue = std.create(a, "w2", std.instance_map(a, 2, "blue-one")["w2"], "shared", "blue-one")
+        require(red["key"] != blue["key"], (red, blue))
+        initial = b.start().ready("w1", "w2")
+        # B's first request is a write to an existing key. No list or
+        # instance/address hint is passed to this cold controller.
+        std.check_edit(b, red, "w1", who="red-two")
+        cold = b.network()
+        std.check_edit(b, red, "w1", who="red-two")
+        warm = b.network()
+        require([initial["probes"], cold["probes"], warm["probes"]] == [0, 1, 1]
+                and warm["hits"] > cold["hits"], (initial, cold, warm))
+        std.check_edit(b, blue, "w2", who="blue-one")
+        require(stage("second controller", std.FRONTS, ("w1", "w2")) == first, first)
+        z.start()
+        for h in (a, b):
+            load_source(h, rows(std.WORKERS))
+            h.ready(*std.WORKERS)
+        expanded = stage("third agent", std.FRONTS, std.WORKERS)
+        require(first.items() <= expanded.items(), expanded)
+        std.check_edit(b, red, "w1")
+        std.check_edit(a, blue, "w2", who="blue-one")
+        # Disable discovery on one live host. It may not retain stale routes.
+        a.command("remove", SOURCE)
+        std.until(a.network, lambda n: n["source"]["state"] == "waiting", "source withdrawn")
+        std.view(a, 0)
+        before = std.count(b, first["w1"])
+        std.reject(lambda: a.request({"Edit": False}, "shared"), "routing: Unavailable")
+        require(std.count(b, first["w1"]) == before, "write after withdrawal")
+        load_source(a, rows(std.WORKERS))
+        a.ready(*std.WORKERS)
+        std.check_edit(a, red, "w1")
+        a.stop()
+        stage("first controller removed", ("c2",), std.WORKERS)
+        load_source(b, rows(["w1", "w2"]))
+        b.ready("w1", "w2")
+        require(std.instance_map(b, 2) == first and z.process.poll() is None, "stale static route")
+        z.stop()
+        require(stage("third agent removed", ("c2",), ("w1", "w2")) == first, first)
+        std.check_edit(b, red, "w1")
+        # Keep both controller and host running. Removing only the plugin
+        # must withdraw that instance. A new activation cannot take its key.
+        history = std.watch_change(b, std.view(b, 2), 1, lambda: x.command("remove", "agent"))
+        before = std.count(b, first["w2"])
+        std.reject(lambda: b.request({"Edit": False}, "shared"), "routing: Unavailable")
+        x.command("load", "agent")
+        fresh = std.instance_map(b, 2)
+        require(fresh["w1"] != first["w1"] and fresh["w2"] == first["w2"], fresh)
+        require(b.request("Lookup", "shared")["Owner"] == red, red)
+        std.reject(lambda: b.request({"Edit": False}, "shared"), "routing: Unavailable")
+        require(std.count(b, first["w2"]) == before and std.count(b, fresh["w1"]) == 0,
+                "old binding wrote to a different instance")
+        std.check_edit(b, blue, "w2", who="blue-one")
+        for h in (b, x, y, hosts["p1"]):
+            h.stop()
+    finally:
+        for h in hosts.values():
+            h.kill()
+
+    site = work / "site"
+    site.mkdir()
+    sites = {n: std.Host(site, n, config(n, ["w1"] if n == "c1" else ["c1"], labels=True),
+                         dist, images) for n in ("c1","w1","w2")}
+    reader = sites["c1"]
+    labels = []
+    try:
+        for n in ("w1", "w2", "c1"):
+            sites[n].start()
+        for peers in (["w1"], ["w1","w2"], ["w2"], []):
+            if labels:
+                load_source(reader, rows(peers))
+            expected = [p + "-45" for p in peers]
+            labels.append(std.until(lambda: reader.call("site.reader", "read", 45),
+                                    lambda r: r == expected, f"labels {expected}"))
+        for h in sites.values():
+            h.stop()
+    finally:
+        for h in sites.values():
+            h.kill()
+    if report:
+        report_name = f"static-{number}.json" if transport == "tls" else f"static-wss-{number}.json"
+        lab.write_json(report / report_name, dict(sdk=lab.cli("sdk-id"), images=images,
+                       source=SOURCE, transport=transport, stages=stages, red=red, blue=blue, old=first, reloaded=fresh,
+                       unplanned_writes=0, probes=[initial["probes"], cold["probes"], warm["probes"]],
+                       watch=[v["revision"] for v in history], local="local-45", labels=labels))
+    print(f"PASS {transport}: fixed inventory, cold affinity, isolation, withdrawal, reload, ordinary service",
+          flush=True)

@@ -1233,3 +1233,57 @@ fn all_eleven_hold_across_a_partial_start_a_replacement_and_a_withdrawal() {
     assert_eq!(k.collect_retired(Duration::ZERO).pending, 0);
     assert!(live.lock().unwrap().values().all(|count| *count == 0));
 }
+
+#[test]
+fn a_withdrawn_host_edit_cannot_publish_a_private_activation_or_change_a_later_edit() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::task::{Context, Poll, Waker};
+
+    let mut builder = KernelBuilder::new();
+    builder.register(Manifest::new("base"), |_| Ok(())).unwrap();
+    builder
+        .register_async(Manifest::new("extra"), |_| {
+            let mut wait = true;
+            Box::pin(std::future::poll_fn(move |_| {
+                if std::mem::take(&mut wait) {
+                    Poll::Pending
+                } else {
+                    Poll::Ready(Ok(()))
+                }
+            }))
+        })
+        .unwrap();
+    let kernel = builder.build();
+    let base = Target::from_ids(&["base"]);
+    let before = kernel.set_target("app", base.clone()).unwrap();
+    let target = Target::from_ids(&["base", "extra"]);
+    let allowed = Arc::new(AtomicBool::new(true));
+    let check = allowed.clone();
+    let mut edit = std::pin::pin!(kernel.set_target_checked_async(
+        "app",
+        target.clone(),
+        move |_| check.load(Ordering::SeqCst)
+    ));
+    let mut cx = Context::from_waker(Waker::noop());
+    assert!(edit.as_mut().poll(&mut cx).is_pending());
+    allowed.store(false, Ordering::SeqCst);
+    assert!(matches!(
+        edit.as_mut().poll(&mut cx),
+        Poll::Ready(Err(ReconcileError::Prepare(PrepareError::InvalidTarget(_))))
+    ));
+    assert_eq!(
+        kernel.target_report("app").unwrap().revision,
+        before.revision
+    );
+    assert_eq!(revision(&kernel, "extra"), None);
+    assert_eq!(kernel.scope_usage("app").unwrap().component_instances, 1);
+    let mut no_change = std::pin::pin!(kernel.set_target_checked_async("app", base, |_| false));
+    assert!(matches!(
+        no_change.as_mut().poll(&mut cx),
+        Poll::Ready(Err(ReconcileError::Prepare(PrepareError::InvalidTarget(_))))
+    ));
+    let mut fresh = std::pin::pin!(kernel.set_target_async("app", target));
+    assert!(fresh.as_mut().poll(&mut cx).is_pending());
+    assert!(matches!(fresh.as_mut().poll(&mut cx), Poll::Ready(Ok(_))));
+    assert!(revision(&kernel, "extra").is_some());
+}

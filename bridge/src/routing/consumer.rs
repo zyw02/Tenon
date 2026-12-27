@@ -59,11 +59,25 @@ struct Router<S> {
     peers: Arc<BTreeSet<String>>,
     changes: tokio::sync::watch::Sender<()>,
     local: Option<provider::Provider<S>>,
+    local_gateway: bool,
     remote: bool,
     origin: String,
     membership: Mutex<Option<Observed>>,
     watch_interval: Duration,
     inspector: inspect::Inspector,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Local {
+    None,
+    Embedded,
+    Gateway,
+}
+
+enum LocalRequest {
+    Exchange(Request),
+    Handoff(Transfer),
+    Recover(Recover),
 }
 
 impl<S: LocalService> Pool<S>
@@ -78,14 +92,14 @@ where
         callers: &[Id],
         providers: &[&str],
     ) -> Result<()> {
-        self.install(builder, component, callers, Some(providers), false)?;
+        self.install(builder, component, callers, Some(providers), Local::None)?;
         Ok(())
     }
 
     /// Offer the same ctx API when the implementation lives in this process.
     /// No membership source, listener or connection is needed.
     pub fn local(&self, builder: &mut NodeBuilder, component: Id, callers: &[Id]) -> Result<Drain> {
-        self.install(builder, component, callers, None, true)
+        self.install(builder, component, callers, None, Local::Embedded)
     }
 
     /// Expose both a local implementation and remote instances, with no
@@ -97,7 +111,13 @@ where
         callers: &[Id],
         providers: &[&str],
     ) -> Result<Drain> {
-        self.install(builder, component, callers, Some(providers), true)
+        self.install(
+            builder,
+            component,
+            callers,
+            Some(providers),
+            Local::Embedded,
+        )
     }
 
     fn install(
@@ -106,7 +126,7 @@ where
         component: Id,
         callers: &[Id],
         providers: Option<&[&str]>,
-        local: bool,
+        local: Local,
     ) -> Result<Drain> {
         self.install_with(
             builder,
@@ -128,12 +148,33 @@ impl Pool<Incremental> {
         component: Id,
         callers: &[Id],
     ) -> Result<()> {
+        self.install_image(builder, component, callers, Local::None)
+    }
+
+    /// Make an optional in-process gateway available alongside remote ones.
+    /// The gateway must authorize this exact router when it is registered.
+    pub fn consume_incremental_with_local_gateway(
+        &self,
+        builder: &mut NodeBuilder,
+        component: Id,
+        callers: &[Id],
+    ) -> Result<()> {
+        self.install_image(builder, component, callers, Local::Gateway)
+    }
+
+    fn install_image(
+        &self,
+        builder: &mut NodeBuilder,
+        component: Id,
+        callers: &[Id],
+        local: Local,
+    ) -> Result<()> {
         self.install_with(
             builder,
             component,
             callers,
             Some(&[]),
-            false,
+            local,
             |ctx, slot, router| ctx.provide_named::<Incremental>(slot, RoutingApi(router)),
         )?;
         Ok(())
@@ -147,7 +188,7 @@ impl<S: ServiceContract> Pool<S> {
         component: Id,
         callers: &[Id],
         providers: Option<&[&str]>,
-        local: bool,
+        local: Local,
         publish: fn(&mut Ctx<'_, plugin_sdk::Setup>, Id, Arc<Router<S>>) -> plugin_sdk::StartResult,
     ) -> Result<Drain> {
         self.profile_valid()?;
@@ -158,7 +199,8 @@ impl<S: ServiceContract> Pool<S> {
         let endpoint = self.endpoint;
         let slot = endpoint.proxy;
         let source = endpoint.source;
-        if local && source.name == Some(self.name) {
+        let embedded = local == Local::Embedded;
+        if embedded && source.name == Some(self.name) {
             return Err("local routing proxy shadows the implementation".into());
         }
         let peers = if let Some(providers) = providers {
@@ -166,7 +208,7 @@ impl<S: ServiceContract> Pool<S> {
         } else {
             BTreeSet::new()
         };
-        if local {
+        if embedded {
             // A mixed or local pool has two distinct addresses. Apply
             // isolation to the proxy and to its implementation separately.
             builder.profiles.protected.insert(source);
@@ -190,17 +232,21 @@ impl<S: ServiceContract> Pool<S> {
             .provide_named::<DiscoveryService>(slot, 0)
             .provide_named::<S>(slot, S::MINOR)
             .scheduled(builder.limits.schedule()?);
-        if local {
+        if embedded {
             manifest = manifest.inject::<S>(S::MINOR);
+        }
+        if local == Local::Gateway {
+            manifest = manifest
+                .uses_optional_named::<RecoveryGatewayService>(name, RecoveryGatewayService::MINOR);
         }
         if let Some(store) = store {
             manifest = manifest
                 .uses_optional_named::<BindingStoreService>(store, 0)
                 .provide_named::<AffinityControlService>(slot, AffinityControlService::MINOR);
-            if local && self.contract.handoff {
+            if embedded && self.contract.handoff {
                 manifest = manifest.uses_optional_named::<BindingHandoffService>(store, 0);
             }
-            if local && self.contract.recovery.is_some() {
+            if embedded && self.contract.recovery.is_some() {
                 manifest = manifest.uses_optional_named::<BindingRecoveryService>(store, 0);
             }
         }
@@ -221,19 +267,20 @@ impl<S: ServiceContract> Pool<S> {
                 callers: callers.clone(),
                 peers: peers.clone(),
                 changes: notices.clone(),
-                local: if local {
+                local: if embedded {
                     Some(provider::Provider::<S>::new(
                         host.clone(),
                         pool.clone(),
                         endpoint,
                         name,
                         store,
-                        true,
+                        provider::Authority::Embedded,
                         gate.clone(),
                     )?)
                 } else {
                     None
                 },
+                local_gateway: local == Local::Gateway,
                 remote,
                 origin: format!("{:032x}", u128::from_be_bytes(nonce)),
                 membership: Default::default(),
@@ -351,6 +398,40 @@ impl<S: ServiceContract> Router<S> {
         }
     }
 
+    fn targets_local_gateway(&self, instance: &InstanceId) -> Result<bool> {
+        if !self.local_gateway {
+            return Ok(false);
+        }
+        locator::tagged_for(instance, &self.host.node()?.id)
+    }
+
+    async fn invoke_local_gateway(
+        &self,
+        ctx: &Ctx<'_, Call>,
+        request: LocalRequest,
+    ) -> Result<Option<Reply>> {
+        let Some(gateway) = ctx.get_named::<RecoveryGatewayService>(self.name)? else {
+            return Ok(None);
+        };
+        let deadline = ctx.deadline().ok_or(ScheduleError::InvalidConfiguration)?;
+        let result = tokio::time::timeout_at(deadline.into(), async {
+            match request {
+                LocalRequest::Exchange(req) if self.pool.issuer.is_some() => {
+                    gateway.exchange_protected(req).await
+                }
+                LocalRequest::Exchange(req) => gateway.exchange(req).await,
+                LocalRequest::Handoff(req) => gateway.handoff(req).await,
+                LocalRequest::Recover(req) => gateway.recover(req).await,
+            }
+        })
+        .await;
+        match result {
+            Ok(Ok(reply)) => Ok(Some(reply)),
+            Ok(Err(error)) if error.is::<ScheduleError>() => Err(error),
+            _ => Err(OutcomeUnknown.into()),
+        }
+    }
+
     async fn selected(
         &self,
         ctx: &Ctx<'_, Call>,
@@ -442,16 +523,32 @@ impl<S: ServiceContract> RoutingApi<S> {
         let inspect::Listing {
             mut candidates,
             unconfirmed,
-            coverage,
+            mut coverage,
             refresh,
         } = if self.remote {
             within(ctx, self.inspect(ctx, &node, None)).await?
         } else {
             inspect::Listing::default()
         };
-        if let Some(local) = &self.local
-            && let Ok(candidate) = local.candidate(ctx)
-        {
+        let local = if self.local_gateway {
+            let inspect = LocalRequest::Exchange(Request {
+                contract: self.pool.clone(),
+                action: Action::Inspect,
+            });
+            match self.invoke_local_gateway(ctx, inspect).await {
+                Ok(Some(Reply::Candidate(candidate))) => Some(candidate),
+                Ok(None | Some(Reply::Rejected(RouteError::Unavailable))) => None,
+                _ => {
+                    coverage.unanswered = coverage.unanswered.saturating_add(1);
+                    None
+                }
+            }
+        } else {
+            self.local
+                .as_ref()
+                .and_then(|local| local.candidate(ctx).ok())
+        };
+        if let Some(candidate) = local {
             let at = candidates
                 .binary_search_by(|c| c.instance.cmp(&candidate.instance))
                 .err()
@@ -475,7 +572,7 @@ impl<S: ServiceContract> Discovery for RoutingApi<S> {
 
     async fn watch(&self, ctx: &Ctx<'_, Call>, previous: Snapshot) -> Result<Snapshot> {
         let ctx = &ctx.with_timeout(self.host.node()?.limits.timeout);
-        self.authorize(ctx)?;
+        let node = self.authorize(ctx)?;
         // Subscribe before sampling. Changes during a probe remain pending.
         // Notifications only schedule another authorized read. They cannot
         // declare a peer absent or give an old instance a new grant.
@@ -484,6 +581,7 @@ impl<S: ServiceContract> Discovery for RoutingApi<S> {
         // have independent timers in case that observer goes away.
         let mut notified = self.changes.receiver_count() == 0;
         let mut changes = self.changes.subscribe();
+        let mut catalog = self.local_gateway.then(|| node.observe()).transpose()?;
         let budget = ctx
             .deadline()
             .ok_or(ScheduleError::InvalidConfiguration)?
@@ -528,6 +626,17 @@ impl<S: ServiceContract> Discovery for RoutingApi<S> {
                     }
                     tokio::select! {
                         _ = changes.changed() => return Ok(true),
+                    local = async {
+                        match &mut catalog {
+                            Some(cursor) => cursor.changed().await,
+                            None => std::future::pending().await,
+                        }
+                    } => {
+                        if local.is_ok() {
+                            return Ok(true);
+                        }
+                        catalog = None;
+                    }
                         _ = tokio::time::sleep_until(due) => {},
                     }
                 }
@@ -609,26 +718,33 @@ impl<S: ServiceContract> AffinityControl for RoutingApi<S> {
         {
             return local.recover_binding(ctx, principal, request).await;
         }
-        if !self.remote {
-            return Err(RouteError::Unavailable.into());
-        }
-        let grant = self.selected(ctx, &request.destination, false).await?;
-        if !lock(&grant.wire.routes)
-            .get(self.name)
-            .is_some_and(|offer| offer.recovery(grant.stamp.lease))
-        {
-            return Err(AffinityError::Unsupported.into());
-        }
-        let proxy = self.proxy::<RecoveryGatewayService>(&grant)?;
+        let destination = request.destination.clone();
         let input = Recover {
             contract: self.pool.clone(),
             principal,
             request,
         };
-        match within(ctx, proxy.recover(ctx, input))
-            .await
-            .map_err(|_| OutcomeUnknown)?
-        {
+        let reply = if self.targets_local_gateway(&destination)? {
+            self.invoke_local_gateway(ctx, LocalRequest::Recover(input))
+                .await?
+                .ok_or(RouteError::Unavailable)?
+        } else {
+            if !self.remote {
+                return Err(RouteError::Unavailable.into());
+            }
+            let grant = self.selected(ctx, &destination, false).await?;
+            if !lock(&grant.wire.routes)
+                .get(self.name)
+                .is_some_and(|offer| offer.recovery(grant.stamp.lease))
+            {
+                return Err(AffinityError::Unsupported.into());
+            }
+            let proxy = self.proxy::<RecoveryGatewayService>(&grant)?;
+            within(ctx, proxy.recover(ctx, input))
+                .await
+                .map_err(|_| OutcomeUnknown)?
+        };
+        match reply {
             Reply::Claimed(BindingState::Active(binding)) if binding == intended => Ok(binding),
             Reply::AffinityRejected(error) => Err(error.into()),
             Reply::Rejected(error) => Err(error.into()),
@@ -668,20 +784,26 @@ impl<S: ServiceContract> AffinityControl for RoutingApi<S> {
         {
             local.claim(ctx, &instance, &key, &principal).await?
         } else {
-            let grant = self.selected(ctx, &instance, false).await?;
-            let proxy = self.proxy(&grant)?;
             let request = Request {
                 contract: self.pool.clone(),
                 action: Action::Claim {
-                    instance,
+                    instance: instance.clone(),
                     key,
                     principal,
                 },
             };
-            match within(ctx, self.exchange(ctx, &proxy, request))
-                .await
-                .map_err(|_| OutcomeUnknown)?
-            {
+            let reply = if self.targets_local_gateway(&instance)? {
+                self.invoke_local_gateway(ctx, LocalRequest::Exchange(request))
+                    .await?
+                    .ok_or(RouteError::Unavailable)?
+            } else {
+                let grant = self.selected(ctx, &instance, false).await?;
+                let proxy = self.proxy(&grant)?;
+                within(ctx, self.exchange(ctx, &proxy, request))
+                    .await
+                    .map_err(|_| OutcomeUnknown)?
+            };
+            match reply {
                 Reply::Claimed(state) => state,
                 Reply::AffinityRejected(error) => return Err(error.into()),
                 Reply::Rejected(error) => return Err(error.into()),
@@ -762,31 +884,37 @@ impl<S: ServiceContract> Router<S> {
         {
             return local.transfer(ctx, expected, phase, principal).await;
         }
-        if !self.remote {
-            return Err(RouteError::Unavailable.into());
-        }
-        // Prepare reaches the old owner even during an approved drain.
-        // Commit is a fresh admission and must reach the chosen new owner.
-        let grant = self
-            .selected(ctx, destination, matches!(phase, Phase::Prepare))
-            .await?;
-        if !lock(&grant.wire.routes)
-            .get(self.name)
-            .is_some_and(|offer| offer.handoff(grant.stamp.lease))
-        {
-            return Err(AffinityError::Unsupported.into());
-        }
-        let proxy = self.proxy::<GatewayService>(&grant)?;
+        let destination = destination.clone();
+        let preparing = matches!(phase, Phase::Prepare);
         let request = Transfer {
             contract: self.pool.clone(),
             principal,
             expected,
             phase,
         };
-        match within(ctx, proxy.handoff(ctx, request))
-            .await
-            .map_err(|_| OutcomeUnknown)?
-        {
+        let reply = if self.targets_local_gateway(&destination)? {
+            self.invoke_local_gateway(ctx, LocalRequest::Handoff(request))
+                .await?
+                .ok_or(RouteError::Unavailable)?
+        } else {
+            if !self.remote {
+                return Err(RouteError::Unavailable.into());
+            }
+            // Prepare may reach the old owner during an approved drain.
+            // Commit needs a fresh admission on the chosen successor.
+            let grant = self.selected(ctx, &destination, preparing).await?;
+            if !lock(&grant.wire.routes)
+                .get(self.name)
+                .is_some_and(|offer| offer.handoff(grant.stamp.lease))
+            {
+                return Err(AffinityError::Unsupported.into());
+            }
+            let proxy = self.proxy::<GatewayService>(&grant)?;
+            within(ctx, proxy.handoff(ctx, request))
+                .await
+                .map_err(|_| OutcomeUnknown)?
+        };
+        match reply {
             Reply::Claimed(state) if state == receipt => Ok(state),
             Reply::AffinityRejected(error) => Err(error.into()),
             Reply::Rejected(error) => Err(error.into()),
@@ -837,11 +965,7 @@ impl<S: ServiceContract> Router<S> {
                 .deliver(ctx, instance.clone(), method, payload, principal, binding)
                 .await?;
         }
-        if !self.remote {
-            return Err(RouteError::Unavailable.into());
-        }
-        let grant = self.selected(ctx, instance, binding.is_some()).await?;
-        let proxy = self.proxy(&grant)?;
+        let bound_call = binding.is_some();
         let req = Request {
             contract: self.pool.clone(),
             action: Action::Deliver {
@@ -854,11 +978,23 @@ impl<S: ServiceContract> Router<S> {
         };
         // Never reselect or replay after entering the exchange. A lost reply
         // or indeterminate execution error needs application reconciliation.
-        let deadline = ctx.deadline().ok_or(ScheduleError::InvalidConfiguration)?;
-        match tokio::time::timeout_at(deadline.into(), self.exchange(ctx, &proxy, req))
-            .await
-            .map_err(|_| OutcomeUnknown)?
-        {
+        let reply = if self.targets_local_gateway(instance)? {
+            Ok(self
+                .invoke_local_gateway(ctx, LocalRequest::Exchange(req))
+                .await?
+                .ok_or(RouteError::Unavailable)?)
+        } else {
+            if !self.remote {
+                return Err(RouteError::Unavailable.into());
+            }
+            let grant = self.selected(ctx, instance, bound_call).await?;
+            let proxy = self.proxy(&grant)?;
+            let deadline = ctx.deadline().ok_or(ScheduleError::InvalidConfiguration)?;
+            tokio::time::timeout_at(deadline.into(), self.exchange(ctx, &proxy, req))
+                .await
+                .map_err(|_| OutcomeUnknown)?
+        };
+        match reply {
             Ok(Reply::Completed(value)) => Ok(value),
             Ok(Reply::Rejected(e)) => Err(e.into()),
             Ok(Reply::AffinityRejected(e)) => Err(e.into()),

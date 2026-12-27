@@ -110,6 +110,8 @@ pub struct LinkLoad {
 }
 pub(crate) struct Wire {
     #[cfg(feature = "routing")]
+    pub membership: std::sync::OnceLock<crate::routing::MemberPermit>,
+    #[cfg(feature = "routing")]
     pub routes: Mutex<BTreeMap<String, crate::routing::GatewayOffer>>,
     driver: Option<tokio::runtime::Handle>,
     pub local: Address,
@@ -136,6 +138,13 @@ pub(crate) struct Wire {
     pub(crate) delivered: std::sync::OnceLock<tokio::sync::watch::Sender<u64>>,
 }
 impl Wire {
+    pub(crate) fn admitting(&self) -> bool {
+        #[cfg(feature = "routing")]
+        if let Some(permit) = self.membership.get() {
+            return permit.current(&self.peer.id);
+        }
+        true
+    }
     pub fn new(
         local: Address,
         peer: Address,
@@ -149,6 +158,8 @@ impl Wire {
             Arc::new(Self {
                 #[cfg(feature = "routing")]
                 routes: Default::default(),
+                #[cfg(feature = "routing")]
+                membership: Default::default(),
                 driver: tokio::runtime::Handle::try_current().ok(),
                 local,
                 peer,
@@ -568,9 +579,16 @@ impl Job {
         if self.deadline <= Instant::now() {
             return wire.reject(g.seq, g.lease, &g.version, &self.id, "deadline_exceeded");
         }
-        let mut response =
-            g.endpoint
-                .run(self.msg.take().expect("first poll"), parent, self.deadline);
+        let message = self.msg.take().expect("first poll");
+        #[cfg(feature = "tls")]
+        let session_request = matches!(
+            &message.message().body,
+            Body::Request { key, .. } if key == crate::sessions::KEY
+        );
+        let response = g.endpoint.run(message, parent, self.deadline);
+        #[cfg(feature = "tls")]
+        let response = crate::sessions::with_caller(session_request, &wire, response);
+        tokio::pin!(response);
         let reply = tokio::select! {biased;
             result=&mut response=>result?,
             _=g.cancelled.cancelled()=>{
@@ -642,6 +660,7 @@ impl Exchange for Outgoing {
                     return Err(ScheduleError::DeadlineExceeded.into());
                 }
                 wire.transmit(Frame::new(Tag::Request, seq, self.lease, bytes))?;
+                parent.mark_submitted();
                 outgoing.seq = seq;
                 outgoing.calls.insert(
                     request_id.clone(),

@@ -100,14 +100,14 @@ let drain = pool.provide(&mut backend, "inbound", &[])?;
 
 自定义适配器属于受信宿主的一部分。底座检查两个依赖是否配对。适配器负责鉴别调用者和对端、校验授权与实例代次、执行撤销，并在调用结束后释放资源。
 
-## 用普通插件发现节点
+## 节点发现插件的工作原理
 
 节点发现和业务实例发现分两步完成。
 
 1. 发现插件通过 `ctx.provide_named::<NodeSourceService>` 登记本机服务。它决定从何处列出节点、怎样等待变化、怎样补齐遗漏。可以读取 Kubernetes EndpointSlice、服务目录或静态配置，也可以通过 `ctx.get_named` 组合其他插件的结果。平台客户端、访问凭据和筛选规则留在对应插件及部署配置里。
 2. 本机按独立的信任配置审查候选节点，连接经过认证的对端，并按作用域、导入导出池、服务及方法检查真实提供者。业务插件通过 `ctx.instances`、`ctx.watch_instances` 获取自己能用的实例，选择后用 `ctx.at` 调用。只有 Pod 地址时还没有可调用的业务实例。
 
-### 编写一个节点源
+### 需要接入其他发现系统时如何扩展
 
 下面是一个只依赖 SDK 的固定清单插件。把 `next` 换成外部查询就能接入动态来源。宿主将 `settings` 加入本机 `Target`，也可以先启动空池，稍后再激活它。
 
@@ -152,7 +152,7 @@ fn register(builder: &mut host::KernelBuilder) -> Result<()> {
 
 ### 装配信任边界和传输
 
-消费和提供两端均可安装发现插件，分别观察各自需要的对端。选择来源的宿主代码只执行一次。下面的例子假定 `trusted` 是部署方独立提供的受信身份映射，其中含预期的地址、TLS 服务名和 DER 叶证书。发现源没有权力发放这些授权。
+每份参与跨节点通信的底座都可以安装发现插件，读取自己需要的节点清单。选择来源的宿主代码只执行一次。下面的例子假定 `trusted` 是部署方独立提供的受信身份映射，其中含预期的地址、TLS 服务名和 DER 叶证书。发现源没有权力发放这些授权。
 
 ```rust
 use bridge::routing::{Member, Network};
@@ -360,20 +360,32 @@ let current = route.recover(&old, &destination, &evidence_ref).classified().awai
 
 默认构建的 `plugin-host` 提供 `kernel` 命令。每份 `kernel serve` 进程只启动一份内核。普通数组配置沿用本机路径。对象配置中的 `plugins` 使用相同的插件行，`bridge` 选择跨进程装配，`execution` 可独立启用受管阻塞任务。只需要本机宿主时可用 `cargo run --locked -p plugin-host --no-default-features --bin kernel -- prepare` 构建，遇到含 `bridge` 的配置会报错。
 
-以下两份示例分别用于查询端和标签提供端。调用插件以 `inject_named(SiteLabelService, "labels")` 声明具名依赖。`inventory` 是两个部署中各自的发现插件。本机复测时先在独立插件目录启动租约服务，配置为 `[{"id":"registry","name":"registry","config":"127.0.0.1:7700"}]`。这套 UDP 租约服务只用于隔离测试。实际部署时替换发现插件及其 `config`，业务契约与具名依赖保持不变。
+### 从 SDK 选择节点发现插件
+
+通常直接使用 SDK 随附的发现插件。部署人员选择一种，构建、校验并安装到启用 Bridge 的每份底座上。业务插件只声明自己要用的服务。`bridge.source` 填本地插件的 ID。
+
+~~~sh
+kernel build discovery-static --standard --dist dist
+# Kubernetes 环境改用下面的插件
+kernel build discovery-kubernetes --standard --dist dist
+~~~
+
+`--standard` 只查找当前 SDK 中包含的源码。它与 `--src` 互斥，不会自动安装插件。Kubernetes 插件是独立的 Cargo 工程，首次构建需要准备其锁定依赖。它的依赖不会进入本地模式的内核。
+
+以下两份 Profile 使用固定清单。第一份底座装入 `reader`，第二份装入 `site-provider`。`reader` 以 `inject_named(SiteLabelService, "labels")` 声明依赖。服务仍由原插件开放，不需要实现网络协议。增减节点时更新清单，重新导入 Profile 后加载发现插件。
 
 <!-- repository-only -->
-`registry`、`inventory`、`reader` 的示例源码见[验收插件](../../verification/distributed-profile/fixtures/)，标签提供端使用 [site_provider.rs](../../sdk/interop/tests/site_provider.rs)。
+示例见[查询插件](../../verification/distributed-profile/fixtures/reader.rs)和[标签插件](../../sdk/interop/tests/site_provider.rs)。另有[单机测试](../../verification/distributed-profile/standard.py)用独立的注册进程模拟租约到期。
 <!-- /repository-only -->
 
 ~~~json
 {
   "plugins": [
-    {"id":"inventory","name":"inventory","config":{"registry":"127.0.0.1:7700","role":"front","id":"reader1","incarnation":"r1"}},
+    {"id":"discovery-static","name":"discovery-static","config":{"nodes":[{"id":"worker1","incarnation":"w1","address":"127.0.0.1:7701"}]}},
     {"id":"reader","name":"reader"}
   ],
   "bridge": {
-    "id":"reader1","scope":"lab","source":"inventory","timeout_ms":5000,
+    "id":"reader1","scope":"lab","source":"discovery-static","timeout_ms":5000,
     "tls":{"ca":"ca.der","certificate":"self.der","key":"self.key.der"},
     "peer_group":{"pins":"pins","capacity":16,"server_suffix":"test","imports":["labels"]},
     "pools":[{"name":"labels","namespace":"site","service":"site.labels","methods":["lookup"],"callers":["reader"]}]
@@ -384,11 +396,11 @@ let current = route.recover(&old, &destination, &evidence_ref).classified().awai
 ~~~json
 {
   "plugins": [
-    {"id":"inventory","name":"inventory","config":{"registry":"127.0.0.1:7700","role":"worker","id":"worker1","incarnation":"w1","address":"127.0.0.1:7701"}},
+    {"id":"discovery-static","name":"discovery-static","config":{"nodes":[{"id":"reader1","incarnation":"r1"}]}},
     {"id":"site-provider","name":"site-provider","config":"north"}
   ],
   "bridge": {
-    "id":"worker1","scope":"lab","source":"inventory","listen":"127.0.0.1:7701",
+    "id":"worker1","scope":"lab","source":"discovery-static","listen":"127.0.0.1:7701",
     "tls":{"ca":"ca.der","certificate":"self.der","key":"self.key.der"},
     "peer_group":{"pins":"pins","capacity":16,"exports":["labels"]},
     "pools":[{"name":"labels","namespace":"site","service":"site.labels","methods":["lookup"],"provider":"site-provider"}]
@@ -398,20 +410,64 @@ let current = route.recover(&old, &destination, &evidence_ref).classified().awai
 
 每个节点使用独立的可信插件目录。先准备证书、密钥和对端公钥证书，再用 `kernel profile live --file live.json --plugins DIR` 导入配置。对每个本地制品执行 `kernel check` 和 `kernel install`，启动 `kernel serve --profile live --plugins DIR`。安装和管理命令使用相同的 `--profile` 与 `--plugins`。查询端就绪后可从另一终端执行 `kernel call site.reader read 45 --profile live --plugins DIR`。查询插件通过 `ctx.instances("labels")` 和 `ctx.at::<SiteLabelService>(...)` 调用对端，返回 `["north-45"]`。
 
+### 在 Kubernetes 上自动跟随扩缩容
+
+将前例的发现插件换成以下条目，把 `bridge.source` 改为 `discovery-kubernetes`。下例中的 `local` 使用本 Pod 的名称。`port` 使用 Service 的端口名。每个 Pod 都要有自己的证书，`peer_group` 仍按本地授权确认对端的 Pod 名称和 UID。
+
+~~~json
+{
+  "id":"discovery-kubernetes",
+  "name":"discovery-kubernetes",
+  "config":{
+    "local":"reader1", "namespace":"lab", "service":"workers", "port":"bridge",
+    "family":"ipv4", "poll_ms":500, "request_timeout_ms":1000,
+    "cluster":{"kind":"in-cluster"}
+  }
+}
+~~~
+
+在 Profile 顶层开启共享阻塞任务池，例如 `"execution":{"blockingWorkers":2,"queueCapacity":12,"queueBytes":262144,"timeoutMs":3000}`。将 Bridge 的查询时限设得比轮询间隔和请求时限之和更长。插件用受管任务读取 API，不创建私有线程。Pod 的 ServiceAccount 只需目标命名空间下 `discovery.k8s.io` 的 `endpointslices` 资源的 `list` 权限。插件每轮读取挂载的令牌和 CA。集群外的测试可用 `{"kind":"explicit","server":"https://127.0.0.1:6443","server_name":"kubernetes","ca_file":"/run/kube/ca.crt","token_file":"/run/kube/token"}` 指定 API。
+
+插件按 Service 选择 EndpointSlice，只接受所选地址族和命名端口。Pod 名称标识节点，UID 区分同名 Pod 的不同运行周期。未就绪的节点退出候选，仍能服务的终止中节点进入排空。一次读取的所有分页必须具有相同的资源版本。超时、页码重复、清单不完整时不发布部分结果。Bridge 根据来源的有效期决定何时撤回路由。证书的签发、分发和轮换仍由部署环境负责。
+
 ### 从地址到可调用实例
 
 1. `source` 指向本机一个已启用的根插件。插件用 `ctx.provide::<NodeSourceService>` 提供未命名服务。Bridge 在确认归属和激活版本后调用 `next(0)` 取全量。来源实现可以先 `ctx.subscribe` 再读取全量，用 `ctx.publish` 唤醒等待者，或者直接等待外部变化。`NodeSourceService` 本身不发布事件。空返回确认旧清单仍有效，首次读取须返回全量。重列、变化、失效和来源换代的规则与常驻插件相同。
 2. 本地配置决定信任。`peer_group` 的 `capacity` 限制一份清单中的节点数，范围为 1 到 4096。`pins` 目录由独立的部署方管理。示例中查询端需要 `pins/worker1.w1.der`，提供端需要 `pins/reader1.r1.der`，内容为对端 DER 叶证书。文件名两段均为 1 到 63 字节的单个小写 DNS 标签。相对路径以插件目录为基准。缺失的凭据跳过该节点，非法清单撤下整个来源视图。工作负载代号在发现插件重载期间应保持稳定。重建工作负载时换代，并为新代号签发独立证书。
 3. 有 `server_suffix` 的一端拨号，校验服务名 `<节点名>.<后缀>`。另一端绑定 `listen`。发现插件提供当前可连接的 `IP:端口`，应先按本地策略过滤地址。双方检查信任链、确切证书、作用域与池权限。`peer_group` 在新快照和等待期间重新检查信任目录，正常间隔一秒。长轮询期间的复核共用该请求的截止时间。复核超时会撤回旧清单并重新请求全量。单个订阅最多保留一个在途的文件读取任务，挂载本身仍需设置 I/O 超时。信任文件变更到本地撤回之间有检测和处理延迟。撤权按本地生效点判断，已准入的调用可继续完成。应将凭据以原子替换方式发布。
 4. 固定成员可用 `peers` 数组替代 `peer_group`。每项写 `id`、`certificate` 和允许的 `imports` 或 `exports`。拨号端改用完整的 `server` 名称。节点地址仍由发现插件提供。固定成员的凭据随宿主启动读取。两种成员配置互斥。
-5. 每个池绑定一个异步 `wire` 服务。`callers` 和 `provider` 二选一。仅消费池可选填 `watch_interval_ms`，取值为 100 至 1000 的整数，默认上限 1000。该参数只影响本机静默复查，不改变网络契约。宿主从本地已批准的镜像声明提取契约，核对方法、版本、签名及亲和要求。服务池名只在本地授权给声明了同名依赖的调用插件。即使 `discover` 配置允许同一命名空间，也不能绕过具名池、身份要求或内部目录。
-6. 对端完成握手并公布服务后，调用方通过 `ctx.instances` 查询本次调用可见的实例。节点名、连接代次、服务实例 ID 和会话绑定各自有独立生命周期。`kernel status` 中的 `bridge.source` 表示源状态，`revision` 表示本机成员表版本，`links` 列出连接与服务，`directory` 表示目录服务已装配。目录后端能否读写仍需按请求检查。不要用一次就绪观察替代每次调用的准入检查。
+5. 每个池绑定一个异步 `wire` 服务。`callers` 列出本地可以使用这个池的插件，`provider` 指定哪个本地插件开放服务。两者至少指定一个。两者都填时，同一次查询可以看到本地和远端实例。配置了 `callers` 的池可选填 `watch_interval_ms`，取值为 100 至 1000 的整数，默认上限 1000。该参数只影响本机静默复查，不改变网络契约。宿主从本地已批准的镜像声明提取契约，核对方法、版本、签名及亲和要求。服务池名只在本地授权给声明了同名依赖的调用插件。即使 `discover` 配置允许同一命名空间，也不能绕过具名池、身份要求或内部目录。
+6. 对端完成握手并公布服务后，插件通过 `ctx.instances` 查询本次调用可见的实例。节点名、连接代次、服务实例 ID 和会话绑定各自有独立生命周期。`kernel status` 中的 `bridge.source` 表示源状态，`revision` 表示本机成员表版本，`links` 列出连接与服务，`directory` 表示目录服务已装配。目录后端能否读写仍需按请求检查。不要用一次就绪观察替代每次调用的准入检查。
 
 滚动替换同名节点时，单看本机的连接就绪或目录可查，仍可能碰到另一端撤销旧连接。可以在部署侧读取两端的 `kernel status`。动态成员的 `bridge.links[节点名].incarnation` 是本机已接受的工作负载代号，`draining` 是该成员的排空标志，`epoch` 标识本机的一次连接。检查目标成员的代号与预期一致，再检查连接和所需通告。其他成员变化也会推进整表修订。排空可以保留原连接，仅重连也可以保留原节点代号。宿主可用 `node.routing_links()` 读取同一份成员表中各自对应的连接状态，不复制证书。状态采样不保证请求到达时仍可用。写入遇到 `OutcomeUnknown` 时，按业务键核对结果，避免盲目补发。
 
 节点和业务插件可以独立上线、下线。标准宿主的 `peers` 和 `peer_group` 都从节点源获取清单。成员获准接入时可能还没有装载对应的服务插件，也可能刚刚撤下它。当前没有服务通告的节点不贡献实例。最后一个提供者退出后，`ctx.instances(pool)` 返回空候选，`ctx.watch_instances` 能观察到这个变化。调用旧实例会得到 `Unavailable`，待确认数另见 `unconfirmed`。
 
 存在同名通告却没有兼容的主版本、调用方法或必要的身份保护能力时，不能向其发送业务请求。若全池只有不兼容的通告且没有待确认的应答，查询返回 `Unsupported`。使用 Bridge 的常驻 API 明确指定固定提供方列表时，也保留原先对缺失通告的 `Unsupported` 诊断。任何情况下都不能借节点在线绕过服务授权。
+
+### 跨底座调用、事件和插件启停
+
+普通服务按池开放。没有亲和要求时，调用可以只用服务和实例 ID，不需要目录插件。一个池同时配置 `callers` 和 `provider` 时，本地实例和远端实例一起出现在 `ctx.instances` 中。同一个本地服务对外开放后，其他底座看到的仍是同一个实例 ID。开始排空、结束绑定和挂起新请求时，两条路径共用同一份状态。
+
+**连接。** 两端默认使用双向认证的 TLS。需要 WebSocket 时，在两端的 `bridge` 中选择 `"transport":"wss"`。节点清单仍使用 `IP:端口`。Bridge 核对证书后，通过 `/bridge` 升级连接，协商 `kernel.bridge.1`。这两个传输方式使用同一套节点授权和实例路由。目录连接仍使用单独的 TLS 配置。状态中的 `dial_failure` 区分能确认的网络、身份和协议问题。证书或协议错误会降低重试频率。只有断连而没有足够信息时，不能从这个字段推断证书失效。
+
+**事件。** 在 `peers` 的每个条目或 `peer_group` 上列出允许的方向。例如一端设置 `"events":{"send":["probe/notify"]}`，另一端设置 `"events":{"receive":["probe/notify"]}`。两边的插件都需要声明一致的事件名、类型、版本和模式。Bridge 只转发获准的事件，不会把收到的同一事件发回原连接。只有事件的 Profile 可以省略服务池。`kernel status` 的 `listener_count` 表示对端公布的监听器数量。同步事件和同步服务需要网络 I/O 在等待回复时继续运行，正式宿主按同一份 Profile 选择执行器。嵌入式宿主可先 `HostStartup::read`，检查 `uses_bridge()` 后在有计时器和 I/O 的 Tokio 多线程运行时上 `start().await`。
+
+**按需启动已安装的插件。** 只有具名 `peers` 能授予这项权限。假设第二份底座已经安装了 `site-provider`，希望第一份底座连入后才加载它。两端保留前面的服务池和发现配置，用下列对应的 `peers` 替换各自的 `peer_group`。
+
+~~~json
+[{"id":"worker1","certificate":"pins/worker1.w1.der","server":"worker1.test",
+  "imports":["labels"],"start_plugins":["site-provider"]}]
+~~~
+
+~~~json
+[{"id":"reader1","certificate":"pins/reader1.r1.der",
+  "exports":["labels"],"allow_plugins":["site-provider"]}]
+~~~
+
+第二份底座在本机核实制品和配置，第一份底座只能选择已准许的插件 ID。节点清单本身不授予启动权。插件只能由一条具名连接管理。发现、认证、目录、需要交接保护的服务和拥有子插件的行不能交给该连接启停。断开时撤销这条连接的插件和服务。重连时按新连接重新申请，不能沿用旧 ID。
+
+检查 `bridge.activated_plugins` 可见已经激活的插件及对应节点。`links` 中的 `plugin_catalog` 是对端开放的清单，`unavailable_plugins` 是没有获准的请求项，`waiting_plugins` 包含仍在等待依赖的插件或配套服务，`selection_rejected` 表示请求遭到拒绝。要判断是否能接收服务请求，仍需检查服务清单。最终准入前被撤销的候选不会发布。已完成准入的候选如果遇到断连，走正常撤销流程。插件初始化过程中执行的外部操作仍需插件自行清理。
 
 ### 分开设置业务时限与连接保活
 

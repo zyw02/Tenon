@@ -102,13 +102,18 @@ impl Drain {
     }
 }
 
+pub(super) enum Authority {
+    Embedded,
+    Gateway { local_router: Option<Id> },
+}
+
 pub(super) struct Provider<S> {
     pub(super) host: Host,
     pub(super) pool: Contract,
     endpoint: Endpoint,
     name: Id,
     store: Option<Id>,
-    local: bool,
+    authority: Authority,
     id: InstanceId,
     drain: Drain,
     flights: Arc<handoff::Flights>,
@@ -158,6 +163,31 @@ impl<S: ServiceContract> Pool<S> {
         component: Id,
         consumers: &[&str],
     ) -> Result<Drain> {
+        self.provide_gateway(builder, component, consumers, None)
+    }
+
+    /// Admit the designated resident pool router through the same gateway.
+    /// Local and remote callers see one provider activation and drain.
+    pub fn provide_with_local_router(
+        &self,
+        builder: &mut NodeBuilder,
+        component: Id,
+        consumers: &[&str],
+        router: Id,
+    ) -> Result<Drain> {
+        if !valid(router) || router == component {
+            return Err("invalid local routing component".into());
+        }
+        self.provide_gateway(builder, component, consumers, Some(router))
+    }
+
+    fn provide_gateway(
+        &self,
+        builder: &mut NodeBuilder,
+        component: Id,
+        consumers: &[&str],
+        local_router: Option<Id>,
+    ) -> Result<Drain> {
         self.profile_valid()?;
         for id in self.peers(builder, consumers, true)? {
             export_gateway(
@@ -198,7 +228,7 @@ impl<S: ServiceContract> Pool<S> {
                 endpoint,
                 name,
                 store,
-                false,
+                Authority::Gateway { local_router },
                 gate.clone(),
             )?;
             ctx.provide_named::<RecoveryGatewayService>(name, provider)
@@ -215,7 +245,7 @@ impl<S: ServiceContract> Provider<S> {
         endpoint: Endpoint,
         name: Id,
         store: Option<Id>,
-        local: bool,
+        authority: Authority,
         drain: Drain,
     ) -> Result<Self> {
         let id = locator::issue(&host.node()?.id)?;
@@ -229,7 +259,7 @@ impl<S: ServiceContract> Provider<S> {
             endpoint,
             name,
             store,
-            local,
+            authority,
             drain,
             id,
             flights,
@@ -243,6 +273,13 @@ impl<S: ServiceContract> Provider<S> {
 
     fn accepting(&self) -> bool {
         self.drain.level.load(Ordering::Acquire) == OPEN && !self.flights.retiring()
+    }
+
+    fn allows_gateway_call(&self, ctx: &Ctx<'_, Call>) -> bool {
+        ctx.caller().is_none_or(|caller| {
+            matches!(self.authority, Authority::Gateway { local_router: Some(id) }
+                if id == caller.component() && caller.scope() == ctx.plugin_instance().scope())
+        })
     }
 
     pub(super) fn candidate(&self, ctx: &Ctx<'_, Call>) -> Result<Candidate> {
@@ -280,7 +317,7 @@ impl<S: ServiceContract> Provider<S> {
             .ok_or(RouteError::Unavailable)?;
         // The certifying handle must refer to this activation. The kernel
         // checks that again when the metadata is attached to the call.
-        if self.local {
+        if matches!(self.authority, Authority::Embedded) {
             Ok(node
                 .kernel
                 .service_named_at::<DiscoveryService>(&view, self.name)?
@@ -538,7 +575,7 @@ impl<S: ServiceContract> Gateway for Provider<S> {
     }
 
     async fn handoff(&self, ctx: &Ctx<'_, Call>, request: Transfer) -> Result<Reply> {
-        if ctx.caller().is_some() || !self.pool.supports(&request.contract) {
+        if !self.allows_gateway_call(ctx) || !self.pool.supports(&request.contract) {
             return Ok(Reply::Rejected(RouteError::Denied));
         }
         Ok(
@@ -567,7 +604,7 @@ impl<S: ServiceContract> RecoveryGateway for Provider<S> {
     }
 
     async fn recover(&self, ctx: &Ctx<'_, Call>, input: Recover) -> Result<Reply> {
-        if ctx.caller().is_some() || !self.pool.supports(&input.contract) {
+        if !self.allows_gateway_call(ctx) || !self.pool.supports(&input.contract) {
             return Ok(Reply::Rejected(RouteError::Denied));
         }
         Ok(
@@ -585,7 +622,7 @@ impl<S: ServiceContract> RecoveryGateway for Provider<S> {
 impl<S: ServiceContract> Provider<S> {
     async fn dispatch(&self, ctx: &Ctx<'_, Call>, request: Request) -> Result<Reply> {
         check_budget(ctx)?;
-        if ctx.caller().is_some() || !self.pool.supports(&request.contract) {
+        if !self.allows_gateway_call(ctx) || !self.pool.supports(&request.contract) {
             return Ok(Reply::Rejected(RouteError::Denied));
         }
         match request.action {

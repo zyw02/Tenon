@@ -29,6 +29,7 @@ Build in a trusted source workspace
   rebuild-host                           replace the executable only if the ABI matches
   sdk-id                                 print the local SDK compatibility ID
   build NAME [--src FILE] [--dist DIR]   compile a Rust file or Cargo.toml into dist/NAME
+  build NAME --standard [--dist DIR]     build the plugin shipped in the prepared kit
 
 Configure and install
   profile NAME [--file FILE]             show or import a profile for future loads
@@ -213,18 +214,17 @@ pub(crate) fn run() -> Result<()> {
         "dev" => return dev::run(&home, args.0),
         "build" => {
             let src = args.option("--src")?.map(PathBuf::from);
+            let standard = args.take("--standard");
             let dist = args.option("--dist")?.unwrap_or_else(|| "dist".into());
             let name = args.name()?;
             let _kit = ready_kit(&home)?;
-            return package::build(
-                &home,
-                name,
-                &match src {
-                    Some(src) => src,
-                    None => package::source(name)?,
-                },
-                Path::new(&dist),
-            );
+            let source = match (standard, src) {
+                (true, Some(_)) => return Err("--standard cannot be combined with --src".into()),
+                (true, None) => package::standard(&home, name)?,
+                (false, Some(src)) => src,
+                (false, None) => package::source(name)?,
+            };
+            return package::build(&home, name, &source, Path::new(&dist));
         }
         _ => (),
     }

@@ -24,8 +24,8 @@ use tokio::net::TcpListener;
 
 mod config;
 mod grants;
-use config::Directory;
 pub(super) use config::Spec;
+use config::{Directory, Transport};
 pub(super) use grants::Grants;
 
 const STORE: &str = "bridge.directory";
@@ -58,6 +58,7 @@ enum StoreLink {
 
 struct Listener {
     source: &'static str,
+    transport: Transport,
     tls: Tls,
     socket: Option<TcpListener>,
     peers: BTreeMap<String, (Member, Option<String>, Vec<u8>)>,
@@ -126,27 +127,27 @@ impl Group {
 impl Listener {
     fn follow(self, node: &Node) -> Result<Subscription> {
         let refresh = self.group.as_ref().map(|_| Duration::from_secs(1));
-        Network::new(node, self.tls, self.socket)?.follow_plugin(
-            self.source,
-            refresh,
-            move |record| {
-                if let Some(group) = &self.group {
-                    return group.approve(record);
+        let network = match self.transport {
+            Transport::Tls => Network::new(node, self.tls, self.socket)?,
+            Transport::Wss => Network::new_wss(node, self.tls, self.socket)?,
+        };
+        network.follow_plugin(self.source, refresh, move |record| {
+            if let Some(group) = &self.group {
+                return group.approve(record);
+            }
+            let Some((peer, server, pin)) = self.peers.get(&record.id) else {
+                return Err("unapproved member in discovery snapshot".into());
+            };
+            let mut member = peer.clone();
+            member.incarnation.clone_from(&record.incarnation);
+            Ok(Some(match server {
+                Some(server) => {
+                    let address = record.address.as_deref().ok_or("missing remote endpoint")?;
+                    member.dial_tls(address, server, pin.clone())
                 }
-                let Some((peer, server, pin)) = self.peers.get(&record.id) else {
-                    return Err("unapproved member in discovery snapshot".into());
-                };
-                let mut member = peer.clone();
-                member.incarnation.clone_from(&record.incarnation);
-                Ok(Some(match server {
-                    Some(server) => {
-                        let address = record.address.as_deref().ok_or("missing remote endpoint")?;
-                        member.dial_tls(address, server, pin.clone())
-                    }
-                    None => member.accept_tls(pin.clone()),
-                }))
-            },
-        )
+                None => member.accept_tls(pin.clone()),
+            }))
+        })
     }
 }
 
@@ -210,6 +211,7 @@ async fn prepare_links(
         };
         Some(Listener {
             source: profile::slot(source)?,
+            transport: spec.transport,
             tls: tls.clone(),
             socket,
             peers,
@@ -538,6 +540,10 @@ impl Running {
         });
         let describe = |link: &bridge::Status| {
             json!({"ready":link.connected && link.ready, "epoch":link.epoch,
+                "listener_count":link.listeners.len(),
+                "plugin_catalog":link.plugins, "unavailable_plugins":link.unavailable,
+                "waiting_plugins":link.waiting, "selection_rejected":link.rejected,
+                "dial_failure":link.dial_failure,
                 "services":link.services.iter().map(|s| json!({"key":s.key,"name":s.name})).collect::<Vec<_>>()})
         };
         let mut links = BTreeMap::new();
@@ -574,7 +580,25 @@ impl Running {
                 (!ids.is_empty()).then_some((name, ids))
             })
             .collect();
-        json!({"id":self.node.id(),"scope":self.node.scope(),"source":source,"revision":revision,"timing":timing,"links":links,
+        let activated: BTreeMap<_, _> = self
+            .node
+            .kernel()
+            .registry(self.node.scope())
+            .into_iter()
+            .flat_map(|view| {
+                view.components
+                    .iter()
+                    .filter(|c| c.state == host::ComponentState::Active)
+                    .filter_map(|c| {
+                        self.grants
+                            .spec
+                            .activation_owner(c.component)
+                            .map(|peer| (c.component, peer))
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        json!({"activated_plugins":activated,"id":self.node.id(),"scope":self.node.scope(),"transport":self.grants.spec.transport,"source":source,"revision":revision,"timing":timing,"links":links,
             "handoff_exports": exports,
             "planned_retirements": self.planned_retirements().collect::<Vec<_>>(),
             "directory":directory,
@@ -599,7 +623,7 @@ pub(super) async fn start(
     let grants = Grants::new(spec, &source, profile)?;
     let roots = grants.register(&mut builder, &mut contracts)?;
     let (listener, directory) = prepare_links(&mut builder, spec, &source.directory).await?;
-    let images = ProfileAssembly::register(
+    let mut images = ProfileAssembly::register(
         source,
         &spec.scope,
         builder.kernel(),
@@ -608,6 +632,8 @@ pub(super) async fn start(
         profile,
         Some(&grants),
     )?;
+    grants.register_events(&mut builder, &images.contracts)?;
+    grants.register_activations(&mut builder, &roots, &mut images.active)?;
     let node = builder.start(roots.target(&images.active)?).await?;
     let mut running = Running {
         node,

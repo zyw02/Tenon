@@ -40,7 +40,8 @@ cargo test --manifest-path "$build" --locked --all-targets --no-default-features
 cargo build --manifest-path "$build" --locked --no-default-features --example node
 python3 -B bridge/verification/processes.py "$demo" --local-only
 if "$cordis"; then
-    "$node" --test bridge/verification/events.test.mjs
+    "$node" --test bridge/verification/events.test.mjs bridge/verification/cordis-unload.test.mjs
+    "$node" --test bridge/verification/references.test.mjs
     "$node" bridge/verification/cordis-peer.mjs "$demo"
 fi
 if "$only_ipc"; then exit 0; fi
@@ -55,6 +56,8 @@ if "$cordis"; then
     "$node" bridge/verification/cordis-peer.mjs "$demo" --tls
     AIOS_NODE="$(command -v "$node")" cargo test --manifest-path "$build" --locked --all-features \
         --test host -- --ignored --nocapture
+    AIOS_NODE="$(command -v "$node")" cargo test --manifest-path "$build" --locked --all-features \
+        --test sessions -- --ignored --exact approved_runtime_opens_runs_and_cleans_up_three_process_sessions
 fi
 if "$dsh"; then
     types="$AIOS_DSH_ROOT/node_modules"

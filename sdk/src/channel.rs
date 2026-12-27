@@ -8,12 +8,15 @@ use crate::{
     },
     host::{CallOptions, ServiceHandle},
 };
+mod fault;
+pub use fault::ApplicationError;
 mod local;
 pub use local::LocalGrant;
 mod codec;
 pub mod events;
 pub use codec::{Inbound, ProxyBinding, ServiceCodec};
 use std::{
+    cell::RefCell,
     collections::BTreeMap,
     sync::{
         Arc, Mutex,
@@ -130,6 +133,122 @@ impl Invocation {
     }
 }
 
+#[derive(Default)]
+enum Submission {
+    #[default]
+    Unsent,
+    Sent(u64),
+    Refused(u64, Box<RemoteError>),
+    Multiple,
+}
+
+thread_local! {
+    static ACTIVE_SUBMISSION: RefCell<Option<Submission>> = const { RefCell::new(None) };
+}
+
+impl Submission {
+    fn poll<T>(&mut self, run: impl FnOnce() -> Poll<T>) -> Poll<T> {
+        // The evidence belongs to this invocation's future. Install it only
+        // while polling and restore the outer poll on return or unwinding.
+        let previous = ACTIVE_SUBMISSION.replace(Some(std::mem::take(self)));
+        let _guard = SubmissionPoll {
+            current: self,
+            previous,
+        };
+        run()
+    }
+
+    fn submit(token: u64) {
+        ACTIVE_SUBMISSION.with_borrow_mut(|active| {
+            if let Some(active) = active {
+                *active = match active {
+                    Self::Unsent => Self::Sent(token),
+                    Self::Sent(prior) | Self::Refused(prior, _) if *prior == token => return,
+                    _ => Self::Multiple,
+                };
+            }
+        });
+    }
+
+    fn refuse(token: u64, receipt: &RemoteError) {
+        if receipt.confirmed_not_started() {
+            ACTIVE_SUBMISSION.with_borrow_mut(|active| {
+                if matches!(active, Some(Self::Sent(prior)) if *prior == token) {
+                    *active = Some(Self::Refused(
+                        token,
+                        Box::new(RemoteError(receipt.0.clone())),
+                    ));
+                }
+            });
+        }
+    }
+
+    fn complete<T, E>(
+        self,
+        result: std::result::Result<std::result::Result<T, E>, CallError>,
+        routed: bool,
+    ) -> std::result::Result<T, E>
+    where
+        E: From<CallError> + From<crate::ComponentError>,
+    {
+        match result {
+            Ok(value) => value,
+            Err(error) if Self::interrupted(&error) => match self {
+                Self::Refused(_, receipt) => Err(E::from(receipt as crate::ComponentError)),
+                Self::Sent(_) | Self::Multiple => {
+                    Err(E::from(crate::ComponentError::from(OutcomeUnknown)))
+                }
+                Self::Unsent if routed => Err(E::from(crate::ComponentError::from(OutcomeUnknown))),
+                Self::Unsent => Err(error.into()),
+            },
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    fn interrupted(mut error: &CallError) -> bool {
+        while let CallError::NamedService { error: inner, .. } = error {
+            error = inner;
+        }
+        matches!(
+            error,
+            CallError::Scheduling(ScheduleError::DeadlineExceeded | ScheduleError::Cancelled)
+        )
+    }
+}
+
+struct SubmissionPoll<'a> {
+    current: &'a mut Submission,
+    previous: Option<Submission>,
+}
+
+impl Drop for SubmissionPoll<'_> {
+    fn drop(&mut self) {
+        *self.current = ACTIVE_SUBMISSION
+            .replace(self.previous.take())
+            .expect("active submission poll");
+    }
+}
+
+/// Entry point emitted by the resident SDK for an asynchronous wire handle.
+#[doc(hidden)]
+pub async fn call_wire_handle<S, T, E>(
+    handle: &ServiceHandle<S>,
+    options: CallOptions,
+    run: impl for<'a> FnOnce(
+        &'a S::Api,
+        kernel::CallContext<'a>,
+    ) -> ServiceFuture<'a, std::result::Result<T, E>>,
+) -> std::result::Result<T, E>
+where
+    S: Contract,
+    E: From<CallError> + From<crate::ComponentError>,
+{
+    let mut submission = Submission::Unsent;
+    let mut work = std::pin::pin!(handle.call_async_with(options, run));
+    let result = std::future::poll_fn(|cx| submission.poll(|| work.as_mut().poll(cx))).await;
+    submission.complete(result, false)
+}
+
 /// A transport handler can already be running while its declared dependency
 /// is still in a different service queue. The parent invocation wakes its
 /// dispatch on cancel. Withdraw only a child which has not started, letting
@@ -175,24 +294,15 @@ where
         phase.store(if selected { ROUTED } else { ENTERED }, Ordering::Relaxed);
         run(api, call)
     }));
+    let mut submission = Submission::Unsent;
     let result = std::future::poll_fn(|cx| {
         if phase.load(Ordering::Relaxed) == QUEUED && cancelled() {
             return Poll::Ready(Err(CallError::from(ScheduleError::Cancelled)));
         }
-        work.as_mut().poll(cx)
+        submission.poll(|| work.as_mut().poll(cx))
     })
     .await;
-    match result {
-        Ok(value) => value,
-        // After entering an explicit route, a lost result cannot prove
-        // non-execution. Keep definite pre-entry and adapter errors intact.
-        Err(CallError::Scheduling(ScheduleError::DeadlineExceeded | ScheduleError::Cancelled))
-            if phase.load(Ordering::Relaxed) == ROUTED =>
-        {
-            Err(E::from(crate::ComponentError::from(OutcomeUnknown)))
-        }
-        Err(error) => Err(error.into()),
-    }
+    submission.complete(result, phase.load(Ordering::Relaxed) == ROUTED)
 }
 
 /// Implemented by the service macro when its wire option is enabled.
@@ -672,10 +782,23 @@ impl<S: WireService> Endpoint<S> {
                 }),
             )),
             Err(e) => {
+                if started
+                    && let Some(public) = e.downcast_ref::<ApplicationError>()
+                    && let Some(failure) = public.failure()
+                {
+                    return Ok(self.local.message(
+                        version,
+                        Body::Response(Outcome::Error {
+                            request_id,
+                            error: failure,
+                        }),
+                    ));
+                }
                 // Never expose a plugin exception or a host path in a frame.
                 let code = match e.downcast_ref::<CallError>() {
                     Some(CallError::Scheduling(s)) => s.to_string(),
                     Some(_) => "unavailable".to_owned(),
+                    _ if started && e.is::<OutcomeUnknown>() => "outcome_unknown".to_owned(),
                     _ if started => "service_error".to_owned(),
                     _ => "invalid_payload".to_owned(),
                 };
@@ -698,6 +821,7 @@ pub struct Parent<'a> {
     local: &'a Identity,
     peer: &'a Identity,
     id: &'a str,
+    token: u64,
     deadline: Option<Instant>,
 }
 
@@ -705,6 +829,13 @@ impl Parent<'_> {
     /// The caller's local monotonic deadline. It is valid on this host only.
     pub fn deadline(&self) -> Option<Instant> {
         self.deadline
+    }
+
+    /// Record that the transport accepted this request for delivery. The
+    /// synchronous transition belongs after queue admission and before any
+    /// further suspension. A submission alone gives no execution receipt.
+    pub fn mark_submitted(&self) {
+        Submission::submit(self.token)
     }
 }
 
@@ -839,6 +970,7 @@ impl<S: WireService> Remote<S> {
             local: &self.local,
             peer: &self.peer,
             id: &id,
+            token: n,
             deadline: parent_deadline,
         };
         if source.is_some_and(|ctx| ctx.cancelled()) {
@@ -873,7 +1005,15 @@ impl<S: WireService> Remote<S> {
                 payload,
             }) if request_id == id => Ok(payload),
             Body::Response(Outcome::Error { request_id, error }) if request_id == id => {
-                Err(Box::new(RemoteError(error)))
+                if error.code == "outcome_unknown"
+                    && error.stage == Stage::Execution
+                    && error.started != Some(false)
+                {
+                    return Err(OutcomeUnknown.into());
+                }
+                let receipt = RemoteError(error);
+                Submission::refuse(n, &receipt);
+                Err(Box::new(receipt))
             }
             _ => Err("response mismatch".into()),
         }
@@ -907,3 +1047,76 @@ impl std::fmt::Display for OutcomeUnknown {
     }
 }
 impl std::error::Error for OutcomeUnknown {}
+
+#[cfg(test)]
+mod submission_tests {
+    use super::*;
+
+    fn timed(submission: Submission) -> crate::ComponentError {
+        submission
+            .complete::<(), crate::ComponentError>(
+                Err(ScheduleError::DeadlineExceeded.into()),
+                false,
+            )
+            .unwrap_err()
+    }
+
+    #[test]
+    fn nested_and_interleaved_calls_keep_transport_evidence_on_their_own_poll() {
+        let mut active = Submission::Unsent;
+        let _ = active.poll(|| {
+            Submission::submit(1);
+            let mut nested = Submission::Unsent;
+            let _ = nested.poll(|| {
+                Submission::submit(2);
+                Poll::<()>::Pending
+            });
+            assert!(matches!(nested, Submission::Sent(2)));
+            let mut local = Submission::Unsent;
+            let _ = local.poll(|| Poll::Ready(()));
+            assert!(matches!(local, Submission::Unsent));
+            Poll::<()>::Pending
+        });
+        let mut unrelated = Submission::Unsent;
+        let _ = unrelated.poll(|| Poll::<()>::Pending);
+        assert!(timed(unrelated).is::<CallError>());
+        assert!(matches!(active, Submission::Sent(1)));
+        assert!(ACTIVE_SUBMISSION.with_borrow(Option::is_none));
+        let result = std::thread::spawn(move || {
+            let _ = active.poll(|| Poll::Ready(()));
+            assert!(ACTIVE_SUBMISSION.with_borrow(Option::is_none));
+            timed(active)
+        })
+        .join()
+        .unwrap();
+        assert!(result.is::<OutcomeUnknown>());
+    }
+
+    #[test]
+    fn known_non_execution_survives_a_local_timeout_and_requires_the_same_call() {
+        let rejected = RemoteError(Failure {
+            code: "deadline_exceeded".into(),
+            message: "expired before admission".into(),
+            stage: Stage::Admission,
+            started: Some(false),
+        });
+        let mut delayed = Submission::Unsent;
+        let _ = delayed.poll(|| {
+            Submission::submit(7);
+            Submission::refuse(8, &rejected);
+            Poll::<()>::Pending
+        });
+        assert!(matches!(delayed, Submission::Sent(7)));
+        let _ = delayed.poll(|| {
+            Submission::refuse(7, &rejected);
+            Poll::Ready(())
+        });
+        let error = timed(delayed);
+        assert!(
+            error
+                .downcast_ref::<RemoteError>()
+                .unwrap()
+                .confirmed_not_started()
+        );
+    }
+}

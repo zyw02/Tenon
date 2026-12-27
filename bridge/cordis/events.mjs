@@ -2,7 +2,7 @@
 // Each topic has at most one receiving Cordis root. It can contain many
 // listeners. Cordis owns their ordering, filtering and disposal.
 import { randomUUID } from 'node:crypto'
-import { decodeEnvelope, encodeEnvelope, protocolVersion, validateEnvelope } from '../../sdk/cordis/index.mjs'
+import { decodeEnvelope, encodeEnvelope, protocolVersion, symbols, validateEnvelope } from '../../sdk/cordis/index.mjs'
 import { check, inbox, tag, valid } from './stream.mjs'
 
 const internal = 'bridge.inbox'
@@ -22,6 +22,18 @@ function parse({ name, mode, version }) {
 
 function supports(offer, topic) {
   return offer && offer.mode === topic.mode && offer.major === topic.major && offer.minor >= topic.minor
+}
+
+export function eventScope(ctx, isClosed) {
+  const bus = ctx.events[symbols.original] ?? ctx.events
+  const events = Object.create(bus)
+  for (const method of ['on', 'once', 'dispatch', ...modes]) {
+    events[method] = function (...args) {
+      check(!isClosed(), 'plugin is unloaded')
+      return bus[method].apply(this, args)
+    }
+  }
+  return ctx.extend({ events })
 }
 
 // Cordis cannot indicate a stop with these three values. A remote Rust
@@ -159,7 +171,21 @@ export class Events {
     const owner = this.#owner(msg, true)
     check(owner !== undefined, 'ungranted notification')
     this.#received = number
-    if (owner) owner.host.ctx.emit(receiver, msg.topic, msg.payload)
+    if (!owner) return
+    return {
+      owner,
+      async dispatch() {
+        const ctx = owner.host.ctx
+        // Resolve as emit, including its filters and internal observation,
+        // but retain the callbacks' completion for withdrawal of this row.
+        const args = [receiver, msg.topic, msg.payload]
+        const callbacks = ctx.events.dispatch('emit', args)
+        const results = await Promise.allSettled(callbacks.map(async callback => callback(...args)))
+        for (const result of results) {
+          if (result.status === 'rejected') ctx.logger.error(result.reason)
+        }
+      },
+    }
   }
 
   // A return to next() needs both a live ticket and the actual outer call.
@@ -273,7 +299,7 @@ export class Events {
           ctx.on(item.name, function (...args) {
             const wrap = item.mode === 'waterfall'
             const routes = bus.#targets.get(item)
-            if (this?.[fromPeer] || !side.active || link.closed || plugin.retired || !routes)
+            if (this?.[fromPeer] || !side.active || link.closed || !routes)
               return wrap ? args.at(-1)() : undefined
             check(args.length === (wrap ? 2 : 1), 'expected one JSON event payload')
             return dispatch(item, routes, args[0], args[1])

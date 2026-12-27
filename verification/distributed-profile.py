@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Run reviewed Rust images in independently scaled Profile hosts over TCP/TLS."""
 import argparse
+from functools import partial
 import asyncio
 import hashlib
 import os
@@ -54,12 +55,33 @@ def provision(path):
 def run(work, options):
     dist = work / "dist"
     if not (options.embedded or options.partitions or options.guests or options.fanout):
-        images = standard.build(dist)
+        if options.combined:
+            import combined
+            images = combined.build(dist)
+        elif options.activation:
+            import activation
+            images = activation.build(dist)
+        elif options.events:
+            import events
+            images = events.build(dist)
+        elif options.static:
+            import static_source
+            images = static_source.build(dist)
+        else:
+            images = standard.build(dist)
         if options.standard_guests:
             from standard_guests import exercise as guests
             asyncio.run(guests(work, dist, images, options.report))
             return
-        if options.asymmetric:
+        if options.combined:
+            exercise = combined.exercise
+        elif options.activation:
+            exercise = activation.exercise
+        elif options.events:
+            exercise = events.exercise
+        elif options.static:
+            exercise = partial(static_source.exercise, transport=options.transport)
+        elif options.asymmetric:
             from asymmetric import exercise
         elif options.handoff or options.recovery:
             if options.recovery:
@@ -100,6 +122,14 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--standard", action="store_true", help="launch real kernel serve processes (default)")
+    mode.add_argument("--combined", action="store_true",
+                      help="share bidirectional services, events and plugin activation on one link")
+    mode.add_argument("--activation", action="store_true",
+                      help="request preapproved plugins on a named peer, then disconnect")
+    mode.add_argument("--events", action="store_true",
+                      help="test per-peer event grants and replacement in the standard host")
+    mode.add_argument("--static", action="store_true",
+                      help="exercise the kit's discovery-static plugin without a registry")
     mode.add_argument("--asymmetric", action="store_true",
                       help="vary controller and worker plugin counts independently of live hosts")
     mode.add_argument("--handoff", action="store_true",
@@ -109,6 +139,8 @@ if __name__ == "__main__":
     mode.add_argument("--standard-guests", action="store_true",
                       help="launch kernel serve in six isolated Linux QEMU guests")
     mode.add_argument("--embedded", action="store_true", help="run the embedded typed host instead")
+    parser.add_argument("--transport", choices=("tls", "wss"), default="tls",
+                        help="peer link transport with --static (default: tls)")
     parser.add_argument("--repeat", type=int, default=1, help="independent standard host trials")
     parser.add_argument("--partitions", action="store_true",
                         help="interrupt request, response and directory links on loopback")
@@ -120,8 +152,11 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="distributed-profile-") as directory:
         args = parser.parse_args()
         embedded = args.embedded or args.partitions or args.guests or args.fanout
+        if args.transport == "wss" and (not args.static or embedded):
+            parser.error("--transport wss requires the standard host with --static")
         if (args.repeat < 1 or ((embedded or args.standard_guests) and args.repeat != 1)
-                or (embedded and (args.standard or args.asymmetric or args.standard_guests or args.handoff or args.recovery))):
+                or (embedded and (args.standard or args.combined or args.activation or args.events or args.static
+                                  or args.asymmetric or args.standard_guests or args.handoff or args.recovery))):
             parser.error("use --repeat N (N > 0) with the standard host and separate embedded tests")
         if args.report:
             args.report.mkdir(parents=True, exist_ok=True)

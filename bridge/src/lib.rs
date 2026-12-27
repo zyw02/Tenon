@@ -14,10 +14,14 @@ mod product;
 mod protocol;
 #[cfg(feature = "frame-codec")]
 pub mod protocol;
+#[cfg(feature = "references")]
+pub mod references;
 mod relay;
 #[cfg(feature = "routing")]
 pub mod routing;
 mod rules;
+#[cfg(feature = "tls")]
+pub mod sessions;
 mod transport;
 
 pub use assembly::{Node, NodeBuilder};
@@ -27,9 +31,9 @@ pub use policy::{Limits, Peer};
 #[cfg(all(feature = "tls", feature = "process"))]
 pub use product::Worker;
 pub use product::{NodeConfig, Product, ProductBuilder, ProductSelections, Rollout, Row};
-pub use transport::Supervisor;
 #[cfg(feature = "tls")]
 pub use transport::Tls;
+pub use transport::{DialFailureKind, ReconnectPolicy, Supervisor, messages};
 
 pub use plugin_sdk as sdk;
 pub use plugin_sdk::Result;

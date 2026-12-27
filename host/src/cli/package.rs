@@ -340,6 +340,18 @@ impl Admission<'_> {
     }
 }
 
+/// An explicit kit selection must never fall back to a same-named file in
+/// the current workspace. The package still goes through check and install.
+pub(super) fn standard(home: &Path, name: &str) -> Result<std::path::PathBuf> {
+    artifact(name)?;
+    let dir = home.join("standard").join(name);
+    ["Cargo.toml", "src/lib.rs"]
+        .map(|file| dir.join(file))
+        .into_iter()
+        .find(|file| file.is_file())
+        .ok_or_else(|| format!("standard plugin {name} is not in this SDK").into())
+}
+
 pub(super) fn source(name: &str) -> Result<std::path::PathBuf> {
     ["plugins", ""]
         .iter()

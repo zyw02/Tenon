@@ -25,6 +25,28 @@ impl Certificates {
     }
 }
 
+#[cfg(feature = "tls")]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Carrier {
+    Tls,
+    #[cfg(feature = "websocket")]
+    Wss,
+}
+
+#[cfg(feature = "tls")]
+impl Carrier {
+    pub(super) fn parse(address: &str) -> Result<(Self, &str)> {
+        if let Some(addr) = address.strip_prefix("tls://") {
+            return Ok((Self::Tls, addr));
+        }
+        #[cfg(feature = "websocket")]
+        if let Some(addr) = address.strip_prefix("wss://") {
+            return Ok((Self::Wss, addr));
+        }
+        Err("unsupported address or disabled transport".into())
+    }
+}
+
 pub(super) struct Running {
     link: Supervisor,
     #[cfg(feature = "tls")]
@@ -61,7 +83,9 @@ pub(super) enum Planned<'a> {
     #[cfg(feature = "tls")]
     Network(String, Box<Certificates>, tokio::net::TcpListener, Tls),
     #[cfg(feature = "tls")]
-    Connect(String, String, String, Tls),
+    Connect(String, crate::sessions::DeferredDial),
+    #[cfg(feature = "tls")]
+    Deferred(String, crate::sessions::DeferredDial),
     #[cfg(feature = "process")]
     Spawn(String, super::spawn::CommandSpec),
     Driver(String, Value, PathBuf, &'a Driver),
@@ -75,7 +99,8 @@ impl<'a> Planned<'a> {
         external: Option<&'a Driver>,
     ) -> Result<()> {
         #[cfg(feature = "tls")]
-        if row.name == "bridge/listen"
+        if !s.deferred
+            && row.name == "bridge/listen"
             && let Some(addr) = s.address.as_ref()
         {
             for plan in plans.iter_mut() {
@@ -112,6 +137,14 @@ impl<'a> Planned<'a> {
         external: Option<&'a Driver>,
     ) -> Result<Self> {
         let id = row.id.clone();
+        if s.deferred
+            && (row.name != "bridge/dial"
+                || s.address
+                    .as_deref()
+                    .is_none_or(|addr| !addr.starts_with("tls://") && !addr.starts_with("wss://")))
+        {
+            return Err("a deferred session requires a configured TLS dial row".into());
+        }
         if let Some(driver) = external {
             if s.address.is_some() || s.uid.is_some() || s.tls.is_some() {
                 return Err("unexpected built-in transport settings".into());
@@ -160,7 +193,7 @@ impl<'a> Planned<'a> {
             ));
         }
         #[cfg(feature = "tls")]
-        if let Some(addr) = address.strip_prefix("tls://") {
+        if let Ok((carrier, addr)) = Carrier::parse(address) {
             if s.uid.is_some() {
                 return Err("network connection does not accept uid".into());
             }
@@ -181,7 +214,21 @@ impl<'a> Planned<'a> {
                 ));
             }
             let name = settings.server.clone().ok_or("TLS server name required")?;
-            return Ok(Self::Connect(id, addr.into(), name, tls));
+            #[cfg(feature = "websocket")]
+            if carrier == Carrier::Wss {
+                crate::transport::websocket::authority(addr)?;
+            }
+            let dial = crate::sessions::DeferredDial {
+                carrier,
+                addr: addr.into(),
+                server: name,
+                tls,
+            };
+            return Ok(if s.deferred {
+                Self::Deferred(id, dial)
+            } else {
+                Self::Connect(id, dial)
+            });
         }
         Err("unsupported address or disabled transport".into())
     }
@@ -199,12 +246,22 @@ impl<'a> Planned<'a> {
             #[cfg(unix)]
             Self::Dial(id, path, uid) => node.dial_local(&id, path, uid)?,
             #[cfg(feature = "tls")]
-            Self::Network(_, _, listener, tls) => {
+            Self::Network(endpoint, _, listener, tls) => {
                 address = Some(listener.local_addr()?);
-                node.listen_tls(listener, tls)?
+                match Carrier::parse(&endpoint)?.0 {
+                    Carrier::Tls => node.listen_tls(listener, tls)?,
+                    #[cfg(feature = "websocket")]
+                    Carrier::Wss => node.listen_wss(listener, tls)?,
+                }
             }
             #[cfg(feature = "tls")]
-            Self::Connect(id, addr, name, tls) => node.dial_tls(&id, addr, &name, tls)?,
+            Self::Connect(id, dial) => match dial.carrier {
+                Carrier::Tls => node.dial_tls(&id, dial.addr, &dial.server, dial.tls)?,
+                #[cfg(feature = "websocket")]
+                Carrier::Wss => node.dial_wss(&id, dial.addr, &dial.server, dial.tls)?,
+            },
+            #[cfg(feature = "tls")]
+            Self::Deferred(..) => return Err("deferred connector requires a session grant".into()),
             #[cfg(feature = "process")]
             Self::Spawn(id, spec) => spec.start(node.clone(), id),
             Self::Driver(id, settings, path, driver) => driver(node.clone(), id, &settings, &path)?,

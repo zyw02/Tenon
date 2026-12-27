@@ -9,7 +9,7 @@ use crate::{
 };
 use kernel::{ComponentState, ReconcileError, RegistrySnapshot, ServiceKey};
 use std::time::Duration;
-use tokio::sync::{Mutex as AsyncMutex, watch};
+use tokio::sync::{Mutex as AsyncMutex, Semaphore, watch};
 
 pub struct NodeBuilder {
     #[cfg(feature = "routing")]
@@ -20,6 +20,7 @@ pub struct NodeBuilder {
     scope: String,
     kernel: KernelBuilder,
     pub(crate) limits: Limits,
+    dial_concurrency: usize,
     deadline_clock_skew: Duration,
     peers: BTreeMap<String, Peer>,
     extra_codecs: BTreeMap<ServiceKey, plugin_sdk::channel::ServiceCodec>,
@@ -43,6 +44,7 @@ impl NodeBuilder {
             scope: scope.into(),
             kernel,
             limits: Limits::default(),
+            dial_concurrency: 32,
             deadline_clock_skew: Duration::ZERO,
             peers: BTreeMap::new(),
             extra_codecs: Default::default(),
@@ -77,6 +79,15 @@ impl NodeBuilder {
     pub fn limits(&mut self, limits: Limits) -> &mut Self {
         self.limits = limits;
         self
+    }
+    /// Set this node's concurrent outbound handshake limit (default 32).
+    /// Established links and inbound handshakes have their own limits.
+    pub fn dial_concurrency(&mut self, limit: usize) -> Result<&mut Self> {
+        if !(1..=Semaphore::MAX_PERMITS).contains(&limit) {
+            return Err("invalid Bridge dial concurrency".into());
+        }
+        self.dial_concurrency = limit;
+        Ok(self)
     }
     /// Subtract the assumed maximum difference between peer wall clocks
     /// before converting a received deadline to this node's monotonic clock.
@@ -168,7 +179,28 @@ impl NodeBuilder {
                 return Err("initial plugin selection too large".into());
             }
         }
-        let bus = events::Bus::install(&mut self.kernel, &self.peers, self.limits)?;
+        #[cfg(feature = "routing")]
+        for (id, p) in &self.profiles.named {
+            if id == &self.id || self.peers.contains_key(id) {
+                return Err("conflicting named membership policy".into());
+            }
+            if serde_json::to_vec(&p.desired)?.len() + protocol::HEADER > self.limits.max_frame {
+                return Err("initial member selection too large".into());
+            }
+            for grant in p.plugins.values() {
+                for component in grant.components() {
+                    if !ids.insert(component) {
+                        return Err("duplicate member plugin grant".into());
+                    }
+                }
+            }
+        }
+        let peers = self.peers.values();
+        #[cfg(feature = "routing")]
+        let event_slots = self.profiles.event_policies(next)?;
+        #[cfg(feature = "routing")]
+        let peers = peers.chain(event_slots.iter());
+        let bus = events::Bus::install(&mut self.kernel, &peers.collect::<Vec<_>>(), self.limits)?;
         if let Some(bus) = &bus {
             for &id in bus.senders.iter() {
                 if !ids.insert(id) {
@@ -191,6 +223,7 @@ impl NodeBuilder {
             id: self.id,
             scope: self.scope,
             limits: self.limits,
+            dial_slots: Semaphore::new(self.dial_concurrency),
             deadline_clock_skew: self.deadline_clock_skew,
             peers: self
                 .peers
@@ -221,6 +254,7 @@ pub(crate) struct Core {
     pub id: String,
     pub scope: String,
     pub limits: Limits,
+    pub(crate) dial_slots: Semaphore,
     pub deadline_clock_skew: Duration,
     pub peers: BTreeMap<String, Arc<Port>>,
     #[cfg(feature = "routing")]
@@ -242,9 +276,24 @@ struct Imported {
 #[derive(Clone)]
 struct Row {
     id: Id,
+    companions: Vec<ComponentSelection<'static>>,
     value: Value,
     selection: ComponentSelection<'static>,
 }
+
+impl Row {
+    fn components(&self) -> impl Iterator<Item = Id> + '_ {
+        std::iter::once(self.id).chain(self.companions.iter().map(|c| c.id()))
+    }
+}
+
+enum Edit<'a> {
+    Local,
+    Retain(&'a RegistrySnapshot, &'a [&'static str]),
+    Remote(&'a Arc<Wire>),
+    Deploy(&'a Arc<Wire>),
+}
+
 #[derive(Default, Clone)]
 struct Extension {
     epoch: u64,
@@ -285,7 +334,7 @@ impl Node {
 
     /// Change the local product selection without forgetting connected peers.
     pub async fn set_target(&self, base: Target) -> Result<TargetReport> {
-        self.set_local_target(base, None).await
+        self.set_local_target(base, Edit::Local).await
     }
 
     /// Change the local product selection only while the reviewed registry
@@ -299,14 +348,11 @@ impl Node {
         if snapshot.scope() != self.scope() {
             return Err("snapshot belongs to another bridge scope".into());
         }
-        self.set_local_target(base, Some((snapshot, retain))).await
+        self.set_local_target(base, Edit::Retain(snapshot, retain))
+            .await
     }
 
-    async fn set_local_target(
-        &self,
-        base: Target,
-        constraint: Option<(&RegistrySnapshot, &[&'static str])>,
-    ) -> Result<TargetReport> {
+    async fn set_local_target(&self, base: Target, constraint: Edit<'_>) -> Result<TargetReport> {
         if self.0.reserved.iter().any(|id| base.contains_component(id)) {
             return Err("a peer-owned slot cannot be selected as a local root".into());
         }
@@ -337,15 +383,17 @@ impl State {
             extra.push(ComponentSelection::new(events::HUB));
         }
         let mut local = BTreeSet::new();
-        for ext in self.links.values() {
+        for (peer, ext) in &self.links {
             if let Some(id) = ext.sender
                 && !ext.topics.is_empty()
             {
-                extra.push(events::Bus::selection(id, ext.epoch, &ext.topics));
+                extra.push(events::Bus::selection(id, peer, ext.epoch, &ext.topics));
             }
             for row in ext.rows.values() {
                 extra.push(row.selection.clone());
+                extra.extend(row.companions.iter().cloned());
                 local.insert(row.id);
+                local.extend(row.companions.iter().map(|c| c.id()));
             }
         }
         // Local declarations take precedence even when their provider has
@@ -400,7 +448,10 @@ impl State {
     }
     fn link(&mut self, wire: &Wire) -> Result<&mut Extension> {
         let ext = self.links.get_mut(&wire.peer.id).ok_or("no active link")?;
-        if !rules::owns(ext.epoch, wire.local.epoch) || wire.stop.is_cancelled() {
+        if !rules::owns(ext.epoch, wire.local.epoch)
+            || wire.stop.is_cancelled()
+            || !wire.admitting()
+        {
             return Err("stale connection".into());
         }
         Ok(ext)
@@ -469,23 +520,46 @@ impl Core {
         Ok(rx)
     }
     async fn commit(&self, current: &mut State, next: State) -> Result<TargetReport> {
-        self.commit_target(current, next, None).await
+        self.commit_target(current, next, Edit::Local).await
     }
 
     async fn commit_target(
         &self,
         current: &mut State,
         mut next: State,
-        constraint: Option<(&RegistrySnapshot, &[&'static str])>,
+        constraint: Edit<'_>,
     ) -> Result<TargetReport> {
         let target = next.extend(&self.kernel, self.bus.is_some());
         let result = match constraint {
-            Some((snapshot, retain)) => {
+            Edit::Retain(snapshot, retain) => {
                 self.kernel
                     .set_target_retaining_at(snapshot, target, retain)
                     .await
             }
-            None => self.kernel.set_target_async(&self.scope, target).await,
+            Edit::Local => self.kernel.set_target_async(&self.scope, target).await,
+            Edit::Remote(wire) | Edit::Deploy(wire) => {
+                let required = if matches!(constraint, Edit::Deploy(_)) {
+                    next.links[&wire.peer.id]
+                        .rows
+                        .values()
+                        .flat_map(Row::components)
+                        .collect::<Vec<_>>()
+                } else {
+                    Vec::new()
+                };
+                let admitted = Arc::clone(wire);
+                // Recheck after the last factory finishes. Once admitted, a
+                // concurrent disconnect is handled by normal withdrawal.
+                self.kernel
+                    .set_target_checked_async(&self.scope, target, move |report| {
+                        !admitted.stop.is_cancelled()
+                            && admitted.admitting()
+                            && required
+                                .iter()
+                                .all(|id| !report.startup_failures.contains_key(id))
+                    })
+                    .await
+            }
         };
         // A child cleanup error may follow a successful parent publication.
         if matches!(
@@ -545,7 +619,7 @@ impl Core {
             .imports
             .values()
             .map(|p| p.component)
-            .chain(policy.plugins.values().map(|r| r.id))
+            .chain(policy.plugins.values().flat_map(|grant| grant.components()))
             .collect();
         if !policy.send.is_empty() {
             roots.push(policy.inbox);
@@ -703,11 +777,13 @@ impl Core {
         ext.topics = topics;
         ext.imports = imported;
         ext.unsupported = refused;
-        self.commit(&mut state, next).await?;
+        self.commit_target(&mut state, next, Edit::Remote(wire))
+            .await?;
+        state.link(wire)?;
         Ok(state.declined(&wire.peer.id))
     }
 
-    pub async fn deploy(&self, wire: &Wire, desired: Desired) -> Result<Vec<String>> {
+    pub async fn deploy(&self, wire: &Arc<Wire>, desired: Desired) -> Result<Vec<String>> {
         let granted = &self.port(&wire.peer.id)?.policy.plugins;
         let mut state = self.state.lock().await;
         let ext = state.link(wire)?;
@@ -733,6 +809,7 @@ impl Core {
                 name,
                 Row {
                     id: grant.id,
+                    companions: grant.companions.clone(),
                     value,
                     selection,
                 },
@@ -741,12 +818,11 @@ impl Core {
         let mut next = state.clone();
         next.link(wire)?.rows = rows;
         let prior = state.clone();
-        let result = self.commit(&mut state, next).await;
+        let result = self
+            .commit_target(&mut state, next, Edit::Deploy(wire))
+            .await;
         let failed = match &result {
-            Ok(report) => state.links[&wire.peer.id]
-                .rows
-                .values()
-                .any(|row| report.startup_failures.contains_key(row.id)),
+            Ok(_) => false,
             Err(error) => matches!(
                 error.downcast_ref::<ReconcileError>(),
                 Some(
@@ -765,6 +841,7 @@ impl Core {
             return Err("failed to publish remote plugin".into());
         }
         result?;
+        state.link(wire)?;
         self.waiting(&state, &wire.peer.id)
     }
     fn waiting(&self, state: &State, peer: &str) -> Result<Vec<String>> {
@@ -781,7 +858,7 @@ impl Core {
             .collect::<BTreeSet<_>>();
         Ok(rows
             .iter()
-            .filter(|(_, row)| !active.contains(row.id))
+            .filter(|(_, row)| row.components().any(|id| !active.contains(id)))
             .map(|(name, _)| name.clone())
             .collect())
     }

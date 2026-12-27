@@ -1,5 +1,5 @@
 #![cfg(all(unix, feature = "tls"))]
-use bridge::{Node, NodeBuilder, Result, Tls};
+use bridge::{DialFailureKind, Node, NodeBuilder, Result, Tls};
 use plugin_sdk::{
     host::{self, Target},
     prelude::*,
@@ -154,7 +154,19 @@ async fn a_valid_ca_does_not_replace_host_or_peer_identity_checks() -> Result<()
         ("other", "edge.test", "edge"),
     ] {
         let bad = cert.identity(id, "edge", pin)?;
-        assert!(c.connect_tls("edge", &address, name, &bad).await.is_err());
+        let failure = c
+            .connect_tls("edge", &address, name, &bad)
+            .await
+            .err()
+            .unwrap();
+        // A server can close after TLS when its local pin lookup rejects the
+        // client leaf. In that case the client only has transport EOF.
+        if id == "control" {
+            assert_eq!(
+                DialFailureKind::classify(failure.as_ref()),
+                DialFailureKind::Authentication
+            );
+        }
         assert!(!c.status("edge")?.connected);
         assert!(e.kernel().service::<WriterService>("edge").is_none());
     }

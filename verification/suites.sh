@@ -42,6 +42,11 @@ distributed() (
     cargo run --locked --bin kernel -- prepare
     python3 -B verification/distributed-profile.py --standard
     python3 -B verification/distributed-profile.py --asymmetric
+    python3 -B verification/distributed-profile.py --static
+    python3 -B verification/distributed-profile.py --static --transport wss
+    python3 -B verification/distributed-profile.py --events
+    python3 -B verification/distributed-profile.py --activation
+    python3 -B verification/distributed-profile.py --combined
     python3 -B verification/distributed-profile.py --handoff
     python3 -B verification/distributed-profile.py --recovery
 )

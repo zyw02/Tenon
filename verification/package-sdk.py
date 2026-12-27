@@ -22,22 +22,31 @@ VERSION = tomllib.loads((ROOT / "sdk/Cargo.toml").read_text())["package"]["versi
 NAME = f"plugin-sdk-{VERSION}"
 CORDIS = Path("sdk/cordis")
 CORDIS_TESTS = "verification/concurrency/cordis-sdk"
+DISCOVERY_FILES = (
+    "bridge/plugins/sources.txt",
+    *("bridge/plugins/" + line for line in
+      (ROOT / "bridge/plugins/sources.txt").read_text(encoding="utf-8").splitlines()),
+)
 BRIDGE_FILES = (
+    *DISCOVERY_FILES,
+    "bridge/values/Cargo.toml", "bridge/values/Cargo.lock",
+    "bridge/values/src/**/*.rs", "bridge/values/tests/*.rs", "bridge/python/README.md",
     "bridge/Cargo.toml", "bridge/Cargo.lock", "bridge/README.md",
     "bridge/src/**/*.rs", "bridge/examples/**/*.rs", "bridge/examples/assembly.json", "bridge/tests/**/*.rs",
-    "bridge/cordis/*.mjs", "bridge/cordis/*.d.mts",
+    "bridge/cordis/BINDINGS.md", "bridge/cordis/*.mjs", "bridge/cordis/*.d.mts",
     "bridge/examples/lang/*.mjs", "bridge/examples/lang/*.py", "bridge/examples/lang/*.swift",
-    "bridge/go/go.mod", "bridge/go/**/*.go", "bridge/python/*.py", "bridge/swift/*.swift",
+    "bridge/go/README.md", "bridge/go/go.mod", "bridge/go/**/*.go", "bridge/python/*.py", "bridge/swift/*.swift",
     "bridge/verification/*.py", "bridge/verification/*.sh",
-    "bridge/verification/*.mjs", "bridge/verification/*.mts",
+    "bridge/verification/*.swift", "bridge/verification/*.mjs", "bridge/verification/*.mts",
     f"{CORDIS_TESTS}/package.json", f"{CORDIS_TESTS}/package-lock.json",
-    "docs/ctx-sdk/node-link.md", "docs/ctx-sdk/bridge-guide.md", "tests/target_overlay.rs",
+    "docs/bridge-baseline.md", "docs/ctx-sdk/node-link.md", "docs/ctx-sdk/bridge-guide.md", "tests/target_overlay.rs",
 )
 COMPAT_FILES = (
     "bridge/compat5/Cargo.toml", "bridge/compat5/Cargo.lock", "bridge/compat5/README.md",
     "bridge/compat5/src/**/*.rs", "bridge/compat5/tests/*.rs",
 )
 DYLIB_FILES = (
+    *DISCOVERY_FILES,
     "examples/README.md", "examples/greeting-plugin/Cargo.toml", "examples/greeting-plugin/README.md",
     "examples/greeting-plugin/src/*.rs", "examples/greeting-plugin/tests/*.rs",
     "examples/dynamic-assembly/README.md", "examples/dynamic-assembly/*.rs",
@@ -147,7 +156,7 @@ cargo +1.98.1 test --locked -p plugin-sdk --all-features
             intro += """
 ## 服务实例发现与定向调用
 
-Rust 插件从 `ctx` 查询实例、等待成员变化和指定调用目标。常驻构建须启用 `plugin-sdk` 的 `wire` 功能。发现插件自行选择发现方式，通过 `NodeSourceService` 提供节点清单。参阅[装配与弹缩](docs/ctx-sdk/distributed-routing.md)及[只使用 SDK 的示例](sdk/tests/routing.rs)。
+Rust 插件从 `ctx` 查询实例、等待成员变化和指定调用目标。常驻构建须启用 `plugin-sdk` 的 `wire` 功能。部署时可选择随 SDK 提供的固定清单插件或 Kubernetes 插件。通过 Profile 指定节点发现插件，Bridge 通过 `NodeSourceService` 获取清单。参阅[装配与弹缩](docs/ctx-sdk/distributed-routing.md)及[只使用 SDK 的示例](sdk/tests/routing.rs)。
 
 ## 启动独立节点
 
@@ -273,7 +282,8 @@ stop
         raise ValueError("Cordis SDK package missing")
     subprocess.run(["cargo", "vendor", "--manifest-path", "sdk/Cargo.toml", "--sync",
                     "sdk/consumer/Cargo.toml",
-                    *(["--sync", "bridge/Cargo.toml"] if bridge else []),
+                    *(["--sync", "bridge/Cargo.toml", "--sync", "bridge/values/Cargo.toml"] if bridge else []),
+                    *(["--sync", "bridge/plugins/discovery-kubernetes/Cargo.toml"] if bridge or dylib else []),
                     *(["--sync", "bridge/compat5/Cargo.toml"] if compat5 else []),
                     *(["--sync", "native/dylib/Cargo.toml"] if dylib else []),
                     "--locked", "--offline", "--versioned-dirs",

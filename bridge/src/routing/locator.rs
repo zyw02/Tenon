@@ -73,6 +73,12 @@ pub(super) fn consistent(id: &InstanceId, peer: &str) -> bool {
     Hint::parse(id).is_ok_and(|hint| hint.is_none_or(|h| h.matches(peer)))
 }
 
+/// A current-format locator may direct a call to the resident gateway.
+/// The gateway still verifies the entire instance ID before admission.
+pub(super) fn tagged_for(id: &InstanceId, peer: &str) -> Result<bool> {
+    Ok(Hint::parse(id)?.is_some_and(|hint| hint.matches(peer)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

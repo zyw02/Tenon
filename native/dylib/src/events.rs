@@ -81,6 +81,19 @@ pub(super) struct Grants {
 mod incremental;
 
 impl Contracts {
+    /// Resolve only an already approved incremental topic. A network
+    /// announcement cannot allocate a name, choose a mode or load an image.
+    pub fn incremental_event_codec(
+        &self,
+        name: &str,
+    ) -> Result<plugin_sdk::channel::events::NamedEventCodec> {
+        self.1
+            .incremental
+            .as_ref()
+            .ok_or("incremental events disabled")?
+            .wire_codec(name)
+    }
+
     /// Accept event and Hook contracts from product-approved dylibs. Typed
     /// registrations remain authoritative; dispatch still uses kernel scopes.
     pub fn with_incremental_events(mut self) -> Self {

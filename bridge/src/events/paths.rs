@@ -44,9 +44,11 @@ pub(super) struct Route {
 #[derive(Default)]
 pub(super) struct Table {
     links: BTreeMap<String, Destination>,
+    slots: BTreeMap<Id, String>,
     by_name: BTreeMap<String, Vec<ListenerRoute>>,
 }
 struct Destination {
+    inbox: Id,
     wire: Weak<Wire>,
     extended: bool,
     transit: bool,
@@ -56,9 +58,13 @@ struct Destination {
 }
 impl Table {
     pub(super) fn insert(&mut self, wire: &Arc<Wire>, p: &Peer) {
+        if !p.inbox.is_empty() {
+            self.slots.insert(p.inbox, p.id.clone());
+        }
         self.links.insert(
             p.id.clone(),
             Destination {
+                inbox: p.inbox,
                 wire: Arc::downgrade(wire),
                 transit: p.transit,
                 private: p.private.clone(),
@@ -74,7 +80,13 @@ impl Table {
             .get(&wire.peer.id)
             .is_some_and(|d| std::ptr::eq(d.wire.as_ptr(), wire))
         {
-            self.links.remove(&wire.peer.id);
+            let dest = self
+                .links
+                .remove(&wire.peer.id)
+                .expect("matched live connection");
+            if self.slots.get(dest.inbox) == Some(&wire.peer.id) {
+                self.slots.remove(dest.inbox);
+            }
             self.index();
         }
     }
@@ -107,7 +119,7 @@ impl Table {
                 p.transit
                     && !known.contains(s.key.service.as_str())
                     && !p.private.contains(&s.key.service)
-                    && !s.key.service.starts_with("bridge.")
+                    && p.permits_relay(&s.key.service)
                     && s.key.service != "aios.admission"
             })
             .map(|offer| (offer.lease, offer.clone()))
@@ -161,12 +173,15 @@ impl Table {
             entries.sort_by(|a, b| (a.path.len(), &a.path).cmp(&(b.path.len(), &b.path)));
         }
     }
+    pub(super) fn live_slot(&self, slot: Id) -> Option<Arc<Wire>> {
+        self.live(self.slots.get(slot)?)
+    }
     pub(super) fn live(&self, peer: &str) -> Option<Arc<Wire>> {
         self.links
             .get(peer)?
             .wire
             .upgrade()
-            .filter(|w| !w.stop.is_cancelled() && !w.finish.is_cancelled())
+            .filter(|w| !w.stop.is_cancelled() && !w.finish.is_cancelled() && w.admitting())
     }
     pub(super) fn advertise(&self, local: &str, recipient: &str) -> Vec<ListenerRoute> {
         let Some(peer) = self.links.get(recipient) else {

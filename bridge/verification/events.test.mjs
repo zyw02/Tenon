@@ -42,15 +42,14 @@ test('ordered deliveries do not reflect, survive a late frame and reject identit
     assert.throws(() => deliver(2), /out of order/)
     assert.equal(bus.resolve({ key: 'bridge.inbox', method: 'deliver',
       name: peer.source, payload: note(1) }), undefined)
-    deliver(1)
+    await deliver(1).dispatch()
     assert.throws(() => deliver(1), /out of order/)
     assert.deepEqual(seen, ['value'])
     assert.equal(writes.length, 0)
     plugin.host.ctx.emit(emit.name, 'here')
     assert.deepEqual(writes[0].slice(0, 3), [tag.notify, 1, 0])
     bus.publish(new Map())
-    plugin.retired = true
-    deliver(2)
+    assert.equal(deliver(2), undefined)
     assert.deepEqual(seen, ['value', 'here'])
     assert.equal(writes.length, 1)
   } finally {

@@ -468,7 +468,12 @@ impl Target {
     }
 }
 
+// A host may withdraw an in-flight edit while factories prepare it. Never
+// retain the callback in the durable target or invoke it under a kernel lock.
+type PublicationCheck = Box<dyn Fn(&TargetReport) -> bool + Send + Sync>;
+
 struct Request {
+    check: Option<PublicationCheck>,
     scope: String,
     edit: Option<ChildEdit>,
     #[cfg(feature = "ctx")]
@@ -482,6 +487,15 @@ struct Request {
 }
 
 impl Request {
+    fn admit(&self, report: &TargetReport) -> Result<(), ReconcileError> {
+        if self.check.as_ref().is_some_and(|check| !check(report)) {
+            return Err(ReconcileError::Prepare(PrepareError::InvalidTarget(
+                "host withdrew the candidate before publication".into(),
+            )));
+        }
+        Ok(())
+    }
+
     fn edits_registration(&self) -> bool {
         #[cfg(feature = "ctx")]
         {
@@ -793,6 +807,7 @@ impl Scope {
         }
         let managed = self.active.as_ref()?.managed.as_ref()?;
         Some(Request {
+            check: None,
             scope: name.to_owned(),
             edit: None,
             #[cfg(feature = "ctx")]
@@ -1013,6 +1028,7 @@ impl Kernel {
             .registry(&preview.scope)
             .ok_or(ReconcileError::Prepare(PrepareError::StaleRegistry))?;
         let request = Request {
+            check: None,
             scope: preview.scope.clone(),
             edit: None,
             #[cfg(feature = "ctx")]
@@ -1030,7 +1046,7 @@ impl Kernel {
     /// Submit the whole desired assembly once. Availability reports and future
     /// registrations then drive this scope and the descendants that inherit it.
     pub fn set_target(&self, scope: &str, target: Target) -> Result<TargetReport, ReconcileError> {
-        poll_synchronous(self.submit_target(scope, target, false, None))
+        poll_synchronous(self.submit_target(scope, target, false, None, None))
     }
 
     /// Asynchronous equivalent for targets that use asynchronous startup factories.
@@ -1042,7 +1058,23 @@ impl Kernel {
         scope: &str,
         target: Target,
     ) -> Result<TargetReport, ReconcileError> {
-        self.submit_target(scope, target, true, None).await
+        self.submit_target(scope, target, true, None, None).await
+    }
+
+    /// Apply a host edit only while its original permission is valid. The
+    /// check runs outside kernel locks on each proposed result, including an
+    /// unchanged selection. It must be fast, side-effect free and thread safe.
+    /// A negative check discards the private candidate; its factories may
+    /// already have run. Once admitted, a later revocation needs withdrawal
+    /// by the host. Descendant refreshes and future edits use their own rules.
+    pub async fn set_target_checked_async(
+        &self,
+        scope: &str,
+        target: Target,
+        check: impl Fn(&TargetReport) -> bool + Send + Sync + 'static,
+    ) -> Result<TargetReport, ReconcileError> {
+        self.submit_target(scope, target, true, None, Some(Box::new(check)))
+            .await
     }
 
     /// Apply an operator's target against this registry view only if the exact
@@ -1054,8 +1086,14 @@ impl Kernel {
         target: Target,
         retain: &[&'static str],
     ) -> Result<TargetReport, ReconcileError> {
-        self.submit_target(snapshot.scope(), target, true, Some((snapshot, retain)))
-            .await
+        self.submit_target(
+            snapshot.scope(),
+            target,
+            true,
+            Some((snapshot, retain)),
+            None,
+        )
+        .await
     }
 
     /// Immediately revoke selected entries and their required dependents,
@@ -1142,6 +1180,7 @@ impl Kernel {
         mut target: Target,
         allow_async: bool,
         constraint: Option<(&RegistrySnapshot, &[&'static str])>,
+        check: Option<PublicationCheck>,
     ) -> Result<TargetReport, ReconcileError> {
         target.validate().map_err(ReconcileError::Prepare)?;
         let (base, old) = {
@@ -1165,6 +1204,7 @@ impl Kernel {
                 .map_err(ReconcileError::Prepare)?;
         }
         let request = Request {
+            check,
             scope: name.to_owned(),
             edit: None,
             #[cfg(feature = "ctx")]
@@ -1395,7 +1435,10 @@ impl Kernel {
             if let Some(managed) = &prepared.generation.managed {
                 report.suspended.clone_from(&managed.report.suspended);
             }
+            request.admit(&report)?;
             report.revision = self.commit(prepared).map_err(ReconcileError::Commit)?;
+        } else {
+            request.admit(&report)?;
         }
         Ok(report)
     }

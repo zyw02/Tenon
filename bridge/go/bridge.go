@@ -27,7 +27,7 @@ const (
 	request
 	response
 	cancel
-	_ // notify: this endpoint advertises no event topics
+	notify
 	ping
 	pong
 	finish
@@ -52,8 +52,10 @@ type Handler interface {
 	Close()
 }
 type Plugin struct {
-	Provide Service
-	Inject  []Service
+	Provide       Service // The zero value is valid for an event-only plugin.
+	Inject        []Service
+	SendEvents    []Event
+	ReceiveEvents []Event
 	// Synchronous local validation/factory. A rejected change preserves
 	// the previous instance. Do not call out to other services in Activate.
 	Activate func(json.RawMessage) (Handler, error)
@@ -146,7 +148,56 @@ type identity struct {
 	Source, ScopeID string
 	Revision        uint64
 }
+
+// ApplicationError is an explicitly public service failure. Data holds one
+// JSON value; the complete public detail must fit in 8 KiB. Ordinary errors
+// and panic details are never sent to another process.
+type ApplicationError struct {
+	Name    string          `json:"name"`
+	Code    string          `json:"code"`
+	Message string          `json:"message"`
+	Data    json.RawMessage `json:"data"`
+}
+
+func (e *ApplicationError) Error() string { return e.Message }
+func (e *ApplicationError) wire() string {
+	if e == nil || strings.TrimSpace(e.Message) == "" {
+		return ""
+	}
+	for _, id := range []string{e.Name, e.Code} {
+		if len(id) == 0 || len(id) > 128 || strings.IndexFunc(id, func(c rune) bool {
+			return !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '.' || c == '_' || c == '-')
+		}) >= 0 {
+			return ""
+		}
+	}
+	wire, err := json.Marshal(e)
+	if err != nil || len(wire) > 8192 {
+		return ""
+	}
+	return string(wire)
+}
+
+type receipt struct {
+	Code, Message, Stage string
+	Started              *bool
+}
+
+func (f receipt) application() *ApplicationError {
+	if f.Code != "application_error" || f.Stage != "execution" || f.Started == nil || !*f.Started || len(f.Message) > 8192 {
+		return nil
+	}
+	var public ApplicationError
+	dec := json.NewDecoder(strings.NewReader(f.Message))
+	dec.DisallowUnknownFields()
+	if !json.Valid([]byte(f.Message)) || dec.Decode(&public) != nil || public.Data == nil || public.wire() == "" {
+		return nil
+	}
+	return &public
+}
+
 type message struct {
+	Error receipt
 	identity
 	ProtocolVersion, Version, Kind, RequestID, ParentRequestID, Key, Method, Status string
 	Name                                                                            *string
@@ -183,6 +234,7 @@ type runtime struct {
 	calls                                                            map[string]active
 	pending                                                          map[string]pending
 	jobs                                                             sync.WaitGroup
+	events                                                           events
 }
 
 func (r *runtime) frame(tag byte, n, lease uint64, body any) error {
@@ -225,7 +277,7 @@ func (r *runtime) advertise() error {
 	services := make([]any, 0, len(r.mounted))
 	for _, alias := range r.aliases {
 		i := r.mounted[alias]
-		if i == nil {
+		if i == nil || i.offer.Lease == 0 {
 			continue
 		}
 		o := i.offer
@@ -233,7 +285,7 @@ func (r *runtime) advertise() error {
 			"minor": o.Minor, "lease": o.Lease, "methods": o.Methods, "path": []string{r.ID}})
 	}
 	r.revision++
-	return r.write(catalog, r.revision, 0, jsonMap{"plugins": r.aliases, "services": services, "topics": []string{}})
+	return r.write(catalog, r.revision, 0, jsonMap{"plugins": r.aliases, "services": services, "topics": r.eventOffers()})
 }
 func (r *runtime) selectRows(rows map[string]json.RawMessage) (bool, error) {
 	for alias := range rows {
@@ -276,13 +328,21 @@ outer:
 		if err != nil || h == nil {
 			return false, nil
 		}
+		if _, ok := h.(EventHandler); len(plugin.ReceiveEvents) > 0 && !ok {
+			h.Close()
+			return false, nil
+		}
 		s := plugin.Provide
 		k := key{Service: s.Key, Major: s.Major}
 		if s.Name != "" {
 			k.Name = &s.Name
 		}
-		r.lease++
-		i := &instance{plugin: plugin, offer: offer{Key: k, Minor: s.Minor, Methods: s.Methods, Lease: r.lease},
+		var lease uint64
+		if s.Key != "" {
+			r.lease++
+			lease = r.lease
+		}
+		i := &instance{plugin: plugin, offer: offer{Key: k, Minor: s.Minor, Methods: s.Methods, Lease: lease},
 			input: config, deps: deps, handler: h}
 		staged = append(staged, i)
 		next[alias] = i
@@ -304,7 +364,11 @@ func (r *runtime) receiveCatalog(n uint64, body []byte) error {
 	if n <= r.seen {
 		return nil
 	}
-	var listing struct{ Services []offer }
+	var listing struct {
+		Services  []offer
+		Topics    []Event
+		Listeners []eventRoute
+	}
 	if json.Unmarshal(body, &listing) != nil || listing.Services == nil {
 		return invalid
 	}
@@ -313,7 +377,7 @@ func (r *runtime) receiveCatalog(n uint64, body []byte) error {
 	high := r.high
 	for _, o := range listing.Services {
 		a := o.address()
-		if o.Lease == 0 || available[a].Lease != 0 || leases[o.Lease] ||
+		if o.Lease == 0 || o.Lease == inboxLease || o.Key.Service == inboxKey || available[a].Lease != 0 || leases[o.Lease] ||
 			(o.Lease <= r.high && !reflect.DeepEqual(o, r.offered[a])) ||
 			len(o.Path) == 0 || len(o.Path) > 8 || o.Path[len(o.Path)-1] != r.Peer {
 			return invalid
@@ -328,6 +392,9 @@ func (r *runtime) receiveCatalog(n uint64, body []byte) error {
 		available[a] = o
 		leases[o.Lease] = true
 		high = max(high, o.Lease)
+	}
+	if err := r.eventCatalog(listing.Topics, listing.Listeners); err != nil {
+		return err
 	}
 	r.offered, r.high = available, high
 	if r.seen == 0 {
@@ -381,7 +448,7 @@ func (r *runtime) control(tag byte, n uint64, b []byte) error {
 }
 
 // Ctx is valid only until this invocation returns. It embeds a cancellable
-// context and exposes just the services declared by Plugin.Inject.
+// context and exposes the declared service dependencies and event send grants.
 type Ctx struct {
 	context.Context
 	parent message
@@ -396,7 +463,9 @@ func (c *Ctx) Call(service, method string, args ...any) (json.RawMessage, error)
 	return c.CallNamed(service, "", method, args...)
 }
 func (c *Ctx) CallNamed(service, name, method string, args ...any) (json.RawMessage, error) {
-	r := c.r
+	if c.bound == nil {
+		return nil, offline
+	}
 	var lease uint64
 	var version string
 	for idx, d := range c.bound.plugin.Inject {
@@ -409,8 +478,22 @@ func (c *Ctx) CallNamed(service, name, method string, args ...any) (json.RawMess
 	if lease == 0 {
 		return nil, offline
 	}
+	var payload any
+	switch len(args) {
+	case 0:
+	case 1:
+		payload = args[0]
+	default:
+		payload = args
+	}
+	return c.call(service, name, method, version, lease, payload, "", nil)
+}
+
+func (c *Ctx) call(service, name, method, version string, lease uint64, payload any,
+	token string, next Next) (json.RawMessage, error) {
+	r := c.r
 	r.send.Lock()
-	if c.Err() != nil || r.closing {
+	if c.Err() != nil || r.closing || c.parent.RequestID == "" {
 		r.send.Unlock()
 		return nil, offline
 	}
@@ -429,14 +512,7 @@ func (c *Ctx) CallNamed(service, name, method string, args ...any) (json.RawMess
 	if t, ok := c.Deadline(); ok {
 		body["deadline"] = t.UnixMilli()
 	}
-	switch len(args) {
-	case 0:
-		body["payload"] = nil
-	case 1:
-		body["payload"] = args[0]
-	default:
-		body["payload"] = args
-	}
+	body["payload"] = payload
 	p := pending{ticket{n, lease, version}, make(chan message, 1)}
 	r.mu.Lock()
 	if len(r.pending) >= callLimit {
@@ -445,24 +521,51 @@ func (c *Ctx) CallNamed(service, name, method string, args ...any) (json.RawMess
 		return nil, offline
 	}
 	r.pending[id] = p
+	var resume chan chan continuationResult
+	if next != nil {
+		resume = make(chan chan continuationResult, 1)
+		r.events.steps[token] = &continuation{parent: id, resume: resume}
+	}
 	r.mu.Unlock()
-	defer func() { r.mu.Lock(); delete(r.pending, id); r.mu.Unlock() }()
+	defer func() {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		delete(r.pending, id)
+		if step := r.events.steps[token]; step != nil {
+			delete(r.events.steps, token)
+			if step.stop != nil {
+				step.stop()
+			}
+		}
+	}()
 	err := r.frame(request, n, lease, body)
 	r.send.Unlock()
 	if err != nil {
 		return nil, err
 	}
-	select {
-	case reply := <-p.reply:
-		if reply.Status != "ok" || reply.Payload == nil {
-			return nil, errors.New("remote execution failed")
+	for {
+		select {
+		case reply := <-p.reply:
+			if reply.Status != "ok" || reply.Payload == nil {
+				if public := reply.Error.application(); reply.Status == "error" && public != nil {
+					return nil, public
+				}
+				return nil, errors.New("remote execution failed")
+			}
+			return reply.Payload, nil
+		case reply := <-resume:
+			if err := c.Err(); err != nil {
+				reply <- continuationResult{err: err}
+				continue
+			}
+			value, err := next()
+			reply <- continuationResult{value, err}
+		case <-c.Done():
+			_ = r.write(cancel, n, lease, r.base("cancel", id, version))
+			return nil, c.Err()
+		case <-r.done:
+			return nil, offline
 		}
-		return reply.Payload, nil
-	case <-c.Done():
-		_ = r.write(cancel, n, lease, r.base("cancel", id, version))
-		return nil, c.Err()
-	case <-r.done:
-		return nil, offline
 	}
 }
 func (r *runtime) answer(m message, t ticket, payload any, code string, started bool) error {
@@ -480,11 +583,18 @@ func (r *runtime) answer(m message, t ticket, payload any, code string, started 
 			stage = "execution"
 		}
 		body["status"] = "error"
-		body["error"] = jsonMap{"code": code, "message": code, "started": started, "stage": stage}
+		message := code
+		if public, ok := payload.(*ApplicationError); ok && started && code == "application_error" {
+			message = public.wire()
+			if info, err := json.Marshal(message); message == "" || err != nil || len(info)+512 >= r.max {
+				code, message = "execution", "execution"
+			}
+		}
+		body["error"] = jsonMap{"code": code, "message": message, "started": started, "stage": stage}
 	}
 	return r.write(response, t.seq, t.lease, body)
 }
-func invoke(i *instance, c *Ctx, m message) (value any, failure string) {
+func invoke(c *Ctx, run func(*Ctx) (any, error)) (value any, failure string) {
 	defer func() {
 		if recover() != nil {
 			value = nil
@@ -494,8 +604,11 @@ func invoke(i *instance, c *Ctx, m message) (value any, failure string) {
 	if c.Err() != nil {
 		return nil, "cancelled"
 	}
-	value, err := i.handler.Handle(c, m.Method, m.Payload)
+	value, err := run(c)
 	if err != nil {
+		if public, ok := err.(*ApplicationError); ok && public != nil {
+			return public, "application_error"
+		}
 		return nil, "execution"
 	}
 	return value, ""
@@ -505,6 +618,9 @@ func (r *runtime) serve(m message, t ticket, size int) error {
 		return invalid
 	}
 	r.issued = t.seq
+	if t.lease == inboxLease {
+		return r.eventInbox(m, t, size)
+	}
 	var slot *instance
 	for _, i := range r.mounted {
 		if i.offer.Lease == t.lease {
@@ -527,6 +643,13 @@ func (r *runtime) serve(m message, t ticket, size int) error {
 		(arity > 1 && (json.Unmarshal(m.Payload, &many) != nil || len(many) != int(arity))) {
 		return r.answer(m, t, nil, "invalid_arguments", false)
 	}
+	return r.admit(m, t, size, slot, "", nil, func(c *Ctx) (any, error) {
+		return slot.handler.Handle(c, m.Method, m.Payload)
+	})
+}
+
+func (r *runtime) admit(m message, t ticket, size int, slot *instance, token string,
+	step *continuation, run func(*Ctx) (any, error)) error {
 	deadline := time.Now().Add(30 * time.Second)
 	if m.Deadline != nil && time.UnixMilli(*m.Deadline).Before(deadline) {
 		deadline = time.UnixMilli(*m.Deadline)
@@ -543,18 +666,29 @@ func (r *runtime) serve(m message, t ticket, size int) error {
 		r.mu.Unlock()
 		return r.answer(m, t, nil, "queue_full", false)
 	}
+	if step != nil && (r.events.steps[token] != step || step.stop != nil) {
+		r.mu.Unlock()
+		return r.answer(m, t, nil, "revoked", false)
+	}
 	ctx, stop := context.WithDeadline(context.Background(), deadline)
+	if step != nil {
+		step.stop = stop
+	}
 	r.calls[m.RequestID] = active{t, stop}
 	r.queued += size
 	r.mu.Unlock()
-	slot.mu.Lock()
-	slot.calls++
-	slot.mu.Unlock()
+	if slot != nil {
+		slot.mu.Lock()
+		slot.calls++
+		slot.mu.Unlock()
+	}
 	r.jobs.Add(1)
 	go func() {
 		defer r.jobs.Done()
-		defer slot.release(false)
-		value, failure := invoke(slot, &Ctx{ctx, m, slot, r}, m)
+		if slot != nil {
+			defer slot.release(false)
+		}
+		value, failure := invoke(&Ctx{ctx, m, slot, r}, run)
 		stop()
 		r.mu.Lock()
 		delete(r.calls, m.RequestID)
@@ -645,6 +779,8 @@ func (r *runtime) read(reader io.Reader) error {
 			return r.write(finish, 1, 0, nil)
 		case request, response, cancel:
 			err = r.handle(tag, n, lease, body)
+		case notify:
+			err = r.notification(n, body)
 		default:
 			err = r.control(tag, n, body)
 		}
@@ -664,16 +800,27 @@ func Serve(reader io.Reader, writer io.Writer, config Config) error {
 		aliases: []string{}, pending: map[string]pending{}, calls: map[string]active{}, mounted: map[string]*instance{}}
 	known := map[address]bool{}
 	for alias, p := range config.Plugins {
-		if !valid(alias) || p.Activate == nil || !p.Provide.valid() || known[p.Provide.address()] {
+		if !valid(alias) || p.Activate == nil {
 			return invalid
 		}
-		known[p.Provide.address()] = true
+		s := p.Provide
+		if s.Key != "" || s.Name != "" || s.Major != 0 || s.Minor != 0 || len(s.Methods) != 0 {
+			if !s.valid() || s.Key == inboxKey || known[s.address()] {
+				return invalid
+			}
+			known[s.address()] = true
+		} else if len(p.SendEvents)+len(p.ReceiveEvents) == 0 {
+			return invalid
+		}
 		for _, dep := range p.Inject {
-			if !dep.valid() {
+			if !dep.valid() || dep.Key == inboxKey {
 				return invalid
 			}
 		}
 		r.aliases = append(r.aliases, alias)
+	}
+	if err := r.eventGrants(); err != nil {
+		return err
 	}
 	sort.Strings(r.aliases)
 	if err := r.write(hello, 0, 0, jsonMap{"protocol": "bridge/1", "sender": r.ID, "recipient": r.Peer,

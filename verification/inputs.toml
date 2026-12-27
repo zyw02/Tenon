@@ -5,30 +5,42 @@
 "bridge/compat5/src" = ["lib.rs", "session.rs", "transport.rs", "values.rs"]
 "bridge/compat5/src/session" = ["pump.rs", "rows.rs", "services.rs"]
 "bridge/compat5/tests" = ["peer.rs"]
-"bridge/cordis" = ["events.mjs", "index.d.mts", "index.mjs", "stream.mjs"]
+"bridge/cordis" = ["BINDINGS.md", "events.mjs", "generate-bindings.mjs", "index.d.mts", "index.mjs", "references.mjs", "stream.mjs"]
 "bridge/examples" = ["assembly.json", "node.rs"]
 "bridge/examples/lang" = ["Worker.swift", "lookup.mjs", "lookup.py", "worker.mjs", "worker.py"]
 "bridge/examples/node" = ["burst.rs", "events.rs"]
-"bridge/go" = ["bridge.go", "go.mod"]
+"bridge/go" = ["README.md", "bridge.go", "events.go", "go.mod"]
+"bridge/go/cmd/events-worker" = ["main.go"]
 "bridge/go/cmd/worker" = ["main.go"]
-"bridge/python" = ["bridge.py"]
+"bridge/plugins" = ["sources.txt"]
+"bridge/plugins/discovery-static/src" = ["lib.rs"]
+"bridge/plugins/discovery-kubernetes" = [".gitignore", "Cargo.toml", "Cargo.lock"]
+"bridge/plugins/discovery-kubernetes/.sdk" = ["Cargo.toml", "build.rs", "lib.rs"]
+"bridge/plugins/discovery-kubernetes/src" = ["lib.rs", "client.rs", "selection.rs", "tests.rs"]
+"bridge/python" = ["bridge.py", "README.md"]
 "bridge/src" = ["assembly.rs", "catalog.rs", "channel.rs", "events.rs", "lib.rs", "link.rs",
-    "policy.rs", "product.rs", "protocol.rs", "relay.rs", "rules.rs", "transport.rs"]
+    "policy.rs", "product.rs", "protocol.rs", "references.rs", "relay.rs", "rules.rs", "sessions.rs", "transport.rs"]
 "bridge/src/bin" = ["bridge-node.rs", "bridge-worker.rs"]
 "bridge/src/events" = ["continuation.rs", "paths.rs"]
 "bridge/src/link" = ["coordinator.rs"]
 "bridge/src/product" = ["connectors.rs", "spawn.rs", "worker.rs"]
 "bridge/src/protocol" = ["tests.rs"]
+"bridge/src/references" = ["deferred.rs"]
 "bridge/src/routing" = ["affinity.rs", "consumer.rs", "handoff.rs", "idle.rs", "locator.rs", "members.rs",
     "mod.rs", "network.rs", "provider.rs", "source.rs"]
 "bridge/src/routing/consumer" = ["inspect.rs"]
 "bridge/src/routing/source" = ["tests.rs"]
-"bridge/swift" = ["Bridge.swift"]
-"bridge/tests" = ["assembly.rs", "events.rs", "host.rs", "languages.rs", "mesh_events.rs",
-    "network.rs", "pressure.rs", "product.rs", "routing.rs", "synchronous.rs"]
+"bridge/src/transport" = ["messages.rs", "websocket.rs"]
+"bridge/swift" = ["Bridge.swift", "MessageChannel.swift"]
+"bridge/tests" = ["assembly.rs", "channel_faults.rs", "events.rs", "host.rs", "language_events.rs", "languages.rs", "message_channel.rs", "mesh_events.rs",
+    "network.rs", "pressure.rs", "product.rs", "references.rs", "routing.rs", "sessions.rs", "synchronous.rs", "websocket.rs"]
 "bridge/tests/routing" = ["affinity.rs", "application.rs", "cluster.rs", "fanout.rs", "ingress.rs",
     "inventory.rs", "membership.rs", "source.rs", "usage.rs"]
-"bridge/verification" = ["check.sh", "cordis-peer.mjs", "events.mjs", "events.test.mjs",
+"bridge/values" = ["Cargo.toml", "Cargo.lock"]
+"bridge/values/src" = ["lib.rs", "check.rs"]
+"bridge/values/tests" = ["contract.rs"]
+"bridge/verification" = ["SwiftChannel.swift", "SwiftEvents.swift", "approved-sessions.mjs", "cordis-bindings.test.mjs", "cordis-unload.test.mjs", "references.test.mjs", "go_events.sh", "python_events.py",
+    "check.sh", "cordis-peer.mjs", "events.mjs", "events.test.mjs",
     "identities.sh", "languages.sh", "mesh-peer.mjs", "mutations.py", "processes.py", "routing.sh",
     "routing_cluster.py", "routing_guests.py", "routing_inventory.py", "routing_probe.py",
     "two_guests.py", "types.mts", "worker.py"]
@@ -138,7 +150,7 @@
     "ctx.rs", "discovery.rs", "envelope.rs", "events.rs", "image.rs", "infrastructure.rs", "lib.rs",
     "logging.rs", "lookup.rs", "manifest.rs", "mixin.rs", "policy.rs", "property.rs",
     "registration.rs", "registry.rs", "resident.rs", "routing.rs", "routing_values.rs", "timer.rs"]
-"sdk/src/channel" = ["codec.rs", "events.rs", "local.rs"]
+"sdk/src/channel" = ["codec.rs", "events.rs", "fault.rs", "local.rs"]
 "sdk/tests" = ["accessors.rs", "auto_admission.rs", "channels.rs", "contexts.rs", "dispatch.rs",
     "effects.rs", "entry.rs", "envelope.rs", "events.rs", "fiber_control.rs", "groups.rs",
     "lifecycle.rs", "live_registry.rs", "local_channel.rs", "logger.rs", "lookup.rs",
@@ -168,7 +180,7 @@
     "scheduling.rs", "target_overlay.rs", "task_scope.rs", "transport.rs"]
 "tests/behavior_compare" = ["cordis.test.mjs"]
 "tools" = ["cargo_workspace.py", "check_dylib.py"]
-"verification" = ["AffinityHandoff.cfg", "AffinityHandoff.tla", "Assembly.cfg", "Assembly.tla", "AsyncAdmission.cfg", "AsyncAdmission.tla", "AuthorityContinuity.cfg", "AuthorityContinuity.tla",
+"verification" = ["AffinityHandoff.cfg", "AffinityHandoff.tla", "ApprovedSession.cfg", "ApprovedSession.tla", "Assembly.cfg", "Assembly.tla", "AsyncAdmission.cfg", "AsyncAdmission.tla", "AuthorityContinuity.cfg", "AuthorityContinuity.tla",
     "AsyncCallback.cfg", "AsyncCallback.tla", "Availability.cfg", "Availability.tla",
     "CallOutcome.cfg", "CallOutcome.tla", "CallbackQueue.cfg", "CallbackQueue.tla",
     "CapacityResume.cfg", "CapacityResume.tla", "CapacityWaits.cfg", "CapacityWaits.tla",
@@ -178,6 +190,7 @@
     "ConcurrentInspect.cfg", "ConcurrentInspect.tla", "Continuation.cfg", "Continuation.tla",
     "CreditHandoff.cfg", "CreditHandoff.tla", "DeadlineTransfer.cfg", "DeadlineTransfer.tla",
     "DirectedInspect.cfg", "DirectedInspect.tla",
+    "DialBudget.cfg", "DialBudget.tla", "DialRetry.cfg", "DialRetry.tla",
     "DirectoryRecovery.cfg", "DirectoryRecovery.tla", "EffectCleanup.cfg", "EffectCleanup.tla",
     "EffectSlots.cfg", "EffectSlots.tla", "ExclusiveResources.cfg", "ExclusiveResources.tla",
     "FailureRecovery.cfg", "FailureRecovery.tla", "FiberControl.cfg", "FiberControl.tla",
@@ -192,13 +205,15 @@
     "LinkSuspend.tla", "LinkTiming.cfg", "LinkTiming.tla", "ListenerMesh.cfg",
     "ListenerMesh.tla", "LocalChannel.cfg", "LocalChannel.tla", "ManagedAssembly.cfg",
     "ManagedAssembly.tla", "MemberLink.cfg", "MemberLink.tla", "MessageRetention.cfg",
-    "MessageRetention.tla", "NativeAdmission.cfg", "NativeAdmission.tla", "NativeUnload.cfg",
+    "MessageRetention.tla", "MixedPool.cfg", "MixedPool.tla", "NamedPeerAssembly.cfg", "NamedPeerAssembly.tla",
+    "NativeAdmission.cfg", "NativeAdmission.tla", "NativeUnload.cfg",
     "NativeUnload.tla", "NodeLink.cfg", "NodeLink.tla", "NodeSource.cfg", "NodeSource.tla",
     "Notifications.cfg", "Notifications.tla", "OfferLifecycle.cfg", "OfferLifecycle.tla",
-    "OwnedPlugins.cfg", "OwnedPlugins.tla", "ProfileTrust.cfg", "ProfileTrust.tla", "README.md",
-    "ReplicaRouting.cfg", "ReplicaRouting.tla", "RequestChannel.cfg", "RequestChannel.tla",
+    "OwnedPlugins.cfg", "OwnedPlugins.tla", "ProfileEventSlots.cfg", "ProfileEventSlots.tla",
+    "ProfileTrust.cfg", "ProfileTrust.tla", "README.md",
+    "ReferenceGrants.cfg", "ReferenceGrants.tla", "ReferenceReservations.cfg", "ReferenceReservations.tla", "ReplicaRouting.cfg", "ReplicaRouting.tla", "RequestChannel.cfg", "RequestChannel.tla",
     "PlannedDecommission.cfg", "PlannedDecommission.tla",
-    "RetireSeal.cfg", "RetireSeal.tla", "RetirementWake.cfg", "RetirementWake.tla", "RoutedDeadline.cfg", "RoutedDeadline.tla",
+    "RetireSeal.cfg", "RetireSeal.tla", "RetirementReceipts.cfg", "RetirementReceipts.tla", "RetirementWake.cfg", "RetirementWake.tla", "RoutedDeadline.cfg", "RoutedDeadline.tla",
     "RuntimeRestore.cfg", "RuntimeRestore.tla", "Scheduling.cfg", "Scheduling.tla",
     "ScopeLifetime.cfg", "ScopeLifetime.tla", "ScopedBindings.cfg", "ScopedBindings.tla",
     "ScopedCalls.cfg", "ScopedCalls.tla", "ScopedFibers.cfg", "ScopedFibers.tla",
@@ -221,10 +236,11 @@
     "check_bounds.py", "credit_return.smt2", "dispatch.smt2", "early_prefix.smt2",
     "joint_scheduling.smt2", "replica_routing.smt2", "route_optimum.smt2", "stream_admission.smt2",
     "stream_pacing.smt2"]
-"verification/distributed-profile" = ["README.md", "acceptance.rs", "asymmetric.py", "directory.rs",
+"verification/distributed-profile" = ["README.md", "acceptance.rs", "asymmetric.py", "control_plane.py", "directory.rs",
+    "activation.py", "combined.py", "events.py", "kubernetes.py", "mixed_pool.py", "static_source.py",
     "fanout.py", "guests.py", "handoff.py", "links.py", "partitions.py", "recovery.py", "standard.py", "standard_guests.py"]
 "verification/distributed-profile/fixtures" = ["agent.rs", "agent_owner.rs", "api.rs", "beacon.rs", "controller.rs", "document.rs",
-    "ingress.rs", "inventory.rs", "journal.rs", "reader.rs", "registry.rs", "store.rs"]
+    "event_client.rs", "event_probe.rs", "ingress.rs", "inventory.rs", "journal.rs", "reader.rs", "registry.rs", "store.rs"]
 "verification/native-composition" = ["Cargo.lock", "Cargo.toml"]
 "verification/native-composition/contracts" = ["Cargo.toml"]
 "verification/native-composition/contracts/src" = ["lib.rs"]

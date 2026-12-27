@@ -1,8 +1,12 @@
 #![cfg(all(unix, feature = "process"))]
-//! All four guests run with a clean environment. No external host or
+//! All five guest runtimes run with a clean environment. No external host or
 //! alternate plugin framework is needed by the AIOS service protocol.
 use bridge::{NodeConfig, ProductBuilder, Result};
-use plugin_sdk::{host, prelude::*};
+use plugin_sdk::{
+    channel::{ApplicationError, RemoteError},
+    host,
+    prelude::*,
+};
 use serde_json::{Value, json};
 use std::{path::PathBuf, time::Duration};
 use tokio::time::timeout;
@@ -19,6 +23,28 @@ trait Render {
 struct Store;
 impl Lookup for Store {
     async fn label(&self, id: u64) -> Result<String> {
+        match id {
+            404 => {
+                return Err(ApplicationError {
+                    name: "LookupError".into(),
+                    code: "NO_ITEM".into(),
+                    message: "未找到标签".into(),
+                    data: json!({"id": id, "extra": [false, 0, null]}),
+                }
+                .into());
+            }
+            500 => return Err("private diagnostic /internal/path".into()),
+            501 => {
+                return Err(ApplicationError {
+                    name: "Invalid".into(),
+                    code: "TOO_LARGE".into(),
+                    message: "private diagnostic".repeat(1024),
+                    data: Value::Null,
+                }
+                .into());
+            }
+            _ => {}
+        }
         Ok(format!("item-{id}"))
     }
 }
@@ -64,6 +90,31 @@ async fn exercise(program: PathBuf, args: &[&str]) -> Result<()> {
     let old = RenderService::bind(&h);
     let pid = old.pid().await?;
     assert_ne!(pid, std::process::id());
+    // Rust -> guest -> Rust callback -> guest -> Rust. Both directions
+    // preserve only the opt-in application receipt, never an arbitrary error.
+    let failure = old.format(404).await.unwrap_err();
+    let receipt = failure
+        .downcast_ref::<RemoteError>()
+        .ok_or_else(|| format!("unexpected service error {failure:?}"))?;
+    let public = receipt
+        .application()
+        .ok_or_else(|| format!("missing application error: {receipt:?}"))?;
+    assert_eq!(public.name, "LookupError");
+    assert_eq!(public.code, "NO_ITEM");
+    assert_eq!(public.message, "未找到标签");
+    assert_eq!(public.data, json!({"id": 404, "extra": [false, 0, null]}));
+    assert!(!receipt.confirmed_not_started());
+    for id in [500, 501] {
+        let rejected = old.format(id).await.unwrap_err();
+        assert!(!rejected.to_string().contains("private diagnostic"));
+        assert!(
+            rejected
+                .downcast_ref::<RemoteError>()
+                .unwrap()
+                .application()
+                .is_none()
+        );
+    }
     assert_eq!(old.format(41).await?, "blue/item-41");
     assert!(
         product

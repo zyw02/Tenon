@@ -5,6 +5,7 @@ use super::{
     Result, Serial, TopicContract, TopicId, Value, Waterfall,
 };
 use kernel::Topic;
+use plugin_sdk::channel::events::NamedEventCodec;
 use std::{
     collections::{BTreeMap, BTreeSet},
     mem::size_of,
@@ -38,6 +39,17 @@ struct Pending<'a> {
 }
 
 impl Catalog {
+    pub(super) fn wire_codec(&self, name: &str) -> Result<NamedEventCodec> {
+        let entries = self.0.lock().expect("incremental events");
+        let descriptor = &entries.get(name).ok_or("unregistered event")?.descriptor;
+        let (_, minor) = validate(&descriptor.shape)?;
+        Ok(codec_at(
+            descriptor.topic.id(),
+            minor,
+            &descriptor.shape.mode,
+        ))
+    }
+
     pub(super) fn snapshot(&self) -> Self {
         Self(Mutex::new(
             self.0.lock().expect("incremental events").clone(),
@@ -201,6 +213,12 @@ macro_rules! wire_modes {
         pub(super) fn listener_contract(mode: &str) -> TopicContract {
             match mode {
                 $($mode => TopicContract::of::<$ty>(),)+
+                _ => unreachable!("validated event mode"),
+            }
+        }
+        fn codec_at(id: TopicId, minor: u16, mode: &str) -> NamedEventCodec {
+            match mode {
+                $($mode => NamedEventCodec::at::<$ty>(id, minor),)+
                 _ => unreachable!("validated event mode"),
             }
         }

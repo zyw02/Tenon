@@ -68,7 +68,16 @@ pub(crate) type Configure = dyn Fn(&Value) -> Result<ComponentSelection<'static>
 #[derive(Clone)]
 pub(crate) struct Allowed {
     pub id: Id,
+    /// Preconfigured host companions, such as the exact service export.
+    /// The wire can only request or release the complete local selection.
+    pub companions: Vec<ComponentSelection<'static>>,
     pub configure: Arc<Configure>,
+}
+
+impl Allowed {
+    pub(crate) fn components(&self) -> impl Iterator<Item = Id> + '_ {
+        std::iter::once(self.id).chain(self.companions.iter().map(|c| c.id()))
+    }
 }
 
 /// A node-specific import, export and activation policy, configured by the host.
@@ -78,6 +87,7 @@ pub struct Peer {
     pub(crate) discover: bool,
     pub(crate) transit: bool,
     pub(crate) takeover: bool,
+    pub(crate) reconnect: ReconnectPolicy,
     pub(crate) private: BTreeSet<String>,
     pub(crate) scope: Option<String>,
     pub(crate) exports: BTreeMap<Key, Export>,
@@ -87,6 +97,10 @@ pub struct Peer {
     pub(crate) receive: BTreeSet<Topic>,
     pub(crate) topics: Vec<events::Definition>,
     pub(crate) desired: Desired,
+    #[cfg(feature = "references")]
+    pub(crate) references: Option<crate::references::Scope>,
+    #[cfg(feature = "references")]
+    pub(crate) relay_references: bool,
 }
 impl Peer {
     pub fn new(name: &str) -> Self {
@@ -96,6 +110,7 @@ impl Peer {
             discover: false,
             transit: false,
             takeover: false,
+            reconnect: ReconnectPolicy::default(),
             private: Default::default(),
             scope: None,
             exports: BTreeMap::new(),
@@ -105,6 +120,10 @@ impl Peer {
             receive: BTreeSet::new(),
             topics: vec![],
             desired: Desired::new(),
+            #[cfg(feature = "references")]
+            references: None,
+            #[cfg(feature = "references")]
+            relay_references: false,
         }
     }
 
@@ -120,12 +139,24 @@ impl Peer {
         self.takeover = true;
         self
     }
+    /// Configure the host dialer's transport retry behavior for this peer.
+    pub fn reconnect_policy(&mut self, policy: ReconnectPolicy) -> &mut Self {
+        self.reconnect = policy;
+        self
+    }
     /// Permit public capabilities to cross an intermediary in the same
     /// trust domain. Both legs have to opt in.
     pub fn transit(&mut self) -> &mut Self {
         self.discover = true;
         self.transit = true;
         self
+    }
+    pub(crate) fn permits_relay(&self, service: &str) -> bool {
+        #[cfg(feature = "references")]
+        if service == "bridge.references" {
+            return self.relay_references;
+        }
+        !service.starts_with("bridge.")
     }
     /// Keep every major version and named instance of this contract local
     /// on this link. Incompatible with a manual grant for the same key.
@@ -249,7 +280,7 @@ impl Peer {
             Ok(ComponentSelection::configured(component, decode(v)?))
         })
     }
-    fn permit(
+    pub(crate) fn permit(
         &mut self,
         alias: Id,
         component: Id,
@@ -263,6 +294,7 @@ impl Peer {
             Allowed {
                 id: component,
                 configure: Arc::new(configure),
+                companions: Vec::new(),
             },
         );
         Ok(self)

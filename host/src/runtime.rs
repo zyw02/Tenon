@@ -15,7 +15,10 @@ use profile::{GroupBinding, PluginSource, Profile, approved};
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
     time::Duration,
 };
 
@@ -235,9 +238,46 @@ pub struct Host {
     source: Option<PluginSource>,
     execution: Option<profile::Execution>,
     stopped: bool,
+    observed_cleanup_failure: AtomicU64,
     registered: BTreeMap<&'static str, Enrollment>,
     active: BTreeMap<&'static str, Selected>,
 }
+/// A single read of the startup Profile, before any library is mapped.
+/// Embedders can choose an appropriate executor without rereading a changed file.
+pub struct HostStartup(Option<(PluginSource, Profile)>);
+
+impl HostStartup {
+    pub fn read(source: Option<PluginSource>) -> Result<Self> {
+        let Some(source) = source else {
+            return Ok(Self(None));
+        };
+        let profile = Profile::read(&source.directory, &source.profile)?;
+        Ok(Self(Some((source, profile))))
+    }
+
+    /// Synchronous cross-process calls and events need an independent I/O worker.
+    pub fn uses_bridge(&self) -> bool {
+        #[cfg(feature = "bridge")]
+        {
+            self.0
+                .as_ref()
+                .is_some_and(|(_, profile)| profile.bridge.is_some())
+        }
+        #[cfg(not(feature = "bridge"))]
+        {
+            false
+        }
+    }
+
+    /// Activate this exact Profile on the current executor.
+    pub async fn start(self) -> Result<Host> {
+        // Erasure happens on activation only, never on ordinary service calls.
+        let activation: std::pin::Pin<Box<dyn Future<Output = Result<Host>> + Send>> =
+            Box::pin(Host::initialize(self));
+        activation.await
+    }
+}
+
 impl Host {
     fn new(
         kernel: Engine,
@@ -253,6 +293,7 @@ impl Host {
             source,
             execution,
             stopped: false,
+            observed_cleanup_failure: AtomicU64::new(0),
             registered: BTreeMap::new(),
             active: BTreeMap::new(),
         }
@@ -271,11 +312,7 @@ impl Host {
     /// Start on the calling Tokio runtime with timers enabled. Without an
     /// explicit source, startup never scans for plugins or reads a profile.
     pub async fn start(source: Option<PluginSource>) -> Result<Self> {
-        // Keep the recursive activation futures inside this crate. Erasure
-        // happens on image changes only, never on ordinary service calls.
-        let activation: std::pin::Pin<Box<dyn Future<Output = Result<Self>> + Send>> =
-            Box::pin(Self::initialize(source));
-        activation.await
+        HostStartup::read(source)?.start().await
     }
 
     fn initial_contracts() -> Result<Contracts> {
@@ -295,7 +332,7 @@ impl Host {
         Self::initial_contracts()?.preview(id, description, &[], Some(&[]), package, "0.1.0")
     }
 
-    async fn initialize(source: Option<PluginSource>) -> Result<Self> {
+    async fn initialize(startup: HostStartup) -> Result<Self> {
         let contracts = Self::initial_contracts()?;
         let loader =
             DylibLoader::new(64 * 1024 * 1024, 4, LIMIT)?.with_shared_runtime(1.try_into()?);
@@ -306,7 +343,7 @@ impl Host {
             tokio::spawn(job);
         });
         // Empty startup never reads a profile or searches the working directory.
-        let Some(source) = source else {
+        let Some((source, profile)) = startup.0 else {
             return Ok(Self::new(
                 Engine::Local(builder.build()),
                 loader,
@@ -315,7 +352,6 @@ impl Host {
                 None,
             ));
         };
-        let profile = Profile::read(&source.directory, &source.profile)?;
         if let Some(execution) = profile.execution {
             builder.blocking_pool(execution.limits()?);
         }
@@ -464,10 +500,27 @@ impl Host {
         // A cancelled timer may still own the old image until the executor
         // polls it. Wait on the kernel notification, never spin or sleep.
         let retired = tokio::time::timeout(LIMIT, async {
-            if let Some(view) = self.kernel.registry(self.scope()) {
-                self.kernel.wait_retired_work(&view).await?;
+            let snapshot = self.kernel.registry(self.scope());
+            if let Some(view) = &snapshot {
+                self.kernel.wait_retired_work(view).await?;
             }
-            Result::Ok(self.kernel.collect_retired_async().await)
+            let retired = self.kernel.collect_retired_async().await;
+            // A Bridge worker can already own cleanup when the last call
+            // returns. Wait for its publication, never replay the edit.
+            let pending = &retired.pending_retirements;
+            if let Some(through) = pending.iter().map(|r| r.revision).max() {
+                let Some(view) = snapshot.filter(|_| {
+                    pending
+                        .iter()
+                        .all(|r| r.scope == self.scope() && r.retained_components.is_empty())
+                }) else {
+                    return Result::Err(
+                        format!("retirement incomplete, inspect status: {retired:?}").into(),
+                    );
+                };
+                self.kernel.wait_reclaimed_at(&view, through).await?;
+            }
+            Ok(retired)
         })
         .await??;
         if self
@@ -479,13 +532,26 @@ impl Host {
         {
             return Err("restart_required: image quarantined".into());
         }
-        if retired.pending != 0
-            || retired
-                .cleaned
-                .iter()
-                .any(|r| !r.failures.is_empty() || !r.task_failures.is_empty())
-        {
-            return Err(format!("retirement incomplete, inspect status: {retired:?}").into());
+        // A peer collector can finish even before we take our first
+        // snapshot. Its failure lives on the managed target, never in our
+        // report. The target coalesces concurrent failures to the last one.
+        // Revisions are unique for the lifetime of this host's one scope.
+        let failure = self
+            .kernel
+            .target_report(self.scope())
+            .and_then(|report| report.last_reclamation_failure)
+            .filter(|failure| {
+                self.observed_cleanup_failure
+                    .swap(failure.revision, Ordering::Relaxed)
+                    != failure.revision
+            });
+        if retired.cleaned.iter().any(|r| {
+            !r.failures.is_empty() || !r.task_failures.is_empty() || r.omitted_task_failures != 0
+        }) {
+            return Err(format!("retirement failed, inspect status: {retired:?}").into());
+        }
+        if let Some(failure) = failure {
+            return Err(format!("retirement failed, inspect status: {failure:?}").into());
         }
         Ok(())
     }
@@ -526,7 +592,12 @@ impl Host {
         let owner = row.owner.as_deref().map(|v| profile.slot(v)).transpose()?;
         #[cfg(feature = "bridge")]
         let force_activation = match &self.kernel {
-            Engine::Network(runtime) => runtime.grants.check(id, row, &approval.description)?,
+            Engine::Network(runtime) => {
+                if runtime.grants.spec.activation_owner(id).is_some() {
+                    return Err("member-owned plugin requires its approved connection".into());
+                }
+                runtime.grants.check(id, row, &approval.description)?
+            }
             Engine::Local(_) => false,
         };
         #[cfg(not(feature = "bridge"))]
@@ -676,5 +747,47 @@ impl Host {
         self.kernel.unregister_components_async(&[id]).await?;
         self.registered.remove(id);
         Ok(revision)
+    }
+}
+
+#[cfg(test)]
+mod retirement_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn cleanup_finished_by_another_collector_is_reported_even_with_nothing_pending()
+    -> Result<()> {
+        let mut builder = host::builder();
+        host::register(&mut builder, plugin_sdk::Manifest::new("worker"), |ctx| {
+            ctx.defer(|_| Err("cleanup rejected".into()));
+            Ok(())
+        })?;
+        let mut runtime = Host::start(None).await?;
+        runtime.kernel = Engine::Local(builder.build());
+        for _ in 0..2 {
+            runtime
+                .kernel
+                .set_target("default", Target::from_ids(&["worker"]))?;
+            assert!(
+                runtime
+                    .kernel
+                    .set_target("default", Target::default())
+                    .is_err()
+            );
+            assert_eq!(
+                runtime.kernel.scope_usage("default").unwrap().retirements,
+                0
+            );
+            assert!(
+                runtime
+                    .collect()
+                    .await
+                    .unwrap_err()
+                    .to_string()
+                    .contains("cleanup rejected")
+            );
+            runtime.collect().await?;
+        }
+        runtime.shutdown().await
     }
 }

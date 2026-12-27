@@ -200,6 +200,8 @@ impl Peer {
                 "bridge.inbox"
                     | "aios.admission"
                     | "bridge.routing"
+                    | "bridge.references"
+                    | "bridge.sessions"
                     | "ctx.node-source"
                     | "ctx.binding-store"
                     | "ctx.binding-handoff"
@@ -366,6 +368,7 @@ impl Publisher {
             for (upstream, epoch) in bus.relay_offers(&peer.id) {
                 let key = upstream.key.clone();
                 if offers.contains_key(&key)
+                    || !peer.permits_relay(&key.service)
                     || peer.private.contains(&key.service)
                     || snapshot
                         .services

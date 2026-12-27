@@ -233,6 +233,20 @@ async fn session(role: &str, kind: &str, addr: &str, credential: &str) -> Result
                     "edge.test",
                     identity(credential, "control", "edge")?,
                 )?,
+                #[cfg(feature = "websocket")]
+                "wss" => node.dial_wss(
+                    "edge",
+                    addr,
+                    "edge.test",
+                    identity(credential, "control", "edge")?,
+                )?,
+                #[cfg(feature = "websocket")]
+                "listen-wss" => {
+                    let tls = identity(credential, "control", "edge")?;
+                    let tcp = tokio::net::TcpListener::bind(addr).await?;
+                    println!("listening on {}", tcp.local_addr()?);
+                    node.listen_wss(tcp, tls)?
+                }
                 #[cfg(feature = "tls")]
                 "listen" => {
                     let tls = identity(credential, "control", "edge")?;
@@ -275,7 +289,7 @@ async fn main() -> Result<()> {
     let args = std::env::args().collect::<Vec<_>>();
     if args.len() != 5 {
         return Err(
-            "usage: node <edge|control> <local|tls> <socket-path|host:port> <uid|cert-dir>".into(),
+            "usage: node <edge|control> <local|tls|listen|wss|listen-wss> <socket-path|host:port> <uid|cert-dir>".into(),
         );
     }
     tokio::time::timeout(

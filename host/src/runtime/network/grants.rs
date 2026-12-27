@@ -66,12 +66,14 @@ impl Grants {
             BindingStoreService::ID.name,
             BindingHandoffService::ID.name,
             BindingRecoveryService::ID.name,
+            "bridge.routing",
         ];
         if d.provide.iter().any(|shape| {
-            shape
-                .key
-                .split_once('#')
-                .is_some_and(|(base, _)| private.contains(&base))
+            shape.key == "bridge.routing"
+                || shape
+                    .key
+                    .split_once('#')
+                    .is_some_and(|(base, _)| private.contains(&base))
         }) {
             return Err("bridge infrastructure exports use their reserved unnamed contract".into());
         }
@@ -103,21 +105,34 @@ impl Grants {
                 return Err("infrastructure services are private to the bridge adapter".into());
             }
         }
-        let mut pinned = source == Some(id) || store == Some(id);
+        let participates = |desc: &Description| {
+            spec.event_grants().any(|(_, grant)| {
+                desc.emits.iter().any(|e| grant.send.contains(&e.topic))
+                    || desc
+                        .observes
+                        .iter()
+                        .chain(&desc.hooks)
+                        .any(|e| grant.receive.contains(&e.topic))
+            })
+        };
+        let mut pinned = spec.activation_owner(id).is_some()
+            || source == Some(id)
+            || store == Some(id)
+            || participates(d)
+            || self.declarations.get(id).is_some_and(participates);
         for pool in &spec.pools {
             if let Some(provider) = &pool.provider {
                 if d.provide.iter().any(|s| s.key == pool.service) != (id == provider) {
                     return Err(format!("wrong provider for {}", pool.service).into());
                 }
                 pinned |= id == provider;
-            } else {
-                let slot = format!("{}#{}", pool.service, pool.name);
-                let caller = pool.callers.iter().any(|c| c == id);
-                if caller != d.inject.iter().chain(&d.optional).any(|s| s.key == slot) {
-                    return Err(format!("undeclared or unauthorized import {slot}").into());
-                }
-                pinned |= caller;
             }
+            let slot = format!("{}#{}", pool.service, pool.name);
+            let caller = pool.callers.iter().any(|c| c == id);
+            if caller != d.inject.iter().chain(&d.optional).any(|s| s.key == slot) {
+                return Err(format!("undeclared or unauthorized import {slot}").into());
+            }
+            pinned |= caller;
         }
         for grant in &spec.issuers {
             if id == grant.plugin {
@@ -166,21 +181,116 @@ impl Grants {
     }
 
     fn shape(&self, pool: &PoolSpec, slot: &str) -> Result<Shape> {
+        let mut approved = None;
         if let Some(provider) = &pool.provider {
-            return self.declarations[provider]
+            let shape = self.declarations[provider]
                 .provide
                 .iter()
                 .find(|s| s.key == pool.service)
                 .cloned()
-                .ok_or_else(|| format!("missing approved export {}", pool.service).into());
+                .ok_or_else(|| format!("missing approved export {}", pool.service))?;
+            approved = Some(shape);
         }
-        let d = &self.declarations[&pool.callers[0]];
-        d.inject
-            .iter()
-            .chain(&d.optional)
-            .find(|s| s.key == slot)
-            .cloned()
-            .ok_or_else(|| format!("missing approved import {slot}").into())
+        for caller in &pool.callers {
+            let d = &self.declarations[caller];
+            let mut shape = d
+                .inject
+                .iter()
+                .chain(&d.optional)
+                .find(|s| s.key == slot)
+                .cloned()
+                .ok_or_else(|| format!("missing approved import {slot}"))?;
+            shape.key.clone_from(&pool.service);
+            if approved.as_ref().is_some_and(|previous| previous != &shape) {
+                return Err(format!("incompatible approved pool interface {slot}").into());
+            }
+            approved.get_or_insert(shape);
+        }
+        approved.ok_or_else(|| "missing routing pool interface".into())
+    }
+
+    /// Move approved remote-triggered rows out of the local target. Their
+    /// exact artifact, configuration and routing companions stay on this host.
+    pub(super) fn register_activations(
+        &self,
+        builder: &mut NodeBuilder,
+        roots: &Roots,
+        images: &mut BTreeMap<&'static str, Selected>,
+    ) -> Result<()> {
+        for peer in &self.spec.peers {
+            for id in &peer.allow_plugins {
+                let selected = images
+                    .remove(id.as_str())
+                    .ok_or("missing approved member plugin")?;
+                let companions = roots
+                    .exports
+                    .values()
+                    .filter(|(provider, _, _)| provider == id)
+                    .map(|(_, selection, _)| selection.clone())
+                    .collect();
+                builder.allow_member_plugin(
+                    &peer.id,
+                    selected.deployment.selection(),
+                    companions,
+                )?;
+            }
+            for id in &peer.start_plugins {
+                builder.request_member_plugin(&peer.id, id)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Bind the host's resident, reviewed codecs after the images register
+    /// their contracts. A local topic name alone never identifies a wire type.
+    pub(super) fn register_events(
+        &self,
+        builder: &mut NodeBuilder,
+        contracts: &Contracts,
+    ) -> Result<()> {
+        for (peer, grant) in self.spec.event_grants() {
+            for (send, topics) in [(true, &grant.send), (false, &grant.receive)] {
+                for name in topics {
+                    let declaration = self
+                        .declarations
+                        .values()
+                        .find_map(|d| {
+                            if send {
+                                d.emits.iter().find(|event| &event.topic == name)
+                            } else {
+                                d.observes
+                                    .iter()
+                                    .chain(&d.hooks)
+                                    .find(|event| &event.topic == name)
+                            }
+                        })
+                        .ok_or_else(|| {
+                            format!(
+                                "missing approved event declaration or wrong direction for {name}"
+                            )
+                        })?;
+                    // Phase orders listeners on one kernel. Only the actual
+                    // wire shape (including sync vs async) participates here.
+                    let bytes = serde_json::to_vec(&(
+                        name,
+                        &declaration.version,
+                        &declaration.mode,
+                        &declaration.signature,
+                    ))?;
+                    let hash = digest(&SHA256, &bytes);
+                    let fingerprint: String =
+                        hash.as_ref().iter().map(|b| format!("{b:02x}")).collect();
+                    let wire = format!("bridge.event.{fingerprint}");
+                    builder.routing_event(
+                        peer,
+                        &wire,
+                        contracts.incremental_event_codec(name)?,
+                        send,
+                    )?;
+                }
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn register(
@@ -216,11 +326,12 @@ impl Grants {
             let name = profile::slot(&spec.name)?;
             let slot = profile::slot(&format!("{}#{name}", spec.service))?;
             let component = profile::slot(&format!("bridge.route.{name}"))?;
-            let mut shape = self.shape(spec, slot)?;
-            if spec.provider.is_none() {
-                contracts.add_incremental_route(name, shape.clone())?;
+            let shape = self.shape(spec, slot)?;
+            if !spec.callers.is_empty() {
+                let mut import = shape.clone();
+                import.key = slot.into();
+                contracts.add_incremental_route(name, import)?;
             }
-            shape.key.clone_from(&spec.service);
             let (major, minor) = shape
                 .version
                 .split_once('.')
@@ -266,17 +377,17 @@ impl Grants {
             if let Some(authority) = &spec.recovery {
                 pool = pool.allow_recovery(authority)?;
             }
-            let local_store = |selection: host::ComponentSelection<'static>| {
+            let local_store = |selection: host::ComponentSelection<'static>, export: bool| {
                 if spec.target.is_some()
                     && matches!(self.spec.directory, Some(Directory::Local { .. }))
                 {
                     let mut selection =
                         selection.bind_dependency::<BindingStoreService>(Some(STORE), None);
-                    if spec.handoff && spec.provider.is_some() {
+                    if spec.handoff && export {
                         selection =
                             selection.bind_dependency::<BindingHandoffService>(Some(STORE), None);
                     }
-                    if spec.recovery.is_some() && spec.provider.is_some() {
+                    if spec.recovery.is_some() && export {
                         selection =
                             selection.bind_dependency::<BindingRecoveryService>(Some(STORE), None);
                     }
@@ -285,26 +396,41 @@ impl Grants {
                     selection
                 }
             };
+            let mixed = spec.provider.is_some() && !spec.callers.is_empty();
+            let router = if mixed {
+                profile::slot(&format!("bridge.consume.{name}"))?
+            } else {
+                component
+            };
             if let Some(provider) = &spec.provider {
-                let drain = pool.provide(builder, component, &[])?;
+                let drain = if mixed {
+                    pool.provide_with_local_router(builder, component, &[], router)?
+                } else {
+                    pool.provide(builder, component, &[])?
+                };
                 roots.exports.insert(
                     name,
                     (
                         provider.clone(),
-                        local_store(pool.provider_selection(component)),
+                        local_store(pool.provider_selection(component), true),
                         drain,
                     ),
                 );
-            } else {
+            }
+            if !spec.callers.is_empty() {
                 let callers = spec
                     .callers
                     .iter()
                     .map(|id| profile::slot(id))
                     .collect::<Result<Vec<_>>>()?;
-                pool.consume_incremental(builder, component, &callers)?;
+                if mixed {
+                    pool.consume_incremental_with_local_gateway(builder, router, &callers)?;
+                } else {
+                    pool.consume_incremental(builder, router, &callers)?;
+                }
                 roots
                     .imports
-                    .push(local_store(host::ComponentSelection::new(component)));
+                    .push(local_store(host::ComponentSelection::new(router), false));
             }
         }
         Ok(roots)

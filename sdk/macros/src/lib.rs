@@ -647,8 +647,15 @@ fn expand(
         }
         methods.push(external.clone());
         if sig.asyncness.take().is_some() {
+            let host_call = if wire {
+                quote! {
+                    ::#sdk::channel::call_wire_handle(self.0,self.1.at_least_bytes(#bytes),move |__plugin_api,__plugin_ctx| #invoke).await
+                }
+            } else {
+                quote! { self.0.call_async_with(self.1.at_least_bytes(#bytes),move |__plugin_api,__plugin_ctx| #invoke).await? }
+            };
             host_calls.push(quote! {pub async fn #id(&self,#(#args),*) -> #output {
-                self.0.call_async_with(self.1.at_least_bytes(#bytes),move |__plugin_api,__plugin_ctx| #invoke).await?
+                #host_call
             }});
             let call = quote! {fn #op<'__call>(&'__call self, __plugin_ctx: ::#sdk::__private::CallContext<'__call>, #(#args),*) -> ::#sdk::__private::ServiceFuture<'__call,#output>};
             signatures.push(quote! {#call;});

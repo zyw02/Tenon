@@ -17,6 +17,10 @@ private struct Renderer: Handler {
             guard ["blue", "green"].contains(color) else { throw PeerError.rejected }
             return Renderer(color: color)
         }
+        #if BRIDGE_PACKET_TEST
+        try await runAppChannel(["format": render])
+        #else
         try await Bridge.stdio(["format": render])
+        #endif
     }
 }

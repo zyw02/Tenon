@@ -1,6 +1,8 @@
 //! Reconcile authenticated connections independently of plugin lifetimes.
 //! Hold the supervisor in the host, not the Node, to avoid an ownership cycle.
 use super::*;
+#[cfg(feature = "websocket")]
+use crate::transport::websocket;
 use crate::{Supervisor, Tls, link::Port, transport::serve_listener};
 use tokio::net::TcpListener;
 use tokio_rustls::rustls::pki_types::ServerName;
@@ -57,6 +59,13 @@ struct Admission {
     inbound: BTreeMap<String, Arc<Port>>,
 }
 
+#[derive(Clone, Copy)]
+enum Carrier {
+    Tls,
+    #[cfg(feature = "websocket")]
+    Wss,
+}
+
 /// Host-side adapter for full snapshots from a trusted discovery source.
 /// A change of credentials, address or grants invalidates the exact port
 /// captured before a handshake. The listener itself need not restart.
@@ -64,6 +73,7 @@ struct Admission {
 pub struct Network {
     pub(super) node: Node,
     identity: Tls,
+    carrier: Carrier,
     active: Arc<Mutex<Arc<Admission>>>,
     listener: Option<Supervisor>,
     dialers: BTreeMap<String, (Arc<Port>, Supervisor)>,
@@ -73,6 +83,22 @@ impl Network {
     /// Only the identity and CA are reused. Member pins come exclusively
     /// from each validated snapshot. Use one writer for this node.
     pub fn new(node: &Node, identity: Tls, listener: Option<TcpListener>) -> Result<Self> {
+        Self::with_carrier(node, identity, listener, Carrier::Tls)
+    }
+
+    /// Use native Bridge frames over mutually authenticated WebSocket for
+    /// all peers in this approved discovery network.
+    #[cfg(feature = "websocket")]
+    pub fn new_wss(node: &Node, identity: Tls, listener: Option<TcpListener>) -> Result<Self> {
+        Self::with_carrier(node, identity.for_websocket(), listener, Carrier::Wss)
+    }
+
+    fn with_carrier(
+        node: &Node,
+        identity: Tls,
+        listener: Option<TcpListener>,
+        carrier: Carrier,
+    ) -> Result<Self> {
         let capacity = node.0.members.capacity();
         if capacity == 0 {
             return Err("enable routing capacity before starting the node".into());
@@ -94,10 +120,26 @@ impl Network {
                         let node = node.clone();
                         let snapshot = lock(&table).clone();
                         async move {
-                            let (peer, stream) =
-                                snapshot.tls.accept(stream, node.limits().handshake).await?;
-                            let port = snapshot.inbound.get(peer).ok_or(RouteError::Denied)?;
-                            node.attach_port(port.clone(), stream).await
+                            let admitted = |peer: &str| -> Result<_> {
+                                snapshot
+                                    .inbound
+                                    .get(peer)
+                                    .cloned()
+                                    .ok_or_else(|| RouteError::Denied.into())
+                            };
+                            match carrier {
+                                Carrier::Tls => {
+                                    let (peer, stream) = snapshot
+                                        .tls
+                                        .accept(stream, node.limits().handshake)
+                                        .await?;
+                                    node.attach_port(admitted(peer)?, stream).await
+                                }
+                                #[cfg(feature = "websocket")]
+                                Carrier::Wss => {
+                                    node.accept_websocket(stream, &snapshot.tls, admitted).await
+                                }
+                            }
                         }
                     },
                 )
@@ -107,6 +149,7 @@ impl Network {
         Ok(Self {
             node: node.clone(),
             identity,
+            carrier,
             active,
             listener,
             dialers: BTreeMap::new(),
@@ -142,6 +185,10 @@ impl Network {
                 if !valid(address) {
                     return Err("invalid routing address".into());
                 }
+                #[cfg(feature = "websocket")]
+                if matches!(self.carrier, Carrier::Wss) {
+                    websocket::authority(address)?;
+                }
                 ServerName::try_from(server.clone())?;
             } else if self.listener.is_none() {
                 return Err("no listener for inbound routing member".into());
@@ -168,23 +215,35 @@ impl Network {
                     existing
                 } else {
                     let config = self.identity.clone().trust_pin(&id, spec.leaf)?;
-                    let target = port.clone();
                     let node = self.node.clone();
-                    let connect = move || {
+                    let carrier = self.carrier;
+                    let connect = move |port, activation| {
                         let node = node.clone();
-                        let port = target.clone();
                         let tls = config.clone();
                         let (addr, server) = (address.clone(), server.clone());
                         async move {
-                            let stream = tls
-                                .connect(&port.policy.id, &addr, &server, node.limits().handshake)
-                                .await?;
-                            node.attach_port(port, stream).await
+                            match carrier {
+                                Carrier::Tls => {
+                                    node.connect_tls_attempt(port, &addr, &server, &tls, activation)
+                                        .await
+                                }
+                                #[cfg(feature = "websocket")]
+                                Carrier::Wss => {
+                                    node.connect_websocket(
+                                        port,
+                                        &websocket::authority(&addr)?,
+                                        &server,
+                                        &tls,
+                                        activation,
+                                    )
+                                    .await
+                                }
+                            }
                         }
                     };
                     let base = self.node.clone();
-                    let peer = id.clone();
-                    let open = move || base.reconnect(&peer, connect.clone());
+                    let dial_port = port.clone();
+                    let open = move || base.reconnect(dial_port.clone(), connect.clone());
                     let task = match (demand, spec.idle) {
                         (Some(demand), Some(idle)) => demand.supervise(idle, open),
                         _ => open(),

@@ -21,9 +21,11 @@ required-features = ["cli"]
 [features]
 default = ["tls"]
 tls = ["dep:tokio-rustls"]
+websocket = ["tls", "dep:tokio-tungstenite", "futures-util/sink"]
 process = ["tokio/process"]
 cli = ["process", "tokio/signal", "tokio/io-std"]
 frame-codec = []
+references = ["dep:getrandom"]
 routing = ["dep:getrandom", "dep:siphasher", "kernel/queue-metrics"]
 
 [dependencies]
@@ -34,6 +36,7 @@ plugin-sdk = { path = "../sdk", features = ["wire"] }
 tokio = { version = "1", features = ["io-util", "net", "time", "rt-multi-thread", "sync", "macros"] }
 tokio-util = { version = "0.7", features = ["rt"] }
 tokio-rustls = { version = "0.26", optional = true, default-features = false, features = ["ring"] }
+tokio-tungstenite = { version = "0.30", optional = true, default-features = false, features = ["handshake"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

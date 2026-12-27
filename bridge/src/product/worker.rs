@@ -1,6 +1,10 @@
 //! Run a locally approved language process across a TLS link. There is no
 //! second registry or message codec here. The worker is the service endpoint.
-use super::{connectors::Certificates, spawn::CommandSpec, *};
+use super::{
+    connectors::{Carrier, Certificates},
+    spawn::CommandSpec,
+    *,
+};
 use crate::protocol::{Frame, Hello, Tag};
 use std::time::Duration;
 use tokio::{
@@ -31,6 +35,7 @@ pub struct Worker {
     scope: String,
     side: Side,
     identity: Tls,
+    carrier: Carrier,
     command: CommandSpec,
 }
 impl Worker {
@@ -55,11 +60,17 @@ impl Worker {
         {
             return Err("invalid worker identity".into());
         }
-        let target = c
-            .address
-            .strip_prefix("tls://")
-            .ok_or("expected a TLS address")?;
+        let (carrier, target) = Carrier::parse(&c.address)?;
         let identity = c.tls.load(root, &c.peer)?;
+        #[cfg(feature = "websocket")]
+        let identity = if carrier == Carrier::Wss {
+            if c.tls.server.is_some() {
+                crate::transport::websocket::authority(target)?;
+            }
+            identity.for_websocket()
+        } else {
+            identity
+        };
         let command = CommandSpec::parse(&c.driver, root)?;
         let side = match c.tls.server {
             Some(server) => {
@@ -72,6 +83,7 @@ impl Worker {
             scope: c.scope.unwrap_or_else(|| c.id.clone()),
             id: c.id,
             peer: c.peer,
+            carrier,
             identity,
             command,
             side,
@@ -88,13 +100,41 @@ impl Worker {
         match &self.side {
             Side::Listen(listener) => {
                 let (stream, _) = listener.accept().await?;
-                let (peer, link) = self.identity.accept(stream, wait).await?;
-                if peer != self.peer {
-                    return Err("unexpected controller".into());
+                let check = |peer: &str| -> Result<()> {
+                    if peer != self.peer {
+                        return Err("unexpected controller".into());
+                    }
+                    Ok(())
+                };
+                match self.carrier {
+                    Carrier::Tls => {
+                        let (peer, link) = self.identity.accept(stream, wait).await?;
+                        check(peer)?;
+                        self.serve(link).await
+                    }
+                    #[cfg(feature = "websocket")]
+                    Carrier::Wss => {
+                        let (_, link) = crate::transport::websocket::accept(
+                            stream,
+                            &self.identity,
+                            wait,
+                            check,
+                        )
+                        .await?;
+                        self.serve(link).await
+                    }
                 }
-                self.serve(link).await
             }
             Side::Dial(addr, server) => {
+                #[cfg(feature = "websocket")]
+                if self.carrier == Carrier::Wss {
+                    use crate::transport::websocket;
+                    let authority = websocket::authority(addr)?;
+                    let link =
+                        websocket::connect(&self.peer, &authority, server, &self.identity, wait)
+                            .await?;
+                    return self.serve(link).await;
+                }
                 self.serve(
                     self.identity
                         .connect(&self.peer, addr, server, wait)

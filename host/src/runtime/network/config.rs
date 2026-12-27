@@ -13,6 +13,8 @@ pub(in crate::runtime) struct Spec {
     timeout_ms: Option<u64>,
     pub(super) deadline_clock_skew_ms: Option<u64>,
     liveness: Option<Liveness>,
+    #[serde(default)]
+    pub(super) transport: Transport,
     pub(super) listen: Option<SocketAddr>,
     pub(super) source: Option<String>,
     #[serde(default)]
@@ -23,6 +25,14 @@ pub(in crate::runtime) struct Spec {
     #[serde(default)]
     pub(super) issuers: Vec<Issuer>,
     pub(super) directory: Option<Directory>,
+}
+
+#[derive(Clone, Copy, Default, Deserialize, Eq, PartialEq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum Transport {
+    #[default]
+    Tls,
+    Wss,
 }
 
 #[derive(Clone, Deserialize, PartialEq, Eq)]
@@ -41,10 +51,16 @@ pub(super) struct Peer {
     // Setting the server name selects the dialer. The discovery plugin
     // supplies the current address for this approved identity.
     pub server: Option<String>,
+    // Only aliases of reviewed plugins travel over the wire.
+    #[serde(default)]
+    pub start_plugins: Vec<String>,
+    #[serde(default)]
+    pub allow_plugins: Vec<String>,
     #[serde(default)]
     pub imports: Vec<String>,
     #[serde(default)]
     pub exports: Vec<String>,
+    pub events: Option<Events>,
     #[serde(default)]
     pub retain_bound_calls: bool,
 }
@@ -59,8 +75,18 @@ pub(super) struct PeerGroup {
     pub imports: Vec<String>,
     #[serde(default)]
     pub exports: Vec<String>,
+    pub events: Option<Events>,
     #[serde(default)]
     pub retain_bound_calls: bool,
+}
+
+#[derive(Clone, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Events {
+    #[serde(default)]
+    pub send: Vec<String>,
+    #[serde(default)]
+    pub receive: Vec<String>,
 }
 
 #[derive(Clone, Deserialize, PartialEq, Eq)]
@@ -201,6 +227,28 @@ impl Spec {
         Ok(limits)
     }
 
+    pub(in crate::runtime) fn activation_owner(&self, id: &str) -> Option<&str> {
+        self.peers
+            .iter()
+            .find(|peer| peer.allow_plugins.iter().any(|alias| alias == id))
+            .map(|peer| peer.id.as_str())
+    }
+
+    pub(super) fn event_grants(&self) -> impl Iterator<Item = (Option<&str>, &Events)> {
+        self.peers
+            .iter()
+            .filter_map(|p| {
+                p.events
+                    .as_ref()
+                    .map(|events| (Some(p.id.as_str()), events))
+            })
+            .chain(
+                self.peer_group
+                    .iter()
+                    .filter_map(|g| g.events.as_ref().map(|events| (None, events))),
+            )
+    }
+
     pub(super) fn capacity(&self) -> usize {
         self.peer_group
             .as_ref()
@@ -208,6 +256,9 @@ impl Spec {
     }
 
     pub(in crate::runtime) fn validate(&self, profile: &Profile) -> Result<()> {
+        if self.transport == Transport::Wss && self.source.is_none() {
+            return Err("WSS peer transport requires a discovery source".into());
+        }
         let root = |id: &str| -> Result<()> {
             let row = profile
                 .rows
@@ -220,6 +271,55 @@ impl Spec {
         };
         self.limits()?;
         let network = self.peer_group.is_some() || !self.peers.is_empty();
+        let mut allowed = BTreeSet::new();
+        let mut has_plugins = false;
+        for peer in &self.peers {
+            if !unique(&peer.start_plugins)
+                || !unique(&peer.allow_plugins)
+                || peer.start_plugins.len() > 64
+                || peer.allow_plugins.len() > 64
+            {
+                return Err("invalid member plugin selection".into());
+            }
+            has_plugins |= !peer.start_plugins.is_empty() || !peer.allow_plugins.is_empty();
+            for id in &peer.allow_plugins {
+                root(id)?;
+                // Infrastructure and fenced exports have their own retirement
+                // rules. A connection may not bypass those on disconnect.
+                if !allowed.insert(id)
+                    || self.source.as_ref() == Some(id)
+                    || self.issuers.iter().any(|i| &i.plugin == id)
+                    || self
+                        .pools
+                        .iter()
+                        .any(|p| p.provider.as_ref() == Some(id) && p.target.is_some())
+                    || matches!(&self.directory, Some(Directory::Local { plugin } | Directory::Serve { plugin, .. }) if plugin == id)
+                    || profile
+                        .rows
+                        .values()
+                        .any(|row| row.owner.as_ref() == Some(id))
+                {
+                    return Err("member plugin requires one owner and a detachable role".into());
+                }
+            }
+        }
+        let mut topics = BTreeSet::new();
+        let mut grants = 0usize;
+        for (peer, events) in self.event_grants() {
+            if !unique(&events.send)
+                || !unique(&events.receive)
+                || (events.send.is_empty() && events.receive.is_empty())
+            {
+                return Err("invalid or duplicate event grant".into());
+            }
+            topics.extend(events.send.iter().chain(&events.receive));
+            let peers = if peer.is_some() { 1 } else { self.capacity() };
+            grants = grants
+                .saturating_add(peers.saturating_mul(events.send.len() + events.receive.len()));
+            if topics.len() > 64 || grants > 65_536 {
+                return Err("bridge event capacity exceeded".into());
+            }
+        }
         let inbound = self
             .peer_group
             .as_ref()
@@ -229,7 +329,7 @@ impl Spec {
             || !identifier(&self.scope)
             || self.capacity() > 4096
             || self.pools.len() > 64
-            || network == self.pools.is_empty()
+            || network == (self.pools.is_empty() && topics.is_empty() && !has_plugins)
             || (!network && !matches!(self.directory, Some(Directory::Serve { .. })))
             || self.source.is_some() != network
             || self.listen.is_some() != inbound
@@ -255,6 +355,7 @@ impl Spec {
         }
         let mut imports = BTreeSet::new();
         let mut exports = BTreeSet::new();
+        let mut required_exports = BTreeSet::new();
         for pool in &self.pools {
             if !identifier(&pool.name)
                 || !identifier(&pool.service)
@@ -265,13 +366,13 @@ impl Spec {
                 || pool.service.starts_with("bridge.")
                 || pool.service.starts_with("ctx.")
                 || pool.watch_interval_ms.is_some_and(|ms| {
-                    pool.provider.is_some()
+                    pool.callers.is_empty()
                         || !bridge::routing::WATCH_INTERVAL.contains(&Duration::from_millis(ms))
                 })
                 || pool.methods.is_empty()
                 || !unique(&pool.methods)
                 || !unique(&pool.callers)
-                || pool.provider.is_some() != pool.callers.is_empty()
+                || (pool.provider.is_none() && pool.callers.is_empty())
                 || imports.contains(&pool.name)
                 || exports.contains(&pool.name)
                 || pool.issuer.as_ref().is_some_and(|v| !identifier(v))
@@ -295,7 +396,11 @@ impl Spec {
             if let Some(provider) = &pool.provider {
                 root(provider)?;
                 exports.insert(pool.name.clone());
-            } else {
+                if pool.callers.is_empty() {
+                    required_exports.insert(pool.name.clone());
+                }
+            }
+            if !pool.callers.is_empty() {
                 for id in &pool.callers {
                     root(id)?;
                 }
@@ -327,14 +432,21 @@ impl Spec {
                 || peer.server.as_ref().is_some_and(|v| !identifier(v))
                 || !unique(&peer.imports)
                 || !unique(&peer.exports)
-                || (peer.imports.is_empty() && peer.exports.is_empty())
+                || (peer.imports.is_empty()
+                    && peer.exports.is_empty()
+                    && peer.events.is_none()
+                    && peer.allow_plugins.is_empty()
+                    && peer.start_plugins.is_empty())
             {
                 return Err("invalid or repeated bridge peer".into());
             }
             imported.extend(peer.imports.iter().cloned());
             exported.extend(peer.exports.iter().cloned());
         }
-        if imports != imported || exports != exported {
+        if imports != imported
+            || !exported.is_subset(&exports)
+            || !required_exports.is_subset(&exported)
+        {
             return Err("peer grants do not match pool directions".into());
         }
         match &self.directory {

@@ -109,9 +109,125 @@ pub(crate) struct Profiles {
     pub(super) interests: Vec<Interest>,
     pub(super) gates: BTreeMap<Id, Drain>,
     pub(crate) protected: BTreeSet<ServiceKey>,
+    // A peer group has a fixed upper bound. Individually approved peers
+    // instead get their own slot and direction-specific grants.
+    group_events: Option<Peer>,
+    pub(crate) named: BTreeMap<String, Peer>,
+    group_slots: Vec<Id>,
+}
+
+fn copy_events(from: &Peer, to: &mut Peer) {
+    to.inbox = from.inbox;
+    to.send.clone_from(&from.send);
+    to.receive.clone_from(&from.receive);
+    to.topics.clone_from(&from.topics);
+}
+
+impl Profiles {
+    pub(crate) fn event_policies(&mut self, mut index: usize) -> Result<Vec<Peer>> {
+        let mut out = Vec::new();
+        if self.group_events.is_none() && self.named.is_empty() {
+            return Ok(out);
+        }
+        if self.capacity == 0 || self.named.len() > self.capacity {
+            return Err("invalid routing event capacity".into());
+        }
+        let count = self.group_events.as_ref().map_or_else(
+            || {
+                self.named
+                    .values()
+                    .map(|peer| peer.topics.len())
+                    .sum::<usize>()
+            },
+            |peer| peer.topics.len().saturating_mul(self.capacity),
+        );
+        if count > 65_536 {
+            return Err("routing event grant capacity exceeded".into());
+        }
+        let mut allocate = |template: &Peer| -> Result<Id> {
+            let mut policy = Peer::new("");
+            copy_events(template, &mut policy);
+            let slot = crate::slot(index)?;
+            index += 1;
+            policy.inbox = slot;
+            out.push(policy);
+            Ok(slot)
+        };
+        if let Some(group) = &self.group_events {
+            for _ in 0..self.capacity {
+                self.group_slots.push(allocate(group)?);
+            }
+        }
+        for peer in self.named.values_mut().filter(|p| !p.topics.is_empty()) {
+            peer.inbox = allocate(peer)?;
+        }
+        Ok(out)
+    }
 }
 
 impl NodeBuilder {
+    fn named_member(&mut self, id: &str) -> Result<&mut Peer> {
+        if !valid(id) || self.profiles.group_events.is_some() {
+            return Err("invalid or mixed member policy".into());
+        }
+        Ok(self
+            .profiles
+            .named
+            .entry(id.into())
+            .or_insert_with(|| Peer::new(id)))
+    }
+
+    /// A specific authenticated member may request this exact preconfigured
+    /// local row. No paths, binaries or configuration cross this boundary.
+    pub fn allow_member_plugin(
+        &mut self,
+        peer: &str,
+        selection: host::ComponentSelection<'static>,
+        companions: Vec<host::ComponentSelection<'static>>,
+    ) -> Result<&mut Self> {
+        let grant = self.named_member(peer)?;
+        let alias = selection.id();
+        grant.permit(alias, alias, move |value| {
+            if !value.is_null() {
+                return Err("member plugin configuration stays local".into());
+            }
+            Ok(selection.clone())
+        })?;
+        grant
+            .plugins
+            .get_mut(alias)
+            .expect("checked member plugin")
+            .companions = companions;
+        Ok(self)
+    }
+
+    /// Persist the desired local alias on a named peer across reconnections.
+    pub fn request_member_plugin(&mut self, peer: &str, alias: &str) -> Result<&mut Self> {
+        self.named_member(peer)?.request(alias, Value::Null)?;
+        Ok(self)
+    }
+
+    /// Forward an already approved resident event. An explicit peer and a
+    /// uniform group policy cannot be combined. No grant comes from a link.
+    pub fn routing_event(
+        &mut self,
+        peer: Option<&str>,
+        wire_name: &str,
+        codec: plugin_sdk::channel::events::NamedEventCodec,
+        send: bool,
+    ) -> Result<&mut Self> {
+        let grants = match peer {
+            Some(id) => self.named_member(id)?,
+            None if self.profiles.named.is_empty() => self
+                .profiles
+                .group_events
+                .get_or_insert_with(|| Peer::new("")),
+            _ => return Err("invalid or mixed routing event policy".into()),
+        };
+        grants.event(crate::events::Definition::named(wire_name, codec), send)?;
+        Ok(self)
+    }
+
     /// Enable runtime routing peers, separate from ordinary static assembly
     /// peers. Only pools registered with an empty fixed peer list opt in.
     pub fn routing_capacity(&mut self, capacity: usize) -> Result<&mut Self> {
@@ -120,6 +236,33 @@ impl NodeBuilder {
         }
         self.profiles.capacity = capacity;
         Ok(self)
+    }
+}
+
+/// Identifies the exact grant behind a dynamic socket, without retaining
+/// the node or its directory. A reused node name does not revive old work.
+pub(crate) struct MemberPermit {
+    core: Weak<Core>,
+    port: Weak<Port>,
+}
+
+impl MemberPermit {
+    pub(crate) fn new(node: &Node, port: &Arc<Port>) -> Self {
+        Self {
+            core: Arc::downgrade(&node.0),
+            port: Arc::downgrade(port),
+        }
+    }
+
+    pub(crate) fn current(&self, id: &str) -> bool {
+        let Some(core) = self.core.upgrade() else {
+            return false;
+        };
+        let table = lock(&core.members.table);
+        table.authorized()
+            && table.entries.get(id).is_some_and(|entry| {
+                !entry.retiring && std::ptr::eq(Arc::as_ptr(&entry.port), self.port.as_ptr())
+            })
     }
 }
 
@@ -335,14 +478,24 @@ impl Members {
     }
 
     fn policy(&self, m: &Member) -> Result<Peer> {
+        let policy = self
+            .profiles
+            .group_events
+            .as_ref()
+            .or_else(|| self.profiles.named.get(&m.id));
         if !valid(&m.id)
             || !valid(&m.incarnation)
-            || (m.imports.is_empty() && m.exports.is_empty())
+            || (m.imports.is_empty() && m.exports.is_empty() && policy.is_none())
             || !m.imports.is_subset(&self.profiles.imports)
         {
             return Err("invalid routing member or undeclared grant".into());
         }
         let mut peer = Peer::new(&m.id);
+        if let Some(template) = policy {
+            copy_events(template, &mut peer);
+            peer.plugins.clone_from(&template.plugins);
+            peer.desired.clone_from(&template.desired);
+        }
         // A faster reconnect can reach this side before the old EOF.
         // Only a newer authenticated hello on this exact port can replace it.
         peer.expect_scope(m.scope.clone())?.takeover();
@@ -481,6 +634,14 @@ impl Node {
         }
         table.source = source;
         let mut previous = std::mem::take(&mut table.entries);
+        // Retirement has completed before a slot can change hands. Preserve
+        // the slots of unchanged ports, even when the snapshot is reordered.
+        let mut free: BTreeSet<_> = registry.profiles.group_slots.iter().copied().collect();
+        if !free.is_empty() {
+            for entry in previous.values().filter(|e| !e.retiring) {
+                free.remove(entry.port.policy.inbox);
+            }
+        }
         for (id, member) in snapshot {
             let (port, demand) = match previous.remove(&id).filter(|e| !e.retiring) {
                 Some(e) => {
@@ -491,7 +652,14 @@ impl Node {
                 }
                 None => {
                     changed.extend(&member.imports);
-                    (ports.remove(&id).expect("validated port"), member.demand())
+                    let mut port = ports.remove(&id).expect("validated port");
+                    if registry.profiles.group_events.is_some() {
+                        Arc::get_mut(&mut port)
+                            .expect("unpublished port")
+                            .policy
+                            .inbox = free.pop_first().expect("snapshot within capacity");
+                    }
+                    (port, member.demand())
                 }
             };
             table.entries.insert(

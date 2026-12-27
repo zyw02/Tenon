@@ -2,7 +2,6 @@
 
 from pathlib import Path
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -64,6 +63,19 @@ CASES = [
     ("MemberLink", r"port = live /\ ready", "ready", "NoPhantom is violated"),
     ("MemberLink", r"port = live /\ ready", r"port # 0 /\ ready", "SameStatus is violated"),
     ("MemberLink", "WF_v(Report)", "TRUE", "Temporal properties were violated"),
+    ("DialBudget", "Cardinality(dialing) < Limit", "TRUE", "Bounded is violated"),
+    ("DialBudget", r"peer \notin revoked", "TRUE", "NoWithdrawnDial is violated"),
+    ("DialBudget", "Cardinality(dialing) < Limit", r"Cardinality(dialing \cup live) < Limit",
+     "Temporal properties were violated"),
+    ("DialRetry", r"phase # 1 /\ left = 0", "phase # 1", "NoEarlyAttempt is violated"),
+    ("DialRetry", r"phase # 1 /\ left = 0", "left = 0", "NoEarlyAttempt is violated"),
+    ("DialRetry", "WF_v(Retry)", "TRUE", "Temporal properties were violated"),
+    ("ApprovedSession", r'state = "closed" /\ enabled /\ lease < 3',
+     r'state = "closed" /\ lease < 3', "Exact is violated"),
+    ("ApprovedSession", r'state = "closed" /\ enabled /\ lease < 3',
+     r'state \in {"closed", "retired"} /\ enabled /\ lease < 3', "Exact is violated"),
+    ("ApprovedSession", r"handle = lease /\ owner = binding", "owner = binding", "Exact is violated"),
+    ("ApprovedSession", "WF_v(Reset)", "TRUE", "Temporal properties were violated"),
     ("InspectRevalidation", r"answer /\ same THEN", "answer THEN", "Exact is violated"),
     ("InspectRevalidation", r"~answer /\ same /\ hint", r"~answer /\ hint", "Revoked is violated"),
     ("InspectRevalidation", r"\/ live = 2)", ")", "Unconfirmed is violated"),
@@ -226,7 +238,8 @@ CASES = [
     ("ImageBranches", r"WF_v(Dispose)", "TRUE", "Temporal properties were violated"),
     ("LinkSuspend", r"phase # 1 /\ hello = phase", "phase # 1", "NoStale is violated"),
     ("LinkSuspend", "active' = Absent", "active' = active", "Withdrawn is violated"),
-    ("LinkSuspend", "UNCHANGED <<hello,sibling,stale>>", r"sibling' = FALSE /\ UNCHANGED <<hello,stale>>", "Sibling is violated"),
+    ("LinkSuspend", r"phase # 1 /\ dial = phase", "phase # 1", "NoStale is violated"),
+    ("LinkSuspend", "UNCHANGED <<dial,hello,sibling,stale>>", r"sibling' = FALSE /\ UNCHANGED <<dial,hello,stale>>", "Sibling is violated"),
     ("LinkSuspend", "WF_v(Resume)", "TRUE", "Temporal properties were violated"),
     ("InboxOrder", "/\\ delivered >= before", "/\\ delivered >= 0", "Ordered is violated"),
     ("InboxOrder", 'THEN "cancelled" ELSE outcome', 'THEN "pending" ELSE outcome', "Revoked is violated"),
@@ -404,16 +417,95 @@ CASES = [
 ]
 
 
+# Some models isolate a single deliberate deviation behind a cfg constant.
+# Only the cfg changes, so counterexamples refer to the exact baseline source.
+FAULTS = [
+    ("MixedPool", "split identity", "CommonIdentity"),
+    ("MixedPool", "ignore local flight", "SharedDrain"),
+    ("ProfileEventSlots", "ignore wire epoch", "FreshIngress"),
+    ("ProfileEventSlots", "ignore event grant", "DeclaredContract"),
+    ("ProfileEventSlots", "ignore source", "SourcePermission"),
+    ("ProfileEventSlots", "ignore listener", "LiveListener"),
+    ("ProfileEventSlots", "reflect received", "NoEcho"),
+    ("NamedPeerAssembly", "trust alias", "HostAuthority"),
+    ("NamedPeerAssembly", "allow local selection", "HostAuthority"),
+    ("NamedPeerAssembly", "allow protected role", "HostAuthority"),
+    ("NamedPeerAssembly", "accept remote config", "HostAuthority"),
+    ("NamedPeerAssembly", "skip commit recheck", "CurrentAdmission"),
+    ("NamedPeerAssembly", "leave gate open", "CurrentAdmission"),
+    ("NamedPeerAssembly", "ignore companion", "WholeAssembly"),
+    ("NamedPeerAssembly", "expose rejected partial", "WholeAssembly"),
+    ("NamedPeerAssembly", "reuse before cleanup", "ResourceReuse"),
+    ("NamedPeerAssembly", "drop pinned work", "PinnedWork"),
+    ("NamedPeerAssembly", "stale cleanup", "ExactCleanup"),
+    ("NamedPeerAssembly", "forget start on reconnect", "RestoreIntent"),
+    ("NamedPeerAssembly", "skip withdrawal", "RetireAdmission"),
+    ("ReferenceGrants", "copy mints", "CopyAliases"),
+    ("ReferenceGrants", "retain aliases", "IndependentRetain"),
+    ("ReferenceGrants", "release object", "IndependentRelease"),
+    ("ReferenceGrants", "revoke one grant", "WholeObjectRevocation"),
+    ("ReferenceGrants", "skip publisher cleanup", "PublisherRevocation"),
+    ("ReferenceGrants", "accept old publisher", "PublisherRevocation"),
+    ("ReferenceGrants", "preserve old scope", "LinkEpochAdmission"),
+    ("ReferenceGrants", "open ordinary relay", "RelayPermission"),
+    ("ReferenceGrants", "relay allocates", "GrantProvenance"),
+    ("ReferenceReservations", "use pending token", "OnlyActiveCanInvoke"),
+    ("ReferenceReservations", "claim expired token", "ClaimRequiresLiveSource"),
+    ("ReferenceReservations", "claim after source release", "ClaimRequiresLiveSource"),
+    ("ReferenceReservations", "retry allocates grant", "ClaimIsIdempotent"),
+    ("ReferenceReservations", "retry needs source", "ClaimIsIdempotent"),
+    ("ReferenceReservations", "cancel leaves reservation", "CancellationIsFinal"),
+    ("ReferenceReservations", "release also drops claimed grants", "IndependentClaimedGrant"),
+    ("ReferenceReservations", "keep expired at capacity", "ReclaimsExpiredCapacity"),
+    ("ReferenceReservations", "keep old active grants", "WireBound"),
+    ("ReferenceReservations", "keep old reservations", "WireBound"),
+    ("RetirementReceipts", "idle counts as published", "NoEarlyHostReceipt"),
+    ("RetirementReceipts", "empty collection skips failure", "NoSilentHostFailure"),
+    ("RetirementReceipts", "filter away the latest failure", "NoSilentHostFailure"),
+    ("RetirementReceipts", "follow a later revision", "FixedWait"),
+    ("RetirementReceipts", "cancel leaks wait slot", "ReleasedWaitSlot"),
+    ("RetirementReceipts", "cancelled wait sends receipt", "CancelledWait"),
+    ("RetirementReceipts", "readmit after withdrawal", "NoNewIngress"),
+    ("RetirementReceipts", "cleanup skips admitted listener", "DrainBeforeCleanup"),
+    ("RetirementReceipts", "cleanup bypasses grants", "AuthorizedCleanupEgress"),
+    ("RetirementReceipts", "event after receipt", "AuthorizedCleanupEgress"),
+    ("RetirementReceipts", "unload acknowledges early", "NoEarlyPeerReceipt"),
+    ("RetirementReceipts", "receipt skips cleanup event", "NoEarlyPeerReceipt"),
+    ("RetirementReceipts", "acknowledge failed cleanup", "NoSilentPeerFailure"),
+]
+
+
 def check(jar: Path) -> None:
-    for model, expected, incorrect, violation in CASES:
+    controls = [(m, ".tla", old, new, violation) for m, old, new, violation in CASES]
+    for model, fault, property_name in FAULTS:
+        old = 'CONSTANT Fault = "none"'
+        new = f'CONSTANT Fault = "{fault}"'
+        violation = f"{property_name} is violated"
+        if property_name in {"RestoreIntent", "RetireAdmission"}:
+            # TLC gives no property name for a temporal counterexample. Check
+            # the named property in isolation to avoid a false positive.
+            violation = "Temporal properties were violated"
+            config = (Path("verification") / f"{model}.cfg").read_text()
+            old = config
+            new = config.replace('CONSTANT Fault = "none"', new).replace(
+                "PROPERTIES RestoreIntent RetireAdmission", f"PROPERTY {property_name}")
+            if f"PROPERTY {property_name}" not in new:
+                raise SystemExit(f"{model}: stale temporal property")
+        controls.append((model, ".cfg", old, new, violation))
+    for model, suffix, expected, incorrect, violation in controls:
         source = Path("verification") / model
-        body = source.with_suffix(".tla").read_text()
+        inputs = {ext: source.with_suffix(ext).read_text() for ext in (".cfg", ".tla")}
+        body = inputs[suffix]
         if body.count(expected) != 1:
             raise SystemExit(f"{model}: update mutation after model change")
         with tempfile.TemporaryDirectory(prefix="kernel-model-") as temporary:
             scratch = Path(temporary)
-            (scratch / f"{model}.tla").write_text(body.replace(expected, incorrect))
-            shutil.copyfile(source.with_suffix(".cfg"), scratch / f"{model}.cfg")
+            inputs[suffix] = body.replace(expected, incorrect)
+            for ext, contents in inputs.items():
+                (scratch / f"{model}{ext}").write_text(contents)
+            if model == "RetirementReceipts":
+                dependency = source.with_name("EffectCleanup.tla")
+                (scratch / dependency.name).write_bytes(dependency.read_bytes())
             run = subprocess.run(
                 ["java", "-XX:+UseParallelGC", "-Xmx256m", "-jar", jar,
                  "-workers", "1", "-config", f"{model}.cfg", f"{model}.tla"],

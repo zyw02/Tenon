@@ -14,7 +14,7 @@ pub use network::Network;
 mod provider;
 mod source;
 pub use members::{Member, MemberLink, RoutingStats};
-pub(crate) use members::{Members, Profiles};
+pub(crate) use members::{MemberPermit, Members, Profiles};
 pub use source::{SourceState, Subscription};
 
 use crate::{

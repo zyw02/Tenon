@@ -17,6 +17,12 @@ ROOT = Path(__file__).resolve().parents[1]
 ENTRY = "host/src/main.rs"
 LOCAL_FILES = {"credentials", "credentials.toml", "npmrc", ".npmrc"}
 HIDDEN_INPUTS = {".gitignore", "native/dylib/.gitignore", "native/dylib/.cargo/config.toml"}
+HIDDEN_INPUTS.update({
+    "bridge/plugins/discovery-kubernetes/.gitignore",
+    "bridge/plugins/discovery-kubernetes/.sdk/Cargo.toml",
+    "bridge/plugins/discovery-kubernetes/.sdk/build.rs",
+    "bridge/plugins/discovery-kubernetes/.sdk/lib.rs",
+})
 INPUTS = "verification/inputs.toml"
 BOOTSTRAP = {INPUTS, "verify", "verification/check_layout.py", "verification/suites.sh",
              "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ENTRY, "src/lib.rs"} | HIDDEN_INPUTS
@@ -87,12 +93,13 @@ def generated_dir(path):
         return True
     if path.name == "target":
         return parent in {".", "adapter", "host", "sdk", "sdk/consumer", "native", "native/dylib",
-                          "bridge", "bridge/compat5", "verification/concurrency",
+                          "bridge", "bridge/compat5", "bridge/values",
+                          "bridge/plugins/discovery-kubernetes", "verification/concurrency",
                           "verification/native-composition"} or bool(re.fullmatch("sdk/interop/[^/]+", parent))
     if path.name == "node_modules":
         return parent in {"sdk/cordis", "verification/concurrency/cordis-sdk"}
     if path.name == "__pycache__":
-        return parent in {"verification", "verification/concurrency", "tools"} or any(
+        return parent in {"verification", "verification/concurrency", "verification/distributed-profile", "tools"} or any(
             path.is_relative_to(prefix) for prefix in ("bridge", "sdk/interop", "native/dylib")
         )
     return False
@@ -413,7 +420,9 @@ def main() -> None:
             if binaries != expected:
                 raise SystemExit(f"{manifest}: expected {expected}, found {binaries}")
     for location, expected in [
-        ("native", "native"), ("bridge", "bridge"), ("bridge/compat5", "bridge-compat5")
+        ("native", "native"), ("bridge", "bridge"), ("bridge/compat5", "bridge-compat5"),
+        ("bridge/values", "bridge-values"),
+        ("bridge/plugins/discovery-kubernetes", "discovery-kubernetes")
     ]:
         data = metadata(f"{location}/Cargo.toml")
         root_package = str(ROOT / location / "Cargo.toml")

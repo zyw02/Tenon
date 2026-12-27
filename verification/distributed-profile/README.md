@@ -4,7 +4,7 @@
 
 ## 运行
 
-使用 `./verify distributed` 一次执行正式宿主的故障测试、两类插件独立扩缩容、计划内交接和带屏障的故障恢复。已有依赖缓存时可设置 `VERIFY_OFFLINE=1`。需要指定重复次数、保留逐步报告或使用虚拟机时，按下面的命令分别运行。
+使用 `./verify distributed` 一次执行正式宿主的故障测试、独立扩缩容、固定清单下的 TLS 与 WSS、跨节点事件、按连接启动插件、组合调用、计划内交接和带屏障的故障恢复。已有依赖缓存时可设置 `VERIFY_OFFLINE=1`。需要指定重复次数、保留逐步报告或使用虚拟机时，按下面的命令分别运行。
 
 在仓库根目录使用 Linux x86_64、Rust 1.98.1、Python 3.11 或更高版本、OpenSSL 和已缓存的 Cargo 依赖。请选择新的工具包目录。宿主将加载本机受信任的原生代码。
 
@@ -13,6 +13,7 @@ export RUSTUP_TOOLCHAIN=1.98.1
 export PLUGIN_SDK_HOME="$PWD/target/profile-kit"
 cargo run --locked --offline -p plugin-host --bin kernel -- prepare
 python3 -B verification/distributed-profile.py --standard --repeat 3 --report target/profile-1
+python3 -B verification/distributed-profile.py --combined --report target/profile-combined
 python3 -B verification/distributed-profile.py --asymmetric --repeat 3 --report target/profile-ratios
 python3 -B verification/distributed-profile.py --handoff --repeat 3 --report target/profile-transfer
 python3 -B verification/distributed-profile.py --recovery --report target/profile-recovery
@@ -22,6 +23,10 @@ python3 -B verification/distributed-profile.py --partitions --guests --fanout --
 
 | 模式 | 执行路径 | 故障和证据 |
 | --- | --- | --- |
+| `--static` | 正式宿主使用 SDK 随附的固定清单，增加 `--transport wss` 复测 WebSocket | 检查独立扩缩容、旧绑定、撤回、普通服务、租户隔离 |
+| `--combined` | [同一条连接](combined.py)上的两份正式宿主 | 双向服务、同名本地服务、六种事件方式、按批准清单启动插件、撤销后重连、拒绝旧实例 ID |
+| `--events` | 三份正式宿主，只声明事件权限 | 六种事件调用、撤销、受限槽位更换对端和避免回送 |
+| `--activation` | 两份正式宿主，按具名连接启动本地批准的插件 | 进程被终止、正常退出、拒绝未批准别名、重连换代 |
 | `--standard` 或省略 | [正式进程](standard.py)，独立的 `kernel serve`、插件目录、临时证书和 TCP 端口 | `standard-N.json` 记录宿主摘要、SDK、各角色镜像、进程、断链方向、真实写入数和定位探测次数 |
 | `--asymmetric` | [插件数量独立变化](asymmetric.py)，正式进程和已装入的业务插件分别计数 | `asymmetric-N.json` 记录每阶段 PID、插件装载序号、各入口的实例视图、竞争结果及逐次跨租户检查 |
 | `--handoff` | [计划内交接](handoff.py)，独立目录和共享挂载两种实现 | `handoff-N.json` 记录退役、旧调用退出、双入口争抢、丢失回执和逐笔写入 |
