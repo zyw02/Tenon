@@ -55,6 +55,16 @@ pub(super) struct Feedback {
 }
 
 impl Feedback {
+    fn back_off(&mut self, probe: &Probe) {
+        // For short calls, space out OS memory checks by 8, 16, then 32
+        // windows. For slow calls, aim for about 64 ms at the prior rate,
+        // keeping at least four windows between probes. This is a sample
+        // budget, not a timer or a deadline.
+        self.backoff = self.backoff.saturating_mul(2).clamp(8, 32);
+        let windows = Duration::from_millis(64).as_nanos() / probe.mean;
+        self.cooldown = windows.clamp(4, u128::from(self.backoff)) as u8;
+    }
+
     fn propose(
         &mut self,
         current: usize,
@@ -81,16 +91,22 @@ impl Feedback {
         }
         let estimate =
             (elapsed.saturating_mul(base as u128) / active).min(usize::MAX as u128) as usize;
-        // A long poll can lower the useful width immediately. It tells us
-        // nothing about the throughput of the next suspended calls.
+        let probe = self.probe.take().filter(|p| p.width < current);
+        // Shrink immediately on a long poll. Let one interrupted probe
+        // retry at once, but avoid checking memory on every alternation
+        // between suspended and compute-bound calls.
         if estimate < current {
-            self.probe = None;
+            if let Some(probe) = probe {
+                if self.backoff == 0 {
+                    self.backoff = 4;
+                } else {
+                    self.back_off(&probe);
+                }
+            }
             return Some(estimate.max(base));
         }
         let mean = (elapsed / current as u128).max(1);
-        if let Some(mut probe) = self.probe.take()
-            && probe.width < current
-        {
+        if let Some(mut probe) = probe {
             match probe.assess(current, mean, self.backoff != 0) {
                 Outcome::Confirm => {
                     probe.confirming = true;
@@ -98,10 +114,7 @@ impl Feedback {
                     return None;
                 }
                 Outcome::RollBack => {
-                    // Space out retries on a serial downstream, but allow a busy
-                    // service to recover without requiring it to drain first.
-                    self.backoff = self.backoff.saturating_mul(2).clamp(8, 32);
-                    self.cooldown = self.backoff;
+                    self.back_off(&probe);
                     return Some(probe.width);
                 }
                 Outcome::Improved => self.backoff = 0,
@@ -260,11 +273,33 @@ mod tests {
     }
 
     #[test]
-    fn a_blocking_poll_can_shrink_the_window_without_disabling_future_growth() {
+    fn one_blocking_poll_can_retry_immediately_but_repeated_contractions_back_off() {
         let mut c = Feedback::default();
         assert_eq!(round(&mut c, 2, 100, 10), Some(20));
         assert_eq!(round(&mut c, 4, 300, 300), Some(2));
         assert_eq!(round(&mut c, 2, 100, 10), Some(20));
+        assert_eq!(round(&mut c, 4, 300, 300), Some(2));
+        for _ in 0..8 {
+            assert_eq!(round(&mut c, 2, 100, 10), None);
+        }
+        assert_eq!(round(&mut c, 2, 100, 10), Some(20));
+    }
+
+    #[test]
+    fn slow_serial_calls_do_not_require_32_long_windows_to_retry() {
+        let ms = Duration::from_millis(1).as_nanos();
+        for (latency, skip) in [(10 * ms, 6), (50 * ms, 4)] {
+            let mut c = Feedback::default();
+            for _ in 0..3 {
+                assert!(round(&mut c, 2, latency, ms).is_some());
+                assert_eq!(round(&mut c, 4, 2 * latency, ms), None);
+                assert_eq!(round(&mut c, 4, 2 * latency, ms), Some(2));
+                for _ in 0..skip {
+                    assert_eq!(round(&mut c, 2, latency, ms), None);
+                }
+            }
+            assert!(round(&mut c, 2, latency, ms).is_some());
+        }
     }
 
     #[test]
