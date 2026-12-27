@@ -7,6 +7,7 @@ publish = false
 description = "Optional AIOS host plugin for authenticated node-to-node assembly"
 
 [workspace]
+exclude = ["values"]
 
 [[bin]]
 name = "bridge-worker"
@@ -42,6 +43,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
 [dev-dependencies]
+bridge-values = { path = "values" }
 tokio = { version = "1", features = ["rt-multi-thread", "test-util", "io-std"] }
 
 [lints.rust]
