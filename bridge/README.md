@@ -97,6 +97,31 @@ trait Lookup {
 
 现有 Rust 同步接口也可标注 `wire`。使用同步远程方法、同步 bail 或同步 waterfall 时，桥接宿主需运行 Tokio 多线程运行时。宿主在调用栈内推进反向调用，单线程运行时在发包前拒绝同步远程请求。同步嵌套上限为 16 层。[同步与异步混合测试](tests/synchronous.rs)覆盖一条连接上的嵌套回调、换版和撤回。
 
+### 哪些值能跨进程传递
+
+普通 JSON 按原样传递。精确小数、大整数、日期时间、二进制等数据需要两边选择同一个契约。Rust 在服务参数或返回值中使用 [`bridge_values::WireValue`](values/src/lib.rs)。JS 可用 [`values`](cordis/values.mjs) 显式构造，用 `readValue` 取回。只有标明这种类型的服务才解释其中的类型标记。
+
+~~~js
+import { values, readValue } from './bridge/cordis/values.mjs'
+
+const item = values.record({
+  serial: values.bigint(9007199254740993n),
+  price: values.decimal('12.3400'),
+  bytes: values.bytes(new Uint8Array([1, 2, 3])),
+})
+const reply = readValue(await echo.typed(item))
+~~~
+
+这里的 `echo` 由插件从 `ctx` 取得。精确小数保留字符串和小数位数，二进制数据解码为 `Uint8Array`。数据量仍须满足两边协商的消息上限。参见[Rust 测试](tests/typed_values.rs)和[JS 插件](verification/approved-values.mjs)。
+
+### 什么时候需要显式引用
+
+函数、对象或异步计算留在原进程。需要另一端访问时，嵌入式宿主启用 Rust 的 `references` 特性，向指定节点授予 `share_references`，并配置最多能持有多少份授权。插件在激活时通过 `scope.provide(ctx)` 取得 `Publisher`，随后用 `function`、`object` 或 `future` 发布它允许的操作。JS 插件显式注入 `referenceGrant`，并用 [`references`](cordis/references.mjs) 访问已取得的引用。只启用 Profile 节点发现不会开放这些权限。
+
+复制句柄仍然共享同一份授权。另一个插件需要独立释放时，先申请再确认。Rust 使用 `reserve` 和 `claim`，JS 辅助函数 `retain()` 已将这两步连在一起。调用结束后显式 `release()`。确认失败且释放也失败时，JS 的 `ReferenceCleanupError.release()` 可再次尝试释放同一个句柄。不要把句柄写入日志或持久化为重启后的服务地址。
+
+多跳传递需要在对应的连接上显式授权 `transit_references`。中继只对记录在原连接、原服务上的子授权执行清理，断开一条支路不会撤销其他支路的授权。Rust 单步 `retain` 的成功回执如果永久丢失，就无法通过回执找回新句柄。跨不稳定连接时推荐两步方法。参见[跨进程使用](verification/approved-references.mjs)和[中继断开测试](tests/relay_grants.rs)。
+
 ## 产品配置与运行时
 
 已有产品可用 `ProductBuilder::from_kernel(builder)` 引入插件工厂，用 `configured` 登记配置解码逻辑。通过 `NodeConfig::read` 读取配置，调用 `start` 启动。运行中用 `Product::apply` 或 `reload` 更新目标。相同配置复用已有选择。启动失败恢复上次本地目标。各对端分别确认，跨设备更新不具备分布式事务语义。

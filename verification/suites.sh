@@ -505,7 +505,22 @@ unpack() {
 packages() (
     echo '==> Source and offline SDK packages'
     local fixtures="$PWD/verification/concurrency/cordis-sdk"
-    python3 -B verification/package-sdk.py "$scratch/rust-src" --source-only --with-dylib
+    python3 -B verification/package-sdk.py "$scratch/rust-src" --source-only --with-dylib > "$scratch/rust.sha256"
+    (
+        unpack "$scratch/rust-src" "$scratch/rust.sha256"
+        # Resolve the nested manifest too. Root metadata does not check its dev-dependencies.
+        cargo metadata --locked --format-version 1 --manifest-path bridge/Cargo.toml >/dev/null
+        cargo metadata --locked --format-version 1 --manifest-path bridge/plugins/discovery-kubernetes/Cargo.toml >/dev/null
+        test -f bridge/plugins/discovery-static/src/lib.rs
+    )
+    python3 -B verification/package-sdk.py "$scratch/native-src" --source-only --with-bridge --with-dylib > "$scratch/native.sha256"
+    (
+        unpack "$scratch/native-src" "$scratch/native.sha256"
+        test ! -e bridge/compat5
+        test -f bridge/cordis/values.mjs
+        test -f bridge/tests/support/cordis.rs
+        cargo metadata --locked --format-version 1 --manifest-path bridge/Cargo.toml >/dev/null
+    )
     python3 -B verification/package-sdk.py "$scratch/kernel-src" --source-only --with-compat5 --with-dylib > "$scratch/kernel.sha256"
     (
         unpack "$scratch/kernel-src" "$scratch/kernel.sha256"
