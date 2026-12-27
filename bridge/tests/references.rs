@@ -447,3 +447,94 @@ async fn native_cordis_references_share_results_and_release_independent_grants()
 #[cfg(feature = "process")]
 #[path = "support/cordis.rs"]
 mod cordis;
+
+#[cfg(feature = "process")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires Node.js and the locked Cordis dependencies"]
+async fn native_cordis_publisher_cannot_reuse_a_grant_after_unmount() -> Result<()> {
+    let node = reader("origin").await?;
+    let mut previous = None;
+    cordis::exercise(
+        &node,
+        "origin",
+        "verification/reference-publisher.mjs",
+        async |live| {
+            present(&node, "origin", live).await?;
+            if !live {
+                return Ok(());
+            }
+            let api = node
+                .kernel()
+                .service::<HandlesService>(node.scope())
+                .unwrap();
+            let service = node
+                .kernel()
+                .service::<ReferencesService>(node.scope())
+                .unwrap();
+            let handles = HandlesService::bind(&api);
+            let refs = ReferencesService::bind(&service);
+            if let Some(old) = previous.take() {
+                assert!(refs.invoke(old, Operation::Get("n".into())).await.is_err());
+            }
+            let callback = handles.callback("js".into()).await?;
+            let independent = refs.reserve(callback.clone()).await?;
+            assert!(
+                refs.invoke(independent.clone(), Operation::Call(json!([])))
+                    .await
+                    .is_err()
+            );
+            refs.claim(independent.clone()).await?;
+            refs.claim(independent.clone()).await?;
+            refs.release(callback.clone()).await?;
+            assert!(
+                refs.invoke(callback, Operation::Call(json!([])))
+                    .await
+                    .is_err()
+            );
+            assert_eq!(
+                refs.invoke(independent.clone(), Operation::Call(json!([4, "a"])))
+                    .await?,
+                json!(["js", [4, "a"]])
+            );
+            refs.release(independent).await?;
+
+            let counter = handles.object().await?;
+            let secondary = refs.retain(counter.clone()).await?;
+            assert_eq!(
+                refs.invoke(counter.clone(), Operation::Method("add".into(), json!([7])))
+                    .await?,
+                json!(7)
+            );
+            assert_eq!(
+                refs.invoke(secondary.clone(), Operation::Get("n".into()))
+                    .await?,
+                json!(7)
+            );
+            assert!(
+                refs.invoke(secondary.clone(), Operation::Get("denied".into()))
+                    .await
+                    .is_err()
+            );
+            handles.revoke(counter).await?;
+            assert!(
+                refs.invoke(secondary, Operation::Get("n".into()))
+                    .await
+                    .is_err()
+            );
+
+            let pending = handles.deferred().await?;
+            let other = refs.retain(pending.clone()).await?;
+            let (a, b) = tokio::try_join!(
+                refs.invoke(pending.clone(), Operation::Await),
+                refs.invoke(other.clone(), Operation::Await)
+            )?;
+            assert_eq!((a, b), (json!(42), json!(42)));
+            refs.release(pending).await?;
+            refs.release(other).await?;
+            // Do not release this one: the activation itself must stop it.
+            previous = Some(handles.object().await?);
+            Ok(())
+        },
+    )
+    .await
+}
