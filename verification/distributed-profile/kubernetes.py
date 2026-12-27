@@ -265,7 +265,8 @@ def mesh_hosts(work, dist, images, addresses, cluster, uids):
                            imports=pools if name in MESH_CONTROLLERS else [],
                            exports=pools if name in MESH_AGENTS else [], retain_bound_calls=True))
         for peer in MESH_NODES:
-            if peer != name:
+            # Deliberately allow the new Pod to appear before we approve it.
+            if peer != name and peer != "w3":
                 cert = (certs / peer / f"{peer}.der").read_bytes()
                 (pins / f"{peer}.{uids[peer]}.der").write_bytes(cert)
         require(all(addresses[peer] not in json.dumps(config) for peer in MESH_NODES if peer != name),
@@ -372,9 +373,35 @@ def exercise_mesh(work, dist, images, kubectl, address, ca, port):
 
         added_peer.start()
         added_peer.ready()
+        existing = ("c1", "w1", "w2")
+        before = {n: nodes[n].network()["source"]["revision"] for n in existing}
+        ready("w3")
+        std.until(lambda: live_endpoints(kubectl), lambda rows: set(rows) == set(MESH_NODES),
+                  "the new ready EndpointSlice member before granting trust", seconds=20)
+        seen = {}
+        for name in existing:
+            info = std.until(nodes[name].network, lambda status: status["source"]["state"] == "applied"
+                             and status["source"]["revision"] > before[name], f"{name} to list w3")
+            require("w3" not in info["links"], info)
+            seen[name] = info["source"]["revision"]
+        for host in (observer, mixed):
+            require(std.instance_map(host, 2) == first, "discovery alone granted a route")
+
+        def approve_new_pod():
+            # Only change the operator's pin directory. Neither the node
+            # inventory, the running Profile nor a plugin is restarted.
+            certificate = (work / "identity" / "w3" / "w3.der").read_bytes()
+            for name in existing:
+                path = work / f"{name}-trust" / f"w3.{uids['w3']}.der"
+                tmp = path.with_suffix(".staging")
+                tmp.write_bytes(certificate)
+                tmp.replace(path)
+
         baseline = std.view(observer, 2)
-        growth = std.watch_change(observer, baseline, 3, lambda: ready("w3"))
+        growth = std.watch_change(observer, baseline, 3, approve_new_pod)
         expanded = stage("c1", "w1", "w2", "w3")
+        after = {n: nodes[n].network()["source"]["revision"] for n in existing}
+        require(after == seen, "granting trust must not require a new EndpointSlice update")
         require(all(expanded[n] == i for n, i in first.items()), (first, expanded))
         require({c["instance"] for c in growth[-1]["candidates"]} == set(expanded.values()), growth)
 
@@ -396,7 +423,9 @@ def exercise_mesh(work, dist, images, kubectl, address, ca, port):
         require(counts == {"w1": 3, "w3": 2}, counts)
         for host in (initial_peer, observer, mixed, added_peer, nodes["p1"]):
             host.stop()
-        return dict(mode="mesh", stages=stages, local_only=local_only, bindings=dict(local=local, remote=remote, new=new),
+        return dict(mode="mesh", stages=stages, local_only=local_only,
+                    trust_revision=dict(before=before, discovered=seen, approved=after),
+                    bindings=dict(local=local, remote=remote, new=new),
                     expanded_watch=growth, withdrawn_watch=shrink, rejected_old=rejected, role_edits=counts,
                     role_permissions=permissions)
     except Exception:
