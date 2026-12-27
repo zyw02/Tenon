@@ -26,6 +26,7 @@
 "bridge/src/product" = ["connectors.rs", "spawn.rs", "worker.rs"]
 "bridge/src/protocol" = ["tests.rs"]
 "bridge/src/references" = ["deferred.rs"]
+"bridge/src/relay" = ["grants.rs"]
 "bridge/src/routing" = ["affinity.rs", "consumer.rs", "handoff.rs", "idle.rs", "locator.rs", "members.rs",
     "mod.rs", "network.rs", "provider.rs", "source.rs"]
 "bridge/src/routing/consumer" = ["inspect.rs"]
@@ -33,7 +34,7 @@
 "bridge/src/transport" = ["messages.rs", "websocket.rs"]
 "bridge/swift" = ["Bridge.swift", "MessageChannel.swift"]
 "bridge/tests" = ["assembly.rs", "channel_faults.rs", "events.rs", "host.rs", "language_events.rs", "languages.rs", "message_channel.rs", "mesh_events.rs",
-    "network.rs", "pressure.rs", "product.rs", "references.rs", "routing.rs", "sessions.rs", "synchronous.rs", "typed_values.rs", "websocket.rs"]
+    "network.rs", "pressure.rs", "product.rs", "references.rs", "relay_grants.rs", "routing.rs", "sessions.rs", "synchronous.rs", "typed_values.rs", "websocket.rs"]
 "bridge/tests/support" = ["cordis.rs"]
 "bridge/tests/routing" = ["affinity.rs", "application.rs", "cluster.rs", "fanout.rs", "ingress.rs",
     "inventory.rs", "membership.rs", "source.rs", "usage.rs"]
