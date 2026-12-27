@@ -182,7 +182,7 @@ def plan(mode, rev, raw=None):
             if "src/" + location in changed or f"tests/{suite}.rs" in changed:
                 direct.add(runtime.runtime_id(label))
     representatives = {n: runtime.runtime_id(v) for n, v in policy["representatives"].items()}
-    merge = FAST | {"joint", "workspace", "assembly", *representatives.values()} | direct
+    merge = FAST | {"joint", *representatives.values()} | direct
     reasons = {}
     for name, paths in affected.items():
         area = areas[name]
@@ -192,6 +192,12 @@ def plan(mode, rev, raw=None):
     if fallback:
         merge.update(table)
         merge.update(INTEGRATION)
+    # The check suite already executes both commands in workspace_tests().
+    included = {}
+    if "check" in merge:
+        included["check"] = ["workspace", "assembly"]
+    else:
+        merge.update(("workspace", "assembly"))
     pending = list(merge)
     while pending:
         for dep in table.get(pending.pop(), ()):
@@ -203,5 +209,6 @@ def plan(mode, rev, raw=None):
     return dict(**{k: v for k, v in rev.items() if k != "fallback"},
                 mode=mode, policy_sha256=sha256(raw).hexdigest(), fallback=fallback,
                 contracts=reasons, representatives=representatives, direct=sorted(direct),
+                included={} if mode == "formal" else included,
                 required=sorted(required), deferred=sorted(merge - required) if mode == "pr" else [],
                 unselected_formal=sorted(table.keys() - required))

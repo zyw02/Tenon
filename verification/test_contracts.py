@@ -38,6 +38,20 @@ class Routing(unittest.TestCase):
         self.assertTrue(set(work["representatives"].values()) <= set(work["required"]))
         self.assertNotIn("model.NativeUnload", work["required"])
 
+    def test_workspace_runs_once_in_the_selected_suite(self):
+        for path in ("README.md", "tests/runtime.rs", "host/src/main.rs", "verify"):
+            work = make("merge", path)
+            for key in ("workspace", "assembly"):
+                self.assertEqual(int(key in work["required"])
+                                 + int(key in work["included"].get("check", [])), 1)
+            self.assertEqual("check" in work["required"], "check" in work["included"])
+        marker = r"^Workspace tests and assembly order passed\.$"
+        self.assertEqual(verdict("success", 0, "unrelated success", marker, False), "ERROR")
+        self.assertEqual(verdict("success", 0, "Workspace tests and assembly order passed.", marker, False),
+                         "PASS")
+        self.assertEqual(verdict("success", 1, "Workspace tests and assembly order passed.", marker, False),
+                         "FAIL")
+
     def test_unload_must_follow_shared_rule_into_both_proof_roots(self):
         for path in ("native/shared/unload.rs", "native/dylib/src/supervisor.rs"):
             work = make("merge", path)

@@ -63,7 +63,7 @@ def execute(source, targets, work, report):
     if mode == "pr":
         dylib.verify(False, selected, report)
         return
-    if mode == "merge":
+    if "workspace" in selected:
         print("==> Workspace, SDK and assembly order", flush=True)
         report.run("workspace", ["cargo", "test", "--locked", "--workspace", "--all-targets"], echo=True)
         report.run("assembly", ["cargo", "run", "--locked", "--example", "assembly_order", "--", "--check"],
@@ -87,6 +87,7 @@ def execute(source, targets, work, report):
         if suite in selected:
             print(f"==> ./verify {suite}", flush=True)
             report.run(suite, ["./verify", suite], echo=True, phase="integration",
+                       expected=r"^Workspace tests and assembly order passed\.$" if suite == "check" else None,
                        env={**os.environ, "CARGO_TARGET_DIR": str(targets / ("merge-" + suite))})
 
 
@@ -121,6 +122,8 @@ def main():
                 print(f"  {stage}: " + (", ".join(ids) if len(ids) <= 5 else f"{len(ids)} checks"))
             if args.mode == "pr":
                 print(f"Deferred to merge: {len(work['deferred'])}.")
+            for suite, checks in work["included"].items():
+                print(f"  {suite} includes {', '.join(checks)} in the merge plan.")
             print("Use --plan --json for individual IDs.")
         return 0
     parent = args.targets / "reports"

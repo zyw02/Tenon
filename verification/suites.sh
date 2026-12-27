@@ -2,6 +2,7 @@
 workspace_tests() (
     cargo test --locked --workspace --all-targets
     cargo run --locked --example assembly_order -- --check
+    echo 'Workspace tests and assembly order passed.'
 )
 
 formal_tools() {
@@ -347,13 +348,15 @@ PY
         grep -Fq 'unclassified project input: extra/required.rs' "$scratch/unknown-copy"
         tail -1 "$scratch/receipt" | sha256sum -c -
         git rm -q extra/required.rs
-        chmod -x verify
+        # The snapshot starts at 0755. A restrictive umask would leave group
+        # and other execute bits intact if chmod's user classes were omitted.
+        chmod a-x verify
         git add --chmod=-x verify
         git commit -qm 'non-executable entry'
         if bash verify source >"$scratch/mode-check" 2>&1; then exit 1; fi
         grep -q 'expected executable verify' "$scratch/mode-check"
         tail -1 "$scratch/receipt" | sha256sum -c -
-        chmod +x verify
+        chmod a+x verify
         git add --chmod=+x verify
         ln -s lib.rs sdk/src/symlink.rs
         git add sdk/src/symlink.rs

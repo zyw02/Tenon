@@ -109,7 +109,9 @@ def verdict(kind, code, text, expected, mutation):
     elif kind == "success" and not mutation:
         if code and re.search(r"(?m)^error: (could not compile|linking with|failed to (get|download))", text):
             return "ERROR"
-        ok = code == 0 and (not expected or re.search(expected, text, re.M))
+        if code == 0 and expected and not re.search(expected, text, re.M):
+            return "ERROR"
+        ok = code == 0
     else:
         raise ValueError(f"unsupported check: {kind}, mutation={mutation}")
     return "PASS" if ok else "FAIL"
