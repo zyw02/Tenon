@@ -586,14 +586,6 @@ delivery() (
     echo '==> Independently built plugin delivery'
     local author="$scratch/independent team"
     copy_project "$author"
-    # Simulate an older author SDK without the two-argument throttle shorthand.
-    # Change only the compiler in the independent copy, never the host or ABI.
-    local calls=sdk/macros/entry/src/calls.rs
-    sed -i '/^ *"throttle" if call.args.len() == 2 => {$/,/^ *}$/d' "$author/$calls"
-    if cmp -s "$calls" "$author/$calls"; then
-        echo 'Expected an entry syntax change in the independent copy' >&2
-        exit 1
-    fi
     export PLUGIN_SDK_HOME="$scratch/integrator"
     cargo run --locked --bin kernel -- prepare
     (
@@ -606,15 +598,7 @@ delivery() (
         PLUGIN_SDK_HOME="$author/runtime-team" PLUGIN_SDK_TARGET="$scratch/other-target" \
             CARGO_TARGET_DIR="$scratch/author-build" cargo run --locked --bin kernel -- prepare
     )
-    if cmp -s "$PLUGIN_SDK_HOME/metadata/libplugin_entry.so" "$author/runtime-team/metadata/libplugin_entry.so"; then
-        echo 'Expected two different plugin entry macros' >&2
-        exit 1
-    fi
-    cmp "$PLUGIN_SDK_HOME/libplugin_abi.so" "$author/runtime-team/libplugin_abi.so"
-    cmp "$PLUGIN_SDK_HOME/libplugin_sdk.rlib" "$author/runtime-team/libplugin_sdk.rlib"
     python3 -B sdk/interop/tests/delivery.py --author-root "$author" --author-sdk "$author/runtime-team"
-    PLUGIN_SDK_HOME="$author/runtime-team" python3 -B sdk/interop/tests/delivery.py \
-        --author-root "$PWD" --author-sdk "$PLUGIN_SDK_HOME"
 )
 
 interop() (

@@ -22,9 +22,9 @@ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(verus_keep_ghost)'] }
 resolver = "3"
 members = ["host", "examples/greeting-plugin"]
 default-members = [".", "host", "sdk"]
-# The native loaders have independent link settings and ABI locks. Bridge,
-# interop fixtures and external consumers must still build independently.
-exclude = ["native", "bridge", "sdk/consumer", "sdk/interop", "verification"]
+# The entry compiler is a path dependency, built explicitly by kernel prepare.
+# Keep the native loaders' link settings and ABI locks independent as well.
+exclude = ["native", "bridge", "sdk/macros/entry", "sdk/consumer", "sdk/interop", "verification"]
 
 [workspace.dependencies]
 serde = "1"

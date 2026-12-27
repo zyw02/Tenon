@@ -23,7 +23,7 @@
 | `check()` → `cordis()` | 用锁定的 Cordis 版本做行为对照，并执行 `sh bridge/verification/check.sh --dsh` 检查跨进程调用。 |
 | `check()` → `packages()` | 生成带动态库的 SDK 源码包，另以 `--source-only --with-compat5 --with-dylib` 打包并在解压后启动宿主帮助命令。 |
 | `check()` → `packages()` | 解压离线 SDK 包。分别使用全新的 `CARGO_HOME`，以 `--offline --locked` 运行独立使用方和 `peer_cycle` 测试。 |
-| `interop --cordis` → `delivery()` | 用 `tools/check_dylib.py --cordis` 验证动态库与 Cordis 行为。两份独立源码使用不同的入口宏，检查共享库、SDK 和兼容标识一致，再双向交付插件，验证热替换和回退。 |
+| `interop --cordis` → `delivery()` | 用 `tools/check_dylib.py --cordis` 验证动态库与 Cordis 行为，再从两个独立源码目录分别构建插件和宿主，验证交付和热替换。 |
 
 ### 环境
 

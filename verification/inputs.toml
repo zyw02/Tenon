@@ -121,7 +121,7 @@
 "sdk/macros" = ["Cargo.toml"]
 "sdk/macros/src" = ["image.rs", "lib.rs"]
 "sdk/macros/entry" = ["Cargo.toml"]
-"sdk/macros/entry/src" = ["author_tests.rs", "calls.rs", "lib.rs", "plugin.rs"]
+"sdk/macros/entry/src" = ["author_tests.rs", "calls.rs", "lib.rs", "plugin.rs", "tests.rs"]
 "sdk/src" = ["accessor.rs", "author.rs", "channel.rs", "ctx.rs", "discovery.rs", "envelope.rs", "events.rs",
     "image.rs", "lib.rs", "logging.rs", "lookup.rs", "manifest.rs", "mixin.rs", "policy.rs",
     "property.rs", "registration.rs", "registry.rs", "resident.rs", "timer.rs"]
