@@ -85,6 +85,26 @@ test('reservations expire, claim once, and belong to their exact source grant', 
   assert.equal(await ops.invoke(reclaimed, { Call: 8 }), 8)
 })
 
+test('a relay can reclaim only a reservation that the publisher confirms is gone', async t => {
+  let now = 1
+  t.mock.method(performance, 'now', () => now)
+  const { operations: ops, publisher } = setup(t, { capacity: 3, timeout: 25 })
+  const parent = publisher.function(args => args)
+  const expired = await ops.reserve(parent)
+  const claimed = await ops.reserve(parent)
+  assert.equal(await ops.reap_reservation(expired), false)
+  await ops.claim(claimed)
+  now += 25
+  assert.equal(await ops.reap_reservation({ ...expired, identity: expired.grant }), false)
+  assert.equal(await ops.reap_reservation(expired), true)
+  assert.equal(await ops.reap_reservation(expired), true)
+  assert.equal(await ops.reap_reservation(claimed), false)
+  assert.equal(await ops.invoke(claimed, { Call: 7 }), 7)
+  const replacement = await ops.reserve(parent)
+  await ops.claim(replacement)
+  assert.equal(await ops.invoke(replacement, { Call: 8 }), 8)
+})
+
 test('deferred work settles once and cancelling one waiter does not cancel the others', async t => {
   const calls = new AsyncLocalStorage()
   const { remote, publisher } = setup(t, { capacity: 2, currentCall: () => calls.getStore() })

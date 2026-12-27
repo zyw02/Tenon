@@ -120,7 +120,7 @@ const reply = readValue(await echo.typed(item))
 
 复制句柄仍然共享同一份授权。另一个插件需要独立释放时，先申请再确认。Rust 使用 `reserve` 和 `claim`，JS 辅助函数 `retain()` 已将这两步连在一起。调用结束后显式 `release()`。确认失败且释放也失败时，JS 的 `ReferenceCleanupError.release()` 可再次尝试释放同一个句柄。不要把句柄写入日志或持久化为重启后的服务地址。
 
-多跳传递需要在对应的连接上显式授权 `transit_references`。中继只对记录在原连接、原服务上的子授权执行清理，断开一条支路不会撤销其他支路的授权。Rust 单步 `retain` 的成功回执如果永久丢失，就无法通过回执找回新句柄。跨不稳定连接时推荐两步方法。参见[跨进程使用](verification/approved-references.mjs)和[中继断开测试](tests/relay_grants.rs)。
+多跳传递需要在对应的连接上显式授权 `transit_references`。中继只对记录在原连接、原服务上的子授权执行清理，断开一条支路不会撤销其他支路的授权。名额满时，中继可请发布端核对过期的预留，确认句柄未启用或已经释放后再腾出名额。Rust 单步 `retain` 的成功回执如果永久丢失，就无法通过回执找回新句柄。跨不稳定连接时推荐两步方法。参见[跨进程使用](verification/approved-references.mjs)和[中继断开测试](tests/relay_grants.rs)。
 
 ## 产品配置与运行时
 

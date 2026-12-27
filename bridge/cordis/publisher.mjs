@@ -4,7 +4,7 @@ import { addAbortListener } from 'node:events'
 
 export const referenceOffer = Object.freeze({
   key: 'bridge.references', local: 'operations', version: '1.0',
-  methods: Object.freeze(['invoke', 'retain', 'reserve', 'claim', 'release']),
+  methods: Object.freeze(['invoke', 'retain', 'reserve', 'claim', 'release', 'reap_reservation']),
   arity: Object.freeze({ invoke: 2 }),
 })
 
@@ -304,6 +304,18 @@ export function publishReferences(ctx, signal, options = {}) {
       if (reservation?.identity === identity) forget(id, reservation)
       else remove(id, find(identity, id))
       return null
+    },
+    // A relay may free its accounting only after this publisher confirms
+    // that the exact reservation never became an active grant.
+    async reap_reservation(handle) {
+      alive()
+      const [identity, id] = handleKeys(handle)
+      if (grants.has(id)) return false
+      const reservation = pending.get(id)
+      if (!reservation) return true
+      if (reservation.identity !== identity || performance.now() < reservation.until) return false
+      forget(id, reservation)
+      return true
     },
   }
 
