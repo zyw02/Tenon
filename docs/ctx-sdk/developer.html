@@ -8791,7 +8791,7 @@ pub fn apply(ctx: &amp;mut Ctx&lt;'_, Setup&gt;) -&gt; StartResult {
 <tr>
 <td>资源清理</td>
 <td><code>ctx.effect</code> 登记资源与清理函数。</td>
-<td><code>ctx.effect(install)?</code> 登记同步资源。闭包直接返回异步块时用 `ctx.effect(</td>
+<td><code>ctx.effect(install)?</code> 登记同步资源。闭包直接返回异步块时用 <code>ctx.effect(|| async { … }).await?</code>。</td>
 </tr>
 <tr>
 <td>按名获取服务</td>

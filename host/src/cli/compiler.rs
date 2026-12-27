@@ -124,6 +124,10 @@ fn compile_host(examples: bool, portable: bool) -> Result<Build> {
     let paths = remap(&root, &target)?;
     let stage = Stage::new(&target)?;
     let mut cargo = Command::new("cargo");
+    // Cargo 1.98.1 can select a resolved path dependency by package ID even
+    // when it isn't a workspace member. Selecting plugin-entry explicitly
+    // gives compile_kit a stable release/libplugin_entry.so instead of
+    // guessing which hashed copy in deps/ belongs to this build.
     cargo
         .args([
             "build",

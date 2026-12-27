@@ -106,6 +106,21 @@ cargo test --locked --manifest-path verification/native-composition/Cargo.toml -
 
 [动态库检查](../tools/check_dylib.py)使用临时运行目录。[本机控制测试](../sdk/interop/tests/commands.py)在目标端清空 PATH，验证 `kernel` 可独立导入配置、校验和安装插件。在线调用、换版和撤下均由同一个常驻进程处理。动态库检查还会运行公开示例，验证独立编译、增量契约、服务与监听器替换、加载失败回退、依赖恢复、宿主单独更新和实际卸载。还会启用[嵌入式动态库测试](../host/tests/embedding.rs)，该测试在普通 Cargo 运行中因需要配套制品而跳过。
 
+**核对动态库入口宏。** 根工作区仍有五个成员。`plugin-entry` 是 `plugin-sdk` 的路径依赖，由根 `Cargo.lock` 锁定。Cargo 1.98.1 的 `--package` 可以按包 ID 选中已解析的依赖。`kernel prepare` 同时选中宿主与入口宏，这样可以直接复制这次构建的 `release/libplugin_entry.so`。在新目录验证，可排除旧产物的影响。
+
+```sh
+(
+    set -eu
+    scratch=$(mktemp -d)
+    export PLUGIN_SDK_HOME="$scratch/sdk" PLUGIN_SDK_TARGET="$scratch/build"
+    cargo pkgid --locked --offline --manifest-path host/Cargo.toml -p plugin-entry
+    cargo run --locked --offline --bin kernel -- prepare
+    cmp "$PLUGIN_SDK_TARGET/portable-v2/release/libplugin_entry.so" "$PLUGIN_SDK_HOME/metadata/libplugin_entry.so"
+    "$PLUGIN_SDK_HOME/kernel" rebuild-host
+    "$PLUGIN_SDK_HOME/kernel" build greeter --src sdk/interop/basic/dev.rs --dist "$scratch/dist"
+)
+```
+
 用两个独立源码目录验证交付时，在两个目录分别执行 `cargo fetch --locked` 和 `cargo run --locked --bin kernel -- prepare`。设置 `PLUGIN_SDK_HOME` 指向集成方本机的测试 SDK，然后执行以下命令。`AUTHOR_ROOT` 与 `AUTHOR_SDK` 分别指向另一份源码和从该源码构建的 SDK。
 
 ```sh

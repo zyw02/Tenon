@@ -12,7 +12,7 @@ AIOS 通过适配层接入 Cordis 插件。Rust 和 JS/TS 插件共享服务与�
 | 声明依赖 | 在插件对象中声明 `inject`，加载时等待依赖。 | 在 `#[plugin]` 中声明 `inject(S)`，缺少该服务时整个插件等待。 |
 | 局部挂载 | `ctx.plugin` 挂载子插件，`ctx.inject` 按依赖启停。 | `ctx.plugin(apply)?` 和 `ctx.inject([MemoryService], apply)?` 都返回 `Fiber`。作用域内可发现的增量服务无需另写 `optional(S)`。 |
 | 隔离与替换 | `ctx.isolate` 选择服务范围，`ctx.set` 更新已提供的值。 | `ctx.isolate(MemoryService)` 只隔离指定服务。`ctx.set(MemoryService, store)?` 更新当前挂载提供的单实例服务。 |
-| 资源清理 | `ctx.effect` 登记资源与清理函数。 | `ctx.effect(install)?` 登记同步资源。闭包直接返回异步块时用 `ctx.effect(|| async { … }).await?`。 |
+| 资源清理 | `ctx.effect` 登记资源与清理函数。 | `ctx.effect(install)?` 登记同步资源。闭包直接返回异步块时用 `ctx.effect(\|\| async { … }).await?`。 |
 | 按名获取服务 | `ctx.get("memory")`，不可见时返回 `undefined`。 | `ctx.get("memory")?`，不可见时返回 `None`。启动时只查已装配的绑定，调用时可按授权发现新服务。内置模式还需启用 `wire` 并生成相应编解码器。 |
 | 按契约访问服务 | `ctx.memory.search(query)` | 按需查询用 `ctx.get(MemoryService)?`。声明启动依赖后可直接调用 `ctx.memory().search(query).await?`。 |
 | 生命周期 | 插件挂载后失效时，由 Cordis 撤销 Fiber 和资源。 | 宿主在插件撤回后停止提供服务、撤销监听并回收登记。 |
