@@ -796,6 +796,78 @@ fn handbook_recall_hook_tracks_memory_without_restarting_the_reader() {
 
 #[test]
 #[ignore = "requires PLUGIN_SDK_HOME from kernel prepare and rustc on PATH"]
+fn a_service_name_from_config_resolves_in_call_without_an_ambient_startup_grant() {
+    use serde_json::json;
+
+    const PROFILE: &str = "lookup";
+    let work =
+        Workspace(std::env::temp_dir().join(format!("kernel lookup {}", std::process::id())));
+    let dir = &work.0;
+    fs::create_dir(dir).unwrap();
+    let mut rows = json!([
+        {"id":"memory","name":"memory"},
+        {"id":"relay","name":"relay","disabled":true,"config":{"key":"memory"}}
+    ]);
+    let profile = |rows: &Value| {
+        fs::write(dir.join("rows.json"), rows.to_string()).unwrap();
+        run(dir, &["profile", PROFILE, "--file", "rows.json"]);
+    };
+    profile(&rows);
+    let basic = Path::new(env!("CARGO_MANIFEST_DIR")).join("../sdk/interop/basic");
+    install_source(dir, PROFILE, "memory", &basic.join("memory.rs"));
+    let source = dir.join("relay.rs");
+    fs::write(
+        &source,
+        r#"
+        use plugin_sdk::{Value, prelude::*};
+        #[config]
+        struct Settings { key: String }
+        #[service("relay")]
+        pub trait Relay {
+            async fn read(&self, ctx: &Ctx<'_, Call>) -> Result<Value>;
+        }
+        impl Relay for Settings {
+            async fn read(&self, ctx: &Ctx<'_, Call>) -> Result<Value> {
+                let Some(service) = ctx.get(&self.key)? else { return Ok(Value::Null) };
+                service.call("search", "project".into()).await
+            }
+        }
+        #[plugin]
+        fn apply(ctx: _, config: Settings) {
+            if ctx.get(&config.key)?.is_some() {
+                return Err("unexpected discovery in apply".into());
+            }
+            ctx.provide(RelayService, config)?;
+        }
+    "#,
+    )
+    .unwrap();
+    install_source(dir, PROFILE, "relay", &source);
+    let mut host = start_with(prepared_kernel(), dir, PROFILE);
+    let request = |cmd: &[&str]| run(dir, &[cmd, &["--profile", PROFILE]].concat());
+    let read = || request(&["call", "relay", "read", "null"])["result"].clone();
+    assert_eq!(
+        request(&["call", "memory", "search", r#""project""#])["result"],
+        "AIOS"
+    );
+    request(&["load", "relay"]);
+    assert_eq!(read(), "AIOS");
+    request(&["remove", "memory"]);
+    assert_eq!(read(), Value::Null);
+    request(&["load", "memory"]);
+    assert_eq!(read(), "AIOS");
+
+    request(&["remove", "relay"]);
+    rows[1]["discover"] = json!([]);
+    profile(&rows);
+    request(&["load", "relay"]);
+    assert_eq!(read(), Value::Null);
+    request(&["stop"]);
+    assert!(host.0.wait().unwrap().success());
+}
+
+#[test]
+#[ignore = "requires PLUGIN_SDK_HOME from kernel prepare and rustc on PATH"]
 fn startup_uses_approved_clients_and_rejects_an_incompatible_replacement() {
     use serde_json::json;
 

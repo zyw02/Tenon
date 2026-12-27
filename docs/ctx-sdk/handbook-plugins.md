@@ -142,7 +142,7 @@ cargo +1.98.1 run --locked --manifest-path sdk/interop/basic/Cargo.toml --exampl
 
 ## 3. 从另一个插件调用服务
 
-调用 `example.echo` 时，已知契约的插件可以直接写 `ctx.echo().send(text).await?`。服务名来自请求或配置时，使用 `ctx.get(name)?` 查找服务。两种写法都受当前插件的作用域和权限约束。
+调用 `example.echo` 时，已知契约的插件可以直接写 `ctx.echo().send(text).await?`。如果只知道请求或配置里的服务名，在服务方法或监听回调中用 `ctx.get(name)?` 查找服务。两种写法都受当前插件的作用域和权限约束。
 
 ### 按契约查询服务
 
@@ -166,7 +166,7 @@ use api::{EchoExt, EchoService};
 
 ### 在处理函数中发起调用
 
-在 `async fn apply` 中可调用已经装配的服务。启动阶段不提供额外的按名发现权限。下例中的 `ctx` 由服务方法或监听回调传入。
+下例中的 `ctx` 由服务方法或监听回调传入。需要在 `async fn apply` 中调用服务时，先确认宿主已为调用方装配该契约。见下文的[按服务名调用](#按服务名调用)。
 
 对于必需依赖，直接通过 `ctx.echo()` 获取客户端并调用 `send`：
 
@@ -206,17 +206,46 @@ ctx.inject([MemoryService], |child| {
 
 ### 按服务名调用
 
-通用调用方可以直接查询服务键，无需先列出服务。下面的函数可以处理已声明的服务，也可以处理宿主启动后新装入的服务。
+**只有服务名时，在 `apply` 中保存名称，在每次调用时获取客户端。** 同一句 `ctx.get("memory")?` 的查询范围取决于当前上下文。
+
+| 调用位置 | 可以查到什么 |
+|---|---|
+| 插件启动时的 `apply`（`Setup`） | 本次装配已绑定且可用的服务，包括宿主批准并装配的强类型契约。若只有字符串且没有对应绑定，即使 `kernel services` 已列出该服务，也会得到 `None`。 |
+| 服务方法或监听回调（`Call`） | 除原有绑定外，还能发现当前作用域内获准访问的增量服务。提供方上线、撤回或换版后，下次调用重新查询即可。 |
+
+例如，给动态库插件 `relay` 配置 `"config": {"key": "memory"}`。下例在处理 `read` 时才查询服务。当前作用域内可发现[示例记忆服务](../../sdk/interop/basic/memory.rs)时，调用结果为 `"AIOS"`。撤回提供方后，下次调用返回 JSON `null`。
 
 ```rust
-async fn forward(ctx: &Ctx<'_, Call>, key: &str, method: &str,
-                 payload: plugin_sdk::Value) -> Result<plugin_sdk::Value> {
-    let service = ctx.get(key)?.ok_or("service unavailable")?;
-    service.call(method, payload).await
+use plugin_sdk::{Value, prelude::*};
+
+#[config]
+struct Settings {
+    key: String,
+}
+
+#[service("relay")]
+pub trait Relay {
+    async fn read(&self, ctx: &Ctx<'_, Call>) -> Result<Value>;
+}
+
+impl Relay for Settings {
+    async fn read(&self, ctx: &Ctx<'_, Call>) -> Result<Value> {
+        let Some(service) = ctx.get(&self.key)? else {
+            return Ok(Value::Null);
+        };
+        service.call("search", "project".into()).await
+    }
+}
+
+#[plugin]
+fn apply(ctx: _, config: Settings) {
+    ctx.provide(RelayService, config)?;
 }
 ```
 
-`ctx.get("example.echo")` 使用契约中的服务键。`ctx.echo()` 使用 Rust 访问器名。已声明的依赖沿用 `inject` 或 `optional` 的绑定。动态库默认可查询作用域内可见的增量服务，限制发现范围时才需要配置 `discover`。详见[已运行的插件如何调用新服务](handbook-runtime.md#已运行的插件如何调用新服务)。
+如果初始化时就要读取记忆服务，引入共享契约后在 `apply` 中用 `ctx.get(MemoryService)?`，并处理服务缺席时的 `None`。若整个插件必须等服务就绪，声明 `inject(MemoryService)`。单独调整 `discover` 无法为纯字符串查询建立启动绑定。
+
+服务键与 Rust 访问器名可以不同，例如 `ctx.get("example.echo")` 和 `ctx.echo()`。显式声明的 `inject` 或 `optional` 仍沿用原绑定。详见[按需查询服务](handbook-runtime.md#按需查询服务)和[通用调用方源码](handbook-runtime.md#通用调用方源码)。
 
 ## 4. 发布事件与调用 Hook
 
