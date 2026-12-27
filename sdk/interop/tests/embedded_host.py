@@ -25,7 +25,7 @@ def exercise(work):
     script.write_text("SECTIONS { /DISCARD/ : { *(.comment) } } INSERT AFTER .text;\n")
     env = dict(os.environ, RUSTC_WRAPPER=str(lab.PROGRAM), PLUGIN_BUILD_REMAP=json.dumps(remap),
                PLUGIN_BUILD_ABI_SCRIPT=str(script), CARGO_TARGET_DIR=str(target),
-               RUSTFLAGS="-Cprefer-dynamic", CARGO_INCREMENTAL="0")
+               PLUGIN_PORTABLE_HOST="1", RUSTFLAGS="-Cprefer-dynamic", CARGO_INCREMENTAL="0")
     env.pop("CARGO_ENCODED_RUSTFLAGS", None)
     output = sp.check_output([
         "cargo", "test", "--locked", "--offline", "--release", "--no-run", "--message-format=json",
