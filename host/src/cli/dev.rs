@@ -9,7 +9,7 @@ use crate::{control, process};
 use plugin_host::Result;
 use serde_json::{Value, json};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     fs,
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
@@ -151,17 +151,17 @@ struct Fallback {
 }
 
 impl Fallback {
-    fn new(source: &Path) -> Self {
+    fn new(source: &Path, inputs: &Inputs) -> Self {
         Self {
-            files: local_sources(source),
+            files: local_sources(source, inputs),
             pending: BTreeSet::new(),
         }
     }
 
     // An input rustc never listed may have been fixed while the old plugin
     // keeps writing beside it. Wait for one quiet poll on that path alone.
-    fn ready(&mut self, source: &Path) -> bool {
-        let files = local_sources(source);
+    fn ready(&mut self, source: &Path, inputs: &Inputs) -> bool {
+        let files = local_sources(source, inputs);
         let changed = |path: &PathBuf| self.files.get(path) != files.get(path);
         let ready = self.pending.iter().any(|path| !changed(path));
         self.pending = self
@@ -227,11 +227,15 @@ impl Watch {
         }
         // A tracked edit or confirmation build need not wait for the whole
         // fallback directory to settle.
-        std::mem::take(dirty) || self.fallback.as_mut().is_some_and(|f| f.ready(source))
+        std::mem::take(dirty)
+            || self
+                .fallback
+                .as_mut()
+                .is_some_and(|f| f.ready(source, &self.inputs))
     }
 }
 
-fn local_sources(source: &Path) -> LocalSources {
+fn local_sources(source: &Path, inputs: &Inputs) -> LocalSources {
     let mut files = BTreeMap::new();
     let resolved = source.canonicalize().ok();
     let source = resolved.as_deref().unwrap_or(source);
@@ -241,14 +245,23 @@ fn local_sources(source: &Path) -> LocalSources {
     // Compiler output may be redirected to a file beside the sources.
     let outputs = ["/proc/self/fd/1", "/proc/self/fd/2"]
         .map(|path| fs::metadata(path).ok().map(|m| (m.dev(), m.ino())));
-    // rustc can reject a nested module before emitting any dep-info. Bound
-    // the fallback even if the entry file is at the root of a monorepo.
+    // Cargo can report path dependencies before a failed build produces
+    // dep-info. Visit each source root first, sharing one scan budget.
     let mut budget = 4096;
-    let mut pending = vec![parent.to_owned()];
-    while let Some(dir) = pending.pop() {
+    let mut pending = VecDeque::from([parent.to_owned()]);
+    for (path, _) in inputs.values().flatten() {
+        if path.ends_with("src/lib.rs")
+            && let Some(dir) = path.parent()
+        {
+            pending.push_back(dir.to_owned());
+        }
+    }
+    while let Some(dir) = pending.pop_front() {
         // Compare directory membership rather than directory mtimes. A
         // failed rustc invocation can create and remove its own temp files.
-        files.insert(dir.clone(), None);
+        if files.insert(dir.clone(), None).is_some() {
+            continue;
+        }
         let Ok(entries) = fs::read_dir(dir) else {
             continue;
         };
@@ -267,7 +280,7 @@ fn local_sources(source: &Path) -> LocalSources {
                     && name != "target"
                     && name != "node_modules"
                 {
-                    pending.push(entry.path());
+                    pending.push_back(entry.path());
                 }
             } else if kind.is_file() {
                 // include! accepts any extension. Keep directory membership
@@ -396,7 +409,7 @@ fn watch(home: &Path, directory: &Path, plugins: &[Plugin], stop: mpsc::Receiver
             }
             // A syntax error can prevent dep-info. Start the fallback before
             // compiling so a fix saved during that failed attempt is visible.
-            watch.fallback = Some(Fallback::new(&plugin.source));
+            watch.fallback = Some(Fallback::new(&plugin.source, &watch.inputs));
             if !running(&stop) {
                 return;
             }
@@ -563,6 +576,31 @@ mod tests {
     }
 
     #[test]
+    fn the_first_build_can_recover_when_only_a_path_dependency_module_is_fixed() {
+        let temp = Stage::new(&std::env::temp_dir()).unwrap();
+        let source = temp.0.join("plugin/src/lib.rs");
+        let dependency = temp.0.join("labels/src/lib.rs");
+        let module = temp.0.join("labels/src/data.rs");
+        for file in [&source, &dependency] {
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+        }
+        fs::write(&source, "use labels::PROJECT;").unwrap();
+        fs::write(&dependency, "mod data; pub use data::PROJECT;").unwrap();
+        fs::write(&module, "pub const PROJECT:").unwrap();
+        let mut watch = Watch::new(&source);
+        let partial = || snapshot([source.clone(), dependency.clone()]);
+        assert!(watch.needs_confirmation(partial(), false));
+        watch.fallback = Some(Fallback::new(&source, &watch.inputs));
+        assert!(!watch.needs_confirmation(partial(), false));
+        let mut dirty = false;
+        assert!(!watch.ready(&source, &mut dirty));
+        fs::write(&module, r#"pub const PROJECT: &str = "fixed";"#).unwrap();
+        assert!(!watch.ready(&source, &mut dirty));
+        assert!(watch.ready(&source, &mut dirty));
+        assert!(!watch.ready(&source, &mut dirty));
+    }
+
+    #[test]
     fn failure_fallback_notices_new_resources_but_ignores_compiler_churn() {
         let temp = Stage::new(&std::env::temp_dir()).unwrap();
         let source = temp.0.join("lib.rs");
@@ -572,7 +610,7 @@ mod tests {
         fs::write(&body, "fn unfinished(").unwrap();
         fs::write(&log, "").unwrap();
         let mut watch = Watch::new(&source);
-        watch.fallback = Some(Fallback::new(&source));
+        watch.fallback = Some(Fallback::new(&source, &watch.inputs));
         let mut dirty = false;
         assert!(!watch.needs_confirmation(snapshot([source.clone()]), false));
         drop(Stage::new(&temp.0).unwrap());
@@ -604,7 +642,7 @@ mod tests {
             fs::write(&source, r#"include!("body.inc");"#).unwrap();
             fs::write(temp.0.join("body.inc"), "fn unfinished(").unwrap();
             let mut watch = Watch::new(&source);
-            watch.fallback = Some(Fallback::new(&source));
+            watch.fallback = Some(Fallback::new(&source, &watch.inputs));
             assert!(!watch.needs_confirmation(snapshot([source.clone()]), false));
             let mut dirty = false;
             let mut poll = |size| {
@@ -632,7 +670,7 @@ mod tests {
         fs::create_dir(temp.0.join("target")).unwrap();
         fs::write(temp.0.join("target/generated.rs"), "").unwrap();
         std::os::unix::fs::symlink(&temp.0, temp.0.join("parts/cycle")).unwrap();
-        let files = local_sources(&temp.0.join("lib.rs"));
+        let files = local_sources(&temp.0.join("lib.rs"), &Inputs::new());
         assert_eq!(
             files.into_keys().collect::<Vec<_>>(),
             [temp.0.clone(), temp.0.join("parts"), module]
