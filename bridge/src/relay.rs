@@ -15,6 +15,8 @@ use plugin_sdk::{
 };
 use serde::{Deserialize, Serialize};
 use std::time::Instant;
+#[cfg(feature = "references")]
+pub(crate) mod grants;
 
 #[derive(Serialize, Deserialize)]
 struct RelayCall {
@@ -45,6 +47,8 @@ impl Transit for Bus {
             method: call.method,
             name: call.name,
             version: call.version,
+            #[cfg(feature = "references")]
+            grants: grants::REFERENCES.try_with(Clone::clone).ok().flatten(),
         };
         let proxy =
             Remote::<TransitService>::new(wire.local.identity()?, wire.peer.identity()?, next);
@@ -57,6 +61,8 @@ struct Forward {
     method: String,
     name: Option<String>,
     version: String,
+    #[cfg(feature = "references")]
+    grants: Option<Arc<grants::Ledger>>,
 }
 impl Exchange for Forward {
     fn exchange<'a>(
@@ -66,7 +72,12 @@ impl Exchange for Forward {
     ) -> ServiceFuture<'a, Result<Envelope>> {
         Box::pin(async move {
             let Body::Request {
-                key, method, name, ..
+                key,
+                method,
+                name,
+                #[cfg(feature = "references")]
+                payload,
+                ..
             } = &mut request.body
             else {
                 return Err("relay expected a request".into());
@@ -75,7 +86,18 @@ impl Exchange for Forward {
             method.clone_from(&self.method);
             name.clone_from(&self.name);
             let version = std::mem::replace(&mut request.version, self.version.clone());
-            let mut reply = self.link.exchange(request, parent).await?;
+            #[cfg(feature = "references")]
+            let observation = self
+                .grants
+                .as_ref()
+                .map(|grants| grants.observe(self, payload))
+                .transpose()?
+                .flatten();
+            #[cfg(feature = "references")]
+            let pending = self.link.observed(request, parent, observation);
+            #[cfg(not(feature = "references"))]
+            let pending = self.link.exchange(request, parent);
+            let mut reply = pending.await?;
             if reply.version != self.version {
                 return Err("relay version mismatch".into());
             }
@@ -95,6 +117,8 @@ pub(crate) struct Granted {
     peer: String,
     epoch: u64,
     local: Address,
+    #[cfg(feature = "references")]
+    pub(crate) grants: Option<Arc<grants::Ledger>>,
 }
 impl Granted {
     pub(crate) fn bind(
@@ -110,12 +134,18 @@ impl Granted {
             .service_at::<TransitService>(snapshot)?
             .ok_or("inactive relay")?;
         let endpoint = Endpoint::bind(h, w.local.identity()?, w.peer.identity()?, &["forward"])?;
+        #[cfg(feature = "references")]
+        let grants = (offer.key.service == crate::references::ReferencesService::KEY
+            && offer.key.major == 1)
+            .then(|| Arc::new(grants::Ledger::new(w)));
         Ok(Self {
             endpoint,
             local: w.local.clone(),
             offer,
             peer,
             epoch,
+            #[cfg(feature = "references")]
+            grants,
         })
     }
 }
@@ -188,14 +218,19 @@ impl Inbound for Granted {
                 .with_deadline(deadline)
                 .at_least_bytes(bytes);
             let mapped = ReceivedEnvelope::decode(&message.encode()?)?;
-            let mut reply = match parent {
-                Some(p) => {
-                    self.endpoint
-                        .receive_callback_decoded(mapped, options, p)
-                        .await?
+            let receive = async {
+                match parent {
+                    Some(p) => {
+                        self.endpoint
+                            .receive_callback_decoded(mapped, options, p)
+                            .await
+                    }
+                    None => self.endpoint.receive_decoded(mapped, options).await,
                 }
-                None => self.endpoint.receive_decoded(mapped, options).await?,
             };
+            #[cfg(feature = "references")]
+            let receive = grants::REFERENCES.scope(self.grants.clone(), receive);
+            let mut reply = receive.await?;
             reply.version = original;
             Ok(reply)
         })
@@ -206,6 +241,10 @@ impl Inbound for Granted {
         self.endpoint.cancel(&cancel.encode()?)
     }
     fn shutdown(&self) {
+        #[cfg(feature = "references")]
+        if let Some(grants) = &self.grants {
+            grants.close();
+        }
         self.endpoint.shutdown();
     }
     fn current(&self) -> bool {

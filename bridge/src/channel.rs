@@ -1,6 +1,8 @@
 //! A bounded duplex multiplexer. A callback is polled by the originating
 //! exchange, so it can borrow the real SDK Parent. A peer cannot synthesize it.
 use super::*;
+#[cfg(feature = "references")]
+use crate::relay::grants::{Cleanup, Observation};
 use crate::{
     catalog::Inbound,
     protocol::{Frame, Tag},
@@ -81,11 +83,26 @@ struct Slot {
     response: oneshot::Sender<(Envelope, OwnedSemaphorePermit)>,
     callbacks: Arc<Callbacks>,
     cancelled: bool,
+    #[cfg(feature = "references")]
+    observe: Option<Observation>,
+    #[cfg(feature = "references")]
+    maintenance: bool,
+}
+#[cfg(feature = "references")]
+struct Orphan {
+    seq: u64,
+    lease: u64,
+    version: String,
+    observe: Observation,
 }
 #[derive(Default)]
 struct Pending {
     seq: u64,
     calls: BTreeMap<String, Slot>,
+    #[cfg(feature = "references")]
+    orphans: BTreeMap<String, Orphan>,
+    #[cfg(feature = "references")]
+    maintenance: bool,
 }
 
 #[derive(Clone)]
@@ -109,6 +126,10 @@ pub struct LinkLoad {
     pub outbound_bytes: usize,
 }
 pub(crate) struct Wire {
+    #[cfg(feature = "references")]
+    pub(crate) relay_grants: Arc<Semaphore>,
+    #[cfg(feature = "references")]
+    pub(crate) reference_cleanup: Cleanup,
     #[cfg(feature = "routing")]
     pub membership: std::sync::OnceLock<crate::routing::MemberPermit>,
     #[cfg(feature = "routing")]
@@ -156,6 +177,10 @@ impl Wire {
         let (tx, rx) = mpsc::channel(limits.pending * 2 + 16);
         (
             Arc::new(Self {
+                #[cfg(feature = "references")]
+                relay_grants: Arc::new(Semaphore::new(limits.pending)),
+                #[cfg(feature = "references")]
+                reference_cleanup: Cleanup::default(),
                 #[cfg(feature = "routing")]
                 routes: Default::default(),
                 #[cfg(feature = "routing")]
@@ -210,8 +235,17 @@ impl Wire {
     }
     pub fn shutdown(&self) {
         self.stop.cancel();
-        let pending = std::mem::take(&mut lock(&self.pending).calls);
+        let mut pending = lock(&self.pending);
+        let calls = std::mem::take(&mut pending.calls);
+        #[cfg(feature = "references")]
+        let orphans = {
+            pending.maintenance = false;
+            std::mem::take(&mut pending.orphans)
+        };
         drop(pending);
+        drop(calls);
+        #[cfg(feature = "references")]
+        drop(orphans);
         if let Some(inbox) = lock(&self.inbox).take() {
             inbox.shutdown();
         }
@@ -319,6 +353,32 @@ impl Wire {
             let Some(call) = outgoing.calls.get_mut(id) else {
                 return;
             };
+            #[cfg(feature = "references")]
+            if call
+                .observe
+                .as_ref()
+                .is_some_and(Observation::creates_grant)
+            {
+                // Once submitted, observe the independent grant's receipt
+                // even when its waiter has gone. Keep ordinary call capacity
+                // available and never queue callbacks to an abandoned waiter.
+                call.cancelled = true;
+                if remove {
+                    let mut call = outgoing.calls.remove(id).expect("occupied");
+                    outgoing.orphans.insert(
+                        id.into(),
+                        Orphan {
+                            seq: call.seq,
+                            lease: call.lease,
+                            version: std::mem::take(&mut call.version),
+                            observe: call.observe.take().expect("reference observation"),
+                        },
+                    );
+                    drop(outgoing);
+                    drop(call);
+                }
+                return;
+            }
             let cancel = (!std::mem::replace(&mut call.cancelled, true))
                 .then(|| (call.seq, call.lease, call.version.clone()));
             let old = if remove {
@@ -326,6 +386,10 @@ impl Wire {
             } else {
                 None
             };
+            #[cfg(feature = "references")]
+            if old.as_ref().is_some_and(|slot| slot.maintenance) {
+                outgoing.maintenance = false;
+            }
             drop(outgoing);
             drop(old);
             cancel
@@ -364,17 +428,46 @@ impl Wire {
                 return Err("wrong response binding".into());
             }
             let slot = pending.calls.remove(request_id).expect("occupied");
+            #[cfg(feature = "references")]
+            if slot.maintenance {
+                pending.maintenance = false;
+            }
             drop(pending);
             // Hold the receive charge until the caller consumes the result.
             // On saturation release only this waiter as outcome-unknown.
-            if let Ok(charge) = self
+            let charge = self
                 .rx_reply
                 .clone()
-                .try_acquire_many_owned(u32::try_from(frame.size())?)
-            {
+                .try_acquire_many_owned(u32::try_from(frame.size())?);
+            #[cfg(feature = "references")]
+            if let Some(observe) = slot.observe {
+                let deliver = !slot.cancelled && !slot.response.is_closed() && charge.is_ok();
+                let discarded = observe.creates_grant()
+                    && !deliver
+                    && matches!(msg.body, Body::Response(Outcome::Ok { .. }));
+                if observe.receive(&msg.body, deliver).is_err() || discarded {
+                    return Ok(());
+                }
+            }
+            if let Ok(charge) = charge {
                 let _ = slot.response.send((msg, charge));
             }
-        } // Late replies to a dropped future never enter another request.
+            return Ok(());
+        }
+        #[cfg(feature = "references")]
+        if let Some(orphan) = pending.orphans.get(request_id) {
+            if !rules::matches_grant(
+                orphan.lease,
+                frame.lease,
+                orphan.seq == frame.serial && orphan.version == msg.version,
+            ) {
+                return Err("wrong orphan response binding".into());
+            }
+            let orphan = pending.orphans.remove(request_id).expect("occupied");
+            drop(pending);
+            let _ = orphan.observe.receive(&msg.body, false);
+        }
+        // Late replies to a dropped future never enter another request.
         Ok(())
     }
     pub fn cancel(&self, frame: Frame) -> Result<()> {
@@ -623,6 +716,53 @@ impl Exchange for Outgoing {
         req: Envelope,
         parent: Parent<'a>,
     ) -> ServiceFuture<'a, Result<Envelope>> {
+        self.observed(
+            req,
+            parent,
+            #[cfg(feature = "references")]
+            None,
+        )
+    }
+    fn cancel(&self, frame: Envelope) {
+        if let Body::Cancel { request_id } = frame.body {
+            self.wire.send_cancel(&request_id, false);
+        }
+    }
+}
+
+impl Outgoing {
+    #[cfg(feature = "references")]
+    pub(crate) fn cleanup<'a>(
+        &'a self,
+        req: Envelope,
+        parent: Parent<'a>,
+    ) -> ServiceFuture<'a, Result<Envelope>> {
+        self.exchange_kind(req, parent, None, true)
+    }
+
+    pub(crate) fn observed<'a>(
+        &'a self,
+        req: Envelope,
+        parent: Parent<'a>,
+        #[cfg(feature = "references")] observe: Option<Observation>,
+    ) -> ServiceFuture<'a, Result<Envelope>> {
+        self.exchange_kind(
+            req,
+            parent,
+            #[cfg(feature = "references")]
+            observe,
+            #[cfg(feature = "references")]
+            false,
+        )
+    }
+
+    fn exchange_kind<'a>(
+        &'a self,
+        req: Envelope,
+        parent: Parent<'a>,
+        #[cfg(feature = "references")] observe: Option<Observation>,
+        #[cfg(feature = "references")] maintenance: bool,
+    ) -> ServiceFuture<'a, Result<Envelope>> {
         Box::pin(async move {
             self.wire.local.check(&req)?;
             let Body::Request {
@@ -646,10 +786,24 @@ impl Exchange for Outgoing {
             let callbacks = Arc::new(Callbacks::default());
             {
                 let mut outgoing = lock(&wire.pending);
-                if !rules::room(outgoing.calls.len(), 1, wire.limits.pending) {
+                let used = outgoing.calls.len();
+                #[cfg(feature = "references")]
+                let used = used - usize::from(outgoing.maintenance);
+                let room = rules::room(used, 1, wire.limits.pending);
+                #[cfg(feature = "references")]
+                let room = if maintenance {
+                    !outgoing.maintenance
+                } else {
+                    room
+                };
+                if !room {
                     return Err(ScheduleError::QueueFull.into());
                 }
                 if outgoing.calls.contains_key(request_id) {
+                    return Err("duplicate local request".into());
+                }
+                #[cfg(feature = "references")]
+                if outgoing.orphans.contains_key(request_id) {
                     return Err("duplicate local request".into());
                 }
                 let seq = outgoing
@@ -662,6 +816,10 @@ impl Exchange for Outgoing {
                 wire.transmit(Frame::new(Tag::Request, seq, self.lease, bytes))?;
                 parent.mark_submitted();
                 outgoing.seq = seq;
+                #[cfg(feature = "references")]
+                if maintenance {
+                    outgoing.maintenance = true;
+                }
                 outgoing.calls.insert(
                     request_id.clone(),
                     Slot {
@@ -671,6 +829,10 @@ impl Exchange for Outgoing {
                         response: tx,
                         callbacks: callbacks.clone(),
                         cancelled: false,
+                        #[cfg(feature = "references")]
+                        observe,
+                        #[cfg(feature = "references")]
+                        maintenance,
                     },
                 );
             }
@@ -702,11 +864,6 @@ impl Exchange for Outgoing {
                 }
             }
         })
-    }
-    fn cancel(&self, frame: Envelope) {
-        if let Body::Cancel { request_id } = frame.body {
-            self.wire.send_cancel(&request_id, false)
-        }
     }
 }
 

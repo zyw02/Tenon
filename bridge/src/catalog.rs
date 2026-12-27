@@ -263,6 +263,8 @@ pub(crate) struct Published {
     origin: Provider,
     pub offer: Offer,
     pub endpoint: Arc<dyn Inbound>,
+    #[cfg(feature = "references")]
+    relay_grants: Option<Arc<crate::relay::grants::Ledger>>,
 }
 
 pub(crate) struct Publisher {
@@ -359,6 +361,8 @@ impl Publisher {
                     origin: Provider::Local(svc.origin.clone()),
                     offer,
                     endpoint,
+                    #[cfg(feature = "references")]
+                    relay_grants: None,
                 },
             );
         }
@@ -385,9 +389,25 @@ impl Publisher {
                     offers.insert(key, previous.clone());
                     continue;
                 }
-                let mut offer = upstream.clone();
+                let mut offer = upstream;
+                #[cfg(feature = "references")]
+                if offer.key.service == crate::references::ReferencesService::KEY
+                    && offer.key.major == 1
+                    && offer.methods.get("release") != Some(&1)
+                {
+                    // The relay must have authority to retire each child.
+                    offer.methods.remove("retain");
+                    offer.methods.remove("reserve");
+                    if offer.methods.is_empty() {
+                        continue;
+                    }
+                }
                 let endpoint = Arc::new(crate::relay::Granted::bind(
-                    node, wire, snapshot, upstream, epoch,
+                    node,
+                    wire,
+                    snapshot,
+                    offer.clone(),
+                    epoch,
                 )?);
                 self.lease = self
                     .lease
@@ -401,6 +421,8 @@ impl Publisher {
                     Published {
                         origin,
                         offer,
+                        #[cfg(feature = "references")]
+                        relay_grants: endpoint.grants.clone(),
                         endpoint,
                     },
                 );
@@ -454,6 +476,16 @@ impl Publisher {
             .values()
             .map(|v| (v.offer.lease, v.endpoint.clone()))
             .collect();
+        #[cfg(feature = "references")]
+        for (key, retired) in &self.previous {
+            if let Some(grants) = &retired.relay_grants
+                && offers
+                    .get(key)
+                    .is_none_or(|offer| offer.offer.lease != retired.offer.lease)
+            {
+                grants.close();
+            }
+        }
         self.previous = offers;
         wire.control(protocol::Tag::Catalog, self.serial, &catalog)
     }
