@@ -190,6 +190,7 @@ impl Project {
         guard.lock()?;
         let compatibility = compiler::compatibility(spec)?;
         let mut build = cargo(&self.manifest, "rustc");
+        // --crate-type is a Cargo option, before the separator for rustc flags.
         build
             .args([
                 "--lib",
@@ -216,36 +217,14 @@ impl Project {
             compiler::bind_sdk(&mut build, home);
         }
         let output = build.output()?;
-        let mut library = None;
-        for line in output
-            .stdout
-            .split(|byte| *byte == b'\n')
-            .filter(|line| !line.is_empty())
-        {
-            let msg: Value = serde_json::from_slice(line)?;
-            if msg["reason"] != "compiler-artifact" {
-                continue;
-            }
-            let path = Path::new(field(&msg, "manifest_path")?);
-            if field(&msg, "package_id")?.starts_with("path+") {
-                self.inputs.insert(path.to_owned());
-            }
-            if path == self.manifest && msg["target"]["crate_types"][0] == "dylib" {
-                let file = msg["filenames"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(Value::as_str)
-                    .map(PathBuf::from)
-                    .find(|p| p.extension().is_some_and(|ext| ext == "so"));
-                library = file;
-            }
-        }
+        // Preserve discovered inputs on failure, and report the compiler
+        // error before diagnosing any missing output.
+        let library = library_artifact(&output.stdout, &self.manifest, &mut self.inputs);
         watch(info, &self.inputs)?;
         if !output.status.success() {
             return Err(format!("Cargo build failed for {}", self.manifest.display()).into());
         }
-        let library = library.ok_or("Cargo did not report a plugin library")?;
+        let library = library?;
         if info.is_some() {
             // Cargo aggregates rustc inputs from the plugin and path
             // dependencies into one Makefile rule next to the final library.
@@ -256,6 +235,47 @@ impl Project {
         fs::copy(&library, image)?;
         Ok(())
     }
+}
+
+fn library_artifact(
+    messages: &[u8],
+    manifest: &Path,
+    inputs: &mut BTreeSet<PathBuf>,
+) -> Result<PathBuf> {
+    // --lib selects one library. Use what Cargo actually produced for
+    // that package, independent of how the manifest lists crate types.
+    let mut libraries = BTreeSet::new();
+    for line in messages.split(|b| *b == b'\n').filter(|l| !l.is_empty()) {
+        let msg: Value = serde_json::from_slice(line)?;
+        if msg["reason"] != "compiler-artifact" {
+            continue;
+        }
+        let path = Path::new(field(&msg, "manifest_path")?);
+        if field(&msg, "package_id")?.starts_with("path+") {
+            inputs.insert(path.to_owned());
+        }
+        if path == manifest {
+            for file in msg["filenames"].as_array().into_iter().flatten() {
+                if let Some(file) = file.as_str().filter(|s| s.ends_with(".so")) {
+                    libraries.insert(PathBuf::from(file));
+                }
+            }
+        }
+    }
+    if libraries.len() > 1 {
+        return Err(format!(
+            "Cargo reported multiple plugin libraries for {}",
+            manifest.display()
+        )
+        .into());
+    }
+    libraries.pop_first().ok_or_else(|| {
+        format!(
+            "Cargo did not report a plugin library for {}",
+            manifest.display()
+        )
+        .into()
+    })
 }
 
 fn local_inputs(rule: &str) -> Vec<PathBuf> {
@@ -284,6 +304,36 @@ fn local_inputs(rule: &str) -> Vec<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_selected_package_can_supply_the_image() {
+        let artifact = |package: &str, kind: &str, file: &str| {
+            serde_json::json!({
+                "reason": "compiler-artifact",
+                "package_id": format!("path+file:///{package}"),
+                "manifest_path": format!("/{package}/Cargo.toml"),
+                "target": { "crate_types": [kind] },
+                "filenames": [file],
+            })
+            .to_string()
+        };
+        let manifest = Path::new("/app/Cargo.toml");
+        let dep = artifact("macros", "proc-macro", "libmacros.so");
+        let script = artifact("app", "bin", "build-script-build");
+        let mut inputs = BTreeSet::new();
+        let mut select =
+            |lines: &[&str]| library_artifact(lines.join("\n").as_bytes(), manifest, &mut inputs);
+        assert!(select(&[&dep, &script]).is_err());
+        let a = artifact("app", "lib", "libapp.so");
+        let b = artifact("app", "dylib", "libapp.so");
+        for lib in [&a, &b] {
+            let image = select(&[lib, &dep, lib, &script]).unwrap();
+            assert_eq!(image, Path::new("libapp.so"));
+        }
+        let other = artifact("app", "dylib", "other.so");
+        assert!(select(&[&a, &other]).is_err());
+        assert!(inputs.contains(Path::new("/macros/Cargo.toml")));
+    }
 
     #[test]
     fn cargo_dep_info_includes_local_dependencies_in_paths_with_spaces() {

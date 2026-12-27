@@ -131,6 +131,11 @@ fn cargo_plugin_uses_the_prepared_sdk_and_publishes_only_successful_builds() {
     };
     let new = run(&["new", "greeting"]);
     assert!(new.status.success(), "{new:?}");
+    // Exercise the quick start before adding a custom target or build script.
+    let first = run(&["build", "greeting"]);
+    assert!(first.status.success(), "{first:?}");
+    assert!(root.join("dist/greeting/greeting.so").is_file());
+    assert!(root.join("dist/greeting/plugin.json").is_file());
     let dir = root.join("plugins/greeting");
     let src = dir.join("src/lib.rs");
     let code = fs::read_to_string(&src).unwrap();
