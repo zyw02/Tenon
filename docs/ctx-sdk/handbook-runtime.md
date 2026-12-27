@@ -1,12 +1,108 @@
 # 构建、加载与更新插件
 
-插件构建、安装、装载和运行管理统一使用 `kernel`。下面按源码根目录给出命令。带 `kernel` 前缀的命令在系统终端执行，控制台内直接输入 `load`、`call` 等指令。
+用 `kernel` 创建、调试和交付动态库插件。带 `kernel` 前缀的命令在系统终端执行，控制台内直接输入 `load`、`call` 等指令。
+
+## 5. 构建插件
+
+### 本地开发与热加载
+
+将配套的 `kernel` 加入 `PATH`，在项目根目录创建一个问候服务。还没有 SDK 时，先按[准备构建环境](#准备构建环境)生成运行目录。
+
+```sh
+kernel new greeting
+kernel dev greeting
+```
+
+`new` 在 `plugins/greeting/` 创建 Cargo 项目。`dev` 启动临时宿主，自动编译并装入插件。它会自动批准和运行本地代码，**只在信任插件源码、构建脚本和依赖时使用**。
+
+保持第一个终端运行。另开终端，进入同一目录并使用同一份 SDK。等 `kernel services --dev` 列出 `greeting` 后，调用它的 `greet` 方法。
+
+```sh
+kernel call greeting greet '"Ada"' --dev
+```
+
+首次返回 `{"result":"Hello, Ada!"}`。把 `plugins/greeting/src/lib.rs` 里的 `"Hello"` 改为 `"Hi"` 并保存。等第一个终端报告重新装入后，再执行同一条命令，结果变为 `{"result":"Hi, Ada!"}`。用 `kernel stop --dev` 或在第一个终端按 Ctrl+C 退出。
+
+### 同时调试多个插件
+
+已有 `plugins/reader` 和 `plugins/memory` 两个项目时，运行 `kernel dev reader memory`。两个插件在同一临时宿主中运行，可以按各自的作用域发现服务。保存源码后，`dev` 只重建受改动影响的插件。
+
+把 `--src FILE` 和 `--config JSON` 写在对应的插件名之后、下一个插件名之前。例如，`kernel dev greeting --config '{"prefix":"Hi"}' memory` 只给 `greeting` 传入配置。
+
+也可以在 SDK 源码根目录直接试用[记忆召回示例](#动态启停记忆召回)。启动前先退出上一个开发会话。
+
+```sh
+kernel dev reader --src sdk/interop/basic/recall.rs \
+           memory --src sdk/interop/basic/memory.rs
+```
+
+等两个插件都装入后，在另一终端执行以下命令。示例中的 `memory` 为 `project` 保存了字符串 `AIOS`。撤下 `memory` 后，`ctx.inject` 自动撤销召回 Hook，`reader` 返回自己的默认值 `basic`。重新装入后又能读到 `AIOS`。这两个值都由示例插件定义。
+
+```sh
+kernel call reader run '"project"' --dev
+kernel remove memory --dev
+kernel call reader run '"project"' --dev
+kernel load memory --dev
+kernel call reader run '"project"' --dev
+kernel stop --dev
+```
+
+**选择开发会话。** `status`、`services`、`manifest`、`load`、`remove`、`call` 和 `stop` 都支持 `--dev`。它只选择使用同一份 SDK、在当前目录启动的唯一开发会话。找不到会话或有多个会话时，命令报错，不会连接正式宿主。多个会话并存时，取目标终端首行 JSON 的 `plugins` 路径作为 `DIR`，改用 `kernel status --plugins "$DIR"` 等命令。`--dev` 不能与 `--plugins` 或 `--profile` 同用。
+
+每个会话使用独立的临时 profile 和批准目录，正常退出时自动清理。开发期间的装卸与热替换不会修改正式安装记录。
+
+### Cargo 项目与单文件入口
+
+`kernel new` 生成的项目可直接用 Rust 1.98.1 的 Cargo 检查代码和运行单元测试。把生成的 `.sdk/` 随项目一起提交。它会从 `PLUGIN_SDK_HOME` 或 `PATH` 中的 `kernel` 找到本机 SDK，项目中不会记录开发者机器上的安装路径。若设置 `PLUGIN_SDK_HOME`，请使用绝对路径。
+
+```sh
+cargo check --manifest-path plugins/greeting/Cargo.toml
+cargo test --manifest-path plugins/greeting/Cargo.toml --lib
+kernel build greeting
+```
+
+`kernel dev` 和 `kernel build` 优先读取 `plugins/NAME/Cargo.toml` 或 `NAME/Cargo.toml`。可以在清单的 `[dependencies]` 中添加依赖。例如，若已有相邻的 `common` 库，加入 `common = { path = "../common" }` 后，`dev` 也会监听构建用到的 `common` 源码。首次构建需要能从 Cargo 缓存或配置的源取得依赖。
+
+交付时运行 `kernel build` 生成可供宿主核验的动态库和清单。自定义入口路径时，可直接指定插件包的清单，例如 `kernel build greeting-v1 --src plugins/greeting/Cargo.toml`。在多包工作区中，请指向包含插件库目标的成员包。
+
+向服务传递 JSON 时，使用 SDK 导出的标准 `json!` 宏即可生成 `plugin_sdk::Value`。需要解析 JSON 文本时可以用 `plugin_sdk::serde_json::from_str`。
+
+```rust
+use plugin_sdk::{Value, json};
+
+let request: Value = json!({"query": "Ada", "limit": 3});
+```
+
+插件可在内部使用自己的 `serde_json` 依赖。即使版本号相同，Cargo 单独编译的库与 SDK 中的库也可能产生不同的 Rust 类型。需要跨插件传递的值请用 SDK 提供的类型构造。自定义配置用 [`#[config]`](dylib-api.md#读取配置) 即可。
+
+已有单文件插件可继续指定 Rust 入口。以下示例在 SDK 源码根目录运行，使用[动态库简写](dylib-api.md#动态库简写)。
+
+```sh
+kernel dev greeter --src sdk/interop/basic/dev.rs --config '{"prefix":"Hello"}'
+```
+
+在另一终端执行 `kernel call greeter greet '" Ada "' --dev`，得到 `Hello, Ada!`。此处 `--config` 已指定前缀，修改源码里的默认前缀不会改变这次调用的结果。
+
+[问候服务和消息处理](../../sdk/interop/basic/dev.rs)
+
+`--config` 接受一个 JSON 值。对象中的重复字段会被拒绝。可以传 `--config '"123"'` 得到字符串，或传 `--config '123'` 得到数字。结构体用法见[读取配置](dylib-api.md#读取配置)。
+
+### 保存修改后发生什么
+
+`dev` 合并连续保存，监听入口和编译器记录的本地输入。Cargo 项目还会跟踪包清单和工作区锁文件。宿主在标准输出上逐行报告 JSON 状态，构建错误写到标准错误。编译失败、接口不兼容或新实例启动被拒时，旧实例继续服务。修改插件 ID 或契约集合时需要重新启动开发会话。
+
+如果 `--src` 指向符号链接，更换链接目标时，`dev` 会重新读取入口和新目录里的模块。首次编译失败时，编译器可能尚未列出所有输入，`dev` 还会检查入口目录和已知路径依赖的 `src` 目录。每轮最多检查 4096 个目录项，跳过隐藏目录、`target`、`node_modules` 和扫描中遇到的符号链接。修复扫描范围外的文件后，可在入口文件中补一行注释并保存，触发重新编译。
+
+为了缩短保存后的等待时间，`dev` 只对会话内的临时插件关闭编译优化，调试断言和整数溢出检查与发布版保持一致。宿主、共享库和并发调度策略不变。测量性能和正式交付时请使用 `kernel build` 生成优化后的插件，再用 `kernel check` 和 `kernel install` 校验和安装。
+
+### 命令速查
 
 | 环节 | 常用命令 | 作用 |
 |---|---|---|
 | 准备 | `kernel prepare`、`kernel sdk-id` | 从源码构建配套运行目录，查询本机 SDK 兼容标识 |
-| 本地开发 | `kernel dev NAME --src FILE` | 监听文件修改，自动构建并热加载可信源码 |
-| 构建 | `kernel build NAME --src FILE` | 编译指定插件并生成交付清单 |
+| 创建 | `kernel new NAME` | 在 `plugins/NAME/` 创建 Cargo 项目 |
+| 本地开发 | `kernel dev NAME [NAME ...]` | 监听文件修改，自动构建并热加载一个或多个插件 |
+| 构建 | `kernel build NAME [--src FILE]` | 编译指定插件并生成交付清单 |
 | 配置 | `kernel profile NAME --file FILE` | 导入一组插件的运行配置 |
 | 校验 | `kernel check NAME --sha256 HASH` | 仅检查制品、声明与本机授权 |
 | 安装 | `kernel install NAME --sha256 HASH` | 校验通过后写入本机插件目录，不改变运行中的实例 |
@@ -18,9 +114,7 @@
 
 未指定 `--profile` 时使用 `default` 配置，初始内容为空。使用其他配置时，为安装、启动和后续管理命令指定同一个 `--profile NAME`。
 
-管理命令连接已启动的 [`kernel serve`](handbook-host.md#底座进程入口) 或 [`kernel dev`](#本地开发与热加载) 进程。管理开发会话时，将启动后首行 JSON 中的 `plugins` 路径存入变量 `DIR`，在命令中指定 `--plugins "$DIR"`。
-
-## 5. 构建插件
+管理命令默认连接已启动的 [`kernel serve`](handbook-host.md#底座进程入口)。管理 [`kernel dev`](#本地开发与热加载) 会话时，加上 `--dev`。
 
 ### 准备构建环境
 
@@ -36,7 +130,9 @@ export PATH="$PLUGIN_SDK_HOME:$PATH"
 kernel sdk-id
 ~~~
 
-首次用 Cargo 编译命令行入口，`prepare` 随后生成配套的 `kernel`、ABI 库、标准库、SDK 和配置文件。以后可直接运行目录中的 `kernel`。若保留多个运行目录，请将目标目录放在 PATH 最前面，并使 `PLUGIN_SDK_HOME` 与该目录一致，或直接取消这个变量。
+首次构建或切换到新版 SDK 源码时，用上面的 `cargo run` 命令编译当前版本的入口，再由它准备配套的 `kernel`、ABI 库、标准库、SDK 和配置文件。旧版 `kernel` 可能缺少新版编译参数。平时开发插件直接使用已准备好的 `kernel` 即可。
+
+若保留多个运行目录，请将目标目录放在 PATH 最前面，并使 `PLUGIN_SDK_HOME` 与该目录一致，或直接取消这个变量。
 
 ### 不同单位独立构建
 
@@ -57,39 +153,9 @@ kernel sdk-id
 
 **标识不同如何排查。** 比对两端运行目录中 `compiler.json` 的编译器、共享标准库、ABI、SDK 和示例契约摘要。先确认源码版本、目标平台、构建模式和依赖锁文件，再核对链接器与系统库。构建工具会统一 SDK 记录的本地路径，并在链接 ABI 库时排除编译器写入的版本注释。最终仍逐项核对库文件的完整摘要。不要通过编辑清单或复制批准记录强行安装。若系统工具链存在差异，可在与目标底座配套的 SDK 上只编译该插件。
 
-### 本地开发与热加载
-
-准备 SDK 后，在仓库根目录运行以下命令。示例使用[动态库简写](dylib-api.md#动态库简写)。源码可直接编译，保存一次修改就能观察热加载。
-
-```sh
-kernel dev greeter --src sdk/interop/basic/dev.rs --config '{"prefix":"Hello"}'
-```
-
-进程启动后，首行 JSON 的 `plugins` 字段给出本次专用目录。在另一个终端进入仓库根目录，把同一运行目录加入 `PATH`，将 `DIR` 设为刚才的 `plugins` 路径。下面沿用[准备构建环境](#准备构建环境)中的 `target/kernel-basic`。等首次装入成功后调用服务。
-
-```sh
-export PATH="$PWD/target/kernel-basic:$PATH"
-DIR='替换为首行 JSON 中的 plugins 路径'
-kernel call greeter greet '" Ada "' --plugins "$DIR"
-```
-
-[问候服务和消息处理](../../sdk/interop/basic/dev.rs)
-
-首次返回 `Hello, Ada!`。把 `greet` 方法里的 `"{}, {name}!"` 改为 `"{}, {name}!!"` 并保存。等第一个终端报告装入成功，再执行同一条 `kernel call`，应返回 `Hello, Ada!!`。命令行的 `--config` 已指定前缀，修改源码里的默认前缀不会改变这次调用的结果。
-
-开发进程监听入口和 rustc 记录的本地输入，合并连续保存。宿主在标准输出上逐行报告 JSON 状态，构建错误写到标准错误。编译失败、接口不兼容或新实例启动被拒时，旧实例继续服务。修改插件 ID 或契约集合时需要重新启动开发会话。
-
-如果 `--src` 指向符号链接，更换链接目标时，`dev` 会重新读取入口和新目录里的模块。首次编译失败时，rustc 可能尚未列出所需的文件，`dev` 还会检查入口所在目录下的嵌套 Rust 文件和目录变化。每轮最多检查 4096 个目录项，跳过隐藏目录、`target`、`node_modules` 和扫描中遇到的符号链接。修复扫描范围外的文件后，可在入口文件中补一行注释并保存，触发重新编译。
-
-`--config` 接受一个 JSON 值。对象中的重复字段会被拒绝。可以传 `--config '"123"'` 得到字符串，或传 `--config '123'` 得到数字。结构体用法见[读取配置](dylib-api.md#读取配置)。
-
-`dev` 自动批准自己编译的本地代码，只适用于可信源码。默认会话仅含目标插件，使用临时 profile 和独立的批准目录，退出时自动清理。用 Ctrl+C 或 `kernel stop --plugins "$DIR"` 退出。
-
-为了缩短保存后的等待时间，`dev` 只对会话内的临时插件关闭编译优化，调试断言和整数溢出检查与发布版保持一致。宿主、共享库和并发调度策略不变。测量性能和正式交付时请使用 `kernel build` 生成优化后的插件，再用 `kernel check` 和 `kernel install` 校验和安装。
-
 ### 编译插件
 
-`build` 只编译目标插件。按 `plugins/NAME/src/lib.rs` 或 `NAME/src/lib.rs` 组织源码时可直接执行 `kernel build NAME`。第一个参数指定构建名称，`--src` 指定包含 `apply` 的入口文件，`--dist` 指定输出根目录。工具在独立进程中加载本次构建的动态库并读取声明，不调用 `apply`。只构建可信源码。
+`build` 只构建指定插件及其依赖。第一个参数指定构建名称，`--src` 可指定 Rust 入口或插件包的 `Cargo.toml`。`--dist` 指定输出根目录，默认是 `dist/`。构建工具在独立进程中加载本次生成的动态库并读取声明，不调用 `apply`。构建过程可以执行依赖中的代码和构建脚本，请先确认代码来源可信。
 
 **仅构建服务提供方。** 将 `api.rs` 和 `echo.rs` 放在 `sdk/interop/basic/` 下，执行以下命令。编译器根据 `echo.rs` 中的 `mod api;` 自动引入 `api.rs`。
 

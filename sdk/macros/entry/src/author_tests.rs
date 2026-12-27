@@ -7,6 +7,7 @@ fn lowered(mut block: syn::Block) -> (String, String) {
         [(parse_quote!(ctx), Binding::Root)],
         None,
         &mut inferred,
+        Target::Author,
     );
     (
         quote!(#block).to_string(),
@@ -63,6 +64,46 @@ fn contract_arguments_use_the_existing_sdk_and_manifest() {
     assert_eq!(natural, explicit);
     assert_eq!(natural.1.matches("infer_provider").count(), 3);
     assert!(!natural.1.contains("optional"));
+}
+
+#[test]
+fn named_handlers_stay_in_the_author_facade() {
+    let module: Item = parse_quote! {
+        mod demo {
+            use plugin_sdk::Ctx;
+            fn apply(ctx: _) {
+                ctx.inject([Cache], callbacks::attach)?;
+                ctx.plugin(callbacks::prepare)?;
+                ctx.defer(callbacks::dispose);
+                ctx.once(Ready, callbacks::ready, true)?;
+                ctx.on::<Message>(boxed)?;
+            }
+            fn helper(ctx: &Ctx<'_, Call>) {
+                ctx.on(Message, Service::listen);
+            }
+            fn local(ctx: &other::Ctx) {
+                ctx.on(Private, callbacks::local);
+                ctx.plugin(callbacks::local);
+            }
+        }
+    };
+    let expand_for = |target| {
+        expand(quote!(), module.clone(), target, &parse_quote!(plugin_sdk))
+            .unwrap()
+            .to_string()
+    };
+    let author = expand_for(Target::Author);
+    assert_eq!(author.matches("__sdk_mount").count(), 2);
+    assert_eq!(author.matches("__callback :: Listener").count(), 2);
+    assert_eq!(author.matches("__callback :: Task").count(), 1);
+    assert!(author.contains("on :: < Message > (boxed)"));
+    assert!(author.contains("on (Private , callbacks :: local)"));
+    let image = expand_for(Target::Image);
+    assert!(!image.contains("__callback"));
+    assert!(!image.contains("__sdk_mount"));
+    for code in [author, image] {
+        assert_eq!(code.matches("infer_listener").count(), 3);
+    }
 }
 
 #[test]
@@ -177,7 +218,7 @@ fn only_static_markers_on_an_identifiable_context_are_rewritten() {
                 fn helper(bus: &Ctx) { bus.emit(Topic, data); }
             }
         };
-        let expanded = expand(quote!(), module, true, &parse_quote!(plugin_sdk))
+        let expanded = expand(quote!(), module, Target::Author, &parse_quote!(plugin_sdk))
             .unwrap()
             .to_string();
         assert_eq!(expanded.matches("infer_emitter").count(), expected);

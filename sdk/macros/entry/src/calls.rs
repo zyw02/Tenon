@@ -1,12 +1,13 @@
 //! Lower direct image SDK calls before collecting the static manifest.
 //! Keep the registration, lifetime and dispatch checks in the existing SDK.
-use crate::plugin::check_binding;
+use crate::plugin::{Target, check_binding};
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use std::collections::BTreeSet;
 use syn::{
     Block, Expr, ExprClosure, ExprMethodCall, GenericArgument, Ident, Item, Pat, ReturnType, Stmt,
-    Type, UseTree, parse_quote,
+    Type, UseTree, parse_quote, parse_quote_spanned,
+    spanned::Spanned,
     visit_mut::{self, VisitMut},
 };
 
@@ -15,6 +16,7 @@ pub(super) fn expand(
     arguments: impl IntoIterator<Item = (Ident, Binding)>,
     owner: Option<&Type>,
     inferred: &mut Vec<TokenStream>,
+    target: Target,
 ) {
     let bindings: Vec<_> = arguments.into_iter().collect();
     if !bindings.iter().any(|(_, kind)| *kind != Binding::Other) {
@@ -22,6 +24,8 @@ pub(super) fn expand(
     }
     let start = inferred.len();
     let mut calls = Calls {
+        target,
+        named_mount: false,
         bindings,
         scopes: Vec::new(),
         scope_start: 0,
@@ -29,6 +33,15 @@ pub(super) fn expand(
         names: ContractNames::default(),
     };
     calls.visit_block_mut(block);
+    if calls.named_mount {
+        block.stmts.insert(
+            0,
+            parse_quote!(
+                #[allow(unused_imports)]
+                use ::plugin_sdk::__callback::{CallMount as _, SetupMount as _};
+            ),
+        );
+    }
     if let Some(ty) = owner
         && calls.names.idents.iter().any(|name| name == "Self")
     {
@@ -101,6 +114,8 @@ pub(super) enum Binding {
 }
 
 struct Calls<'a> {
+    target: Target,
+    named_mount: bool,
     bindings: Vec<(Ident, Binding)>,
     scopes: Vec<(Binding, syn::TypePath)>,
     scope_start: usize,
@@ -537,10 +552,15 @@ impl VisitMut for Calls<'_> {
             return;
         }
         let name = call.method.to_string();
+        // Keep the existing explicit path for generic and already boxed
+        // handlers. Named shorthand is provided by the prepared facade.
+        let author = self.target == Target::Author && call.turbofish.is_none();
         if name != "dispatch" {
             self.contract_argument(call, &name);
         }
-        lower(call, &name);
+        lower(call, &name, author);
+        self.named_mount |=
+            matches!(name.as_str(), "inject" | "plugin") && call.method == "__sdk_mount";
         self.declare(call, kind);
         let takes_ctx = matches!(
             call.method.to_string().as_str(),
@@ -724,7 +744,12 @@ fn callback_last(call: &mut ExprMethodCall) -> bool {
     }
 }
 
-fn listener(call: &mut ExprMethodCall) {
+fn named_callback(call: &mut ExprMethodCall) -> Option<&mut Expr> {
+    let arg = call.args.last_mut()?;
+    matches!(tail_expr(arg), Some(Expr::Path(_))).then_some(arg)
+}
+
+fn listener(call: &mut ExprMethodCall, author: bool) {
     let once = call.method == "once";
     callback_last(call);
     let options = call.args.len() == 2;
@@ -735,6 +760,23 @@ fn listener(call: &mut ExprMethodCall) {
             2 => context = true,
             _ => {}
         }
+    } else if author
+        && let Some(event) = contract_path(call).cloned()
+        && let Some(handler) = named_callback(call)
+    {
+        // A path can name a function in another module. Let Rust determine
+        // its arity and whether it returns a future from the event contract.
+        *handler = parse_quote_spanned!(handler.span()=> {
+            let __sdk_listener = #handler;
+            move |ctx, input| {
+                #[allow(unused_imports)]
+                use ::plugin_sdk::__callback::Response as _;
+                ::plugin_sdk::__callback::Listener::<#event, _, _>::call(
+                    &__sdk_listener, ctx, input
+                ).into_response()
+            }
+        });
+        context = true;
     }
     if options && once {
         let opts = &mut call.args[0];
@@ -751,7 +793,7 @@ fn listener(call: &mut ExprMethodCall) {
     };
 }
 
-fn mount(call: &mut ExprMethodCall) {
+fn mount(call: &mut ExprMethodCall, author: bool) {
     let arity = call.args.len();
     if arity == 0 || arity > 2 {
         return;
@@ -759,6 +801,18 @@ fn mount(call: &mut ExprMethodCall) {
     if callback_last(call) {
         let config = &mut call.args[0];
         *config = parse_quote!(::plugin_sdk::PluginConfig::new(#config));
+    }
+    if author && let Some(handler) = named_callback(call) {
+        let span = handler.span();
+        if arity == 1 {
+            call.args
+                .insert(0, parse_quote!(::plugin_sdk::PluginConfig::new(())));
+        }
+        if call.method == "plugin" {
+            call.turbofish = Some(parse_quote!(::<()>));
+        }
+        call.method = Ident::new("__sdk_mount", span);
+        return;
     }
     // A plugin may ignore its configuration or both callback arguments.
     if let Some(handler) = callback(call) {
@@ -778,7 +832,7 @@ fn mount(call: &mut ExprMethodCall) {
     call.method = format_ident!("{}_configured", call.method);
 }
 
-fn lower(call: &mut ExprMethodCall, method: &str) {
+fn lower(call: &mut ExprMethodCall, method: &str, author: bool) {
     match method {
         "inject" | "provide" | "on" | "once" if call.turbofish.is_none() => return,
         "logger" if call.args.len() == 1 && call.turbofish.is_none() => {
@@ -791,8 +845,8 @@ fn lower(call: &mut ExprMethodCall, method: &str) {
             call.args.push(parse_quote!(false));
             return;
         }
-        "on" | "once" => listener(call),
-        "plugin" | "inject" => mount(call),
+        "on" | "once" => listener(call, author),
+        "plugin" | "inject" => mount(call, author),
         "provide" => {
             match call.args.len() {
                 0 => call.method = parse_quote!(reserve_service),
@@ -805,6 +859,16 @@ fn lower(call: &mut ExprMethodCall, method: &str) {
             callback_last(call);
         }
         "defer" => {
+            if author && let Some(f) = named_callback(call) {
+                *f = parse_quote_spanned!(f.span()=> {
+                    let __sdk_cleanup = #f;
+                    move |ctx| ::plugin_sdk::__callback::Task::<::plugin_sdk::Cleanup, (), _>::run(
+                        __sdk_cleanup, ctx, ()
+                    )
+                });
+                call.method = parse_quote!(defer_async);
+                return;
+            }
             if let Some(c) = callback(call)
                 && c.inputs.is_empty()
             {

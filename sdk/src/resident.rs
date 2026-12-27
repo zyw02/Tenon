@@ -58,8 +58,12 @@ pub use kernel::{
     Scheduling, ScopeLabel, ServiceFuture, ServicePolicy, Setting, StartResult, TaskContext,
     TaskScope, TaskScopeStatus, TaskSignal, Topic, Update,
 };
-pub use plugin_entry::plugin;
-pub use plugin_macros::{accessor, event, service};
+#[cfg(feature = "wire")]
+pub use plugin_entry::config;
+pub use plugin_entry::{event, plugin, service};
+pub use plugin_macros::accessor;
+#[doc(hidden)]
+pub use plugin_macros::{event as __event, service as __service};
 
 /// Application failures and kernel errors retain their original error type.
 pub type Result<T> = std::result::Result<T, ComponentError>;
@@ -201,7 +205,7 @@ pub mod host {
 #[cfg(feature = "wire")]
 pub use serde;
 #[cfg(feature = "wire")]
-pub use serde_json::Value;
+pub use serde_json::{self, Value, json};
 
 #[doc(hidden)]
 pub mod __private {

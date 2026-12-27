@@ -1,10 +1,12 @@
 //! One executable for source builds, offline admission and the running host.
 //! The library API stays independent of the name of this program.
+mod cargo;
 mod compiler;
 mod dev;
 pub(crate) mod files;
 mod manifest;
 mod package;
+mod scaffold;
 
 use crate::{control, process};
 use plugin_host::{PluginSource, Result};
@@ -20,11 +22,13 @@ fn usage() {
         r#"{BIN} <command> [options]
 
 Build in a trusted source workspace
-  dev NAME [--src FILE] [--config JSON]  watch, build and reload trusted code in a private host
+  new NAME                               create a Cargo plugin in plugins/NAME
+  dev NAME [--src FILE] [--config JSON] ...  watch and reload trusted plugins in one private host
+                                            e.g. {BIN} dev reader memory
   prepare [--examples]                   create the runtime and SDK in target/{BIN}
   rebuild-host                           replace the executable only if the ABI matches
   sdk-id                                 print the local SDK compatibility ID
-  build NAME [--src FILE] [--dist DIR]   write dist/NAME/{{NAME.so,plugin.json}}
+  build NAME [--src FILE] [--dist DIR]   compile a Rust file or Cargo.toml into dist/NAME
 
 Configure and install
   profile NAME [--file FILE]             show or import a profile for future loads
@@ -41,6 +45,8 @@ Run
 
 Use --profile NAME to select a profile (default: default).
 Use --plugins DIR to select a trusted plugin directory.
+For status, services, manifest, load, remove, call or stop, use --dev alone
+to target the only dev session started here with this SDK ({BIN} status --dev).
 Set PLUGIN_SDK_HOME to override the runtime directory.
 Install only audited local code. --shared requires additional review.
 With no arguments, start empty and wait for SIGINT or SIGTERM."#
@@ -169,6 +175,13 @@ pub(crate) fn run() -> Result<()> {
         || matches!(args.0.as_slice(),[s] if s=="--help"||s=="-h")
     {
         usage();
+        if matches!(command.as_str(), "manifest" | "services") {
+            println!(
+                "\nIn apply, ctx.get(\"name\") sees only bindings selected for startup.\n\
+                 Use ctx.get(Service)? for a known contract. Look up dynamic names\n\
+                 inside a service method or event listener, subject to discovery grants."
+            );
+        }
         return Ok(());
     }
     if matches!(command.as_str(), "-V" | "--version" | "version") {
@@ -178,6 +191,7 @@ pub(crate) fn run() -> Result<()> {
     }
     let home = home(command == "prepare")?;
     match command.as_str() {
+        "new" => return scaffold::create(args.name()?),
         "prepare" => {
             let examples = args.take("--examples");
             if !examples {
@@ -195,22 +209,7 @@ pub(crate) fn run() -> Result<()> {
             println!("{}", compiler::id(&home)?);
             return Ok(());
         }
-        "dev" => {
-            let src = args.option("--src")?.map(PathBuf::from);
-            let config = args
-                .option("--config")?
-                .map(|v| {
-                    manifest::parse(v.as_bytes()).map_err(|e| format!("invalid --config JSON: {e}"))
-                })
-                .transpose()?;
-            let name = args.name()?;
-            let _kit = ready_kit(&home)?;
-            let source = match src {
-                Some(path) => path,
-                None => package::source(name)?,
-            };
-            return dev::run(&home, name, &source, config);
-        }
+        "dev" => return dev::run(&home, args.0),
         "build" => {
             let src = args.option("--src")?.map(PathBuf::from);
             let dist = args.option("--dist")?.unwrap_or_else(|| "dist".into());
@@ -228,10 +227,9 @@ pub(crate) fn run() -> Result<()> {
         }
         _ => (),
     }
-    let directory = args
-        .option("--plugins")?
-        .map(PathBuf::from)
-        .unwrap_or_else(|| home.join("plugins"));
+    let directory = args.option("--plugins")?.map(PathBuf::from);
+    let explicit_directory = directory.is_some();
+    let directory = directory.unwrap_or_else(|| home.join("plugins"));
     if command == "profile" {
         let file = args.option("--file")?;
         args.count(1)?;
@@ -240,9 +238,9 @@ pub(crate) fn run() -> Result<()> {
         }
         return profile(&directory, &args.0[0], file);
     }
-    let selected = args
-        .option("--profile")?
-        .unwrap_or_else(|| "default".into());
+    let selected = args.option("--profile")?;
+    let explicit_profile = selected.is_some();
+    let selected = selected.unwrap_or_else(|| "default".into());
     if !PluginSource::valid_profile(&selected) {
         return Err("invalid profile name".into());
     }
@@ -275,6 +273,10 @@ pub(crate) fn run() -> Result<()> {
             process::Mode::from_profile(&directory, &selected, command == "console")?.run()
         }
         "status" | "services" | "stop" | "manifest" | "load" | "remove" | "call" => {
+            let dev = args.take("--dev");
+            if dev && (explicit_directory || explicit_profile) {
+                return Err("--dev cannot be combined with --plugins or --profile".into());
+            }
             let n = match command.as_str() {
                 "load" | "manifest" | "remove" => 1,
                 "call" => 3,
@@ -296,6 +298,11 @@ pub(crate) fn run() -> Result<()> {
                 line.push(' ');
                 line.push_str(field);
             }
+            let directory = if dev {
+                dev::directory(&home)?
+            } else {
+                directory
+            };
             control::request(&directory, &selected, &line)
         }
         _ if Path::new(&command).is_dir() && args.0.is_empty() => process::run(),

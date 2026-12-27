@@ -1,14 +1,13 @@
 //! kernel dev greeter --src sdk/interop/basic/dev.rs --config '{"prefix":"Hello"}'
 use plugin_sdk::prelude::*;
 
-#[event(topic = "greet/request", version = "1.0", dispatch = "emit", payload = String, wire)]
+#[event("greet/request", payload = String, wire)]
 pub struct Request;
 
-#[event(topic = "greet/format", version = "1.0", dispatch = "serial",
-        payload = String, result = String, wire)]
+#[event("greet/format", dispatch = "serial", payload = String, result = String, wire)]
 pub struct Format;
 
-#[service(key = "greeter", version = "1.0", wire)]
+#[service("greeter", wire)]
 pub trait Greeter {
     async fn greet(&self, ctx: &Ctx<'_, Call>, name: String) -> Result<String>;
 }

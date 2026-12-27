@@ -19,16 +19,59 @@ pub(super) const CONTRACT: &str = "libplugin_contracts.rlib";
 const ENTRY: &str = "metadata/libplugin_entry.so";
 const AUTHOR: &str = "metadata/libplugin_author.rlib";
 pub(super) const OPTIMIZE: &str = "-Copt-level=3";
-const TOOLCHAIN: &str = "1.98.1";
+pub(super) const TOOLCHAIN: &str = "1.98.1";
 const REMAP: &str = "PLUGIN_BUILD_REMAP";
+const BIND: &str = "PLUGIN_BUILD_BIND_SDK";
+
+// For a dual-use crate Cargo supplies the resident SDK. The dynamic build
+// passes its own --extern last. Never replace the SDK for dependency crates.
+pub(super) fn bind_sdk(build: &mut Command, home: &Path) {
+    if let Some(prior) = env::var_os("RUSTC_WORKSPACE_WRAPPER").filter(|v| !v.is_empty()) {
+        build.env("PLUGIN_BUILD_PRIOR_WRAPPER", prior);
+    } else {
+        build.env_remove("PLUGIN_BUILD_PRIOR_WRAPPER");
+    }
+    build
+        .env("RUSTC_WORKSPACE_WRAPPER", home.join(BIN))
+        .env(BIND, "1");
+}
+
+fn bind_externs(args: &mut Vec<std::ffi::OsString>) {
+    for key in ["plugin_sdk=", "plugin_contracts="] {
+        let mut seen = false;
+        for i in (0..args.len().saturating_sub(1)).rev() {
+            if args[i] == "--extern" && args[i + 1].as_encoded_bytes().starts_with(key.as_bytes()) {
+                if seen {
+                    args.drain(i..i + 2);
+                }
+                seen = true;
+            }
+        }
+    }
+}
 
 pub(super) fn rustc_wrapper() -> Result<()> {
-    let Some(spec) = env::var_os(REMAP) else {
+    let paths = env::var_os(REMAP);
+    let bind = env::var_os(BIND).is_some();
+    if paths.is_none() && !bind {
+        return Ok(());
+    }
+    // Cargo forwards wrapper environment variables to build scripts too.
+    // A build script may use normal kernel commands, e.g. kernel sdk-id.
+    let mut args = env::args_os().skip(1);
+    let Some(rustc) = args.next() else {
         return Ok(());
     };
-    let flags: Vec<String> = serde_json::from_str(spec.to_str().ok_or("invalid rustc paths")?)?;
-    let mut args = env::args_os().skip(1);
-    let rustc = args.next().ok_or("missing rustc command")?;
+    if bind
+        && !Path::new(&rustc).ends_with("rustc")
+        && env::var_os("RUSTC").as_ref() != Some(&rustc)
+    {
+        return Ok(());
+    }
+    let mut args = args.collect::<Vec<_>>();
+    if bind {
+        bind_externs(&mut args);
+    }
     let mut compiler = match env::var_os("PLUGIN_BUILD_PRIOR_WRAPPER") {
         Some(prior) => {
             let mut cmd = Command::new(prior);
@@ -39,13 +82,18 @@ pub(super) fn rustc_wrapper() -> Result<()> {
     };
     compiler
         .env_remove(REMAP)
+        .env_remove(BIND)
         .env_remove("PLUGIN_BUILD_PRIOR_WRAPPER")
         .args(args);
-    if env::var("CARGO_CRATE_NAME").as_deref() == Ok("plugin_abi") {
+    if !bind && env::var("CARGO_CRATE_NAME").as_deref() == Ok("plugin_abi") {
         let script = env::var("PLUGIN_BUILD_ABI_SCRIPT")?;
         compiler.args(["-Clink-arg=-T", &format!("-Clink-arg={script}")]);
     }
-    Err(compiler.args(flags).exec().into())
+    if let Some(spec) = paths {
+        let flags: Vec<String> = serde_json::from_str(spec.to_str().ok_or("invalid rustc paths")?)?;
+        compiler.args(flags);
+    }
+    Err(compiler.exec().into())
 }
 
 fn query(args: &[&str]) -> Result<String> {
@@ -124,10 +172,8 @@ fn compile_host(examples: bool, portable: bool) -> Result<Build> {
     let paths = remap(&root, &target)?;
     let stage = Stage::new(&target)?;
     let mut cargo = Command::new("cargo");
-    // Cargo 1.98.1 can select a resolved path dependency by package ID even
-    // when it isn't a workspace member. Selecting plugin-entry explicitly
-    // gives compile_kit a stable release/libplugin_entry.so instead of
-    // guessing which hashed copy in deps/ belongs to this build.
+    // Select the exact libraries used by this build. The unversioned
+    // release paths remain unambiguous when deps/ contains stale hashes.
     cargo
         .args([
             "build",
@@ -140,6 +186,8 @@ fn compile_host(examples: bool, portable: bool) -> Result<Build> {
             "plugin-host",
             "--package",
             "plugin-entry",
+            "--package",
+            "serde_json",
             "--lib",
             "--bin",
             BIN,
@@ -324,9 +372,16 @@ fn compile_kit(home: &Path, examples: bool) -> Result<()> {
     // change its Rust metadata without changing any shared binary, including
     // the precompiled contracts in a kit prepared with --examples.
     fs::copy(release.join("libplugin_entry.so"), home.join(ENTRY))?;
-    run(library("plugin_author", "plugin_sdk", SDK)
+    // This private extern is the --cfg plugin_image build above. Only
+    // plugin authors see the completed facade under the name plugin_sdk.
+    run(library("plugin_author", "plugin_image_sdk", SDK)
         .arg("--extern")
         .arg(format!("plugin_entry={}", home.join(ENTRY).display()))
+        .arg("--extern")
+        .arg(format!(
+            "serde_json={}",
+            release.join("libserde_json.rlib").display()
+        ))
         .arg(root.join("sdk/src/author.rs"))
         .arg("-o")
         .arg(home.join(AUTHOR))

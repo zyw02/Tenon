@@ -2,9 +2,30 @@
 
 内置插件与独立交付的 Rust 动态库插件都从 **`plugin-sdk`** 开始。入口文件写 `use plugin_sdk::prelude::*;`，在 `apply` 中登记服务和监听器。插件代码无需导入装载器或手写 ABI 导出函数。
 
-首次编写动态库插件，可用 [`kernel dev` 试运行并热加载](handbook-runtime.md#本地开发与热加载)。在[动态库简写](dylib-api.md#动态库简写)中，宏会根据入口中的 `ctx.provide`、`ctx.on` 和 `ctx.once` 生成对应声明。下表列出两种模式共用的完整写法。
+## 第一个动态库插件
 
-Cargo 依赖名为 `plugin-sdk`，源码中的导入名为 `plugin_sdk`。两者指向 `sdk/Cargo.toml` 定义的同一个包。`plugin-abi` 只供底座与构建工具使用。示例中的 `plugin-contracts` 存放业务接口，实际项目可自行命名。
+将[准备好的 `kernel`](handbook-runtime.md#准备构建环境) 加入 `PATH`，在项目目录运行以下命令。
+
+```sh
+kernel new greeting
+kernel dev greeting
+```
+
+等插件装入后，在同一目录另开终端执行 `kernel call greeting greet '"Ada"' --dev`，预期得到 `{"result":"Hello, Ada!"}`。打开 `plugins/greeting/src/lib.rs`，把默认问候语改成 `Hi`，保存后再次调用即可看到新结果。
+
+```rust
+#[plugin(name = "greeting")]
+fn apply(ctx: _, config: Config) {
+    let prefix = config.prefix.unwrap_or_else(|| "Hello".into());
+    ctx.provide(GreetingService, English(prefix))?;
+}
+```
+
+`#[config]` 把配置读成 Rust 结构体。`ctx.provide` 注册服务，宏据此生成导出声明。监听事件时也可以直接写 `ctx.on(Request, on_request)?`，回调可以定义在另一个文件。参见[完整入口与回调](dylib-api.md#动态库简写)和[同时调试多个插件](handbook-runtime.md#同时调试多个插件)。
+
+## 与内置插件共用源码
+
+Cargo 依赖名为 `plugin-sdk`，源码中导入 `plugin_sdk`。新建的动态库项目已配置好依赖。内置构建可以直接引用 `sdk/Cargo.toml` 定义的包。`plugin-abi` 只供底座与构建工具使用。示例中的 `plugin-contracts` 存放业务接口，实际项目可自行命名。下表列出两种模式共用的完整写法。
 
 | 开发工作 | 两种模式共用的写法 |
 |---|---|
@@ -17,7 +38,7 @@ Cargo 依赖名为 `plugin-sdk`，源码中的导入名为 `plugin_sdk`。两者
 
 **选择构建模式。** 独立交付时使用 `kernel build` 构建动态库。服务方法采用异步接口，跨库参数和返回值须支持序列化。内置构建通过 Cargo 引用 `sdk`。使用按名发现或跨进程契约时启用 `wire`。两种构建均支持异步初始化、局部挂载、服务更新、事件与 Hook。各阶段可用的方法见[动态库接口](dylib-api.md)。
 
-**固定导入路径。** 插件和契约只引用 `plugin_sdk`。命令行默认使用可执行文件所在的运行目录。使用 Cargo 工作区时，可在根目录统一指定 SDK 路径，各插件继承同一依赖。产品更名或目录调整时，只需由集成方修改路径。
+**内置构建的导入路径。** 插件和契约只引用 `plugin_sdk`。使用 Cargo 工作区时，可在根目录统一指定 SDK 路径，各插件继承同一依赖。产品更名或目录调整时，只需由集成方修改路径。
 
 ```toml
 # 工作区根目录的 Cargo.toml
@@ -53,7 +74,7 @@ plugin-sdk.workspace = true
 
 ### 定义服务契约
 
-在 Rust `trait` 上添加 `#[service]`，声明服务键和接口版本，并在 `trait` 中定义公开方法。服务键、版本和方法签名共同构成服务契约。
+在 Rust `trait` 上添加 `#[service("example.echo")]`，版本默认是 `1.0`。服务键、版本和方法签名共同构成服务契约。需要指定版本时可写 `#[service("example.echo", version = "1.1")]`。
 
 下例定义了 `Echo` 接口。它包含一个异步方法 `send`，接收一个字符串，成功时返回一个字符串。示例将接口保存在 `api.rs` 中，供两个插件共同引用。SDK 不限定接口文件的名称。
 
@@ -142,7 +163,7 @@ cargo +1.98.1 run --locked --manifest-path sdk/interop/basic/Cargo.toml --exampl
 
 ## 3. 从另一个插件调用服务
 
-调用 `example.echo` 时，已知契约的插件可以直接写 `ctx.echo().send(text).await?`。服务名来自请求或配置时，使用 `ctx.get(name)?` 查找服务。两种写法都受当前插件的作用域和权限约束。
+调用 `example.echo` 时，已知契约的插件可以直接写 `ctx.echo().send(text).await?`。如果只知道请求或配置里的服务名，在服务方法或监听回调中用 `ctx.get(name)?` 查找服务。两种写法都受当前插件的作用域和权限约束。
 
 ### 按契约查询服务
 
@@ -166,7 +187,7 @@ use api::{EchoExt, EchoService};
 
 ### 在处理函数中发起调用
 
-在 `async fn apply` 中可调用已经装配的服务。启动阶段不提供额外的按名发现权限。下例中的 `ctx` 由服务方法或监听回调传入。
+下例中的 `ctx` 由服务方法或监听回调传入。需要在 `async fn apply` 中调用服务时，先确认宿主已为调用方装配该契约。见下文的[按服务名调用](#按服务名调用)。
 
 对于必需依赖，直接通过 `ctx.echo()` 获取客户端并调用 `send`：
 
@@ -206,17 +227,46 @@ ctx.inject([MemoryService], |child| {
 
 ### 按服务名调用
 
-通用调用方可以直接查询服务键，无需先列出服务。下面的函数可以处理已声明的服务，也可以处理宿主启动后新装入的服务。
+**只有服务名时，在 `apply` 中保存名称，在每次调用时获取客户端。** 同一句 `ctx.get("memory")?` 的查询范围取决于当前上下文。
+
+| 调用位置 | 可以查到什么 |
+|---|---|
+| 插件启动时的 `apply`（`Setup`） | 本次装配已绑定且可用的服务，包括宿主批准并装配的强类型契约。若只有字符串且没有对应绑定，即使 `kernel services` 已列出该服务，也会得到 `None`。 |
+| 服务方法或监听回调（`Call`） | 除原有绑定外，还能发现当前作用域内获准访问的增量服务。提供方上线、撤回或换版后，下次调用重新查询即可。 |
+
+例如，给动态库插件 `relay` 配置 `"config": {"key": "memory"}`。下例在处理 `read` 时才查询服务。当前作用域内可发现[示例记忆服务](../../sdk/interop/basic/memory.rs)时，调用结果为 `"AIOS"`。撤回提供方后，下次调用返回 JSON `null`。
 
 ```rust
-async fn forward(ctx: &Ctx<'_, Call>, key: &str, method: &str,
-                 payload: plugin_sdk::Value) -> Result<plugin_sdk::Value> {
-    let service = ctx.get(key)?.ok_or("service unavailable")?;
-    service.call(method, payload).await
+use plugin_sdk::{Value, prelude::*};
+
+#[config]
+struct Settings {
+    key: String,
+}
+
+#[service("relay")]
+pub trait Relay {
+    async fn read(&self, ctx: &Ctx<'_, Call>) -> Result<Value>;
+}
+
+impl Relay for Settings {
+    async fn read(&self, ctx: &Ctx<'_, Call>) -> Result<Value> {
+        let Some(service) = ctx.get(&self.key)? else {
+            return Ok(Value::Null);
+        };
+        service.call("search", "project".into()).await
+    }
+}
+
+#[plugin]
+fn apply(ctx: _, config: Settings) {
+    ctx.provide(RelayService, config)?;
 }
 ```
 
-`ctx.get("example.echo")` 使用契约中的服务键。`ctx.echo()` 使用 Rust 访问器名。已声明的依赖沿用 `inject` 或 `optional` 的绑定。动态库默认可查询作用域内可见的增量服务，限制发现范围时才需要配置 `discover`。详见[已运行的插件如何调用新服务](handbook-runtime.md#已运行的插件如何调用新服务)。
+如果初始化时就要读取记忆服务，引入共享契约后在 `apply` 中用 `ctx.get(MemoryService)?`，并处理服务缺席时的 `None`。若整个插件必须等服务就绪，声明 `inject(MemoryService)`。单独调整 `discover` 无法为纯字符串查询建立启动绑定。
+
+服务键与 Rust 访问器名可以不同，例如 `ctx.get("example.echo")` 和 `ctx.echo()`。显式声明的 `inject` 或 `optional` 仍沿用原绑定。详见[按需查询服务](handbook-runtime.md#按需查询服务)和[通用调用方源码](handbook-runtime.md#通用调用方源码)。
 
 ## 4. 发布事件与调用 Hook
 
@@ -224,7 +274,7 @@ async fn forward(ctx: &Ctx<'_, Call>, key: &str, method: &str,
 
 ### 定义事件和 Hook
 
-触发方与监听方共用 `#[event]` 声明。`topic` 指定主题名称，`payload` 指定输入类型，`dispatch` 指定处理方式。需要返回结果时，还须声明 `result`。
+触发方与监听方共用 `#[event]` 声明。普通通知只需写 `#[event("ready")]`，带数据时可写 `#[event("message", payload = String)]`。版本默认是 `1.0`，派发方式默认是 `emit`。Hook 用 `dispatch` 指定处理方式，需要返回结果时还须声明 `result`。
 
 [events.rs](../../sdk/interop/basic/events.rs)
 

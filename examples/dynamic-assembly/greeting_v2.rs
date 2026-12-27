@@ -13,7 +13,7 @@ impl Greeting for Chinese {
     }
 }
 
-#[plugin(name = "greeting", provide(GreetingService))]
-pub fn apply(ctx: &mut Ctx<'_, Setup>) -> StartResult {
-    ctx.provide::<GreetingService>(Chinese)
+#[plugin(name = "greeting")]
+fn apply(ctx: _) {
+    ctx.provide(GreetingService, Chinese)?;
 }
