@@ -114,6 +114,24 @@ python3 -B sdk/interop/tests/delivery.py --author-root "$AUTHOR_ROOT" --author-s
 
 该测试只在临时目录中安装两个经审核的示例版本。安装端清空 `PATH`，验证没有 Rust 工具链时仍能核对标识和安装。检查项包括两文件交付、错误清单与错误制品拒绝、原服务可用性、热替换、回退和卸载。
 
+验证**更换入口宏后的双向交付**时，选用两份入口宏不同、运行库兼容的现成 SDK，均含 `kernel prepare` 生成的最小宿主和编译元数据。准备双方完整源码和配套的 rustc。进入集成方源码根目录，将上面三个变量设为绝对路径。先逐字节核对运行库和 SDK 相同、入口宏不同，再交换双方角色。每次交付前，测试都会调用两边的 `kernel sdk-id` 并要求结果相同。
+
+```sh
+(
+    set -eu
+    root=$PWD
+    sdk=$PLUGIN_SDK_HOME
+    cmp "$sdk/libplugin_abi.so" "$AUTHOR_SDK/libplugin_abi.so"
+    cmp "$sdk/libplugin_sdk.rlib" "$AUTHOR_SDK/libplugin_sdk.rlib"
+    status=0
+    cmp -s "$sdk/metadata/libplugin_entry.so" "$AUTHOR_SDK/metadata/libplugin_entry.so" || status=$?
+    test "$status" -eq 1
+    PLUGIN_SDK_HOME="$sdk" python3 -B sdk/interop/tests/delivery.py --author-root "$AUTHOR_ROOT" --author-sdk "$AUTHOR_SDK"
+    cd "$AUTHOR_ROOT"
+    PLUGIN_SDK_HOME="$AUTHOR_SDK" python3 -B sdk/interop/tests/delivery.py --author-root "$root" --author-sdk "$sdk"
+)
+```
+
 [跨包测试](native-composition/tests/product_profiles.rs)覆盖配置、服务切换与资源回收。对 Git 来源进行独立检查时，从当前仓库的已提交版本构建独立使用方。用文件 URI 表示目录，保留中文和空格。
 
 ```sh

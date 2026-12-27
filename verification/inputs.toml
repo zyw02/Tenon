@@ -55,14 +55,16 @@
 "native/dylib/src/events" = ["incremental.rs"]
 "native/dylib/src/services" = ["alarm.rs", "child.rs", "effects.rs", "incremental.rs", "metadata.rs",
     "provision.rs", "request.rs", "returns.rs", "scopes.rs", "startup.rs", "task.rs"]
-"native/dylib/tests" = ["events.rs", "failures.rs", "incremental_events.rs", "late_close.rs",
-    "lifecycle.rs", "parallel.rs", "preflight.rs", "scale.rs", "scheduled.rs", "services.rs",
-    "shared.rs"]
-"native/dylib/tests/fixtures" = ["bad.rs", "cooperative.rs", "echo.rs", "event_contracts.rs",
-    "event_image.rs", "failed_undo.rs", "handoff.rs", "incremental_emitter.rs", "incremental_gate.rs",
-    "incremental_listener.rs", "late.rs", "raw.rs", "scheduled.rs", "scheduled_service.rs",
-    "startup_load.rs", "text_service.rs", "text_service_ctx.rs", "traced.rs", "typed.rs",
-    "typed_async.rs", "typed_factory.rs", "typed_lifetime.rs", "typed_observer.rs", "typed_tasks.rs"]
+"native/dylib/tests" = ["event_capacity.rs", "events.rs", "failures.rs", "incremental_events.rs",
+    "late_close.rs", "lifecycle.rs", "parallel.rs", "preflight.rs", "scale.rs", "scheduled.rs",
+    "service_capacity.rs", "services.rs", "shared.rs"]
+"native/dylib/tests/fixtures" = ["bad.rs", "compact.rs", "cooperative.rs", "echo.rs",
+    "event_contracts.rs", "event_image.rs", "failed_undo.rs", "handoff.rs", "implicit_reader.rs",
+    "incremental_emitter.rs", "incremental_gate.rs", "incremental_listener.rs", "late.rs",
+    "late_wire.rs", "raw.rs", "scheduled.rs", "scheduled_service.rs", "startup_load.rs",
+    "text_service.rs", "text_service_ctx.rs", "traced.rs", "typed.rs", "typed_async.rs",
+    "typed_factory.rs", "typed_lifetime.rs", "typed_lookup.rs", "typed_observer.rs",
+    "typed_property.rs", "typed_reader_contract.rs", "typed_tasks.rs"]
 "native/dylib/tests/measure" = ["burst.rs", "swap.rs"]
 "native/dylib/tests/support" = ["mod.rs"]
 "native/dylib/verification" = ["EventSwitch.cfg", "EventSwitch.tla", "RustUnload.cfg",
