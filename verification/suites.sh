@@ -2,7 +2,6 @@
 workspace_tests() (
     cargo test --locked --workspace --all-targets
     cargo run --locked --example assembly_order -- --check
-    echo 'Workspace tests and assembly order passed.'
 )
 
 formal_tools() {
@@ -24,10 +23,16 @@ formal_workspace() {
     cd "$1"
 }
 
-contract_checks() (
-    # Keep a stable project path for incremental PR builds. Mutants only ever
-    # see a private snapshot, including the peer directories under native/.
-    if [[ $1 != pr ]]; then formal_workspace "$scratch/formal"; fi
+formal() (
+    # Only the read-only quick checks can use the developer's live sources.
+    # Mutations run inside a private snapshot, including native/ peer crates.
+    local arg
+    for arg in "$@"; do
+        if [[ $arg == --quick ]]; then
+            exec python3 -IB verification/acceptance.py "$root" "$targets" "$@"
+        fi
+    done
+    formal_workspace "$scratch/formal"
     python3 -IB verification/acceptance.py "$root" "$targets" "$@"
 )
 
@@ -548,7 +553,6 @@ native_checks() (
 
 check() (
     echo '==> Rust workspace and public SDK'
-    python3 -IB verification/test_contracts.py
     cargo fmt --all --check
     cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
     cargo run --locked -- --help

@@ -69,7 +69,7 @@ def coverage(rows):
                 counts["model_runs"] += 1
             elif kind == "rust":
                 counts["rust_runs"] += 1
-                if row["id"] == "joint":
+                if row["id"] in ("joint", "runtime.baseline.extension_contract"):
                     counts["contract_tests"] += row["tests_passed"]
     return result
 
@@ -258,7 +258,8 @@ class Report:
                     print(f"  {scope}: " + ", ".join(f"{key}={n}" for key, n in totals.items()))
         self.write("summary.json", dict(
             mode=plan["mode"], head=plan["head"], tree=plan["tree"], base=plan["base"],
-            dirty=plan["dirty"], status=status, reason=reason, policy_sha256=plan["policy_sha256"],
+            dirty=plan["dirty"], diff_sha256=plan.get("diff_sha256"), status=status, reason=reason,
+            policy_sha256=plan["policy_sha256"],
             elapsed_s=round(time.monotonic() - self.start, 3), counts=counts, not_run=missing,
             detected=sum(detected.values()), detections=detected, coverage=by_scope,
             timeouts=[r for r in self.rows.values() if r["status"] == "TIMEOUT"]))

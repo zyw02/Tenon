@@ -22,15 +22,15 @@ def make(mode, *paths):
 
 
 class Routing(unittest.TestCase):
-    def test_first_feedback_never_expands_to_the_merge_plan(self):
+    def test_quick_does_not_run_models_or_mutations(self):
         for path in ("README.md", "src/rules.rs", "unknown/new", "verification/contracts.toml"):
-            first = make("pr", path)
+            first = make("quick", path)
             self.assertEqual(set(first["required"]), contracts.FAST | {"joint"})
-            self.assertEqual(set(first["required"] + first["deferred"]),
-                             set(make("merge", path)["required"]))
+            self.assertEqual(len(first["required"]), 16)
+            self.assertNotIn("tlc.java", first["required"])
 
     def test_representatives_are_compiling_runtime_cases_not_proof_counts(self):
-        work = make("merge", "README.md")
+        work = make("affected", "README.md")
         self.assertFalse(work["fallback"])
         self.assertEqual(set(work["representatives"]), set(map(str, range(1, 12))))
         self.assertIn("runtime.baseline.extension_contract", work["required"])
@@ -38,83 +38,79 @@ class Routing(unittest.TestCase):
         self.assertTrue(set(work["representatives"].values()) <= set(work["required"]))
         self.assertNotIn("model.NativeUnload", work["required"])
 
-    def test_workspace_runs_once_in_the_selected_suite(self):
+    def test_only_formal_checks_run_and_the_joint_suite_runs_once(self):
+        inventory = set(contracts.inventory())
         for path in ("README.md", "tests/runtime.rs", "host/src/main.rs", "verify"):
-            work = make("merge", path)
-            for key in ("workspace", "assembly"):
-                self.assertEqual(int(key in work["required"])
-                                 + int(key in work["included"].get("check", [])), 1)
-            self.assertEqual("check" in work["required"], "check" in work["included"])
-        marker = r"^Workspace tests and assembly order passed\.$"
-        self.assertEqual(verdict("success", 0, "unrelated success", marker, False), "ERROR")
-        self.assertEqual(verdict("success", 0, "Workspace tests and assembly order passed.", marker, False),
-                         "PASS")
-        self.assertEqual(verdict("success", 1, "Workspace tests and assembly order passed.", marker, False),
-                         "FAIL")
+            for mode in ("quick", "affected", "formal"):
+                checks = set(make(mode, path)["required"])
+                self.assertEqual(int("joint" in checks)
+                                 + int("runtime.baseline.extension_contract" in checks), 1)
+                self.assertFalse({"workspace", "assembly", "check", "interop"} & checks)
+                self.assertLessEqual(checks - {"joint"}, inventory)
+        self.assertEqual(set(make("affected", "verify")["required"]), inventory)
 
     def test_unload_must_follow_shared_rule_into_both_proof_roots(self):
         for path in ("native/shared/unload.rs", "native/dylib/src/supervisor.rs"):
-            work = make("merge", path)
+            work = make("affected", path)
             self.assertFalse(work["fallback"])
             for key in ("proof.accept-unobservable-native-release", "dylib.proof.skip-owner-join",
                         "model.NativeUnload", "dylib.RustUnload", "dylib.RustUnload.shared",
                         "dylib.RustUnload.unconfirmed-close", "dylib.runtime.trust-dlclose-alone",
-                        "dylib.runtime.trust-dlclose-alone.baseline.build", "check", "interop"):
+                        "dylib.runtime.trust-dlclose-alone.baseline.build"):
                 self.assertIn(key, work["required"])
 
     def test_all_matching_contracts_are_combined(self):
-        work = make("merge", "src/runtime.rs", "sdk/interop/tests/scoped_memory.py")
+        work = make("affected", "src/runtime.rs", "sdk/interop/tests/scoped_memory.py")
         self.assertTrue({"activation", "binding", "cleanup", "delivery"} <= work["contracts"].keys())
         self.assertTrue({"model.TaskActivation", "model.StartupWake", "proof.resume-a-stale-future",
-                         "runtime.11-poll-a-child-after-the-parent-changed", "check", "interop"}
+                         "runtime.11-poll-a-child-after-the-parent-changed"}
                         <= set(work["required"]))
 
-    def test_no_merge_path_can_orphan_a_declared_case(self):
+    def test_no_path_can_orphan_a_declared_case(self):
         policy = contracts.load_policy(contracts.inventory(), contracts.POLICY.read_bytes())
         # Exercise every domain together, without invoking the unknown-path fallback.
         paths = [area["paths"][0].replace("*", "file") for area in policy["contract"].values()]
-        work = make("merge", *paths)
+        work = make("affected", *paths)
         self.assertFalse(work["fallback"])
         self.assertFalse(work["unselected_formal"])
         for key, deps in contracts.inventory().items():
             self.assertLessEqual(deps, set(work["required"]), key)
 
     def test_documentation_needs_no_tlc_but_a_model_edit_does(self):
-        docs = make("merge", "README.md")
+        docs = make("affected", "README.md")
         self.assertNotIn("tlc.java", docs["required"])
-        for mode in ("pr", "merge"):
-            work = make(mode, "verification/NativeUnload.tla")
-            self.assertIn("tlc.java", work["deferred" if mode == "pr" else "required"])
+        self.assertIn("tlc.java", make("affected", "verification/NativeUnload.tla")["required"])
+        self.assertNotIn("tlc.java", make("quick", "verification/NativeUnload.tla")["required"])
 
     def test_history_and_integration_scripts_do_not_weaken_spec_changes(self):
-        checklist = make("merge", "docs/composability-status.md")
+        checklist = make("affected", "docs/composability-status.md")
         self.assertFalse(checklist["fallback"])
         for suite in ("extension_contract", "composability"):
             for label, *_ in contracts.runtime.SUITES[suite]:
                 self.assertIn(contracts.runtime.runtime_id(label), checklist["required"])
-        listener = make("merge", "native/dylib/verification/late_listener.py")
+        listener = make("affected", "native/dylib/verification/late_listener.py")
         self.assertFalse(listener["fallback"])
-        self.assertTrue({"check", "interop", "dylib.EventSwitch", "dylib.RustUnload"} <= set(listener["required"]))
+        self.assertTrue({"dylib.EventSwitch", "dylib.RustUnload"} <= set(listener["required"]))
         for path in ("docs/reliability.md", "docs/architecture.md", "native/dylib/verification/new.py"):
-            self.assertFalse(make("merge", path)["unselected_formal"])
-        edits = make("merge", "verification/extensions.rs")
+            self.assertFalse(make("affected", path)["unselected_formal"])
+        edits = make("affected", "verification/extensions.rs")
         self.assertTrue({"activation", "binding", "cleanup"} <= edits["contracts"].keys())
         self.assertTrue({"model.TaskActivation", "model.StartupWake", "proof.resume-a-stale-future"}
                         <= set(edits["required"]))
 
     def test_physical_test_and_mutation_sites_override_domain_boundaries(self):
         for suite, cases in contracts.runtime.SUITES.items():
-            tested = make("merge", f"tests/{suite}.rs")
+            tested = make("affected", f"tests/{suite}.rs")
             for label, path, *_ in cases:
                 key = contracts.runtime.runtime_id(label)
                 self.assertIn(key, tested["direct"])
-                self.assertIn(key, make("merge", "src/" + path)["direct"])
+                self.assertIn(key, make("affected", "src/" + path)["direct"])
 
     def test_unknown_and_policy_edits_expand_to_the_entire_inventory(self):
         full = set(make("formal")["required"])
         for path in ("src/rules.rs", "new/file", "verification/contracts.toml", "verify",
                      "native/dylib/verification/check.py", "sdk/Cargo.toml", "Cargo.lock"):
-            work = make("merge", path, "README.md")
+            work = make("affected", path, "README.md")
             self.assertTrue(work["fallback"])
             self.assertTrue(full <= set(work["required"]))
         self.assertNotIn("joint", full)  # formal runs the joint test in the runtime baseline
@@ -122,7 +118,7 @@ class Routing(unittest.TestCase):
 
     def test_model_configs_include_every_negative_search(self):
         for model in contracts.models.MODELS:
-            work = make("merge", f"verification/{model}.cfg")
+            work = make("affected", f"verification/{model}.cfg")
             self.assertFalse(work["fallback"])
             self.assertIn("model." + model, work["required"])
             for case in contracts.models.CASES:
@@ -149,17 +145,17 @@ class Routing(unittest.TestCase):
             with self.assertRaises(ValueError):
                 contracts.load_policy(contracts.inventory(), raw.replace(before, after))
 
-    def test_archive_is_unbound_and_never_a_merge_candidate(self):
+    def test_archive_has_no_diff_for_affected_selection(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            work = contracts.plan("merge", contracts.revision(root, "merge"))
+            work = contracts.plan("affected", contracts.revision(root, "affected"))
             self.assertTrue(work["fallback"])
             self.assertFalse(work["unselected_formal"])
             with self.assertRaises(Stopped):
-                acceptance.execute(root, root, work, Report())
+                acceptance.execute(root, work, Report())
 
     @unittest.skipUnless(shutil.which("git"), "Git-dependent checkout case")
-    def test_git_diff_tracks_both_paths_and_refuses_unmerged_base(self):
+    def test_local_diff_tracks_renames_staged_and_unstaged_edits(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
@@ -176,17 +172,39 @@ class Routing(unittest.TestCase):
                 git("mv", "unknown", "README.md")
                 git("commit", "-qm", "rename")
                 (root / "draft").touch()
-                rev = contracts.revision(root, "merge", "main")
+                rev = contracts.revision(root, "affected", "main")
                 self.assertEqual(rev["changes"], ["README.md", "draft", "unknown"])
                 self.assertTrue(rev["dirty"])
+                self.assertIsNone(rev["base"])
+                self.assertIsNone(rev["tree"])
+                self.assertTrue(rev["fallback"])
                 (root / "draft").unlink()
-                git("switch", "-q", "main")
-                (root / "later").touch()
-                git("add", ".")
-                git("commit", "-qm", "advance main")
-                git("switch", "-q", "topic")
-                self.assertFalse(contracts.revision(root, "merge", "main")["base"])
-                self.assertEqual(contracts.revision(root, "pr", "main")["base"], git("rev-parse", "main~1"))
+                clean = contracts.revision(root, "affected")
+                self.assertEqual(clean["base"], git("rev-parse", "HEAD"))
+                self.assertFalse(clean["changes"])
+                self.assertEqual(clean["tree"], git("rev-parse", "HEAD^{tree}"))
+                self.assertIsNone(contracts.revision(root, "affected", "unknown")["base"])
+                (root / "README.md").write_text("second")
+                first = contracts.revision(root, "affected")
+                self.assertEqual(first["changes"], ["README.md"])
+                self.assertTrue(first["dirty"])
+                with tempfile.TemporaryDirectory() as copy:
+                    file = Path(copy) / "README.md"
+                    file.write_text("second")
+                    self.assertEqual(first, contracts.revision(root, "affected", snapshot=copy))
+                    file.write_text("different")
+                    mismatch = contracts.revision(root, "affected", snapshot=copy)
+                    self.assertEqual(first["changes"], mismatch["changes"])
+                    self.assertNotEqual(first["diff_sha256"], mismatch["diff_sha256"])
+                git("add", "README.md")
+                self.assertEqual(contracts.revision(root, "affected"), first)
+                (root / "README.md").write_text("third")
+                self.assertNotEqual(contracts.revision(root, "affected")["diff_sha256"], first["diff_sha256"])
+                git("add", "README.md")
+                git("commit", "-qm", "edit")
+                previous = contracts.revision(root, "affected", "HEAD^")
+                self.assertEqual(previous["changes"], ["README.md"])
+                self.assertFalse(previous["dirty"])
 
 
 class Results(unittest.TestCase):
@@ -324,7 +342,7 @@ class Results(unittest.TestCase):
         report.run("joint", [sys.executable, "-I", "-c", "pass"])
         with self.assertRaises(Stopped):
             report.run("joint", ["not-called"])
-        self.assertEqual(report.finish(make("pr"), "PASS"), "ERROR")
+        self.assertEqual(report.finish(make("quick"), "PASS"), "ERROR")
 
 
 if __name__ == "__main__":

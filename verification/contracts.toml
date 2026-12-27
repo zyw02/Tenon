@@ -113,7 +113,6 @@ proofs = ["allow a quarantined activation", "overspend the native image budget",
           "unload while a code reference survives", "accept unobservable native release",
           "skip task drain", "skip native TLS join"]
 dylib = true
-integration = ["check", "interop"]
 
 [contract.bridge]
 requirements = [3, 4, 5, 9, 11]
@@ -127,18 +126,15 @@ proofs = ["bridge: accept a handshake begun before suspension", "bridge: allow o
           "bridge: loop an export", "bridge: publish through denied ingress",
           "bridge: route to a missing listener", "bridge: dispatch to a second live route",
           "bridge: recycle a revoked lease", "bridge: let an event overtake emit"]
-integration = ["check", "interop"]
 
 [contract.delivery]
 requirements = [1, 4, 5, 9, 11]
 paths = ["host/*", "sdk/*", "examples/*", "docs/ctx-sdk/*", "tools/check_dylib.py",
          "verification/concurrency/manifest.test.mjs", "native/dylib/verification/late_listener.py"]
-integration = ["check", "interop"]
 
 [contract.adapter]
 requirements = [4, 5, 9]
 paths = ["adapter/*", "verification/adapter-env/*"]
-integration = ["check"]
 
 [contract.documentation]
 requirements = []

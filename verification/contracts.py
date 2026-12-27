@@ -1,4 +1,4 @@
-"""Conservative path-to-contract routing for a combined candidate tree."""
+"""Select local formal checks for the tracked changes against one Git revision."""
 from fnmatch import fnmatchcase
 from hashlib import sha256
 import os
@@ -17,34 +17,43 @@ HERE = Path(__file__).resolve().parent
 POLICY = HERE / "contracts.toml"
 FAST = {"kernel.version", "kernel.proof", "dylib.version", "dylib.proof", "z3.version",
         *("z3." + Path(spec).stem for spec in check_bounds.SPECS)}
-INTEGRATION = {"check", "interop"}
 
 
-def revision(root, mode, base_ref=None):
+def revision(root, mode, base_ref=None, *, snapshot=None):
+    command = ["git", "--no-replace-objects", "--no-optional-locks"]
+    if snapshot is not None:
+        command.append(f"--work-tree={snapshot}")
+
     def git(*args):
-        return subprocess.check_output(["git", "--no-replace-objects", *args], cwd=root, stderr=subprocess.PIPE)
+        return subprocess.check_output([*command, *args], cwd=root, stderr=subprocess.PIPE)
 
     def commit(ref):
-        return git("rev-parse", "--verify", "--end-of-options", ref+"^{commit}").decode().strip()
+        return git("rev-parse", "--verify", "--end-of-options", ref + "^{commit}").decode().strip()
 
-    result = dict(head=None, tree=None, base=None, dirty=None, changes=[], fallback=[])
+    result = dict(head=None, tree=None, base=None, dirty=None, changes=[], fallback=[], diff_sha256=None)
     if not (root / ".git").exists():
-        result["fallback"].append("source archive without Git history")
+        if mode == "affected":
+            result["fallback"].append("no Git history")
         return result
     try:
-        result.update(head=commit("HEAD"), tree=git("rev-parse", "HEAD^{tree}").decode().strip(),
-                      dirty=bool(git("status", "--porcelain=v1", "-z", "--untracked-files=all")))
-        if mode == "formal":
+        result["head"] = commit("HEAD")
+        result["dirty"] = bool(git("status", "--porcelain=v1", "-z", "--untracked-files=all"))
+        if not result["dirty"]:
+            result["tree"] = git("rev-parse", "HEAD^{tree}").decode().strip()
+        if mode != "affected":
             return result
-        base = commit(base_ref or "refs/remotes/origin/main")
-        common = git("merge-base", base, "HEAD").decode().strip()
-        if mode == "merge" and common != base:
-            result["fallback"].append("merge base is not part of the candidate")
+        base = commit(base_ref or "HEAD")
+        # The private copy contains tracked files only. Never silently omit a new input.
+        extra = git("ls-files", "--others", "--exclude-standard", "-z")
+        options = ["diff", "--no-ext-diff", "--no-textconv", "--no-renames"]
+        files = git(*options, "--name-only", "-z", base, "--") + extra
+        result["changes"] = sorted(set(map(os.fsdecode, files.split(b"\0")[:-1])))
+        if extra:
+            result["fallback"].append("untracked files outside the snapshot")
             return result
-        # Include deleted as well as added paths, even for a pure rename.
-        records = git("diff", "--no-renames", "--name-only", "-z", common, "--")
-        records += git("ls-files", "--others", "--exclude-standard", "-z")
-        result.update(base=common, changes=sorted(set(map(os.fsdecode, records.split(b"\0")[:-1]))))
+        # A path list alone cannot distinguish two successive edits to the same file.
+        diff = git(*options, "--binary", "--full-index", base, "--")
+        result.update(base=base, diff_sha256=sha256(diff).hexdigest())
     except (OSError, subprocess.CalledProcessError) as error:
         result["fallback"].append(f"cannot establish revision: {error}")
     return result
@@ -107,12 +116,11 @@ def load_policy(table, raw):
     model_set, suite_set, proof_set = set(), set(), set()
     known_proofs = {case[0] for case in proofs.MUTATIONS}
     for name, area in policy["contract"].items():
-        allowed = {"requirements", "paths", "models", "proofs", "suites", "integration", "dylib"}
+        allowed = {"requirements", "paths", "models", "proofs", "suites", "dylib"}
         if (set(area) - allowed or not area.get("paths") or "requirements" not in area
                 or any(not isinstance(values, list) for key, values in area.items() if key != "dylib")
                 or any(not isinstance(path, str) or not path for path in area["paths"])
                 or any(type(n) is not int or n not in runtime.REQUIRED for n in area["requirements"])
-                or not set(area.get("integration", [])) <= INTEGRATION
                 or type(area.get("dylib", False)) is not bool):
             raise ValueError(f"invalid contract: {name}")
         model_set.update(area.get("models", []))
@@ -137,7 +145,7 @@ def load_policy(table, raw):
 
 
 def selection(area, table):
-    selected = set(area.get("integration", []))
+    selected = set()
     for model in area.get("models", []):
         key = "model." + model
         selected.add(key)
@@ -182,33 +190,25 @@ def plan(mode, rev, raw=None):
             if "src/" + location in changed or f"tests/{suite}.rs" in changed:
                 direct.add(runtime.runtime_id(label))
     representatives = {n: runtime.runtime_id(v) for n, v in policy["representatives"].items()}
-    merge = FAST | {"joint", *representatives.values()} | direct
+    # Every affected run exercises the joint test in the extension_contract
+    # baseline. Only the quick mode needs a separate invocation of that suite.
+    selected = FAST | set(representatives.values()) | direct
     reasons = {}
     for name, paths in affected.items():
         area = areas[name]
         checks = selection(area, table)
         reasons[name] = dict(paths=paths, requirements=area["requirements"], checks=sorted(checks))
-        merge.update(checks)
+        selected.update(checks)
     if fallback:
-        merge.update(table)
-        merge.update(INTEGRATION)
-    # The check suite already executes both commands in workspace_tests().
-    included = {}
-    if "check" in merge:
-        included["check"] = ["workspace", "assembly"]
-    else:
-        merge.update(("workspace", "assembly"))
-    pending = list(merge)
+        selected.update(table)
+    pending = list(selected)
     while pending:
-        for dep in table.get(pending.pop(), ()):
-            if dep not in merge:
-                merge.add(dep)
-                pending.append(dep)
+        for dep in table[pending.pop()] - selected:
+            selected.add(dep)
+            pending.append(dep)
 
-    required = {"pr": FAST | {"joint"}, "merge": merge, "formal": set(table)}[mode]
+    required = {"quick": FAST | {"joint"}, "affected": selected, "formal": set(table)}[mode]
     return dict(**{k: v for k, v in rev.items() if k != "fallback"},
                 mode=mode, policy_sha256=sha256(raw).hexdigest(), fallback=fallback,
                 contracts=reasons, representatives=representatives, direct=sorted(direct),
-                included={} if mode == "formal" else included,
-                required=sorted(required), deferred=sorted(merge - required) if mode == "pr" else [],
-                unselected_formal=sorted(table.keys() - required))
+                required=sorted(required), unselected_formal=sorted(table.keys() - required))

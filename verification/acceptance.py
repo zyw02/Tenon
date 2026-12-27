@@ -4,7 +4,6 @@ import json
 import os
 from pathlib import Path
 import signal
-import subprocess
 import sys
 import tempfile
 
@@ -32,16 +31,16 @@ def tools(source):
     return verus, jar
 
 
-def execute(source, targets, work, report):
+def execute(source, work, report):
     mode = work["mode"]
     selected = set(work["required"])
-    if mode == "merge":
-        if not work["base"] or work["dirty"] is not False:
-            raise Stopped("ERROR", "merge needs a clean combined checkout and its base ancestor. "
-                          "Use --base REF or run ./verify formal for an unbound full check.")
-        # Compare the private snapshot itself with the planned commit, not just the index.
-        subprocess.run(["git", "--no-replace-objects", f"--work-tree={Path.cwd()}", "diff", "--no-ext-diff",
-                        "--quiet", work["head"], "--"], cwd=source, check=True)
+    if mode == "affected":
+        if not work["base"]:
+            raise Stopped("ERROR", "--affected needs a Git baseline and tracked inputs. "
+                          "Stage new files or run ./verify formal for a full check.")
+        snapshot = revision(source, mode, work["base"], snapshot=Path.cwd())
+        if any(snapshot[key] != work[key] for key in ("head", "base", "changes", "diff_sha256")):
+            raise Stopped("ERROR", "working files differ from the private verification snapshot")
 
     verus, jar = tools(source)
     if "tlc.java" in selected:
@@ -54,24 +53,17 @@ def execute(source, targets, work, report):
                                 "--triggers-mode", "silent", "verification/kernel_proof.rs"],
                kind="verus", echo=True)
     check_bounds.main(report, verbose=mode == "formal")
-    if mode != "formal":
+    if mode == "quick":
         # Keep debug assertions; skip debug symbols on the short developer path.
         env = os.environ.copy()
-        if mode == "pr":
-            env.setdefault("CARGO_PROFILE_TEST_DEBUG", "0")
+        env.setdefault("CARGO_PROFILE_TEST_DEBUG", "0")
         report.run("joint", ["cargo", "test", "--locked", "-p", "kernel", "--test", "extension_contract",
                              "--", "--color", "never"],
                    kind="rust", expected=[runtime.JOINT], env=env)
         print("Passed extension_contract including the joint regression for all eleven requirements.",
               flush=True)
-    if mode == "pr":
         dylib.verify(False, selected, report)
         return
-    if "workspace" in selected:
-        print("==> Workspace, SDK and assembly order", flush=True)
-        report.run("workspace", ["cargo", "test", "--locked", "--workspace", "--all-targets"], echo=True)
-        report.run("assembly", ["cargo", "run", "--locked", "--example", "assembly_order", "--", "--check"],
-                   echo=True)
 
     if any(key.startswith("proof.") for key in selected):
         proofs.check(str(verus), selected, report)
@@ -85,47 +77,51 @@ def execute(source, targets, work, report):
     dylib.verify(any(key.startswith("dylib.RustUnload") for key in selected), selected, report)
     if "dylib.fetch" in selected:
         native_runtime.check(selected, report)
-    for suite in ("check", "interop"):
-        if suite in selected:
-            print(f"==> ./verify {suite}", flush=True)
-            report.run(suite, ["./verify", suite], echo=True, phase="integration",
-                       expected=r"^Workspace tests and assembly order passed\.$" if suite == "check" else None,
-                       env={**os.environ, "CARGO_TARGET_DIR": str(targets / ("merge-" + suite))})
 
 
 def main():
-    parser = argparse.ArgumentParser(allow_abbrev=False)
-    parser.add_argument("source", type=Path)
-    parser.add_argument("targets", type=Path)
-    parser.add_argument("mode", choices=("pr", "merge", "formal"))
-    parser.add_argument("--plan", action="store_true")
-    parser.add_argument("--base")
-    parser.add_argument("--json", action="store_true")
+    parser = argparse.ArgumentParser(prog="./verify formal", allow_abbrev=False)
+    parser.add_argument("source", type=Path, help=argparse.SUPPRESS)
+    parser.add_argument("targets", type=Path, help=argparse.SUPPRESS)
+    scope = parser.add_mutually_exclusive_group()
+    scope.add_argument("--quick", action="store_const", const="quick", dest="mode",
+                       help="positive proofs, integer constraints and joint tests")
+    scope.add_argument("--affected", action="store_const", const="affected", dest="mode",
+                       help="check tracked changes and the eleven representative mutations")
+    parser.set_defaults(mode="formal")
+    parser.add_argument("--plan", action="store_true", help="preview the checks without executing them")
+    parser.add_argument("--base", help="compare against this Git revision (default: HEAD)")
+    parser.add_argument("--json", action="store_true", help="print the plan as JSON")
     args = parser.parse_args()
     if args.json and not args.plan:
         parser.error("--json requires --plan")
+    if args.base is not None and (args.mode != "affected" or not args.base):
+        parser.error("--base requires --affected and a Git revision")
     rev = revision(args.source, args.mode, args.base)
     work = plan(args.mode, rev)
     if args.plan:
         if args.json:
             print(json.dumps(work, indent=2, sort_keys=True))
         else:
-            print(f"{args.mode}: {work['base']} -> {work['head']} (dirty={work['dirty']})")
+            label = work["head"] or "source archive"
+            if work["dirty"]:
+                label += " with local edits"
+            print(f"{args.mode}: {label}")
+            if work["base"]:
+                print(f"  Compared with {work['base']} ({len(work['changes'])} changed paths)")
+            elif args.mode == "affected":
+                print("  Preview only: execution requires a Git baseline and tracked files.")
             for key, area in work["contracts"].items():
                 print(f"  {key} {area['requirements']} <- {', '.join(area['paths'])}")
             if work["fallback"]:
                 paths = work["fallback"]
-                print("  Full merge coverage: " + ", ".join(paths[:5])
+                print("  Full formal coverage: " + ", ".join(paths[:5])
                       + (f" and {len(paths)-5} more" if len(paths) > 5 else ""))
             required = work["required"]
             print(f"Required ({len(required)}), grouped by stage:")
             for stage in sorted({key.split('.')[0] for key in required}):
                 ids = [key for key in required if key.split('.')[0] == stage]
                 print(f"  {stage}: " + (", ".join(ids) if len(ids) <= 5 else f"{len(ids)} checks"))
-            if args.mode == "pr":
-                print(f"Deferred to merge: {len(work['deferred'])}.")
-            for suite, checks in work["included"].items():
-                print(f"  {suite} includes {', '.join(checks)} in the merge plan.")
             print("Use --plan --json for individual IDs.")
         return 0
     parent = args.targets / "reports"
@@ -137,9 +133,9 @@ def main():
     status, reason = "PASS", None
     signal.signal(signal.SIGTERM, signal.default_int_handler)
     try:
-        execute(args.source, args.targets, work, report)
-        if args.mode == "merge" and revision(args.source, args.mode, args.base) != rev:
-            raise Stopped("ERROR", "base, candidate or worktree changed during verification")
+        execute(args.source, work, report)
+        if args.mode == "affected" and revision(args.source, args.mode, args.base) != rev:
+            raise Stopped("ERROR", "baseline or working files changed during verification")
     except Stopped as error:
         status, reason = error.status, str(error)
     except KeyboardInterrupt:

@@ -44,7 +44,7 @@ kernel --help
 
 验证入口需要 Bash 和 Python 3.11+。执行 `./verify build` 可在上述构建前检查源码目录和依赖边界。
 
-开发中可直接提交 PR。形式化验证由开发者按需选择，普通 CI 保留 Rust、SDK 和联调检查。需要快速反馈时用 `./verify pr`，查看受影响的检查用 `./verify merge --plan`。要复核干净合并候选可执行 `./verify merge`，完整复验用 `./verify formal`。
+形式化验证是可选的本地工具，可直接提 PR。运行 `./verify formal --quick` 快速核对规则和联合回归，`./verify formal --affected --plan` 预览当前改动涉及的检查，去掉 `--plan` 执行。完整复验仍用 `./verify formal`。
 
 运行 `./verify test` 检查工作区和装配顺序，`./verify dylib` 验证插件热替换。运行 `./verify source` 可从当前提交导出含示例与验证用例的源码包。完整验收、所需工具和离线步骤见[验证指南](verification/README.md)。
 
