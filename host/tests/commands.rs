@@ -668,15 +668,21 @@ fn plugin_callbacks_resolve_across_files_without_a_prelude_import() {
     fs::write(dir.join("plugin.rs"), r#"
 use plugin_sdk::{event, service, plugin, Call, Ctx, Result, StartResult};
 mod callbacks;
-#[event(topic = "named/hello", version = "1.0", dispatch = "emit", payload = String, wire)]
+#[event("named/hello")]
 pub struct Hello;
+#[event(topic = "named/hello", version = "1.0", dispatch = "emit", payload = (), wire)]
+pub struct LegacyHello;
 #[event(topic = "named/format", version = "1.0", dispatch = "serial", payload = String, result = String, wire)]
 pub struct Format;
-#[service(key = "greeter", version = "1.0", wire)]
+#[service("greeter")]
 pub trait Greeter {
     async fn greet(&self, ctx: &Ctx<'_, Call>, name: String) -> Result<String>;
 }
-#[plugin(name = "greeter", hook_phase(Format, "before"))]
+#[service(key = "greeter", version = "1.0", wire)]
+pub trait LegacyGreeter {
+    async fn greet(&self, ctx: &Ctx<'_, Call>, name: String) -> Result<String>;
+}
+#[plugin(name = "greeter", provide(LegacyGreeterService), hook_phase(Format, "before"))]
 mod greeter {
     use super::*;
     struct Greeting;
@@ -693,8 +699,8 @@ mod greeter {
         ctx.defer(callbacks::closing);
         ctx.defer(callbacks::closed);
         ctx.once(Hello, callbacks::first, true)?;
-        let old: fn(&String) -> StartResult = callbacks::always;
-        ctx.on::<Hello>(old)?;
+        let old: fn(&()) -> StartResult = callbacks::always;
+        ctx.on::<LegacyHello>(old)?;
         ctx.on(Hello, callbacks::zero)?;
         ctx.on::<Format>(callbacks::boxed)?;
         ctx.on(Format, callbacks::boxed)?;
@@ -702,7 +708,7 @@ mod greeter {
     }
     impl Greeter for Greeting {
         async fn greet(&self, ctx: &Ctx<'_, Call>, name: String) -> Result<String> {
-            ctx.emit(Hello, name)?;
+            ctx.emit(Hello)?;
             let greeting = ctx.serial(Format, name).await?.unwrap();
             ctx.inject([], callbacks::child).await?;
             Ok(greeting)
@@ -732,11 +738,11 @@ pub fn closing(_: &Ctx<'_, Cleanup>) -> StartResult {
 pub async fn closed(_: Ctx<'_, Cleanup>) -> StartResult {
     std::fs::write("closed", "").map_err(|e| e.to_string())
 }
-pub fn first(_: &Ctx<'_, Call>, _: &String) -> StartResult {
+pub fn first(_: &Ctx<'_, Call>, _: &()) -> StartResult {
     COUNT.fetch_add(10, Relaxed);
     Ok(())
 }
-pub fn always(_: &String) -> StartResult {
+pub fn always(_: &()) -> StartResult {
     COUNT.fetch_add(1, Relaxed);
     Ok(())
 }
@@ -759,6 +765,16 @@ pub async fn format(_: &Ctx<'_, Call>, name: &String) -> Result<Option<String>> 
     install_source(dir, "named", "greeter", &dir.join("plugin.rs"));
     let metadata: Value =
         serde_json::from_slice(&fs::read(dir.join("dist/greeter/plugin.json")).unwrap()).unwrap();
+    // kernel build must expand both spellings through the image SDK. Each
+    // legacy declaration and its shorthand must describe the same contract.
+    assert_eq!(
+        metadata["contracts"]["provide"],
+        serde_json::json!([{"key":"greeter","version":"1.0","methods":["greet"]}])
+    );
+    assert_eq!(
+        metadata["observes"],
+        serde_json::json!([{"topic":"named/hello","version":"1.0"}])
+    );
     assert_eq!(
         metadata["hooks"],
         serde_json::json!([{"hook":"named/format","version":"1.0","phase":"before"}])
