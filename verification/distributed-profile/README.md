@@ -45,6 +45,30 @@ python3 -B verification/distributed-profile.py --partitions --guests --fanout --
 - 已内建驱动可省略模块设置。模块化内核用 `ROUTING_GUEST_MODULES` 依加载顺序给出文件路径，以冒号分隔。常用顺序为 `failover.ko.xz`、`net_failover.ko.xz`、`virtio_net.ko.xz`。按需要在前面加入依赖。使用 `ROUTING_GUEST_BLOCK_MODULE` 指定目录节点额外加载的 `virtio_blk.ko.xz`。支持未压缩的 `.ko` 和 `.ko.xz`。
 - 使用非默认固件搜索位置时，`ROUTING_GUEST_BIOS` 指定 BIOS 文件，`ROUTING_GUEST_FIRMWARE` 指定 QEMU 数据目录。启动前应确认工具、驱动和内核版本匹配。
 
+## 使用本机 Kubernetes 控制面
+
+准备独立的临时目录与兼容版本的 `etcd`、`kube-apiserver`、`kube-controller-manager` 和 `kubectl`。把工具所在目录填入 `KUBE_BIN`，选择测试机上的一个非回环 IPv4 地址填入 `HOST_IP`。脚本在本机启动临时控制面，按命名空间授予读取 EndpointSlice 的权限。插件从标准 SDK 构建。无需连接现有集群。
+
+~~~sh
+python3 -B verification/distributed-profile/kubernetes.py \
+  --bin-dir "$KUBE_BIN" --address "$HOST_IP" --report target/kube.json
+python3 -B verification/distributed-profile/kubernetes.py \
+  --bin-dir "$KUBE_BIN" --address "$HOST_IP" --mesh --report target/kube-mesh.json
+~~~
+
+第一组实验把控制器和 Agent 放在不同进程。第二组把一个控制器和一个 Agent 放在同一份底座上。每个表格单元表示该份底座上运行的业务插件，另外有一份底座运行目录插件。
+
+| 阶段 | w1 | c1 | w2 | w3 | 业务底座间的 TCP 连接 |
+| --- | --- | --- | --- | --- | --- |
+| 初始 | 控制器、Agent | 未接入 | Agent | 未接入 | 1 |
+| 增加入口 | 控制器、Agent | 控制器 | Agent | 未接入 | 3 |
+| 增加实例 | 控制器、Agent | 控制器 | Agent | Agent | 6 |
+| 撤下 w2 | 控制器、Agent | 控制器 | 已撤下 | Agent | 3 |
+
+在混合部署中，每一对节点都已相互授权。测试核对进程、实际加载的动态库和连接，并检查 w1、c1 看到的实例 ID 和绑定是否相同。各节点从清单得知对端地址，较小的节点 ID 发起连接。目录连接另计。
+
+实验里的 Pod 对象和就绪状态由脚本控制。EndpointSlice 由真实控制面维护。业务进程直接运行在测试机上。节点凭据与目录准入名单由实验预先准备。生产部署仍需要为新节点配置凭据，授权访问目录，并在计划下线前完成排空和交接。强制结束进程按故障处理。
+
 ## 标准宿主的验收条件
 
 - [租约插件](fixtures/registry.rs)在独立的 `kernel serve` 中运行。[发现插件](fixtures/inventory.rs)按角色查询当前租约，在读取前订阅变更，使用 `ctx.publish` 唤醒等待读取的调用。轻量 UDP 协议只在隔离环境中使用。首次启动和故障恢复都读取全量。节点代号随工作负载变化，重载发现插件不能改变本节点代号。

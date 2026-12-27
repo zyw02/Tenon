@@ -438,6 +438,7 @@ Verus 检查 `join_search` 只允许同一组授权下的重叠冷查共享一�
 | 需要保证的行为 | 检查范围 | 条件与边界 |
 | --- | --- | --- |
 | 一个节点失联不会无限占用其他节点的连接名额 | [DialBudget](../verification/DialBudget.tla) 检查同时建立的连接数和失效节点退出。[DialRetry](../verification/DialRetry.tla) 检查重试间隔和失败后恢复。[LinkSuspend](../verification/LinkSuspend.tla) 检查暂停前已发起的握手。 | 恢复要求网络、凭据最终可用且调度公平。模型不预测恢复用时。 |
+| 两个节点只建立一条双向连接 | [MeshLinks](../verification/MeshLinks.tla) 检查三个节点在不同时间收到清单、获得和撤回权限时的行为。发起连接的一端不因此获得调用权限。 | 每端各有一轮发现、授权和撤回。活性依赖授权稳定、连接可达。未覆盖重复换代和丢包。 |
 | 同一实例在本机和远端遵守相同的退出规则 | [MixedPool](../verification/MixedPool.tla) 检查请求是否命中指定实例、排空是否共享和其他实例能否继续服务。 | 实例 ID 表示一次激活。重连和重启是两种变化。 |
 | 连接和插件可以按授权启停 | [ApprovedSession](../verification/ApprovedSession.tla) 检查连接代次和释放。[NamedPeerAssembly](../verification/NamedPeerAssembly.tla) 检查提议、确认、撤回和重装。[ProfileEventSlots](../verification/ProfileEventSlots.tla) 检查事件的发送、接收和重新授权。 | 发现插件报告的地址不产生权限。远端发来的插件名必须经过本机批准。 |
 | 活动引用可以独立释放 | [ReferenceGrants](../verification/ReferenceGrants.tla) 检查对象共享和撤销。[ReferenceReservations](../verification/ReferenceReservations.tla) 检查确认之前不能调用、过期不能确认、重复确认不额外占用名额。[RelayReferenceGrants](../verification/RelayReferenceGrants.tla) 检查迟到的回执和断开时的清理。 | 过期的预留在需要名额时回收。中继清理要求原连接最终允许处理清理请求，或者原连接确认关闭。永久丢失的单步复制回执无法据此找回。 |
