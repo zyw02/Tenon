@@ -11,8 +11,97 @@ import tempfile
 
 RULES = "src/rules.rs"
 NATIVE = "native/shared/unload.rs"
+RECEIPT = "native/dylib/sdk/src/receipt.rs"
 BRIDGE = "bridge/src/rules.rs"
+PROFILE = "host/src/runtime/rules.rs"
+AFFINITY = "sdk/src/affinity_rules.rs"
 MUTATIONS = [
+    ("retire: reopen on a delayed receipt", BRIDGE, "prior || (active == 0", "(active == 0"),
+    ("retire: ignore active bindings", BRIDGE, "prior || (active == 0 &&", "prior || ("),
+    ("retire: ignore draining bindings", BRIDGE, "active == 0 && draining == 0", "active == 0"),
+    ("retire: ignore pending transfers", BRIDGE, "draining == 0 && ready == 0", "draining == 0"),
+    ("profile: allow transfer without a binding", PROFILE, "else { !handoff }", "else { true }"),
+    ("profile: drop the trusted issuer", PROFILE, "{ issuer && directory }", "{ directory }"),
+    ("profile: drop the binding directory", PROFILE, "{ issuer && directory }", "{ issuer }"),
+    ("profile: split the private extension from its store", PROFILE, "        !extension\n", "        true\n"),
+    ("profile: ignore the requested directory interface", PROFILE, "        !required || extension\n", "        true\n"),
+    ("handoff: allow a stale generation", AFFINITY, " || live != expected {", " {"),
+    ("handoff: allow an unrelated deployment key", AFFINITY,
+     "if !same_key || !same_activation", "if !same_activation"),
+    ("handoff: allow a replacement activation", AFFINITY,
+     "if !same_key || !same_activation", "if !same_key"),
+    ("handoff: bypass quiescence", AFFINITY,
+     "(Phase::Ready, Step::Activate) =>", "(Phase::Ready | Phase::Draining, Step::Activate) =>"),
+    ("handoff: ignore the retirement seal", AFFINITY, "if sealed {", "if false {"),
+    ("handoff: lose an acknowledged freeze", AFFINITY,
+     "Step::Freeze) => Decision::Draining", "Step::Freeze) => Decision::Stale"),
+    ("handoff: reuse a generation on resume", AFFINITY,
+     "Some(generation + 1)", "Some(generation)"),
+    ("handoff: freeze an exhausted generation", AFFINITY,
+     "if successor(live).is_none()", "if live == 0"),
+    ("bridge: admit a zero heartbeat", BRIDGE, "floor <= heartbeat", "0 <= heartbeat"),
+    ("bridge: expire at the first heartbeat", BRIDGE, "&& heartbeat < idle", "&& heartbeat <= idle"),
+    ("bridge: accept an unbounded silent connection", BRIDGE, "&& idle <= ceiling", "&& true"),
+    ("bridge: couple a long request to link silence", BRIDGE, "&& request <= ceiling", "&& request <= ceiling && request <= idle"),
+    ("bridge: accept a zero handshake", BRIDGE, "&& floor <= handshake", "&& true"),
+    ("image: turn an unacknowledged submitted write into cancellation", RECEIPT, "    submitted && !read_only\n}", "    false\n}"),
+    ("image: mark a failed enqueue as possibly delivered", RECEIPT, "    submitted && !read_only\n}", "    !read_only\n}"),
+    ("bridge: let a cached hint sleep past expiry", BRIDGE, "if cached_hint {\n        50", "if cached_hint {\n        100"),
+    ("bridge: drop the partial-view recheck", BRIDGE, "partial || budget < 300", "budget < 300"),
+    ("bridge: overrun the observation budget", BRIDGE, "        budget / 3\n    }", "        budget / 2\n    }"),
+    ("profile: trust an unreviewed replacement", PROFILE,
+     "!granted || (root && reviewed)\n}", "!granted || root\n}"),
+    ("profile: let a child inherit a role", PROFILE,
+     "!granted || (root && reviewed)\n}", "!granted || reviewed\n}"),
+    ("profile: reuse a routed activation after an image change", PROFILE,
+     "policy_changed || (changed && (granted || owned))", "policy_changed || (changed && owned)"),
+    ("profile: rotate an unchanged authority", PROFILE,
+     "policy_changed || (changed && (granted || owned))", "policy_changed || granted || (changed && owned)"),
+    ("profile: preserve a changed owner policy", PROFILE,
+     "policy_changed || (changed && (granted || owned))", "changed && (granted || owned)"),
+    ("bridge: confuse equal names with different image contracts", BRIDGE,
+     "address && schema && issuer && target && offered", "address && issuer && target && offered"),
+    ("bridge: mix binding targets", BRIDGE,
+     "issuer && target && offered >= requested", "issuer && offered >= requested"),
+    ("bridge: ignore the method grant", BRIDGE,
+     "offered >= requested && methods\n}", "offered >= requested\n}"),
+    ("bridge: cache an inconclusive result for a new request", BRIDGE,
+     "    locating && overlapping && unchanged\n}", "    locating && unchanged\n}"),
+    ("bridge: share an inconclusive search across permission changes", BRIDGE,
+     "    locating && overlapping && unchanged\n}", "    locating && overlapping\n}"),
+    ("bridge: skip retirement for a grant not yet visible", BRIDGE,
+     "!(pending || granted || imports || plugins || topics)", "!(pending || imports || plugins || topics)"),
+    ("bridge: forget pending retirement", BRIDGE,
+     "!(pending || granted || imports || plugins || topics)", "!(granted || imports || plugins || topics)"),
+    ("bridge: repeatedly skip a deferred provider", BRIDGE,
+     "total - (deferred - start)", "start"),
+    ("bridge: infer absence from partial results", BRIDGE,
+     "grants != 0 && grants == confirmed && unanswered == 0", "grants != 0 && unanswered == 0"),
+    ("bridge: reuse a sample after grant changes", BRIDGE,
+     "fresh && unchanged && (!locating", "fresh && (!locating"),
+    ("bridge: retain unbound calls during drain", BRIDGE,
+     "!draining || (retain_bound && bound_call)\n}",
+     "!draining || retain_bound\n}"),
+    ("bridge: retain bound calls without host opt-in", BRIDGE,
+     "!draining || (retain_bound && bound_call)\n}",
+     "!draining || bound_call\n}"),
+    ("bridge: accept a stale binding generation", BRIDGE,
+     "same_key && same_instance && offered > 0 && live == offered\n}",
+     "same_key && same_instance && offered > 0\n}"),
+    ("bridge: accept a binding for another instance", BRIDGE,
+     "same_key && same_instance && offered > 0 && live == offered\n}",
+     "same_key && offered > 0 && live == offered\n}"),
+    ("bridge: accept a binding from another domain or key", BRIDGE,
+     "same_key && same_instance && offered > 0 && live == offered\n}",
+     "same_instance && offered > 0 && live == offered\n}"),
+    ("bridge: install a withdrawn source result", BRIDGE, "current\n        && bounded", "bounded"),
+    ("bridge: skip the source capacity", BRIDGE, "current\n        && bounded", "current"),
+    ("bridge: reuse another inventory at the same revision", BRIDGE, "exact_relist && revision == previous", "revision == previous"),
+    ("bridge: permit source revision zero", BRIDGE, "&& previous != 0))", "))"),
+    ("pair unrelated providers", RULES, "!shadowed && same_name && same_provider", "!shadowed && same_name"),
+    ("bridge: roll back a pending removal", BRIDGE, "revision > pending || (revision == pending && identical)", "revision >= pending"),
+    ("bridge: ignore instance rotation", BRIDGE, "requested && same_instance && !draining\n}", "requested && !draining\n}"),
+    ("bridge: reuse withdrawn export", BRIDGE, "epoch == live_epoch && lease == live_lease\n}", "epoch == live_epoch\n}"),
     ("ignore unclassified handlers", RULES, "!configured && classified && has_async\n}", "!configured && has_async\n}"),
     ("widen a plugin with no async work", RULES,
      "!configured && classified && has_async\n}", "!configured && classified\n}"),
@@ -169,6 +258,12 @@ MUTATIONS = [
 
 
 def check(verus: str) -> None:
+    # A stale or ambiguous source marker must fail before spending a full
+    # proof run on earlier cases. Always mutate the same checked snapshot.
+    sources = {name: Path(name).read_text() for name in {m[1] for m in MUTATIONS}}
+    for label, name, original, replacement in MUTATIONS:
+        if original == replacement or sources[name].count(original) != 1:
+            raise SystemExit(f"{label}: update mutation after changing {name}")
     with tempfile.TemporaryDirectory(prefix="kernel-mutations-") as temporary:
         scratch = Path(temporary)
         (scratch / "src").mkdir()
@@ -176,14 +271,18 @@ def check(verus: str) -> None:
         shutil.copyfile(RULES, scratch / RULES)
         (scratch / NATIVE).parent.mkdir(parents=True)
         shutil.copyfile(NATIVE, scratch / NATIVE)
+        (scratch / RECEIPT).parent.mkdir(parents=True)
+        shutil.copyfile(RECEIPT, scratch / RECEIPT)
         (scratch / BRIDGE).parent.mkdir(parents=True)
         shutil.copyfile(BRIDGE, scratch / BRIDGE)
+        (scratch / PROFILE).parent.mkdir(parents=True)
+        shutil.copyfile(PROFILE, scratch / PROFILE)
+        (scratch / AFFINITY).parent.mkdir(parents=True)
+        shutil.copyfile(AFFINITY, scratch / AFFINITY)
         for source in Path("verification").glob("*.rs"):
             shutil.copyfile(source, scratch / source)
         for label, name, original, replacement in MUTATIONS:
-            source = Path(name).read_text()
-            if source.count(original) != 1:
-                raise SystemExit(f"{label}: update mutation after changing {name}")
+            source = sources[name]
             (scratch / name).write_text(source.replace(original, replacement))
             result = subprocess.run(
                 [verus, "--no-cheating", "--crate-type", "lib", "--triggers-mode", "silent",

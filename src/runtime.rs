@@ -140,6 +140,18 @@ impl KernelBuilder {
         &mut self.components
     }
 
+    /// Install a batch of SDK factories before building the kernel.
+    #[cfg(feature = "scheduling")]
+    #[doc(hidden)]
+    pub fn register_service_components(
+        &mut self,
+        batch: ComponentBatch,
+    ) -> Result<(), AssemblyError> {
+        self.components = self.components.merged(&batch)?;
+        self.require_service_channels();
+        Ok(())
+    }
+
     /// Require a channel for every service and inline listener, including
     /// future registrations. Typed providers with any async service or
     /// listener share one adaptive budget. Unknown and sync-only providers

@@ -208,6 +208,21 @@ pub trait IncrementalService {
     async fn describe(&self) -> Result<Value>;
 }
 
+#[cfg(not(plugin_image))]
+impl IncrementalServiceClient<'_> {
+    /// The local adapter is deliberately not an automatically exportable wire
+    /// service. An explicit route still needs the wire client's cancellation
+    /// and post-admission outcome semantics.
+    #[doc(hidden)]
+    pub async fn routed_request(&self, method: String, payload: Value) -> Result<Value> {
+        let charge = request_charge(&method, &payload)?;
+        crate::channel::invoke_dependency(None, &self.0, charge, move |api, ctx| {
+            api.__plugin_request(ctx, method, payload)
+        })
+        .await
+    }
+}
+
 /// Account for the full JSON body without constructing a second copy.
 #[cfg(not(plugin_image))]
 #[doc(hidden)]

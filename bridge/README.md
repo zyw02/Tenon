@@ -1,18 +1,24 @@
 # 跨进程与跨设备动态装配
 
-`aios-bridge` 是宿主按需引入的节点模块。每个节点管理一个产品作用域。宿主决定哪些服务能被对端使用、哪些插件可由对端启停。插件仍在本地通过 `ctx` 声明依赖和调用服务。服务上线、换版、撤回或连接中断时，内核重新装配受影响的依赖分支。
+`bridge` 是宿主按需引入的节点模块。每个节点管理一个产品作用域。宿主决定哪些服务能被对端使用、哪些插件可由对端启停。插件仍在本地通过 `ctx` 声明依赖和调用服务。服务上线、换版、撤回或连接中断时，内核重新装配受影响的依赖分支。
 
 例如，设备上有格式化插件，控制端有查询服务。控制端可以远程启用该插件，设备在执行过程中又能回调控制端的查询服务。控制端停用插件后，依赖格式化服务的本地组件自动进入等待。控制端的查询服务继续运行。
 
 [可运行的 Rust 示例](examples/node.rs) · [Cordis 与 DSH 示例](verification/cordis-peer.mjs) · [节点协议与异常处理](../docs/ctx-sdk/node-link.md) · [原有 ctx 信封](../docs/ctx-sdk/protocol.md)
 
+通过可选功能 `routing`，常驻 Rust 插件可[发现实例、等待变化和定向调用](../docs/ctx-sdk/distributed-routing.md)。选哪个实例、是否保存任务归属，都由上层插件决定。节点来源也由普通插件通过 `ctx.provide_named::<NodeSourceService>` 提供。宿主用 `Network::follow` 或 `Node::follow_members` 选择允许的来源，独立审查节点身份、池权限和传输配置。详见[节点发现插件](../docs/ctx-sdk/distributed-routing.md#用普通插件发现节点)。
+
+本版的 Rust 包名为 `bridge`，可执行文件为 `bridge-node` 和 `bridge-worker`。配置使用 `bridge/spawn`、`bridge/listen`、`bridge/dial`。子进程接收 `BRIDGE_ID`、`BRIDGE_SCOPE`、`BRIDGE_PEER`。Python 入口为 `bridge.py`，Swift 类型为 `Bridge`，Go 模块为 `git.xiling.dev/Tenon/kernel/bridge/go`。节点 Hello 与 TLS ALPN 使用 `bridge/1`。从带项目前缀的版本迁移时，应同步更新通信两端、启动脚本、配置和各语言适配器。握手标识不匹配会拒绝连接。SDK 的 [S3 服务调用信封](../sdk/src/envelope.rs)仍使用 `protocolVersion = "0.1"`，原生动态库入口符号保持原样。
+
+标准动态库宿主可直接运行 `kernel serve --profile NAME`。它在本机批准的 Profile 中选择来源、证书、池和目录。`Network::follow_plugin` 绑定本机指定根插件提供的 `NodeSourceService`，独立的本地策略把节点清单映射成许可。详见[标准宿主配置](../docs/ctx-sdk/distributed-routing.md#用标准宿主按-profile-启动)。下面的命令用于可选的 Bridge 工具。
+
 ## 直接运行配置
 
-AIOS 自带的 [aios-node](src/bin/aios-node.rs) 可以编排多个运行时。以下示例只用本机管道、Rust 工具链及 /usr/bin/python3（3.11 以上）。从仓库或扩展版离线包根目录执行。
+AIOS 自带的 [bridge-node](src/bin/bridge-node.rs) 可以编排多个运行时。以下示例只用本机管道、Rust 工具链及 /usr/bin/python3（3.11 以上）。从仓库或扩展版离线包根目录执行。
 
 ```sh
 cargo run --offline --locked --manifest-path bridge/Cargo.toml --no-default-features \
-  --features cli --bin aios-node -- run bridge/examples/assembly.json --stdio
+  --features cli --bin bridge-node -- run bridge/examples/assembly.json --stdio
 ```
 
 [示例配置](examples/assembly.json) 启动两个独立的 Python 进程。database 运行 store 并提供 lookup 服务。frontend 的 format 插件依赖 lookup，满足依赖后才会发布 render 服务。中继进程无需链接任一业务插件。新接入的运行时由本机配置指定可执行文件，网络对端只能选择已开放的插件别名。
@@ -72,8 +78,8 @@ trait Lookup {
 | --- | --- |
 | id、scope、isolate | 节点标识、产品作用域、禁止跨连接共享的本地服务键。未指定 scope 时使用 id。 |
 | rows[].id、name、config、disabled | 唯一行标识、插件或连接名称、参数和禁用标记。插件名可写本地工厂名或 `连接行标识:远端别名`。同一别名在同一条连接上只有一份配置。 |
-| aios-bridge/spawn | 受监督的本机进程。driver 中的 program、args、cwd、env 均来自本机。相对路径以配置文件目录为准。默认清空继承环境、故障后重启，可用 restart 关闭重启。 |
-| aios-bridge/listen 与 aios-bridge/dial | 同机 Unix 套接字使用 address 为 `unix:app.sock` 和对端 uid。跨设备使用 `tls://主机:端口`，tls 包含 ca、chain 数组、key、peer 四项 DER 路径，拨号方另配 server 证书名。 |
+| bridge/spawn | 受监督的本机进程。driver 中的 program、args、cwd、env 均来自本机。相对路径以配置文件目录为准。默认清空继承环境、故障后重启，可用 restart 关闭重启。 |
+| bridge/listen 与 bridge/dial | 同机 Unix 套接字使用 address 为 `unix:app.sock` 和对端 uid。跨设备使用 `tls://主机:端口`，tls 包含 ca、chain 数组、key、peer 四项 DER 路径，拨号方另配 server 证书名。 |
 | discover、private | 产品连接行默认启用发现。本地已登记的 wire 契约按名称、版本和方法匹配。private 可排除指定服务或事件。直接使用 NodeBuilder 时默认仅开放显式授权项，由 `Peer::discover()` 开启发现。 |
 | allow、transit、takeover | 分别控制对端可启停的本地工厂、是否允许中继、同名连接能否接管。默认均关闭。两侧均允许中继时才自动转发。接管前先完成身份及作用域验证，再撤销旧代次。 |
 
@@ -88,29 +94,29 @@ Rust 宿主也可用 `node.set_peer_enabled("database", false).await?` 临时停
 | 端点 | 接入方式 | 范围 |
 | --- | --- | --- |
 | [Node.js 或 Bun](examples/lang/worker.mjs) | [Cordis 适配器](cordis/index.mjs) | 服务、回调、事件及异步 Hook。可接入 DSH 的 Cordis 实现。 |
-| [Python](examples/lang/worker.py) | [asyncio](python/aios_bridge.py) | 服务、反向调用、配置切换及卸载。 |
+| [Python](examples/lang/worker.py) | [asyncio](python/bridge.py) | 服务、反向调用、配置切换及卸载。 |
 | [Go](go/cmd/worker/main.go) | [Go 模块](go/bridge.go) | 服务、反向调用、配置切换及卸载。 |
-| [Swift](examples/lang/Worker.swift) | [Swift 6](swift/AIOSBridge.swift) | 服务、反向调用、配置切换及卸载。 |
+| [Swift](examples/lang/Worker.swift) | [Swift 6](swift/Bridge.swift) | 服务、反向调用、配置切换及卸载。 |
 
-后三种语言的示例使用各自的标准库，提供服务级接入。事件总线接口适用于 Rust 和 Cordis。宿主可将同一组语言插件放到独立机器上。编译 `cargo build --offline --locked --manifest-path bridge/Cargo.toml --features process --bin aios-worker`，启动 `aios-worker worker.json`。配置含 id、peer、scope、address、tls 和 driver，tls.server 存在时主动拨号，否则监听。[示例](verification/worker.py)展示两种方向。身份验证后才启动本地程序。每条运行时连接使用一个进程，可运行多个已登记插件。
+后三种语言的示例使用各自的标准库，提供服务级接入。事件总线接口适用于 Rust 和 Cordis。宿主可将同一组语言插件放到独立机器上。编译 `cargo build --offline --locked --manifest-path bridge/Cargo.toml --features process --bin bridge-worker`，启动 `bridge-worker worker.json`。配置含 id、peer、scope、address、tls 和 driver，tls.server 存在时主动拨号，否则监听。[示例](verification/worker.py)展示两种方向。身份验证后才启动本地程序。每条运行时连接使用一个进程，可运行多个已登记插件。
 
 ## Rust 宿主接入
 
-宿主依赖 `aios-bridge`。只用内核和 SDK 的产品无需依赖本模块。下例默认启用跨设备通信，假设底座源码目录为 `../kernel`。请按实际位置调整两处 `path`。应用的 `tls` 特性显式传递给节点模块，确保[完整示例](examples/node.rs)中的条件编译和依赖一致。本机通信可使用 `cargo build --no-default-features` 排除 TLS。
+宿主依赖 `bridge`。只用内核和 SDK 的产品无需依赖本模块。以下配置适用于与 `kernel` 同级的应用，默认启用跨设备通信。应用的 `tls` 特性显式传递给节点模块，确保[完整示例](examples/node.rs)中的条件编译和依赖一致。本机通信可使用 `cargo build --no-default-features` 排除 TLS。
 
 ```toml
 [features]
 default = ["tls"]
-tls = ["aios-bridge/tls"]
+tls = ["bridge/tls"]
 
 [dependencies]
-aios-bridge = { path = "../kernel/bridge", default-features = false }
+bridge = { path = "../kernel/bridge", default-features = false }
 plugin-sdk = { path = "../kernel/sdk", features = ["wire"] }
 tokio = { version = "1", features = ["macros", "rt", "time", "net"] }
 serde_json = "1"
 ```
 
-如需在独立项目中原样运行示例，将 `bridge/examples/node.rs` 复制为 `src/main.rs`，并将 `bridge/examples/node/` 整个目录复制到 `src/node/`。使用带离线依赖的源码包时，从解压目录执行 `cargo build --offline --manifest-path ../应用目录/Cargo.toml`，使 Cargo 可以读取包内的依赖来源配置。以下片段仅展示关键设置。
+如需在独立项目中原样运行示例，将 `bridge/examples/node.rs` 复制为 `src/main.rs`，并将 `bridge/examples/node/` 整个目录复制到 `src/node/`。离线使用时将解压后的 SDK 根目录命名为 `kernel`，并从 SDK 根目录调用 `cargo build --offline --manifest-path ../应用目录/Cargo.toml`，使 Cargo 可以读取包内的依赖来源配置。以下片段仅展示关键设置。
 
 **控制端**本地选用 `lookup` 和 `report`。`report` 依赖 `render`，服务未出现时由内核等待。
 
@@ -208,6 +214,6 @@ const topics = {
 
 ## 设计依据与范围
 
-参考 Rutis 源码提交 f2bc17c7 的[节点方案](https://github.com/arcships/rutis/blob/f2bc17c7a5303a72f8644dda4f812452f0e228a7/docs/guide/nodes.md)、[服务发布和撤回](https://github.com/arcships/rutis/blob/f2bc17c7a5303a72f8644dda4f812452f0e228a7/crates/rutis-bridge/src/session/plugin/services.rs)及[远端装配](https://github.com/arcships/rutis/blob/f2bc17c7a5303a72f8644dda4f812452f0e228a7/crates/rutis-bridge/src/session/plugin/rows.rs)。沿用以连接管理远程服务与装配关系的思路，在 AIOS 内核中将远程依赖注册为受管服务。AIOS 采用独立的 `aios-bridge/1` 传输协议，保留 SDK 0.4.0 和 S3 0.1 的字段。构建和运行均无需安装 Rutis。独立的 Protocol 5 适配器仅用于对接外部服务，不参与上述原生功能。
+参考 Rutis 源码提交 f2bc17c7 的[节点方案](https://github.com/arcships/rutis/blob/f2bc17c7a5303a72f8644dda4f812452f0e228a7/docs/guide/nodes.md)、[服务发布和撤回](https://github.com/arcships/rutis/blob/f2bc17c7a5303a72f8644dda4f812452f0e228a7/crates/rutis-bridge/src/session/plugin/services.rs)及[远端装配](https://github.com/arcships/rutis/blob/f2bc17c7a5303a72f8644dda4f812452f0e228a7/crates/rutis-bridge/src/session/plugin/rows.rs)。沿用以连接管理远程服务与装配关系的思路，在 AIOS 内核中将远程依赖注册为受管服务。AIOS 采用独立的 `bridge/1` 传输协议，保留 SDK 0.4.0 和 S3 0.1 的字段。构建和运行均无需安装 Rutis。独立的 Protocol 5 适配器仅用于对接外部服务，不参与上述原生功能。
 
 此版本覆盖已知节点和已登记插件。节点地址、受信身份、工厂和授权由宿主提供。自动发现设备、跨节点事务、离线消息持久化、插件包下发以及证书自动轮换均在范围之外。

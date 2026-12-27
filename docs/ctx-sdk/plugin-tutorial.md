@@ -10,7 +10,7 @@ Rust 插件统一使用 `plugin-sdk`。本例将目录服务和报告插件以�
 | 接入现有 DSH JS/TS 插件 | [Cordis 兼容接口](compatibility.md) |
 
 <!-- repository-only -->
-多个进程或设备共同装配时，使用 [`aios-bridge` 的 `NodeConfig`](../../bridge/README.md)。
+多个进程或设备共同装配时，使用 [`bridge` 的 `NodeConfig`](../../bridge/README.md)。
 <!-- /repository-only -->
 
 ## 1. 准备宿主和 SDK

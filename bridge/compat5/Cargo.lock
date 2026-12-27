@@ -3,7 +3,16 @@
 version = 4
 
 [[package]]
-name = "aios-bridge"
+name = "block-buffer"
+version = "0.12.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d2f6c7dbe95a6ed67ad9f18e57daf93a2f034c524b99fd2b76d18fdfeb6660aa"
+dependencies = [
+ "hybrid-array",
+]
+
+[[package]]
+name = "bridge"
 version = "0.1.0"
 dependencies = [
  "futures-util",
@@ -16,10 +25,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "aios-bridge-compat5"
+name = "bridge-compat5"
 version = "0.1.0"
 dependencies = [
- "aios-bridge",
+ "bridge",
  "futures-util",
  "plugin-sdk",
  "serde",
@@ -29,15 +38,6 @@ dependencies = [
  "tokio-rustls",
  "tokio-tungstenite",
  "tokio-util",
-]
-
-[[package]]
-name = "block-buffer"
-version = "0.12.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d2f6c7dbe95a6ed67ad9f18e57daf93a2f034c524b99fd2b76d18fdfeb6660aa"
-dependencies = [
- "hybrid-array",
 ]
 
 [[package]]

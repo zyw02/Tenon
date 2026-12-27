@@ -64,6 +64,8 @@ pub use runtime::{
 };
 #[cfg(feature = "joint-scheduling")]
 pub use scheduling::ExecutionLanes;
+#[cfg(feature = "queue-metrics")]
+pub use scheduling::QueueWait;
 #[cfg(all(feature = "ctx", feature = "contract-metadata", feature = "scheduling"))]
 #[doc(hidden)]
 pub use scheduling::loan::InvocationScope;
@@ -77,6 +79,8 @@ pub use scheduling::{
 };
 #[cfg(feature = "scheduling")]
 pub use service::FlowGrant;
+#[cfg(all(feature = "ctx", feature = "scheduling"))]
+pub use service::InvocationGrant;
 #[doc(hidden)]
 pub use service::ServiceContinuation;
 #[cfg(all(feature = "ctx", feature = "scheduling"))]

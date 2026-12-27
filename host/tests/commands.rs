@@ -92,6 +92,83 @@ fn start_with(mut command: Command, dir: &Path, profile: &str) -> Resident {
 
 #[test]
 #[ignore = "requires PLUGIN_SDK_HOME from kernel prepare and rustc on PATH"]
+fn linked_sdk_contracts_follow_the_manifest_even_with_type_aliases() {
+    let work =
+        Workspace(std::env::temp_dir().join(format!("kernel records {}", std::process::id())));
+    let dir = &work.0;
+    fs::create_dir(dir).unwrap();
+    // Build through the stock SDK, including linker collection. Looking at the
+    // public JSON alone would miss stray records retained in the shared rlib.
+    for (fields, expected) in [
+        ("", vec![]),
+        ("provide(Source)", vec!["ctx.node-source"]),
+        (
+            "provide(Store, plugin_sdk::affinity::BindingHandoffService)",
+            vec!["ctx.binding-handoff", "ctx.binding-store"],
+        ),
+        (
+            "optional(plugin_sdk::affinity::BindingStoreService)",
+            vec!["ctx.binding-store"],
+        ),
+        (
+            r#"inject_named(Source, "first"), inject_named(plugin_sdk::routing::NodeSourceService, "second")"#,
+            vec!["ctx.node-source"],
+        ),
+        (
+            "provide(Source, Store)",
+            vec!["ctx.binding-store", "ctx.node-source"],
+        ),
+    ] {
+        let source = format!(
+            r#"
+            use plugin_sdk::prelude::*;
+            type Source = plugin_sdk::routing::NodeSourceService;
+            type Store = plugin_sdk::affinity::BindingStoreService;
+            #[plugin(name = "records", {fields})]
+            pub fn apply(_ctx: &mut Ctx<'_, Setup>) -> StartResult {{ Ok(()) }}
+        "#
+        );
+        fs::write(dir.join("records.rs"), source).unwrap();
+        let output = prepared_kernel()
+            .current_dir(dir)
+            .args(["build", "records", "--src", "records.rs"])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{fields}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let file = fs::File::open(dir.join("dist/records/records.so")).unwrap();
+        let mut shapes = dylib_loader::services::read_contracts(&file).unwrap();
+        shapes.sort_by(|a, b| a.key.cmp(&b.key));
+        assert_eq!(
+            shapes.iter().map(|s| s.key.as_str()).collect::<Vec<_>>(),
+            expected,
+            "{fields}"
+        );
+        for shape in shapes {
+            let methods = match shape.key.as_str() {
+                "ctx.node-source" => vec![("next", 1)],
+                "ctx.binding-store" => vec![("claim", 2), ("close", 1), ("lookup", 1)],
+                "ctx.binding-handoff" => vec![("advance", 2), ("seal", 1)],
+                _ => unreachable!(),
+            };
+            assert_eq!(
+                shape
+                    .methods
+                    .iter()
+                    .map(|(k, v)| (k.as_str(), *v))
+                    .collect::<Vec<_>>(),
+                methods
+            );
+            assert!(shape.affinity.is_empty());
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires PLUGIN_SDK_HOME from kernel prepare and rustc on PATH"]
 fn admission_checks_the_locked_profile_and_preserves_compiled_contracts() {
     let work =
         Workspace(std::env::temp_dir().join(format!("kernel admission {}", std::process::id())));

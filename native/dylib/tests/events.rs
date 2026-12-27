@@ -68,6 +68,7 @@ fn topic<E: plugin_sdk::Event>(mode: &str) -> EventShape {
 fn description() -> Description {
     let mut d = Description::new("bridge");
     d.provide.push(Shape {
+        affinity: Default::default(),
         key: PortService::KEY.into(),
         version: PortService::VERSION.into(),
         methods: PortService::ARITIES

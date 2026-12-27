@@ -138,6 +138,9 @@ fn compile_host(examples: bool, portable: bool) -> Result<Build> {
         .env("RUSTFLAGS", "-Cprefer-dynamic")
         .env("PLUGIN_PORTABLE_HOST", "1")
         .env_remove("CARGO_ENCODED_RUSTFLAGS");
+    if !cfg!(feature = "bridge") {
+        cargo.arg("--no-default-features");
+    }
     if examples {
         cargo.args(["--features", "examples"]);
     }
@@ -270,6 +273,7 @@ fn compile_kit(home: &Path, examples: bool) -> Result<()> {
                     "libzmij-",
                     "libmemchr-",
                     "libmio-",
+                    "libsocket2-",
                     "libsignal_hook_registry-",
                     "liblibc-",
                     "liberrno-",

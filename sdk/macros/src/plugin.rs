@@ -11,6 +11,7 @@ pub fn expand(
     use syn::parse::Parser;
     let mut name: Option<LitStr> = None;
     let mut declarations = Vec::new();
+    let mut services = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
     let parser = syn::meta::parser(|meta| {
         let key = meta
@@ -54,6 +55,7 @@ pub fn expand(
                 return Err(meta.error("expected service type and a valid binding name"));
             }
             if image {
+                services.push(path.clone());
                 declarations.push(quote!(.#key::<#path>(#alias)));
             } else {
                 let method = if key == "optional_named" {
@@ -95,6 +97,9 @@ pub fn expand(
         }
         for path in paths {
             if image {
+                if key == "provide" || key == "inject" || key == "optional" {
+                    services.push(path.clone());
+                }
                 declarations.push(quote!(.#key::<#path>()));
                 continue;
             }
@@ -126,7 +131,9 @@ pub fn expand(
         } else {
             quote!(::#sdk::export_services!(plugin_manifest, apply);)
         };
+        let records = crate::image::declared_records(&services, sdk);
         return Ok(quote! {
+            #records
             #entry
             pub fn plugin_manifest() -> ::#sdk::services::Description {
                 ::#sdk::services::Description::new(#name) #(#declarations)*

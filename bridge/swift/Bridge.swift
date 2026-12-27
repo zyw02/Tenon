@@ -126,7 +126,7 @@ private struct Frame: Sendable {
     }
 }
 
-public actor AIOSBridge {
+public actor Bridge {
     private let id, peer, scope: String
     private let plugins: [String: Plugin]
     private let output: FileHandle
@@ -157,8 +157,8 @@ public actor AIOSBridge {
     }
     public static func stdio(_ plugins: [String: Plugin]) async throws {
         let env = ProcessInfo.processInfo.environment
-        let endpoint = try AIOSBridge(id: env["AIOS_BRIDGE_ID"] ?? "", scope: env["AIOS_BRIDGE_SCOPE"] ?? "",
-            peer: env["AIOS_BRIDGE_PEER"] ?? "", output: .standardOutput, plugins: plugins)
+        let endpoint = try Bridge(id: env["BRIDGE_ID"] ?? "", scope: env["BRIDGE_SCOPE"] ?? "",
+            peer: env["BRIDGE_PEER"] ?? "", output: .standardOutput, plugins: plugins)
         try await endpoint.serve(.standardInput)
     }
 
@@ -356,7 +356,7 @@ public actor AIOSBridge {
         if epoch == 0 {
             let h = try object(f.payload)
             guard f.tag == 1, f.seq == 0, h["sender"] as? String == peer, h["recipient"] as? String == id,
-                  h["protocol"] as? String == "aios-bridge/1", let v = h["epoch"] as? UInt64, v > 0,
+                  h["protocol"] as? String == "bridge/1", let v = h["epoch"] as? UInt64, v > 0,
                   let s = h["scope"] as? String, valid(s), let n = h["maxFrame"] as? Int, n >= 1024 else {
                 throw PeerError.invalid
             }
@@ -394,7 +394,7 @@ public actor AIOSBridge {
     /// Serve one authenticated connection. The caller owns the handles.
     public func serve(_ input: FileHandle) async throws {
         guard !closed, epoch == 0 else { throw PeerError.invalid }
-        try write(1, 0, ["protocol": "aios-bridge/1", "sender": id, "recipient": peer,
+        try write(1, 0, ["protocol": "bridge/1", "sender": id, "recipient": peer,
                          "epoch": 1, "maxFrame": limit, "scope": scope])
         do {
             while !closed {

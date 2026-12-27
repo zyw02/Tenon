@@ -21,7 +21,7 @@ use plugin_sdk::{
 };
 use serde::{Serialize, de::DeserializeOwned};
 
-pub(crate) const HUB: Id = "aios.bridge.events";
+pub(crate) const HUB: Id = "bridge.events";
 pub(crate) const INBOX: u64 = u64::MAX;
 
 #[derive(Serialize, serde::Deserialize)]
@@ -178,12 +178,7 @@ impl Peer {
     }
 }
 
-#[plugin_sdk::service(
-    key = "aios.bridge.inbox",
-    version = "1.0",
-    accessor = "bridge_inbox",
-    wire
-)]
+#[plugin_sdk::service(key = "bridge.inbox", version = "1.0", accessor = "bridge_inbox", wire)]
 trait Inbox {
     async fn deliver(&self, ctx: &Ctx<'_, Call>, message: Value) -> Result<Value>;
     async fn proceed(&self, ticket: String) -> Result<Value>;

@@ -5,7 +5,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "python"))
-from aios_bridge import Plugin, Service, stdio  # noqa: E402
+from bridge import Plugin, Service, stdio  # noqa: E402
 
 
 class Render:

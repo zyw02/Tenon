@@ -17,6 +17,6 @@ private struct Renderer: Handler {
             guard ["blue", "green"].contains(color) else { throw PeerError.rejected }
             return Renderer(color: color)
         }
-        try await AIOSBridge.stdio(["format": render])
+        try await Bridge.stdio(["format": render])
     }
 }

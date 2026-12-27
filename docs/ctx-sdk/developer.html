@@ -56,11 +56,11 @@ article{margin:1rem 0;padding:clamp(1rem,3vw,2.1rem)}[id]{scroll-margin-top:1rem
 <body id="top">
 <header><div class="bar"><span class="brand">Kernel</span></div></header>
 <div class="frame">
-<details class="rail" open><summary>文档目录</summary><nav aria-label="文档目录"><a class="ctx-shortcut" href="#ctx--ctx-methods">ctx 方法总表（81）</a><div class="nav-group"><p>开发手册</p><details open><summary><a href="#handbook-plugins">使用 plugin-sdk 开发 Rust 插件</a></summary><ul><li><a href="#handbook-plugins--运行随附示例">运行随附示例</a></li><li><a href="#handbook-plugins--1-选择或定义服务接口">1. 选择或定义服务接口</a></li><li><a href="#handbook-plugins--2-实现并注册服务">2. 实现并注册服务</a></li><li><a href="#handbook-plugins--3-从另一个插件调用服务">3. 从另一个插件调用服务</a></li><li><a href="#handbook-plugins--4-发布事件与调用-hook">4. 发布事件与调用 Hook</a></li></ul></details><details open><summary><a href="#handbook-runtime">构建、加载与更新插件</a></summary><ul><li><a href="#handbook-runtime--5-构建插件">5. 构建插件</a></li><li><a href="#handbook-runtime--6-配置并安装插件">6. 配置并安装插件</a></li><li><a href="#handbook-runtime--7-启动宿主并验证调用">7. 启动宿主并验证调用</a></li><li><a href="#handbook-runtime--8-在运行期间新增服务或替换实现">8. 在运行期间新增服务或替换实现</a></li></ul></details><details open><summary><a href="#handbook-host">宿主与跨进程接入</a></summary><ul><li><a href="#handbook-host--源码与构建范围">源码与构建范围</a></li><li><a href="#handbook-host--底座进程入口">底座进程入口</a></li><li><a href="#handbook-host--在应用中嵌入宿主">在应用中嵌入宿主</a></li><li><a href="#handbook-host--内置-rust-插件">内置 Rust 插件</a></li><li><a href="#handbook-host--动态库加载器与契约登记">动态库加载器与契约登记</a></li><li><a href="#handbook-host--跨进程装配">跨进程装配</a></li><li><a href="#handbook-host--跨进程-hook">跨进程 Hook</a></li><li><a href="#handbook-host--cordis-插件">Cordis 插件</a></li></ul></details></div><div class="nav-group"><p>SDK 接口</p><details open><summary><a href="#sdk">SDK 接口参考</a></summary><ul><li><a href="#sdk--01　接口索引">01　接口索引</a></li><li><a href="#sdk--02　基础类型与返回值">02　基础类型与返回值</a></li><li><a href="#sdk--03　服务与事件契约">03　服务与事件契约</a></li><li><a href="#sdk--04　插件入口与声明">04　插件入口与声明</a></li><li><a href="#sdk--05　宿主装配">05　宿主装配</a></li><li><a href="#sdk--06　实例生命周期与资源">06　实例生命周期与资源</a></li><li><a href="#sdk--07　并发与资源">07　并发与资源</a></li><li><a href="#sdk--08　服务调用与通信">08　服务调用与通信</a></li><li><a href="#sdk--09　错误处理">09　错误处理</a></li><li><a href="#sdk--10　js--ts-接口">10　JS / TS 接口</a></li><li><a href="#sdk--11　节点连接与远程装配">11　节点连接与远程装配</a></li><li><a href="#sdk--12　节点间事件与-hook">12　节点间事件与 Hook</a></li></ul></details><details open><summary><a href="#ctx">ctx 运行时上下文</a></summary><ul><li><a href="#ctx--ctx-方法总表">ctx 方法总表</a></li><li><a href="#ctx--01　接口索引">01　接口索引</a></li><li><a href="#ctx--02　实例配置与作用域">02　实例、配置与作用域</a></li><li><a href="#ctx--03　服务与属性">03　服务与属性</a></li><li><a href="#ctx--04　局部挂载与依赖注入">04　局部挂载与依赖注入</a></li><li><a href="#ctx--05　事件与-hook">05　事件与 Hook</a></li><li><a href="#ctx--06　任务与定时器">06　任务与定时器</a></li><li><a href="#ctx--07　清理与日志">07　清理与日志</a></li><li><a href="#ctx--08　上下文错误类型">08　上下文错误类型</a></li><li><a href="#ctx--09　js--ts-上下文">09　JS / TS 上下文</a></li></ul></details><details open><summary><a href="#release-api">内置构建与接口范围</a></summary><ul><li><a href="#release-api--1-从契约到一次调用">1. 从契约到一次调用</a></li><li><a href="#release-api--2-插件入口与声明">2. 插件入口与声明</a></li><li><a href="#release-api--3-ctx-的阶段与权限">3. ctx 的阶段与权限</a></li><li><a href="#release-api--4-事件与-hook">4. 事件与 Hook</a></li><li><a href="#release-api--5-构建与互操作">5. 构建与互操作</a></li><li><a href="#release-api--6-支持边界">6. 支持边界</a></li></ul></details><details open><summary><a href="#dylib-api">动态库构建与接口边界</a></summary><ul><li><a href="#dylib-api--1-插件入口与声明">1. 插件入口与声明</a></li><li><a href="#dylib-api--2-服务契约与调用">2. 服务契约与调用</a></li><li><a href="#dylib-api--3-事件与-hook">3. 事件与 Hook</a></li><li><a href="#dylib-api--4-宿主装载与生命周期">4. 宿主装载与生命周期</a></li><li><a href="#dylib-api--5-能力边界与完整签名">5. 能力边界与完整签名</a></li></ul></details></div><div class="nav-group"><p>专题参考</p><details open><summary><a href="#protocol">跨进程服务调用与错误处理</a></summary><ul><li><a href="#protocol--1-调用方式">1. 调用方式</a></li><li><a href="#protocol--2-超时与取消">2. 超时与取消</a></li><li><a href="#protocol--3-错误处理">3. 错误处理</a></li><li><a href="#protocol--4-消息信封">4. 消息信封</a></li><li><a href="#protocol--5-校验规则">5. 校验规则</a></li></ul></details><details open><summary><a href="#channels">插件并发控制</a></summary><ul><li><a href="#channels--1-声明-provider-能力">1. 声明 provider 能力</a></li><li><a href="#channels--2-配置产品额度">2. 配置产品额度</a></li><li><a href="#channels--3-调用如何取得执行名额">3. 调用如何取得执行名额</a></li><li><a href="#channels--4-排队取消与重试">4. 排队、取消与重试</a></li><li><a href="#channels--5-查看运行状态">5. 查看运行状态</a></li><li><a href="#channels--6-js-与-rust-混合运行">6. JS 与 Rust 混合运行</a></li></ul></details><details open><summary><a href="#compatibility">Cordis 兼容范围</a></summary><ul><li><a href="#compatibility--1-接口对应关系">1. 接口对应关系</a></li><li><a href="#compatibility--2-可以保持的语义">2. 可以保持的语义</a></li><li><a href="#compatibility--3-跨语言调用的限制">3. 跨语言调用的限制</a></li><li><a href="#compatibility--4-跨语言部署">4. 跨语言部署</a></li></ul></details><details open><summary><a href="#quickstart">Rust 插件快速入门</a></summary><ul><li><a href="#quickstart--1-定义契约并实现服务">1. 定义契约并实现服务</a></li><li><a href="#quickstart--2-选择依赖的生效范围">2. 选择依赖的生效范围</a></li><li><a href="#quickstart--3-隔离同名服务">3. 隔离同名服务</a></li><li><a href="#quickstart--4-控制服务并发">4. 控制服务并发</a></li><li><a href="#quickstart--5-与-cordis-插件协作">5. 与 Cordis 插件协作</a></li></ul></details><details open><summary><a href="#manifest">插件清单与运行配置</a></summary><ul><li><a href="#manifest--1-插件声明与清单字段">1. 插件声明与清单字段</a></li><li><a href="#manifest--2-从-rust-声明生成清单">2. 从 Rust 声明生成清单</a></li><li><a href="#manifest--3-插件并发声明">3. 插件并发声明</a></li><li><a href="#manifest--4-产品运行配置">4. 产品运行配置</a></li><li><a href="#manifest--5-格式与组合校验">5. 格式与组合校验</a></li></ul></details></div></nav></details>
+<details class="rail" open><summary>文档目录</summary><nav aria-label="文档目录"><a class="ctx-shortcut" href="#ctx--ctx-methods">ctx 方法总表（88）</a><div class="nav-group"><p>开发手册</p><details open><summary><a href="#handbook-plugins">使用 plugin-sdk 开发 Rust 插件</a></summary><ul><li><a href="#handbook-plugins--运行随附示例">运行随附示例</a></li><li><a href="#handbook-plugins--1-选择或定义服务接口">1. 选择或定义服务接口</a></li><li><a href="#handbook-plugins--2-实现并注册服务">2. 实现并注册服务</a></li><li><a href="#handbook-plugins--3-从另一个插件调用服务">3. 从另一个插件调用服务</a></li><li><a href="#handbook-plugins--4-发布事件与调用-hook">4. 发布事件与调用 Hook</a></li></ul></details><details open><summary><a href="#handbook-runtime">构建、加载与更新插件</a></summary><ul><li><a href="#handbook-runtime--5-构建插件">5. 构建插件</a></li><li><a href="#handbook-runtime--6-配置并安装插件">6. 配置并安装插件</a></li><li><a href="#handbook-runtime--7-启动宿主并验证调用">7. 启动宿主并验证调用</a></li><li><a href="#handbook-runtime--8-在运行期间新增服务或替换实现">8. 在运行期间新增服务或替换实现</a></li></ul></details><details open><summary><a href="#handbook-host">宿主与跨进程接入</a></summary><ul><li><a href="#handbook-host--源码与构建范围">源码与构建范围</a></li><li><a href="#handbook-host--底座进程入口">底座进程入口</a></li><li><a href="#handbook-host--在应用中嵌入宿主">在应用中嵌入宿主</a></li><li><a href="#handbook-host--内置-rust-插件">内置 Rust 插件</a></li><li><a href="#handbook-host--动态库加载器与契约登记">动态库加载器与契约登记</a></li><li><a href="#handbook-host--跨进程装配">跨进程装配</a></li><li><a href="#handbook-host--跨进程-hook">跨进程 Hook</a></li><li><a href="#handbook-host--cordis-插件">Cordis 插件</a></li></ul></details></div><div class="nav-group"><p>SDK 接口</p><details open><summary><a href="#sdk">SDK 接口参考</a></summary><ul><li><a href="#sdk--01　接口索引">01　接口索引</a></li><li><a href="#sdk--02　基础类型与返回值">02　基础类型与返回值</a></li><li><a href="#sdk--03　服务与事件契约">03　服务与事件契约</a></li><li><a href="#sdk--04　插件入口与声明">04　插件入口与声明</a></li><li><a href="#sdk--05　宿主装配">05　宿主装配</a></li><li><a href="#sdk--06　实例生命周期与资源">06　实例生命周期与资源</a></li><li><a href="#sdk--07　并发与资源">07　并发与资源</a></li><li><a href="#sdk--08　服务调用与通信">08　服务调用与通信</a></li><li><a href="#sdk--09　错误处理">09　错误处理</a></li><li><a href="#sdk--10　js--ts-接口">10　JS / TS 接口</a></li><li><a href="#sdk--11　节点连接与远程装配">11　节点连接与远程装配</a></li><li><a href="#sdk--12　节点间事件与-hook">12　节点间事件与 Hook</a></li></ul></details><details open><summary><a href="#ctx">ctx 运行时上下文</a></summary><ul><li><a href="#ctx--ctx-方法总表">ctx 方法总表</a></li><li><a href="#ctx--01　接口索引">01　接口索引</a></li><li><a href="#ctx--02　实例配置与作用域">02　实例、配置与作用域</a></li><li><a href="#ctx--03　服务与属性">03　服务与属性</a></li><li><a href="#ctx--04　局部挂载与依赖注入">04　局部挂载与依赖注入</a></li><li><a href="#ctx--05　事件与-hook">05　事件与 Hook</a></li><li><a href="#ctx--06　任务与定时器">06　任务与定时器</a></li><li><a href="#ctx--07　清理与日志">07　清理与日志</a></li><li><a href="#ctx--08　上下文错误类型">08　上下文错误类型</a></li><li><a href="#ctx--09　js--ts-上下文">09　JS / TS 上下文</a></li></ul></details><details open><summary><a href="#release-api">内置构建与接口范围</a></summary><ul><li><a href="#release-api--1-从契约到一次调用">1. 从契约到一次调用</a></li><li><a href="#release-api--2-插件入口与声明">2. 插件入口与声明</a></li><li><a href="#release-api--3-ctx-的阶段与权限">3. ctx 的阶段与权限</a></li><li><a href="#release-api--4-事件与-hook">4. 事件与 Hook</a></li><li><a href="#release-api--5-构建与互操作">5. 构建与互操作</a></li><li><a href="#release-api--6-支持边界">6. 支持边界</a></li></ul></details><details open><summary><a href="#dylib-api">动态库构建与接口边界</a></summary><ul><li><a href="#dylib-api--1-插件入口与声明">1. 插件入口与声明</a></li><li><a href="#dylib-api--2-服务契约与调用">2. 服务契约与调用</a></li><li><a href="#dylib-api--3-事件与-hook">3. 事件与 Hook</a></li><li><a href="#dylib-api--4-宿主装载与生命周期">4. 宿主装载与生命周期</a></li><li><a href="#dylib-api--5-能力边界与完整签名">5. 能力边界与完整签名</a></li></ul></details></div><div class="nav-group"><p>专题参考</p><details open><summary><a href="#protocol">跨进程服务调用与错误处理</a></summary><ul><li><a href="#protocol--1-调用方式">1. 调用方式</a></li><li><a href="#protocol--2-超时与取消">2. 超时与取消</a></li><li><a href="#protocol--3-错误处理">3. 错误处理</a></li><li><a href="#protocol--4-消息信封">4. 消息信封</a></li><li><a href="#protocol--5-校验规则">5. 校验规则</a></li></ul></details><details open><summary><a href="#distributed-routing">实例发现与定向调用</a></summary><ul><li><a href="#distributed-routing--从插件里选一个实例">从插件里选一个实例</a></li><li><a href="#distributed-routing--宿主如何装配">宿主如何装配</a></li><li><a href="#distributed-routing--用普通插件发现节点">用普通插件发现节点</a></li><li><a href="#distributed-routing--多租户和有状态任务">多租户和有状态任务</a></li><li><a href="#distributed-routing--调用身份和强绑定">调用身份和强绑定</a></li><li><a href="#distributed-routing--计划内交接">计划内交接</a></li><li><a href="#distributed-routing--用标准宿主按-profile-启动">用标准宿主按 Profile 启动</a></li><li><a href="#distributed-routing--从节点配置启动发现与路由">从节点配置启动发现与路由</a></li></ul></details><details open><summary><a href="#channels">插件并发控制</a></summary><ul><li><a href="#channels--1-声明-provider-能力">1. 声明 provider 能力</a></li><li><a href="#channels--2-配置产品额度">2. 配置产品额度</a></li><li><a href="#channels--3-调用如何取得执行名额">3. 调用如何取得执行名额</a></li><li><a href="#channels--4-排队取消与重试">4. 排队、取消与重试</a></li><li><a href="#channels--5-查看运行状态">5. 查看运行状态</a></li><li><a href="#channels--6-js-与-rust-混合运行">6. JS 与 Rust 混合运行</a></li></ul></details><details open><summary><a href="#compatibility">Cordis 兼容范围</a></summary><ul><li><a href="#compatibility--1-接口对应关系">1. 接口对应关系</a></li><li><a href="#compatibility--2-可以保持的语义">2. 可以保持的语义</a></li><li><a href="#compatibility--3-跨语言调用的限制">3. 跨语言调用的限制</a></li><li><a href="#compatibility--4-跨语言部署">4. 跨语言部署</a></li></ul></details><details open><summary><a href="#quickstart">Rust 插件快速入门</a></summary><ul><li><a href="#quickstart--1-定义契约并实现服务">1. 定义契约并实现服务</a></li><li><a href="#quickstart--2-选择依赖的生效范围">2. 选择依赖的生效范围</a></li><li><a href="#quickstart--3-隔离同名服务">3. 隔离同名服务</a></li><li><a href="#quickstart--4-控制服务并发">4. 控制服务并发</a></li><li><a href="#quickstart--5-与-cordis-插件协作">5. 与 Cordis 插件协作</a></li></ul></details><details open><summary><a href="#manifest">插件清单与运行配置</a></summary><ul><li><a href="#manifest--1-插件声明与清单字段">1. 插件声明与清单字段</a></li><li><a href="#manifest--2-从-rust-声明生成清单">2. 从 Rust 声明生成清单</a></li><li><a href="#manifest--3-插件并发声明">3. 插件并发声明</a></li><li><a href="#manifest--4-产品运行配置">4. 产品运行配置</a></li><li><a href="#manifest--5-格式与组合校验">5. 格式与组合校验</a></li></ul></details></div></nav></details>
 <main>
 <div class="hero"><h1>插件开发手册</h1>
 <p>使用 plugin-sdk 声明服务、事件和 Hook。插件可随宿主编译，也可独立构建为动态库，运行期间按需装入。</p>
-<div class="quicklinks"><a href="#handbook-plugins">插件开发</a><a href="#handbook-plugins--运行随附示例">运行示例</a><a href="#handbook-runtime">构建、加载与更新</a><a href="#handbook-runtime--已运行的插件如何调用新服务">运行时发现新服务</a><a href="#handbook-host--底座进程入口">启动底座</a><a href="#handbook-host--在应用中嵌入宿主">嵌入宿主</a><a href="#handbook-host--跨进程装配">跨进程接入</a><a href="#sdk">SDK 接口</a><a href="#ctx--ctx-methods">ctx 方法总表（81）</a></div></div>
+<div class="quicklinks"><a href="#handbook-plugins">插件开发</a><a href="#handbook-plugins--运行随附示例">运行示例</a><a href="#handbook-runtime">构建、加载与更新</a><a href="#handbook-runtime--已运行的插件如何调用新服务">运行时发现新服务</a><a href="#handbook-host--底座进程入口">启动底座</a><a href="#handbook-host--在应用中嵌入宿主">嵌入宿主</a><a href="#handbook-host--跨进程装配">跨进程接入</a><a href="#sdk">SDK 接口</a><a href="#ctx--ctx-methods">ctx 方法总表（88）</a></div></div>
 <div class="search" hidden><label for="search">全文搜索</label><input id="search" type="search" placeholder="例如：ctx.provide、scheduling、waterfall" aria-controls="results"><p id="search-status" role="status"></p><ol class="results" id="results" hidden></ol></div>
 <article id="handbook-plugins" aria-labelledby="handbook-plugins-title"><p class="eyebrow">开发手册</p><h2 id="handbook-plugins-title">使用 plugin-sdk 开发 Rust 插件</h2>
 <p>内置插件与独立交付的 Rust 动态库插件都从 <strong><code>plugin-sdk</code></strong> 开始。入口文件写 <code>use plugin_sdk::prelude::*;</code>。编写插件时只需要定义契约、声明依赖并实现 <code>apply</code>。交付时再选择构建模式，插件代码无需导入装载器或手写 ABI 导出函数。</p>
@@ -540,6 +540,11 @@ pub fn apply(ctx: &amp;mut Ctx&lt;'_, Setup&gt;) -&gt; StartResult {
 <td>查看运行状态、可用服务和已安装的插件声明</td>
 </tr>
 <tr>
+<td>退役</td>
+<td><code>kernel retire POOL INSTANCE</code></td>
+<td>在提供端停止给指定激活分配新归属，并查询仍需处理的绑定数量</td>
+</tr>
+<tr>
 <td>装卸</td>
 <td><code>kernel load NAME</code>、<code>kernel remove ID</code></td>
 <td>在常驻进程中加载、替换或撤下插件</td>
@@ -557,6 +562,7 @@ pub fn apply(ctx: &amp;mut Ctx&lt;'_, Setup&gt;) -&gt; StartResult {
 </tbody>
 </table></div>
 <p>未指定 <code>--profile</code> 时使用 <code>default</code> 配置，初始内容为空。使用其他配置时，为安装、启动和后续管理命令指定同一个 <code>--profile NAME</code>。管理命令需要已有的 <code>kernel serve</code> 进程，详见<a href="#handbook-host--底座进程入口">底座进程入口</a>。</p>
+<p>本机命令开始发送后，如果宿主退出、连接断开或没有返回完整的回执，CLI 会报告 <code>control command outcome unknown</code>。它表明操作结果尚未确认。命令行不会自动重发。对 <code>kernel call</code> 应按原业务操作 ID 查询结果，对 <code>kernel retire</code> 应核对原来的池和激活 ID，其他装卸命令先核对 <code>kernel status</code>。连接前就找不到运行中的宿主、宿主明确返回的错误，仍分别报告原来的原因。</p>
 <h3 id="handbook-runtime--5-构建插件">5. 构建插件</h3>
 <h4 id="handbook-runtime--准备构建环境">准备构建环境</h4>
 <p>插件和底座可以在不同机器上从源码独立构建。双方使用同一版 SDK 源码、依赖锁文件、Rust 1.98.1 和相同的目标平台，系统链接器及运行库须兼容。各自选择源码目录、Cargo 缓存和输出目录，无需容器或共享文件系统。</p>
@@ -715,6 +721,15 @@ done
 ]
 </code></pre></div>
 <p>宿主先登记子插件的服务和依赖。父插件通过 <code>ctx.child("memory")</code> 获取管理句柄，在调用期间请求挂载。父插件停用后，子插件不会自动转成根插件。管理授权与服务访问权限分别校验。需要读取记忆服务时，父插件还应声明可选依赖或获得 <code>discover</code> 授权。</p>
+<h4 id="handbook-runtime--配置宿主级任务预算和跨节点服务">配置宿主级任务预算和跨节点服务</h4>
+<p>已有数组格式保持有效。若插件需要在 <code>ctx.task_scope()</code> 上提交有限的阻塞工作，部署者可以用对象配置开启底座的共享任务池。此配置也适用于单机。以下参数最多允许两个并行阻塞任务，等待队列同时受 12 项和 256 KiB 申报载荷上限约束。</p>
+<div class="snippet"><div class="code-head">JSON<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-json">{
+  "plugins":[{"id":"site-provider","name":"site-provider","config":"north"}],
+  "execution":{"blockingWorkers":2,"queueCapacity":12,"queueBytes":262144,"timeoutMs":3000}
+}
+</code></pre></div>
+<p><code>blockingWorkers</code> 为正整数，<code>queueCapacity</code> 和 <code>queueBytes</code> 同为零时不设等待队列。可选的 <code>timeoutMs</code> 包括排队时间，范围为 1 到 86400000 毫秒。运行中的阻塞代码要主动响应取消，并为自己的系统调用设置时限。工作线程按需创建。用 <code>kernel status</code> 下的 <code>execution</code> 查看实际线程数、在途数、峰值、排队量与拒绝量。未配置时 <code>spawn_blocking</code> 返回 <code>unsupported</code>。普通异步调用、定时器和服务并发继续使用原有调度。变更宿主预算后重启进程。</p>
+<p>同一对象还可选配 <code>bridge</code>，按本地授权接入远端服务。见<a href="#distributed-routing--用标准宿主按-profile-启动">标准宿主配置</a>。切换到此版本时先比较两端的 <code>kernel sdk-id</code>，使用新的工具包重编并重新批准动态库。旧运行目录中的批准摘要不能替代重新校验。</p>
 <h4 id="handbook-runtime--校验并安装插件">校验并安装插件</h4>
 <p>在目标机上，<code>--dist</code> 指向接收目录。例如接收 <code>inbox/echo-v1/</code> 后，先将插件 ID 登记到 <code>basic</code> profile。<code>--sha256</code> 使用独立审核记录中的动态库摘要。若只需安装，可省略单独的 <code>check</code>。</p>
 <div class="snippet"><div class="code-head">SH<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-sh">kernel check echo-v1 --profile basic --dist inbox --sha256 "$APPROVED_SHA256"
@@ -773,6 +788,9 @@ done
 </tr>
 </tbody>
 </table></div>
+<h4 id="handbook-runtime--有归属的实例如何缩容">有归属的实例如何缩容</h4>
+<p>计划缩容时，在提供端执行 <code>kernel status</code>，从 <code>bridge.handoff_exports</code> 取出目标池下完整的实例 ID。这个 ID 随激活变化，不能用 Pod 名代替。使用同一个 Profile 和插件目录执行 <code>kernel retire POOL INSTANCE</code>。命令关闭该激活的新分配入口，向目录封存实例 ID，然后返回 <code>retirement.active</code>、<code>retirement.draining</code>、<code>retirement.ready</code> 和本机 <code>bound_calls</code>。它保留对既有归属的调用，不会卸载插件。</p>
+<p>先由应用确认每个对象已交接或确实可以关闭。再次执行同一条命令核对余量。目录确认归属清空后，宿主拒绝这次激活上新到达的绑定核验。必须等三个目录计数和 <code>bound_calls</code> 都为零。结果未确认时保持原实例运行并查证。绑定统计只覆盖该池的该激活，普通调用、插件的后台任务和外部写入要按各自的生命周期回收。若同一宿主上还有其他池或插件，也需要分别处理。详见<a href="#distributed-routing--计划内交接">计划内交接</a>。</p>
 <h4 id="handbook-runtime--检查卸载和依赖恢复">检查卸载和依赖恢复</h4>
 <p><code>load</code> 接受构建名称，<code>remove</code> 接受插件 ID。继续在同一控制台中执行以下命令，观察卸载监听器和卸载必需服务对调用方的不同影响。</p>
 <div class="table-wrap" tabindex="0"><table>
@@ -1418,7 +1436,7 @@ host::register(&amp;mut builder, manifest, browser::apply)?;
 </code></pre></div>
 <p>两种模式下插件都可直接调用 <code>ctx.get(key)</code>。已声明的依赖沿用原绑定。<code>discover</code> 仅扩展可访问的增量服务范围，由产品装配授权，插件不能自行扩大权限。</p>
 <h3 id="handbook-host--跨进程装配">跨进程装配</h3>
-<p><code>aios-bridge</code> 负责连接运行在不同进程中的节点。各节点管理本地插件，控制端只发送已授权的插件别名和配置。</p>
+<p><code>bridge</code> 负责连接运行在不同进程中的节点。各节点管理本地插件，控制端只发送已授权的插件别名和配置。</p>
 <p>先在运行插件的节点上安装插件，并配置允许远端启用的插件别名。控制端通过连接发送别名和配置参数，不传输插件代码。远端节点收到配置后，按本地依赖关系启动插件。</p>
 <p>远端节点确认收到配置时，服务可能仍在等待依赖。控制端可通过 <code>Node::watch</code> 等待目标服务出现在服务目录中。服务可用后，本地插件仍通过 <code>ctx</code> 调用。连接断开时，宿主会移除相应的远程服务绑定。重新连接后，宿主不会自动重发中断的请求。</p>
 <div class="table-wrap" tabindex="0"><table>
@@ -1430,7 +1448,7 @@ host::register(&amp;mut builder, manifest, browser::apply)?;
 </thead>
 <tbody>
 <tr>
-<td><code>aios-bridge/spawn</code></td>
+<td><code>bridge/spawn</code></td>
 <td>由宿主启动和管理本机子进程。</td>
 </tr>
 <tr>
@@ -1451,10 +1469,15 @@ host::register(&amp;mut builder, manifest, browser::apply)?;
 </tr>
 </tbody>
 </table></div>
+<h4 id="handbook-host--给插件提供实例发现能力">给插件提供实例发现能力</h4>
+<p>采用标准宿主时，直接在本地 <a href="#distributed-routing--用标准宿主按-profile-启动">Profile</a> 中声明发现插件、允许的对端和服务池。<code>kernel serve</code> 在同一个内核登记动态库和路由适配器。每个进程独立启动，管理套接字限本地使用。只导入一个无状态服务池时，可以省略身份签发和归属目录。</p>
+<p>应用自己组装常驻插件时可使用下面的宿主库接口。</p>
+<p>为 <code>bridge</code> 启用 <code>routing</code> 功能。宿主用 <code>Pool::&lt;S&gt;::new</code> 建立具名服务池，声明可调用方法。<code>Pool::local</code> 对接本机实现，<code>consume</code> 和 <code>provide</code> 分别装配跨节点调用的两端，<code>consume_with_local</code> 可同时提供本机和远端目标。动态扩缩由宿主从受信成员源获取带修订号的完整清单，再通过 <code>Network::apply</code> 提交成员和证书信息。</p>
+<p>常驻 Rust 插件声明具名的 <code>DiscoveryService</code> 和同名的业务服务。通过 <a href="#ctx--ctx.instances">ctx.instances</a> 查询候选，<a href="#ctx--ctx.watch_instances">ctx.watch_instances</a> 等待变更，<a href="#ctx--ctx.at">ctx.at</a> 调用选中的实例。应用决定用哪个实例和如何保存任务归属，宿主与 SDK 无需接入指定的存储服务。</p>
 <h4 id="handbook-host--启动两个-python-工作进程">启动两个 Python 工作进程</h4>
 <p>这是可选的跨语言示例，需要 <code>bridge</code> 源码包。示例插件用 Python 编写，仅运行这两个插件时需要 Python 3.11 或更高版本。运行前，请确认 <code>bridge/examples/assembly.json</code> 中的 <code>driver.program</code> 指向可用的 Python 解释器。</p>
 <div class="snippet"><div class="code-head">SH<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-sh">cargo +1.98.1 run --locked --manifest-path bridge/Cargo.toml \
-  --no-default-features --features cli --bin aios-node -- \
+  --no-default-features --features cli --bin bridge-node -- \
   run bridge/examples/assembly.json --stdio
 </code></pre></div>
 <p>配置中的 <code>name</code> 采用 <code>连接 ID:插件别名</code> 格式。<code>database:store</code> 表示在 <code>database</code> 进程启用 <code>store</code> 插件，由它提供 <code>lookup</code> 服务。<code>frontend</code> 进程中的 <code>format</code> 插件依赖 <code>lookup</code>，只有依赖满足后才能提供 <code>render</code> 服务。</p>
@@ -1559,7 +1582,7 @@ listener.peer("caller").receive_waterfall::&lt;Wrap&gt;()?;
 node sdk/cordis/examples/roundtrip.mjs "${CARGO_TARGET_DIR:-target}/debug/examples/cordis_bridge"
 </code></pre></div>
 <p>调用顺序为 <code>entry.run("AIOS")</code> → Rust <code>lookup.run</code> → JS <code>memory.search</code>，返回 <code>lookup(memory:AIOS)</code>。</p>
-<p>需要对接 Rutis Protocol 5 时，使用 <code>aios-bridge-compat5</code>。它支持 JSON 服务、回调和装配操作，不转发原生节点的事件和 Hook。</p>
+<p>需要对接 Rutis Protocol 5 时，使用 <code>bridge-compat5</code>。它支持 JSON 服务、回调和装配操作，不转发原生节点的事件和 Hook。</p>
 </article>
 <article id="sdk" aria-labelledby="sdk-title"><p class="eyebrow">SDK 接口</p><h2 id="sdk-title">SDK 接口参考</h2>
 <p>Rust 插件统一从 <code>plugin_sdk::prelude::*</code> 导入接口。<code>#[plugin]</code> 声明入口，<code>#[service]</code> 定义服务，<code>#[event]</code> 定义事件和 Hook，<code>ctx</code> 用于注册及调用。本章列出内置模式的完整能力。JavaScript 和 TypeScript 接口由 <code>@plugin-sdk/cordis</code> 导出。</p>
@@ -2008,43 +2031,43 @@ node sdk/cordis/examples/roundtrip.mjs "${CARGO_TARGET_DIR:-target}/debug/exampl
 </tr>
 <tr>
 <td><a href="#sdk--sdk-11">跨节点装配</a></td>
-<td>节点配置 · aios_bridge</td>
+<td>节点配置 · bridge</td>
 <td><code>NodeConfig</code>、<code>ProductBuilder</code>、<code>Product</code>、<code>Rollout</code>、<code>Row</code></td>
 <td>加载节点配置、更新选配项并获取结果</td>
 </tr>
 <tr>
 <td><a href="#sdk--sdk-11">跨节点装配</a></td>
-<td>节点授权 · aios_bridge</td>
+<td>节点授权 · bridge</td>
 <td><code>NodeBuilder</code>、<code>Peer</code>、<code>Limits</code>、<code>Node</code></td>
 <td>设置对端、授权边界和资源限制</td>
 </tr>
 <tr>
 <td><a href="#sdk--sdk-11">跨节点装配</a></td>
-<td>连接状态 · aios_bridge</td>
+<td>连接状态 · bridge</td>
 <td><code>Connection</code>、<code>Supervisor</code>、<code>Status</code>、<code>LinkLoad</code>、<code>OutcomeUnknown</code></td>
 <td>观察连接、负载和未确认的结果</td>
 </tr>
 <tr>
 <td><a href="#sdk--sdk-11">跨节点装配</a></td>
-<td>远端目录 · aios_bridge</td>
+<td>远端目录 · bridge</td>
 <td><code>RemoteService</code>、<code>RemoteListener</code></td>
 <td>查询可用服务与监听路径</td>
 </tr>
 <tr>
 <td><a href="#sdk--sdk-11">跨节点装配</a></td>
-<td>运行支持 · aios_bridge</td>
+<td>运行支持 · bridge</td>
 <td><code>drive_sync</code>、<code>Result</code>、<code>sdk</code></td>
 <td>驱动同步调用，复用 SDK 接口与结果类型</td>
 </tr>
 <tr>
 <td><a href="#sdk--sdk-11">跨节点装配</a></td>
-<td>可选传输 · aios_bridge</td>
+<td>可选传输 · bridge</td>
 <td><code>Tls</code>、<code>Worker</code></td>
 <td>TLS 传输依赖 tls，子进程还需 process</td>
 </tr>
 <tr>
 <td><a href="#sdk--sdk-11">跨节点装配</a></td>
-<td>帧编解码 · aios_bridge</td>
+<td>帧编解码 · bridge</td>
 <td><code>protocol</code></td>
 <td>启用 frame-codec 时公开协议模块</td>
 </tr>
@@ -3536,7 +3559,7 @@ export interface DelegatedRoute extends AsyncDisposable {
 export function routeLocalServices(ctx: Context, options: DelegatedRouteOptions): Promise&lt;DelegatedRoute&gt;
 </code></pre></div>
 <a id="sdk--sdk-11"></a><h3 id="sdk--11　节点连接与远程装配">11　节点连接与远程装配</h3>
-<p><code>aios-bridge</code> 是可选的宿主模块。宿主将授权的远端服务绑定到本地作用域，插件通过 <a href="#ctx--ctx-03">ctx 服务接口</a> 调用。</p>
+<p><code>bridge</code> 是可选的宿主模块。宿主将授权的远端服务绑定到本地作用域，插件通过 <a href="#ctx--ctx-03">ctx 服务接口</a> 调用。</p>
 <p>远端仅能提交已授权的插件别名与 JSON 配置。提供端管理插件工厂、配置校验、方法权限和资源上限。连接代次、序号与授权号由节点协议在信封外传递。</p>
 <div class="table-wrap" tabindex="0"><table>
 <thead>
@@ -3711,7 +3734,7 @@ pub async fn start(self, config: NodeConfig) -&gt; Result&lt;Product&gt;
 <tbody>
 <tr>
 <td>同机子进程</td>
-<td><code>aios-bridge/spawn</code></td>
+<td><code>bridge/spawn</code></td>
 <td>启用 <code>process</code> 特性，启动程序及参数由本地配置确定，标准输入输出专用于协议帧</td>
 </tr>
 <tr>
@@ -3899,14 +3922,14 @@ if status.rejected || pending {
 <p>每个主题使用一个 JSON 载荷。<code>emit</code>、<code>parallel</code>、<code>serial</code> 和异步 <code>waterfall</code> 可双向使用。<code>bail</code> 只允许接收。跨端 <code>waterfall</code> 监听器须等待 <code>next()</code> 返回后再继续处理。禁止转发 <code>internal/</code> 主题。</p>
 </article>
 <article id="ctx" aria-labelledby="ctx-title"><p class="eyebrow">SDK 接口</p><h2 id="ctx-title">ctx 运行时上下文</h2>
-<p><code>ctx</code> 是 SDK 传入插件入口和回调的运行时上下文。内置插件和动态库插件都使用 <code>plugin_sdk::Ctx&lt;'a, P&gt;</code>。本章列出两种构建共用的方法，签名以内置构建为例。动态库的配置读取、错误类型及返回值见<a href="#dylib-api">动态库接口</a>。JavaScript 和 TypeScript 使用 Cordis <code>Context</code>。其他接口见 <a href="#sdk">SDK 接口参考</a>。</p>
+<p><code>ctx</code> 是 SDK 传入插件入口和回调的运行时上下文。内置插件和动态库插件都使用 <code>plugin_sdk::Ctx&lt;'a, P&gt;</code>。签名以内置构建为例。路由与亲和接口要求常驻构建启用 <code>wire</code>，动态库构建启用服务支持。动态库的配置读取、错误类型及返回值见<a href="#dylib-api">动态库接口</a>。JavaScript 和 TypeScript 使用 Cordis <code>Context</code>。其他接口见 <a href="#sdk">SDK 接口参考</a>。</p>
 <p>两种构建模式下，<code>ctx.plugin</code> 挂载子插件，<code>ctx.inject</code> 按依赖启停局部功能，<code>ctx.isolate</code> 隔离服务，<code>ctx.set</code> 更新实现，<code>ctx.effect</code> 登记清理。独立交付时请查阅<a href="#dylib-api--局部挂载与清理">阶段和返回值</a>。</p>
 <p>跨节点调用沿用本地接口，宿主负责<a href="#sdk--sdk-11">节点装配</a>与<a href="#sdk--sdk-12">事件转发</a>。</p>
 <a id="ctx--ctx-methods"></a><h3 id="ctx--ctx-方法总表">ctx 方法总表</h3>
-<p>内置插件和动态库插件共用 <strong>81 个方法</strong>。点击方法名查看签名、调用条件和示例。</p>
+<p>共列出 <strong>88 个方法</strong>。仅限常驻 Rust 插件的方法已单独标明。点击方法名查看签名、调用条件和示例。</p>
 <div aria-label="筛选 ctx 方法" hidden="" id="ctx-filters" role="search">
 <input aria-controls="ctx-method-table" aria-label="查找方法名或用途" placeholder="查找方法名或用途" type="search"/>
-<select aria-controls="ctx-method-table" aria-label="方法分类"><option value="">全部分类</option><option value="实例与作用域">实例与作用域（16）</option><option value="服务与属性">服务与属性（15）</option><option value="插件与依赖">插件与依赖（10）</option><option value="事件与 Hook">事件与 Hook（20）</option><option value="任务与定时器">任务与定时器（12）</option><option value="清理与日志">清理与日志（8）</option></select>
+<select aria-controls="ctx-method-table" aria-label="方法分类"><option value="">全部分类</option><option value="实例与作用域">实例与作用域（16）</option><option value="服务与属性">服务与属性（22）</option><option value="插件与依赖">插件与依赖（10）</option><option value="事件与 Hook">事件与 Hook（20）</option><option value="任务与定时器">任务与定时器（12）</option><option value="清理与日志">清理与日志（8）</option></select>
 <select aria-controls="ctx-method-table" aria-label="可用阶段"><option value="">全部阶段</option><option value="Setup">启动 Setup</option><option value="Call">调用 Call</option><option value="Cleanup">清理 Cleanup</option></select>
 <button type="button">重置</button><span aria-live="polite" role="status"></span>
 </div><div class="table-wrap ctx-overview" tabindex="0"><table aria-label="ctx 方法总表" id="ctx-method-table">
@@ -4046,442 +4069,491 @@ if status.rejected || pending {
 <td>服务与属性</td>
 <td>启动 · 调用 · 清理</td>
 </tr>
-<tr data-phases="Setup Call Cleanup">
+<tr data-phases="Call">
 <td>19</td>
+<td><a href="#ctx--ctx.instances"><code>ctx.instances</code></a></td>
+<td>查看获准的服务实例和负载</td>
+<td>服务与属性</td>
+<td>调用</td>
+</tr>
+<tr data-phases="Call">
+<td>20</td>
+<td><a href="#ctx--ctx.watch_instances"><code>ctx.watch_instances</code></a></td>
+<td>等待同一服务池的可见实例状态变化</td>
+<td>服务与属性</td>
+<td>调用</td>
+</tr>
+<tr data-phases="Call">
+<td>21</td>
+<td><a href="#ctx--ctx.at"><code>ctx.at</code></a></td>
+<td>取得面向指定实例的客户端</td>
+<td>服务与属性</td>
+<td>调用</td>
+</tr>
+<tr data-phases="Call">
+<td>22</td>
+<td><a href="#ctx--ctx.principal"><code>ctx.principal</code></a></td>
+<td>读取本次调用中仍然有效的业务身份</td>
+<td>服务与属性</td>
+<td>调用</td>
+</tr>
+<tr data-phases="Call">
+<td>23</td>
+<td><a href="#ctx--ctx.with_principal"><code>ctx.with_principal</code></a></td>
+<td>获授权的认证插件为此次请求签发身份</td>
+<td>服务与属性</td>
+<td>调用</td>
+</tr>
+<tr data-phases="Call">
+<td>24</td>
+<td><a href="#ctx--ctx.affinity"><code>ctx.affinity</code></a></td>
+<td>查询、申请、使用、交接或关闭某个键的实例归属</td>
+<td>服务与属性</td>
+<td>调用</td>
+</tr>
+<tr data-phases="Call">
+<td>25</td>
+<td><a href="#ctx--ctx.binding"><code>ctx.binding</code></a></td>
+<td>读取本跳受保护方法准入时核对的绑定</td>
+<td>服务与属性</td>
+<td>调用</td>
+</tr>
+<tr data-phases="Setup Call Cleanup">
+<td>26</td>
 <td><a href="#ctx--ctx.get_group"><code>ctx.get_group</code></a></td>
 <td>按顺序获取同一服务的多个客户端</td>
 <td>服务与属性</td>
 <td>启动 · 调用 · 清理</td>
 </tr>
 <tr data-phases="Setup">
-<td>20</td>
+<td>27</td>
 <td><a href="#ctx--ctx.provide"><code>ctx.provide</code></a></td>
 <td>登记默认实现</td>
 <td>服务与属性</td>
 <td>启动</td>
 </tr>
 <tr data-phases="Setup">
-<td>21</td>
+<td>28</td>
 <td><a href="#ctx--ctx.provide_named"><code>ctx.provide_named</code></a></td>
 <td>登记具名实现</td>
 <td>服务与属性</td>
 <td>启动</td>
 </tr>
 <tr data-phases="Setup">
-<td>22</td>
+<td>29</td>
 <td><a href="#ctx--ctx.provide_factory"><code>ctx.provide_factory</code></a></td>
 <td>按副本构造服务</td>
 <td>服务与属性</td>
 <td>启动</td>
 </tr>
 <tr data-phases="Setup">
-<td>23</td>
+<td>30</td>
 <td><a href="#ctx--ctx.mixin"><code>ctx.mixin</code></a></td>
 <td>为服务登记可撤销的方法别名</td>
 <td>服务与属性</td>
 <td>启动</td>
 </tr>
 <tr data-phases="Setup">
-<td>24</td>
+<td>31</td>
 <td><a href="#ctx--ctx.reserve_service"><code>ctx.reserve_service</code></a></td>
 <td>为后续注册服务预留位置</td>
 <td>服务与属性</td>
 <td>启动</td>
 </tr>
 <tr data-phases="Setup">
-<td>25</td>
+<td>32</td>
 <td><a href="#ctx--ctx.provide_with_handle"><code>ctx.provide_with_handle</code></a></td>
 <td>注册默认服务并获取控制句柄</td>
 <td>服务与属性</td>
 <td>启动</td>
 </tr>
 <tr data-phases="Setup">
-<td>26</td>
+<td>33</td>
 <td><a href="#ctx--ctx.provide_named_with_handle"><code>ctx.provide_named_with_handle</code></a></td>
 <td>注册具名服务并获取控制句柄</td>
 <td>服务与属性</td>
 <td>启动</td>
 </tr>
 <tr data-phases="Setup">
-<td>27</td>
+<td>34</td>
 <td><a href="#ctx--ctx.provide_checked"><code>ctx.provide_checked</code></a></td>
 <td>注册服务并单独控制其就绪状态</td>
 <td>服务与属性</td>
 <td>启动</td>
 </tr>
 <tr data-phases="Setup Call">
-<td>28</td>
+<td>35</td>
 <td><a href="#ctx--ctx.set"><code>ctx.set</code></a></td>
 <td>替换默认实现</td>
 <td>服务与属性</td>
 <td>启动 · 调用</td>
 </tr>
 <tr data-phases="Setup Call">
-<td>29</td>
+<td>36</td>
 <td><a href="#ctx--ctx.set_named"><code>ctx.set_named</code></a></td>
 <td>替换指定名称的实现</td>
 <td>服务与属性</td>
 <td>启动 · 调用</td>
 </tr>
 <tr data-phases="Setup">
-<td>30</td>
+<td>37</td>
 <td><a href="#ctx--ctx.accessor"><code>ctx.accessor</code></a></td>
 <td>登记计算属性</td>
 <td>服务与属性</td>
 <td>启动</td>
 </tr>
 <tr data-phases="Setup">
-<td>31</td>
+<td>38</td>
 <td><a href="#ctx--ctx.accessor_with_handle"><code>ctx.accessor_with_handle</code></a></td>
 <td>登记可单独撤回的属性</td>
 <td>服务与属性</td>
 <td>启动</td>
 </tr>
 <tr data-phases="Setup Call">
-<td>32</td>
+<td>39</td>
 <td><a href="#ctx--ctx.registry"><code>ctx.registry</code></a></td>
 <td>查看已登记的直属子插件</td>
 <td>插件与依赖</td>
 <td>启动 · 调用</td>
 </tr>
 <tr data-phases="Setup">
-<td>33</td>
+<td>40</td>
 <td><a href="#ctx--ctx.child"><code>ctx.child</code></a></td>
 <td>获取子插件的独立挂载位置</td>
 <td>插件与依赖</td>
 <td>启动</td>
 </tr>
 <tr data-phases="Setup Call">
-<td>34</td>
+<td>41</td>
 <td><a href="#ctx--ctx.plugin"><code>ctx.plugin</code></a></td>
 <td>挂载同步局部插件</td>
 <td>插件与依赖</td>
 <td>启动 · 调用</td>
 </tr>
 <tr data-phases="Setup Call">
-<td>35</td>
+<td>42</td>
 <td><a href="#ctx--ctx.plugin_configured"><code>ctx.plugin_configured</code></a></td>
 <td>挂载带配置的同步局部插件</td>
 <td>插件与依赖</td>
 <td>启动 · 调用</td>
 </tr>
 <tr data-phases="Setup Call">
-<td>36</td>
+<td>43</td>
 <td><a href="#ctx--ctx.plugin_async"><code>ctx.plugin_async</code></a></td>
 <td>挂载异步局部插件</td>
 <td>插件与依赖</td>
 <td>启动 · 调用</td>
 </tr>
 <tr data-phases="Setup Call">
-<td>37</td>
+<td>44</td>
 <td><a href="#ctx--ctx.plugin_configured_async"><code>ctx.plugin_configured_async</code></a></td>
 <td>挂载带配置的异步局部插件</td>
 <td>插件与依赖</td>
 <td>启动 · 调用</td>
 </tr>
 <tr data-phases="Setup Call">
-<td>38</td>
+<td>45</td>
 <td><a href="#ctx--ctx.inject"><code>ctx.inject</code></a></td>
 <td>按依赖启停同步局部插件</td>
 <td>插件与依赖</td>
 <td>启动 · 调用</td>
 </tr>
 <tr data-phases="Setup Call">
-<td>39</td>
+<td>46</td>
 <td><a href="#ctx--ctx.inject_configured"><code>ctx.inject_configured</code></a></td>
 <td>按依赖启停带配置的同步局部插件</td>
 <td>插件与依赖</td>
 <td>启动 · 调用</td>
 </tr>
 <tr data-phases="Setup Call">
-<td>40</td>
+<td>47</td>
 <td><a href="#ctx--ctx.inject_async"><code>ctx.inject_async</code></a></td>
 <td>按依赖启停异步局部插件</td>
 <td>插件与依赖</td>
 <td>启动 · 调用</td>
 </tr>
 <tr data-phases="Setup Call">
-<td>41</td>
+<td>48</td>
 <td><a href="#ctx--ctx.inject_configured_async"><code>ctx.inject_configured_async</code></a></td>
 <td>按依赖启停带配置的异步局部插件</td>
 <td>插件与依赖</td>
 <td>启动 · 调用</td>
 </tr>
 <tr data-phases="Setup Call">
-<td>42</td>
+<td>49</td>
 <td><a href="#ctx--ctx.on"><code>ctx.on</code></a></td>
 <td>登记持续监听器</td>
 <td>事件与 Hook</td>
 <td>启动 · 调用</td>
 </tr>
 <tr data-phases="Setup Call">
-<td>43</td>
+<td>50</td>
 <td><a href="#ctx--ctx.once"><code>ctx.once</code></a></td>
 <td>登记单次监听器</td>
 <td>事件与 Hook</td>
 <td>启动 · 调用</td>
 </tr>
 <tr data-phases="Setup Call">
-<td>44</td>
+<td>51</td>
 <td><a href="#ctx--ctx.on_with_options"><code>ctx.on_with_options</code></a></td>
 <td>指定监听顺序与次数</td>
 <td>事件与 Hook</td>
 <td>启动 · 调用</td>
 </tr>
 <tr data-phases="Setup Call">
-<td>45</td>
+<td>52</td>
 <td><a href="#ctx--ctx.on_with_ctx"><code>ctx.on_with_ctx</code></a></td>
 <td>向回调传入监听方上下文</td>
 <td>事件与 Hook</td>
 <td>启动 · 调用</td>
 </tr>
 <tr data-phases="Setup Call">
-<td>46</td>
+<td>53</td>
 <td><a href="#ctx--ctx.once_with_ctx"><code>ctx.once_with_ctx</code></a></td>
 <td>在单次回调中使用上下文</td>
 <td>事件与 Hook</td>
 <td>启动 · 调用</td>
 </tr>
 <tr data-phases="Setup Call">
-<td>47</td>
+<td>54</td>
 <td><a href="#ctx--ctx.on_with_ctx_options"><code>ctx.on_with_ctx_options</code></a></td>
 <td>指定带上下文的监听选项</td>
 <td>事件与 Hook</td>
 <td>启动 · 调用</td>
 </tr>
 <tr data-phases="Setup Call">
-<td>48</td>
+<td>55</td>
 <td><a href="#ctx--ctx.on_global"><code>ctx.on_global</code></a></td>
 <td>登记全局监听器</td>
 <td>事件与 Hook</td>
 <td>启动 · 调用</td>
 </tr>
 <tr data-phases="Call">
-<td>49</td>
+<td>56</td>
 <td><a href="#ctx--ctx.emit"><code>ctx.emit</code></a></td>
 <td>同步派发通知</td>
 <td>事件与 Hook</td>
 <td>调用</td>
 </tr>
 <tr data-phases="Call">
-<td>50</td>
+<td>57</td>
 <td><a href="#ctx--ctx.bail"><code>ctx.bail</code></a></td>
 <td>依次调用监听器，遇到首个有效决定即返回</td>
 <td>事件与 Hook</td>
 <td>调用</td>
 </tr>
 <tr data-phases="Call">
-<td>51</td>
+<td>58</td>
 <td><a href="#ctx--ctx.serial"><code>ctx.serial</code></a></td>
 <td>依次等待异步监听器，遇到首个有效决定即返回</td>
 <td>事件与 Hook</td>
 <td>调用</td>
 </tr>
 <tr data-phases="Call">
-<td>52</td>
+<td>59</td>
 <td><a href="#ctx--ctx.parallel"><code>ctx.parallel</code></a></td>
 <td>并发执行并等待所有监听器完成</td>
 <td>事件与 Hook</td>
 <td>调用</td>
 </tr>
 <tr data-phases="Call">
-<td>53</td>
+<td>60</td>
 <td><a href="#ctx--ctx.waterfall"><code>ctx.waterfall</code></a></td>
 <td>按顺序执行同步 Hook，支持调用下一步</td>
 <td>事件与 Hook</td>
 <td>调用</td>
 </tr>
 <tr data-phases="Call">
-<td>54</td>
+<td>61</td>
 <td><a href="#ctx--ctx.waterfall_async"><code>ctx.waterfall_async</code></a></td>
 <td>按顺序执行异步 Hook，支持调用下一步</td>
 <td>事件与 Hook</td>
 <td>调用</td>
 </tr>
 <tr data-phases="Call">
-<td>55</td>
+<td>62</td>
 <td><a href="#ctx--ctx.publish"><code>ctx.publish</code></a></td>
 <td>发布通知并返回消息序号</td>
 <td>事件与 Hook</td>
 <td>调用</td>
 </tr>
 <tr data-phases="Call">
-<td>56</td>
+<td>63</td>
 <td><a href="#ctx--ctx.subscribe"><code>ctx.subscribe</code></a></td>
 <td>订阅指定主题的消息</td>
 <td>事件与 Hook</td>
 <td>调用</td>
 </tr>
 <tr data-phases="Call">
-<td>57</td>
+<td>64</td>
 <td><a href="#ctx--ctx.with_receiver"><code>ctx.with_receiver</code></a></td>
 <td>携带接收对象</td>
 <td>事件与 Hook</td>
 <td>调用</td>
 </tr>
 <tr data-phases="Call">
-<td>58</td>
+<td>65</td>
 <td><a href="#ctx--ctx.receiver"><code>ctx.receiver</code></a></td>
 <td>读取接收对象</td>
 <td>事件与 Hook</td>
 <td>调用</td>
 </tr>
 <tr data-phases="Call">
-<td>59</td>
+<td>66</td>
 <td><a href="#ctx--ctx.receiver_ref"><code>ctx.receiver_ref</code></a></td>
 <td>借用尚未确定类型的接收对象</td>
 <td>事件与 Hook</td>
 <td>调用</td>
 </tr>
 <tr data-phases="Call">
-<td>60</td>
+<td>67</td>
 <td><a href="#ctx--ctx.filter"><code>ctx.filter</code></a></td>
 <td>筛选事件监听方</td>
 <td>事件与 Hook</td>
 <td>调用</td>
 </tr>
 <tr data-phases="Call">
-<td>61</td>
+<td>68</td>
 <td><a href="#ctx--ctx.events"><code>ctx.events</code></a></td>
 <td>查看可接收事件的监听器</td>
 <td>事件与 Hook</td>
 <td>调用</td>
 </tr>
 <tr data-phases="Setup Call">
-<td>62</td>
+<td>69</td>
 <td><a href="#ctx--ctx.task_scope"><code>ctx.task_scope</code></a></td>
 <td>取得受管任务作用域</td>
 <td>任务与定时器</td>
 <td>启动 · 调用</td>
 </tr>
 <tr data-phases="Call">
-<td>63</td>
+<td>70</td>
 <td><a href="#ctx--ctx.with_timeout"><code>ctx.with_timeout</code></a></td>
 <td>缩短后续调用的超时时间</td>
 <td>任务与定时器</td>
 <td>调用</td>
 </tr>
 <tr data-phases="Call">
-<td>64</td>
+<td>71</td>
 <td><a href="#ctx--ctx.with_payload_bytes"><code>ctx.with_payload_bytes</code></a></td>
 <td>指定本地载荷字节数</td>
 <td>任务与定时器</td>
 <td>调用</td>
 </tr>
 <tr data-phases="Call">
-<td>65</td>
+<td>72</td>
 <td><a href="#ctx--ctx.replica"><code>ctx.replica</code></a></td>
 <td>读取处理副本编号</td>
 <td>任务与定时器</td>
 <td>调用</td>
 </tr>
 <tr data-phases="Call">
-<td>66</td>
+<td>73</td>
 <td><a href="#ctx--ctx.deadline"><code>ctx.deadline</code></a></td>
 <td>读取本地截止时间</td>
 <td>任务与定时器</td>
 <td>调用</td>
 </tr>
 <tr data-phases="Call">
-<td>67</td>
+<td>74</td>
 <td><a href="#ctx--ctx.cancelled"><code>ctx.cancelled</code></a></td>
 <td>读取取消状态</td>
 <td>任务与定时器</td>
 <td>调用</td>
 </tr>
 <tr data-phases="Call">
-<td>68</td>
+<td>75</td>
 <td><a href="#ctx--ctx.request_id"><code>ctx.request_id</code></a></td>
 <td>从信封读取请求标识。内置构建需启用 <code>wire</code></td>
 <td>任务与定时器</td>
 <td>调用</td>
 </tr>
 <tr data-phases="Setup Call">
-<td>69</td>
+<td>76</td>
 <td><a href="#ctx--ctx.timeout"><code>ctx.timeout</code></a></td>
 <td>安排一次回调或等待一段时间</td>
 <td>任务与定时器</td>
 <td>启动 · 调用</td>
 </tr>
 <tr data-phases="Call">
-<td>70</td>
+<td>77</td>
 <td><a href="#ctx--ctx.sleep"><code>ctx.sleep</code></a></td>
 <td>在调用内等待</td>
 <td>任务与定时器</td>
 <td>调用</td>
 </tr>
 <tr data-phases="Setup Call">
-<td>71</td>
+<td>78</td>
 <td><a href="#ctx--ctx.interval"><code>ctx.interval</code></a></td>
 <td>安排周期回调或创建节拍器</td>
 <td>任务与定时器</td>
 <td>启动 · 调用</td>
 </tr>
 <tr data-phases="Setup">
-<td>72</td>
+<td>79</td>
 <td><a href="#ctx--ctx.debounce"><code>ctx.debounce</code></a></td>
 <td>延后执行最后一次输入</td>
 <td>任务与定时器</td>
 <td>启动</td>
 </tr>
 <tr data-phases="Setup">
-<td>73</td>
+<td>80</td>
 <td><a href="#ctx--ctx.throttle"><code>ctx.throttle</code></a></td>
 <td>限制回调触发频率</td>
 <td>任务与定时器</td>
 <td>启动</td>
 </tr>
 <tr data-phases="Setup">
-<td>74</td>
+<td>81</td>
 <td><a href="#ctx--ctx.defer"><code>ctx.defer</code></a></td>
 <td>登记同步清理</td>
 <td>清理与日志</td>
 <td>启动</td>
 </tr>
 <tr data-phases="Setup">
-<td>75</td>
+<td>82</td>
 <td><a href="#ctx--ctx.defer_async"><code>ctx.defer_async</code></a></td>
 <td>登记异步清理</td>
 <td>清理与日志</td>
 <td>启动</td>
 </tr>
 <tr data-phases="Setup Call">
-<td>76</td>
+<td>83</td>
 <td><a href="#ctx--ctx.effect"><code>ctx.effect</code></a></td>
 <td>创建资源并登记清理动作</td>
 <td>清理与日志</td>
 <td>启动 · 调用</td>
 </tr>
 <tr data-phases="Setup Call">
-<td>77</td>
+<td>84</td>
 <td><a href="#ctx--ctx.effect_group"><code>ctx.effect_group</code></a></td>
 <td>建立清理组</td>
 <td>清理与日志</td>
 <td>启动 · 调用</td>
 </tr>
 <tr data-phases="Setup Call">
-<td>78</td>
+<td>85</td>
 <td><a href="#ctx--ctx.effect_async"><code>ctx.effect_async</code></a></td>
 <td>异步创建资源并登记清理动作</td>
 <td>清理与日志</td>
 <td>启动 · 调用</td>
 </tr>
 <tr data-phases="Setup Call">
-<td>79</td>
+<td>86</td>
 <td><a href="#ctx--ctx.get_effects"><code>ctx.get_effects</code></a></td>
 <td>读取资源登记信息</td>
 <td>清理与日志</td>
 <td>启动 · 调用</td>
 </tr>
 <tr data-phases="Setup Call Cleanup">
-<td>80</td>
+<td>87</td>
 <td><a href="#ctx--ctx.logger"><code>ctx.logger</code></a></td>
 <td>取得作用域日志对象</td>
 <td>清理与日志</td>
 <td>启动 · 调用 · 清理</td>
 </tr>
 <tr data-phases="Setup">
-<td>81</td>
+<td>88</td>
 <td><a href="#ctx--ctx.log_exporter"><code>ctx.log_exporter</code></a></td>
 <td>登记额外日志输出</td>
 <td>清理与日志</td>
@@ -4489,7 +4561,7 @@ if status.rejected || pending {
 </tr>
 </tbody>
 </table></div>
-<p>按方法名统计，同一方法在多个阶段只计一次。<code>ctx.get</code> 由 <code>Get</code> 提供，服务契约生成的专用方法不计入总数。</p>
+<p>按方法名统计，同一方法在多个阶段只计一次。<code>ctx.get</code> 由 <code>Get</code> 提供，实例发现和定向调用由 <code>RoutingExt</code> 提供。服务契约生成的专用方法不计入总数。</p>
 <a id="ctx--ctx-01"></a><h3 id="ctx--01　接口索引">01　接口索引</h3>
 <div class="table-wrap" tabindex="0"><table>
 <thead>
@@ -4991,6 +5063,41 @@ pub fn resolve_intercept&lt;P: ServicePolicy&gt;(&amp;self) -&gt; Result&lt;P::V
 <td>按指定名称获取服务客户端</td>
 </tr>
 <tr>
+<td><a href="#ctx--ctx.instances"><code>ctx.instances</code></a></td>
+<td>Call</td>
+<td>查看获准的服务实例和负载</td>
+</tr>
+<tr>
+<td><a href="#ctx--ctx.watch_instances"><code>ctx.watch_instances</code></a></td>
+<td>Call</td>
+<td>等待同一服务池的可见实例状态变化</td>
+</tr>
+<tr>
+<td><a href="#ctx--ctx.at"><code>ctx.at</code></a></td>
+<td>Call</td>
+<td>取得面向指定实例的客户端</td>
+</tr>
+<tr>
+<td><a href="#ctx--ctx.principal"><code>ctx.principal</code></a></td>
+<td>Call</td>
+<td>读取本次调用中仍然有效的业务身份</td>
+</tr>
+<tr>
+<td><a href="#ctx--ctx.with_principal"><code>ctx.with_principal</code></a></td>
+<td>Call</td>
+<td>获授权的认证插件为此次请求签发身份</td>
+</tr>
+<tr>
+<td><a href="#ctx--ctx.affinity"><code>ctx.affinity</code></a></td>
+<td>Call</td>
+<td>查询、申请、使用、交接或关闭某个键的实例归属</td>
+</tr>
+<tr>
+<td><a href="#ctx--ctx.binding"><code>ctx.binding</code></a></td>
+<td>Call</td>
+<td>读取本跳受保护方法准入时核对的绑定</td>
+</tr>
+<tr>
 <td><a href="#ctx--ctx.get_group"><code>ctx.get_group</code></a></td>
 <td>Setup · Call · Cleanup</td>
 <td>按顺序获取同一服务的多个客户端</td>
@@ -5108,6 +5215,76 @@ pub fn get_named&lt;S: ClientService&gt;(
 <p><strong>示例</strong></p>
 <div class="snippet"><div class="code-head">RUST<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-rust">let cache = ctx.get_named::&lt;MemoryService&gt;("cache")?;
 </code></pre></div>
+<a id="ctx--ctx.instances"></a><a class="ctx-back" href="#ctx--ctx-methods">返回方法总表</a><h4 id="ctx--ctxinstances">ctx.instances</h4>
+<div class="snippet"><div class="code-head">RUST<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-rust">// Call · wire · use plugin_sdk::RoutingExt;
+fn instances(&amp;self, pool: &amp;'static str) -&gt; impl Future&lt;Output = Result&lt;Snapshot&gt;&gt; + Send
+</code></pre></div>
+<p>通过具名的 <code>plugin_sdk::routing::DiscoveryService</code> 查看当前获准的服务实例。常驻 Rust 插件通过 <code>plugin_sdk::prelude::*</code> 引入 <code>RoutingExt</code>，动态库插件可直接调用 <code>instances</code>、<code>watch_instances</code> 和 <code>at</code>。宿主确定池名、命名空间、允许的调用者和方法。插件可以决定如何选取实例。</p>
+<p><strong>参数</strong>　<code>pool</code> 是声明的具名服务池。不要从请求正文读取池名。</p>
+<p><strong>返回值</strong>　<code>Snapshot</code> 的 <code>candidates</code> 列出观察到的实例，<code>accepting()</code> 过滤排空中的实例。<code>unconfirmed</code> 是本轮已连接但未能返回探测结果的端点数。空列表表示当前没有已确认的可用实例。负载采样不预留执行名额。</p>
+<p><strong>示例</strong></p>
+<div class="snippet"><div class="code-head">RUST<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-rust">let view = ctx.instances("workers").await?;
+let target = view.accepting().min_by_key(|c| c.running.saturating_add(c.queued));
+</code></pre></div>
+<a id="ctx--ctx.watch_instances"></a><a class="ctx-back" href="#ctx--ctx-methods">返回方法总表</a><h4 id="ctx--ctxwatch_instances">ctx.watch_instances</h4>
+<div class="snippet"><div class="code-head">RUST<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-rust">// Call · wire · use plugin_sdk::RoutingExt;
+fn watch_instances(&amp;self, pool: &amp;'static str, previous: Snapshot)
+    -&gt; impl Future&lt;Output = Result&lt;Snapshot&gt;&gt; + Send
+</code></pre></div>
+<p>等待同一服务池的实例增减、排空或探测确认状态变化。发现插件可用统一的 ctx 事件总线通知本机 Bridge 更新节点清单。业务插件等待的是本次授权范围内的服务快照变化，无需订阅原始节点事件。每次返回一份完整视图。连续变化可能合并，单纯的负载变化不唤醒等待者。重新读取负载时使用 <a href="#ctx--ctx.instances">ctx.instances</a>。</p>
+<p><strong>参数</strong>　<code>previous</code> 是之前观察到的快照。修订号只适用于同一个发现代理的本次激活。跨节点比较使用实例 ID。</p>
+<p><strong>错误</strong>　撤权、取消或超时会结束等待。丢弃等待中的 Future 会撤销本次调用。</p>
+<p><strong>示例</strong></p>
+<div class="snippet"><div class="code-head">RUST<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-rust">let budget = ctx.with_timeout(std::time::Duration::from_secs(3));
+let mut view = budget.instances("workers").await?;
+while view.accepting().next().is_none() {
+    view = budget.watch_instances("workers", view).await?;
+}
+</code></pre></div>
+<a id="ctx--ctx.at"></a><a class="ctx-back" href="#ctx--ctx-methods">返回方法总表</a><h4 id="ctx--ctxat">ctx.at</h4>
+<div class="snippet"><div class="code-head">RUST<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-rust">// Call · wire · use plugin_sdk::RoutingExt;
+fn at&lt;S: Contract&gt;(&amp;self, pool: &amp;'static str, instance: &amp;InstanceId)
+    -&gt; Result&lt;S::Client&lt;'_&gt;&gt;
+</code></pre></div>
+<p>使用异步 <code>wire</code> 服务的类型化客户端，显式调用指定实例。<code>S</code> 是服务契约标记。服务和发现依赖必须声明同一名字，并由同一代理提供。每次调用独立核对授权，实例 ID 本身不授予访问权。</p>
+<p><strong>错误</strong>　地址不匹配、实例已更换、排空或撤权时拒绝调用。远端执行结果无法确认时返回 <code>OutcomeUnknown</code>。宿主不会自动改选或重发。</p>
+<p><strong>示例</strong></p>
+<div class="snippet"><div class="code-head">RUST<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-rust">let view = ctx.instances("workers").await?;
+let target = view.accepting().next().ok_or("暂时没有可用的实例")?;
+let client = ctx.at::&lt;EchoService&gt;("workers", &amp;target.instance)?;
+let result = client.echo("hello".into()).await?;
+</code></pre></div>
+<a id="ctx--ctx.principal"></a><a class="ctx-back" href="#ctx--ctx-methods">返回方法总表</a><h4 id="ctx--ctxprincipal">ctx.principal</h4>
+<div class="snippet"><div class="code-head">RUST<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-rust">// Call
+fn principal(&amp;self) -&gt; Option&lt;&amp;Principal&gt;
+</code></pre></div>
+<p>返回调用中经过认证且仍有效的业务身份，包括签发域、主体标识、隔离域和到期时间。没有有效身份时返回 <code>None</code>。它与插件挂载身份 <a href="#ctx--ctx.instance_id">ctx.instance_id</a> 分开。业务插件仍须检查主体对目标对象和操作的权限。</p>
+<a id="ctx--ctx.with_principal"></a><a class="ctx-back" href="#ctx--ctx-methods">返回方法总表</a><h4 id="ctx--ctxwith_principal">ctx.with_principal</h4>
+<div class="snippet"><div class="code-head">RUST<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-rust">// Call · 常驻
+fn with_principal(&amp;self, grant: &amp;kernel::InvocationGrant&lt;Principal&gt;,
+                  value: Principal) -&gt; Result&lt;Self&gt;
+// Call · 动态库
+fn with_principal(&amp;self, value: Principal) -&gt; Result&lt;Ctx&lt;'_, Call&gt;&gt;
+</code></pre></div>
+<p>认证插件先按产品规则校验外部凭据，再派生仅用于该次请求的上下文。常驻插件提交宿主发放的授权，动态库插件的签发域由宿主按 Profile 授予。缺少授权或身份过期时返回错误。不能用请求参数代替签发授权。普通下游调用、事件和后台任务不会自动逐跳转交身份。</p>
+<a id="ctx--ctx.affinity"></a><a class="ctx-back" href="#ctx--ctx-methods">返回方法总表</a><h4 id="ctx--ctxaffinity">ctx.affinity</h4>
+<div class="snippet"><div class="code-head">RUST<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-rust">// Call
+fn affinity&lt;S: Contract&gt;(&amp;self, pool: &amp;'static str, key: &amp;str)
+    -&gt; Result&lt;Affinity&lt;'_, S&gt;&gt;
+</code></pre></div>
+<p>为当前身份的隔离域、具名服务池和业务键创建调用视图。键为 1 到 256 字节的字符串，不含控制字符。插件决定何时创建归属和推荐哪个实例。插件通过 <code>lookup().await?</code> 查询已有归属，首次创建时调用 <code>bind_if_absent(&amp;instance).await?</code>，并以返回的绑定为准。<code>release(&amp;binding).await?</code> 比较完整绑定后关闭后续准入。目录失联或原实例离线时，底座不会自动改投其他实例。</p>
+<p><strong>示例</strong>　任何获准的入口都可以用同一个业务键续接请求。只续接已存在的文档时，无须先枚举实例。</p>
+<div class="snippet"><div class="code-head">RUST<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-rust">let route = ctx.affinity::&lt;DocumentService&gt;("docs", document_id)?;
+let binding = route.lookup().await?.ok_or("文档尚未绑定")?;
+route.bound(&amp;binding)?.edit(patch).await?;
+</code></pre></div>
+<p>同一个视图也能处理计划内交接。<code>route.state().await?</code> 返回 <code>BindingState</code>。<code>Vacant</code> 表示尚未分配，<code>Active(b)</code> 可用，<code>Draining(b)</code> 正在等待原绑定的调用结束，<code>Ready(b)</code> 可以交接，<code>Closed</code> 表示终态。<code>lookup</code> 在交接期间返回 <code>InTransition</code>，只有 <code>Vacant</code> 才返回 <code>None</code>。</p>
+<p>在已授权的服务池中，<code>route.prepare_handoff(&amp;old).await?</code> 冻结原绑定，等原实例确认相关调用结束。应用完成状态恢复准备并在实际存储端阻止旧代次写入后，调用 <code>route.commit_handoff(&amp;old, &amp;destination).await?</code> 获得新绑定。目标由插件选择。确认结果丢失时用 <code>state</code> 查证。<code>release</code> 用于关闭对象，关闭后不能再交接。详见<a href="#distributed-routing--计划内交接">计划内交接</a>。</p>
+<a id="ctx--ctx.binding"></a><a class="ctx-back" href="#ctx--ctx-methods">返回方法总表</a><h4 id="ctx--ctxbinding">ctx.binding</h4>
+<div class="snippet"><div class="code-head">RUST<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-rust">// Call
+fn binding(&amp;self) -&gt; Option&lt;&amp;Binding&gt;
+</code></pre></div>
+<p>受保护的方法在执行端读取本跳准入时核对的键、实例和绑定代次。普通调用返回 <code>None</code>。这份记录只描述当前调用。下一跳使用亲和调用时需要重新核对归属。详见<a href="#distributed-routing--调用身份和强绑定">调用身份和强绑定</a>。</p>
 <a id="ctx--ctx.get_group"></a><a class="ctx-back" href="#ctx--ctx-methods">返回方法总表</a><h4 id="ctx--ctxget_group">ctx.get_group</h4>
 <div class="snippet"><div class="code-head">RUST<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-rust">// Setup · Call · Cleanup
 pub fn get_group&lt;S: ClientService&gt;(
@@ -7616,6 +7793,34 @@ pub trait Catalog {
 </tbody>
 </table></div>
 <p>完整示例见<span class="repo-ref">服务提供方（<code>sdk/interop/tutorial/directory.rs</code>）</span>、<span class="repo-ref">调用方（<code>sdk/interop/unit-a/src/lib.rs</code>）</span>和<span class="repo-ref">共享契约（<code>sdk/interop/contracts/src/lib.rs</code>）</span>。</p>
+<h4 id="dylib-api--跨实例调用与身份">跨实例调用与身份</h4>
+<p>标准宿主按 <a href="#distributed-routing--用标准宿主按-profile-启动">Profile</a> 装配具名服务池。以下接口仅在 <code>Call</code> 阶段可用。动态库通过 <code>Ctx</code> 直接调用，错误通过动态库的字符串结果返回。</p>
+<div class="table-wrap" tabindex="0"><table>
+<thead>
+<tr>
+<th>接口</th>
+<th>用途</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="#ctx--ctx.instances"><code>ctx.instances</code></a>、<a href="#ctx--ctx.watch_instances"><code>ctx.watch_instances</code></a></td>
+<td>异步读取可见实例快照或等待其变化。</td>
+</tr>
+<tr>
+<td><a href="#ctx--ctx.at"><code>ctx.at</code></a></td>
+<td>为指定实例取得类型化客户端。</td>
+</tr>
+<tr>
+<td><a href="#ctx--ctx.with_principal"><code>ctx.with_principal(value)</code></a>、<a href="#ctx--ctx.principal"><code>ctx.principal()</code></a></td>
+<td>获授权的入口签发身份，业务方法读取有效身份。</td>
+</tr>
+<tr>
+<td><a href="#ctx--ctx.affinity"><code>ctx.affinity</code></a>、<a href="#ctx--ctx.binding"><code>ctx.binding()</code></a></td>
+<td>按隔离域与业务键续接、查证或分步交接归属。目标方法读取本跳已核对的绑定。</td>
+</tr>
+</tbody>
+</table></div>
 <h4 id="dylib-api--按名称查询服务">按名称查询服务</h4>
 <p><code>ctx.get(key)</code> 接受契约中的服务键，如 <code>"catalog"</code>。启动时仅查询已经声明、已经装配的依赖。运行期间，产品可通过 <code>discover</code> 授权插件发现后装入的服务。缺失的可选依赖不会改用其他实现。调用方无需预先枚举服务。</p>
 <div class="table-wrap" tabindex="0"><table>
@@ -8308,6 +8513,514 @@ pub struct Execute;
 <li>请求所需名额、队列和载荷按宿主配置计算。载荷无法计量时仍须限制请求数量，不能默认视为无限制。</li>
 </ol>
 <p>Rust 宿主可以直接把原始消息交给端点；需要按消息类型选择端点时，使用 <code>ReceivedEnvelope::decode</code> 保留原始字节数，再将结果交给对应的解码入口。接口见<a href="#release-api">内置 Rust 插件接口：构建与互操作</a>。JS/TS 适配器使用 <code>encodeEnvelope</code>、<code>decodeEnvelope</code> 和 <code>validateEnvelope</code>。通用服务通道只处理请求、应答和取消；事件、Hook 和生命周期通知由对应适配器处理。</p>
+</article>
+<article id="distributed-routing" aria-labelledby="distributed-routing-title"><p class="eyebrow">专题参考</p><h2 id="distributed-routing-title">实例发现与定向调用</h2>
+<p>常驻和动态库 Rust 插件可以通过同一份服务契约调用本机实现或远端实例。调用方使用 <code>plugin_sdk::prelude::*</code>。常驻构建需要启用 <code>plugin-sdk</code> 的 <code>wire</code> 功能。使用仓库提供的节点适配器时，宿主启用 <code>bridge</code> 的 <code>routing</code> 功能，装配具名服务池。每个池只向授权插件开放一个服务契约和一组方法。发现与调用不需要数据库、任务目录或固定的注册中心。</p>
+<h3 id="distributed-routing--从插件里选一个实例">从插件里选一个实例</h3>
+<p>以下调用插件按运行中和排队中的任务总数选择实例。<code>JournalService</code> 是产品自己的异步 <code>wire</code> 服务。<code>pool</code> 是宿主预先配置的静态别名。</p>
+<div class="snippet"><div class="code-head">RUST<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-rust">use plugin_sdk::prelude::*;
+use plugin_sdk::routing::{DiscoveryService, Snapshot};
+
+async fn echo(ctx: &amp;Ctx&lt;'_, Call&gt;, pool: &amp;'static str, text: String) -&gt; Result&lt;String&gt; {
+    let view = ctx.instances(pool).await?;
+    let selected = view.accepting()
+        .min_by_key(|item| item.running.saturating_add(item.queued))
+        .ok_or("没有就绪的实例")?;
+    ctx.at::&lt;JournalService&gt;(pool, &amp;selected.instance)?.echo(text).await
+}
+</code></pre></div>
+<p><code>min_by_key</code> 是这个调用插件自己的选择。插件还可以轮询、查询产品保存的对象归属、调用单独的策略插件，或拒绝无法满足条件的请求。底座不会替调用方选第一个实例。</p>
+<div class="table-wrap" tabindex="0"><table>
+<thead>
+<tr>
+<th>调用</th>
+<th>结果与范围</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>ctx.instances(pool).await?</code></td>
+<td>本次调用获准访问的候选快照。实例 ID 不含网络地址。空列表表示当前没有观察到可用端点</td>
+</tr>
+<tr>
+<td><code>view.accepting()</code></td>
+<td>过滤正在排空的实例。<code>running</code>、<code>queued</code> 和 <code>available</code> 是采样值，不预留执行名额</td>
+</tr>
+<tr>
+<td><code>ctx.watch_instances(pool, view).await?</code></td>
+<td>等到成员、排空状态或未确认数量变化，返回下一份快照，可能仍有未确认端点。调用超时或取消会结束等待</td>
+</tr>
+<tr>
+<td><code>ctx.at::&lt;S&gt;(pool, &amp;id)?</code></td>
+<td>取得只面向该实例的类型化客户端。调用方直接调用 <code>S</code> 的方法。失联、撤权或排空不会改投其他实例</td>
+</tr>
+</tbody>
+</table></div>
+<h4 id="distributed-routing--等待实例上线">等待实例上线</h4>
+<div class="snippet"><div class="code-head">RUST<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-rust">async fn wait_ready(ctx: &amp;Ctx&lt;'_, Call&gt;, pool: &amp;'static str) -&gt; Result&lt;Snapshot&gt; {
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        let mut view = ctx.instances(pool).await?;
+        while view.accepting().next().is_none() {
+            view = ctx.watch_instances(pool, view).await?;
+        }
+        Ok(view)
+    }).await?
+}
+</code></pre></div>
+<p>上例使用 Tokio 的单调时钟，最多在本机等五秒。调用方传来的时限和取消信号继续生效。使用其他异步运行时时可以选择相应的本地计时器。<code>ctx.with_timeout</code> 适用于需要把更短时限传给下游的场景。S3 跨机传递绝对截止时间，主机时钟偏差可能提前耗尽预算。部署时仍需校时。</p>
+<p>从零扩容时，可能先收到探测状态变化或部分实例上线的通知。每次检查自己的就绪条件，再用刚收到的视图继续等待。其他调用方可以立即返回忙，或只在 <code>view.unconfirmed &gt; 0</code> 时等待。未连通的节点不会进入本轮探测集合。任何一份快照都无法证明全局不存在某个实例。</p>
+<p>例如，原有甲、乙两个实例。采样时甲已应答，乙暂时没响应。发布时对每个端点复核授权，会出现三种情况。</p>
+<div class="table-wrap" tabindex="0"><table>
+<thead>
+<tr>
+<th>复核乙时的情况</th>
+<th>本次候选</th>
+<th><code>unconfirmed</code></th>
+<th>调用方能知道什么</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>原授权还有效，探测失败、超时或预算不足</td>
+<td>甲</td>
+<td>1</td>
+<td>乙状态未知。已有位置可以作为线索，发送时仍须验证</td>
+</tr>
+<tr>
+<td>乙的授权已撤销，没有接替者</td>
+<td>甲</td>
+<td>0</td>
+<td>可移除乙的旧位置，原绑定不能改投甲</td>
+</tr>
+<tr>
+<td>同名节点已换连接或导出已换租约</td>
+<td>甲</td>
+<td>1</td>
+<td>新授权还没得到确认。旧连接上的成功答复也不能证明新授权可用</td>
+</tr>
+</tbody>
+</table></div>
+<p>探测失败和延后计数反映这轮实际发生的工作，即使随后撤销授权也会计数。各端点的复核时间可能不同，调用与下一次读取仍可能遇到变化。</p>
+<p><code>revision</code> 属于本机某次代理激活。重复观察相同的成员、排空状态和未确认数量不会增加它。负载变化可以再次调用 <code>instances</code> 读取。比较多台机器的视图应使用实例 ID。等待允许合并连续变化，应用需要每条事件时应单独记录事件日志。</p>
+<p>插件可从上层取得原实例 ID，直接使用 <code>ctx.at::&lt;S&gt;</code>。刚扩出的入口即使本地缓存为空，也能在获准对端中定位目标。实例 ID 是不透明定位符，复制或反序列化它不会授予权限。连接重建时同一个服务激活保留 ID。提供者替换、网关重新激活或进程重启后，旧 ID 不能指向后继实例。一个 ID 对应一个服务池的提供端激活。进程内执行线程和调度副本由原有调度器管理。</p>
+<p>插件和存储实现应原样保存整个 <code>InstanceId</code>，不要截断、按固定长度解析或从中提取节点地址。Bridge 的新格式保留 128 位随机激活值，附加随激活变化的节点提示，当前共 52 个 ASCII 字符。已有的 32 个十六进制字符组成的 ID 仍能使用。使用定长字段的上层应用在启用新提供端前应改用可变长度字段。提示可以由知道节点名的调用方计算，不承担认证或保密职责。</p>
+<h3 id="distributed-routing--宿主如何装配">宿主如何装配</h3>
+<p>声明消费者的依赖。只负责选择的插件可以只声明发现服务。发起调用的插件需要两个同名依赖，二者必须指向同一次安装的同名服务和发现代理。具名地址不匹配、局部遮蔽或两个不同的提供者都会使定向客户端创建失败。</p>
+<div class="snippet"><div class="code-head">RUST<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-rust">let manifest = Manifest::new("entry")
+    .inject_named::&lt;DiscoveryService&gt;("work", 0)
+    .inject_named::&lt;JournalService&gt;("work", 0);
+// 继续为 entry 声明自己的输出并通过 host::register 注册。
+</code></pre></div>
+<p>部署时建立服务池。下列装配沿用宿主已有的 <code>NodeBuilder</code>。调用宿主、提供宿主分别把 <code>outbound</code>、<code>inbound</code> 和业务插件纳入自己的 <code>Target</code>。</p>
+<div class="snippet"><div class="code-head">RUST<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-rust">use bridge::routing::Pool;
+
+let pool = Pool::&lt;JournalService&gt;::new("work", "tenant-a", &amp;["echo"])?;
+front.routing_capacity(64)?;
+backend.routing_capacity(64)?;
+pool.consume(&amp;mut front, "outbound", &amp;["entry"], &amp;[])?;
+let drain = pool.provide(&amp;mut backend, "inbound", &amp;[])?;
+</code></pre></div>
+<div class="table-wrap" tabindex="0"><table>
+<thead>
+<tr>
+<th>部署方式</th>
+<th>宿主操作</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>单进程</td>
+<td>注册普通 <code>JournalService</code>，再调用 <code>pool.local(&amp;mut builder, "outbound", &amp;["entry"])?</code>。无需成员源和监听端口</td>
+</tr>
+<tr>
+<td>远端</td>
+<td>按上例分别装配消费和提供端。已知的固定对端可在最后一个参数中声明，动态对端使用空列表和 <code>routing_capacity</code></td>
+</tr>
+<tr>
+<td>本机与远端并存</td>
+<td>在同一宿主注册本地实现，使用 <code>pool.consume_with_local</code>。同一快照中可出现两种实例，插件自行取舍</td>
+</tr>
+<tr>
+<td>多个具名实现</td>
+<td>用 <code>pool.named_service("fast")?</code> 固定实现名，并通过 <code>pool.provider_selection("inbound")</code> 绑定实际依赖。代理别名和同机被代理的服务地址要分开</td>
+</tr>
+</tbody>
+</table></div>
+<p>一个宿主也可以同时导出计数服务和消费格式化服务。普通插件无需知道自己处于哪个业务角色。</p>
+<h4 id="distributed-routing--替换适配器">替换适配器</h4>
+<p>例如，适配器可以在同一次激活中注册具名的 <code>DiscoveryService</code> 和 <code>RenderService</code>。前者实现快照与等待，后者通过 <code>ctx.call_attachment::&lt;InstanceId&gt;()</code> 读取本次调用的目标，复核实例状态后执行。插件仍通过 <code>ctx.at::&lt;RenderService&gt;</code> 发起调用。宿主不需要链接 <code>bridge</code>，也可以接入自己的成员源。</p>
+<p>自定义适配器属于受信宿主的一部分。底座检查两个依赖是否配对。适配器负责鉴别调用者和对端、校验授权与实例代次、执行撤销，并在调用结束后释放资源。</p>
+<h3 id="distributed-routing--用普通插件发现节点">用普通插件发现节点</h3>
+<p>节点发现和业务实例发现分两步完成。</p>
+<ol>
+<li>发现插件通过 <code>ctx.provide_named::&lt;NodeSourceService&gt;</code> 登记本机服务。它决定从何处列出节点、怎样等待变化、怎样补齐遗漏。可以读取 Kubernetes EndpointSlice、服务目录或静态配置，也可以通过 <code>ctx.get_named</code> 组合其他插件的结果。平台客户端、访问凭据和筛选规则留在对应插件及部署配置里。</li>
+<li>本机按独立的信任配置审查候选节点，连接经过认证的对端，并按作用域、导入导出池、服务及方法检查真实提供者。业务插件通过 <code>ctx.instances</code>、<code>ctx.watch_instances</code> 获取自己能用的实例，选择后用 <code>ctx.at</code> 调用。只有 Pod 地址时还没有可调用的业务实例。</li>
+</ol>
+<h4 id="distributed-routing--编写一个节点源">编写一个节点源</h4>
+<p>下面是一个只依赖 SDK 的固定清单插件。把 <code>next</code> 换成外部查询就能接入动态来源。宿主将 <code>settings</code> 加入本机 <code>Target</code>，也可以先启动空池，稍后再激活它。</p>
+<div class="snippet"><div class="code-head">RUST<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-rust">use plugin_sdk::{host, prelude::*};
+use plugin_sdk::routing::{NodeRecord, NodeSnapshot, NodeSource, NodeSourceService};
+
+struct Settings;
+
+impl NodeSource for Settings {
+    async fn next(&amp;self, _ctx: &amp;Ctx&lt;'_, Call&gt;, after: u64)
+        -&gt; Result&lt;Option&lt;NodeSnapshot&gt;&gt;
+    {
+        if after != 0 {
+            return Ok(None);
+        }
+        let mut peer = NodeRecord::new("render-1", "uid-72");
+        peer.address = Some("10.1.2.3:8443".into());
+        Ok(Some(NodeSnapshot { revision: 1, nodes: vec![peer] }))
+    }
+}
+
+fn register(builder: &amp;mut host::KernelBuilder) -&gt; Result&lt;()&gt; {
+    host::register(
+        builder,
+        Manifest::new("settings").provide_named::&lt;NodeSourceService&gt;("cluster", 0),
+        |ctx| ctx.provide_named::&lt;NodeSourceService&gt;("cluster", Settings),
+    )?;
+    Ok(())
+}
+</code></pre></div>
+<div class="table-wrap" tabindex="0"><table>
+<thead>
+<tr>
+<th>输入或返回值</th>
+<th>发现插件的责任</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>after == 0</code></td>
+<td>重新列取完整视图，首次成功修订必须大于零。空清单也要用 <code>Some</code> 明确提交</td>
+</tr>
+<tr>
+<td><code>after &gt; 0</code></td>
+<td>在本次调用超时前返回新全量视图或心跳。修订号属于本次插件激活，允许跳号。平台的游标可以保留在插件内部</td>
+</tr>
+<tr>
+<td><code>Ok(None)</code></td>
+<td>已核实上一个视图仍有效。首次列取和错误恢复期间不能用它代替全量清单</td>
+</tr>
+<tr>
+<td><code>Err</code>、超时或无效视图</td>
+<td>订阅方撤回成员并再次请求全量清单。恢复时接受更高修订，或同一修订且记录相同的清单，允许改变排列顺序</td>
+</tr>
+<tr>
+<td><code>NodeRecord</code></td>
+<td>自己排除本机。节点 ID 唯一，重建后使用新的 <code>incarnation</code>，例如 Pod UID。地址只是连接提示，<code>draining</code> 可阻止新调用</td>
+</tr>
+</tbody>
+</table></div>
+<p>例如某个 Service 横跨三个 EndpointSlice，插件先合并全部分片，再按就绪状态、命名端口和工作负载身份生成快照。若采用 watch 并遇到过期的游标，要重新列取全部分片。不要把 Kubernetes 的 <code>resourceVersion</code> 当作可做整数比较的本地修订号。另一种实现可以定期列取，内容无变化时给出心跳。两者对外提供同一契约。</p>
+<h4 id="distributed-routing--装配信任边界和传输">装配信任边界和传输</h4>
+<p>消费和提供两端均可安装发现插件，分别观察各自需要的对端。选择来源的宿主代码只执行一次。下面的例子假定 <code>trusted</code> 是部署方独立提供的受信身份映射，其中含预期的地址、TLS 服务名和 DER 叶证书。发现源没有权力发放这些授权。</p>
+<div class="snippet"><div class="code-head">RUST<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-rust">use bridge::routing::{Member, Network};
+
+let network = Network::new(&amp;node, tls, None)?;
+let subscription = network.follow("cluster", &amp;["settings", "endpoints"], move |row| {
+    let Some(peer) = trusted.get(&amp;row.id) else { return Ok(None) };
+    if row.address.as_deref() != Some(peer.address.as_str()) {
+        return Err("unexpected address".into());
+    }
+    Ok(Some(Member::new(&amp;row.id, "services", &amp;row.incarnation)
+        .import("work")
+        .dial_tls(&amp;peer.address, &amp;peer.server_name, peer.leaf_der.clone())))
+})?;
+// 保留 subscription 直至这组成员不再需要。
+</code></pre></div>
+<p><code>follow</code> 的第二个参数是允许提供该具名服务的本地主组件列表。目标计划一次选择一个提供者。普通插件可通过服务依赖组合多个上游，再统一输出一份清单。父作用域、远程装配的组件和未授权的同名提供者均不能接管订阅。审查函数同步执行，应该只读本机已有配置。返回 <code>None</code> 排除本条，返回错误拒绝整份清单。审查不得修改 ID、代次或取消排空。审查在应用完整快照时运行。仅更换外部信任配置时应触发重新列取或停止原订阅后按新策略重新装配，不能把普通心跳当作授权刷新。池必须提前声明。容量限制在过滤前生效。</p>
+<p>提供端可用 <code>Network::new(&amp;node, tls, Some(listener))?</code>，在本机审查后构造 <code>Member::new(&amp;row.id, "frontend", &amp;row.incarnation).export("work").accept_tls(leaf_der)</code>。每对节点只需一端主动连接。纯消费端可选择 <code>dial_tls_on_demand</code>，在最后一个使用者退出后按本地配置的空闲时限断开。接入其他认证流时可以改用 <code>node.follow_members("cluster", &amp;["settings"], approve)?</code>，由传输实现鉴别和维护每一条流。</p>
+<h4 id="distributed-routing--热替换撤销和排空">热替换、撤销和排空</h4>
+<ul>
+<li><code>subscription.state()</code> 或 <code>subscription.watch()</code> 可观察 <code>Waiting</code>、<code>Rejected</code>、<code>Applied</code>。<code>revision</code> 属于来源，<code>applied</code> 是独立递增的本机成员修订。清单应用成功后仍需等待连接、契约和实例探测就绪。</li>
+<li>例如旧插件停在修订 17，更换来源时关闭旧绑定的新准入，撤回其成员并对新插件从零列取。新插件可从修订 1 开始。旧调用迟到的修订 99 不再有效。卸载后重新装入同名插件也会重新检查实际绑定。</li>
+<li><code>next</code> 的调用上限取自 <code>node.limits().timeout</code>。应为列取、网络波动和等待变化预留时间。发现插件要能处理取消。丢弃订阅会立刻关闭准入，<code>subscription.close().await?</code> 还会等待清理。停用自动订阅前不允许其他写入者更新该表。</li>
+<li>如果部署已经在外部维护成员，也可在未订阅时手动提交已授权的完整快照，使用 <code>network.apply(revision, members).await?</code> 或 <code>node.set_routing_members(revision, members).await?</code>。切换为插件管理前要先清空动态表。未完成的撤销只允许以相同内容和修订继续，或由更高修订覆盖。</li>
+<li>发现插件可借助 ctx 事件总线提醒 Bridge 读取节点清单。首次接入和恢复应重新读取全量。业务插件等待的是本机可用的服务实例。同一节点上的插件可单独卸载或排空，节点清单保持不变。</li>
+<li><code>watch_instances</code> 先订阅本机变化信号，再读取获准的视图。成员导入、连接、服务通告或排空状态发生变化时，相关池重新核对可见实例。其他调用方列取时发现的变化同样能唤醒等待。通知只触发读取，不能授予调用权限。只改变负载不会结束等待。</li>
+<li>同一个代理上的等待者共用已完成的采样。复用缓存沿用原采样时间，不延长 50 毫秒的有效期。首位等待者加入或收到通知时，若命中缓存，最迟在该样本到期时安排复查。每次等待只在存续期间保留按需连接，取消或结束后释放，其他调用方的等待继续有效。</li>
+<li>对端可能停止回包，却没有产生节点或连接事件。每轮完成后仍会安排复查。有未确认项时约 100 毫秒。其余情况下，间隔取本次等待初始剩余时限的三分之一，限制在 100 至 1000 毫秒内，再应用消费池的 <code>watch_interval_ms</code> 上限。没有活动等待时，不为此运行后台探测。</li>
+<li><strong>复查间隔不等于故障发现耗时。</strong> 从停止回包到看到未确认状态，还要算上探测、排队和调度时间。若现场更重视尽快发现静默故障，可在消费池配置 <code>"watch_interval_ms": 100</code>，代价是静默期间更多探测。所有复查均服从调用原有的截止时间。超时后应按业务需要重新读取。</li>
+<li><code>Member.draining</code> 控制本机对该成员的新调用。<code>Drain::begin()</code> 在提供端关闭新准入，已获准的调用仍遵循原调度与取消规则。若要保留旧会话，应先由应用停止分配新会话，再决定关闭准入的时间。对已接入强绑定的服务，宿主可在审查成员时调用 <code>Member::retain_bound_calls_during_drain()</code>，让排空清单继续放行存量绑定至目标端复核。新绑定、普通定向调用和已撤回成员仍无法通过。<code>Drain::begin()</code> 始终在提供端关闭新准入。</li>
+</ul>
+<h4 id="distributed-routing--大服务池中的探测与定位">大服务池中的探测与定位</h4>
+<p>每个路由代理激活同时最多发出 32 个只读探测。这个额度由实例列表、旧格式 ID 的查找和新格式 ID 的单点查找共用。一次普通采样共用 500 毫秒的探测窗口，冷查一个指定实例 ID 共用 2 秒。两者都受更短的调用时限约束。这两个窗口只限制发起和等待探测的时间。等待前一位采样者、按需连接、结果复核和执行器调度也会影响端到端耗时。按需握手另有同长的等待预算，从加入这轮查询时开始计时，并发观察者不会各自从获得采样锁时重新起算。</p>
+<p>超过 32 个对端时，8 个位置轮流给一组对端保留至本轮结束。其余 24 个位置通常按剩余时间和队列长度分配较短的探测时间。下一轮优先处理还没探测的对端。没有积压且上次仅确认了一个对端时，若其授权未变且未轮到这 8 个位置，另用一个位置让它从本轮开始接受完整时长的复核。旧应答不计入本轮结果。成员稳定、轮次持续完成且有足够空闲额度时，每个对端都能轮到较长的窗口。不能合并几次的候选当作当前在线名单。</p>
+<ul>
+<li>新入口首次遇到带提示的实例 ID 时，Bridge 在本机遍历当前获准的对端名。只唤醒和探测唯一匹配的对端。无匹配、歧义或提示格式损坏时不会广播。对端必须经认证、已导出相应服务，且对只读探测返回的完整 ID 与请求一致。旧格式 ID 在缓存未命中时仍可通过全池探测定位。首次匹配的本机计算量随池大小线性增长。</li>
+<li>同一获准对端的并发冷查可以合并。不同对端各自等待，池列表与旧格式 ID 继续共用整池扫描。只要有空余探测名额，一个对端长时间无应答就不会占住整个池的查询锁。名额耗尽仍可能等待，超过本轮预算且未发出的探测计入延后数。</li>
+<li>单点探测只更新该对端的定位。较早开始的列表结束时，若它没有采到并发确认的新连接，会保留该连接上仍有效的定位。单点结果不代替整池列表，保留定位也不增加列表的确认数。公开调用仍需按当前权限复核。</li>
+<li>已知实例定向调用会复核连接代次、导出授权和排空状态。一次负载采样超时不会抹去仍受相同授权的定位记录。撤权、换连接或换授权后，旧记录不能用于发送业务请求。</li>
+<li>相同授权下，列表样本至多复用 50 毫秒。查找缺失 ID 时，还要求授权集合非空且每份授权都已确认一个不同的实例。若一次冷查结果不完整，只有在该次查询完成前就已加入、授权完全一致且仍未找到目标的冷查可以共享此次失败。后续新请求会重新探测。Bridge 不按外来 ID 记录失败。</li>
+<li>宿主可用 <code>node.routing_stats()</code> 查看累计的 <code>probes</code>、<code>failed_probes</code>、<code>deferred_probes</code>、<code>joined_searches</code>、<code>locator_hits</code> 和 <code>locator_misses</code>。排查时取两个时刻的差值，区分已发出但失败的探测、因时间不足而推迟的探测以及共享了未完成定位结果的等待者。应用无需依赖这些指标来选路。</li>
+</ul>
+<p>远端只接收通过契约协商的 <code>bridge.routing@2</code> 调用。发送前复核调用方、命名空间、服务、对端、连接代次和导出授权。接收端复核目标 ID、允许方法和排空状态，通过本地声明的依赖执行。普通导出不能绕过受管地址的限制。业务参数、S3 信封和用户身份字段无需添加底座路由信息。</p>
+<h3 id="distributed-routing--多租户和有状态任务">多租户和有状态任务</h3>
+<p>鉴权后的入口把租户映射到受信的组件与服务池。不能把用户填写的池名或实例 ID 当作授权依据。不同租户可以使用同一个逻辑任务键。提供者有多个租户时，业务数据的存储和访问控制仍由应用负责。</p>
+<p>例如，一个多租户应用可以提供两条调用路径。直接调用只发现并选择业务实例。需要按任务键续接时，产品额外部署一个普通索引插件，以租户隔离的首次写入决定归属。每个入口都使用相同的 <code>ctx</code> 接口查询它，再向目标实例发送类型化调用。两个入口同时为同一键给出不同建议时，应用使用索引插件返回的同一个结果。遇到同一插件实例内的并发请求，示例入口按服务池合并尚未完成的发现，只共享这一轮的候选视图。首个等待者若被取消，其他调用者可以用自己的 <code>ctx</code> 继续发现。已完成的视图不会复用于下一轮。每条业务调用仍由请求自己的上下文授权和执行。替换选路插件不需要重建连接。该示例的索引和执行记录驻留在各自进程内，进程丢失后无持久恢复承诺。</p>
+<div class="table-wrap" tabindex="0"><table>
+<thead>
+<tr>
+<th>场景</th>
+<th>机制和上层责任</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>成员变化或探测超时</td>
+<td>快照反映可见范围。应用决定是否等待、降级或拒绝</td>
+</tr>
+<tr>
+<td>目标离线或已排空</td>
+<td>调用明确失败。上层可按业务安全条件安排迁移或恢复</td>
+</tr>
+<tr>
+<td>已经提交给传输层但无法确认结果</td>
+<td>返回 <code>OutcomeUnknown</code>。底座不重发。应用凭操作 ID 对账和去重</td>
+</tr>
+<tr>
+<td>需要跨故障保存执行权、历史或副作用</td>
+<td>由应用选择协调方式、恢复点和持久化介质，并在写入点验证权限。仅靠实例发现无法保证恰好执行一次</td>
+</tr>
+</tbody>
+</table></div>
+<p>一次定向调用在本地排队期间就过期，可以明确返回调度错误。已进入定向路由后，超时或取消可能抢在应答之前返回。此时调用方应按结果未知处理。绑定申请和关闭也可能已提交却没有收到回执。用同一隔离域和同一键查询归属，查询失败时继续保持未知，避免另选实例重复执行。业务写入另需按业务操作 ID 对账。外部计时器丢弃 future 同样无法证明目标端没有执行。</p>
+<h4 id="distributed-routing--在插件里区分失败原因">在插件里区分失败原因</h4>
+<p>普通调用继续使用 <code>.await?</code>。需要按原因处理时，在同一次调用的 <code>.await</code> 之前加 <code>.classified()</code>。常驻和动态库 Rust 插件都可使用以下写法。每次调用持有自己的结果，并发复用客户端也不需要读取共享的“上次错误”。</p>
+<div class="snippet"><div class="code-head">RUST<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-rust">use plugin_sdk::prelude::*;
+use plugin_sdk::routing::{Classified, Snapshot};
+
+async fn list(ctx: &amp;Ctx&lt;'_, Call&gt;, pool: &amp;'static str) -&gt; Classified&lt;Snapshot&gt; {
+    ctx.instances(pool).classified().await
+}
+</code></pre></div>
+<p><code>Err(failure)</code> 的 <code>failure.kind</code> 供程序判断，<code>failure.message</code> 用于诊断。<code>FailureKind</code> 允许将来扩展，匹配时保留兜底分支。同样可以分类的调用还包括 <code>ctx.watch_instances</code>、亲和对象的 <code>state</code>、<code>lookup</code>、<code>bind_if_absent</code>、<code>prepare_handoff</code>、<code>commit_handoff</code>、<code>release</code>，以及通过 <code>ctx.at</code> 或 <code>bound</code> 获得的客户端异步方法。创建客户端、检查身份和参数等同步步骤仍用原有的 <code>Result</code>。</p>
+<div class="table-wrap" tabindex="0"><table>
+<thead>
+<tr>
+<th><code>FailureKind</code></th>
+<th>当前尝试提供的信息</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>Route(reason)</code></td>
+<td>无权限、契约不支持、找不到可用路由或目标正在排空</td>
+</tr>
+<tr>
+<td><code>Affinity(reason)</code></td>
+<td>身份或归属校验失败、目录不可用、绑定过期或已关闭</td>
+</tr>
+<tr>
+<td><code>Busy</code>、<code>QueueFull</code>、<code>DeadlineExceeded</code>、<code>Cancelled</code></td>
+<td>调度或等待状态。不能据此推断另一笔业务操作是否执行</td>
+</tr>
+<tr>
+<td><code>NotStarted</code></td>
+<td>对端在本次应答中明确报告尚未开始</td>
+</tr>
+<tr>
+<td><code>OutcomeUnknown</code></td>
+<td>可能已执行。申请和关闭按原键查证，业务写入按业务操作 ID 查证</td>
+</tr>
+<tr>
+<td><code>Other</code></td>
+<td>没有更具体的可靠分类。普通文本即便与系统错误完全相同，也不能证明是否执行</td>
+</tr>
+</tbody>
+</table></div>
+<p>分类操作既不重试，也不改投其他实例。动态库在提交前被取消和提交写入后丢失回执有不同含义。后者按结果未知处理。普通 <code>.await</code> 保留原有错误类型，动态库仍可收到字符串，常驻 Rust 仍可通过 <code>downcast_ref</code> 检查底层错误。插件若自行把结果转成字符串，下一跳不能从文字恢复类别。</p>
+<p>断链和撤下服务有先后顺序。连接刚断时，已经发出的写入仍可能没有回执。目录依赖已撤销时，若入口或执行端尚未发出目录请求，在解析该依赖时就返回 <code>AffinityError::Unavailable</code>。这条拒绝只描述当前尝试，不代表先前未知的写入未执行。受管方法不会仅凭调用方出示的旧绑定放行。已获准的普通调用依然可以独立运行。</p>
+<h3 id="distributed-routing--调用身份和强绑定">调用身份和强绑定</h3>
+<p>业务插件通过 <code>ctx</code> 声明依赖和调用意图。先选实例时用 <code>instances</code> 和 <code>at</code>，需要延续既定归属时用 <code>affinity</code>。两种路径都返回同一个服务契约生成的客户端。宿主负责 Profile、节点、连接、发现订阅和排空，同一份业务插件在本地与跨进程用例中使用相同的调用代码。</p>
+<p>身份和亲和性支持受管进程内调用，以及装了 Bridge 的不同宿主。身份注入从宿主授予认证插件的 <code>ServiceHandle::grant_invocation::&lt;Principal&gt;()</code> 开始。认证插件先验证外部凭证，再用 <code>ctx.with_principal(&amp;grant, principal)</code> 派生本次请求。业务插件通过 <code>ctx.principal()</code> 读取经验证的业务主体。每次业务调用仍由相应插件做对象与操作权限检查。</p>
+<p><code>Principal</code> 含签发域、业务主体标识、隔离域和到期时间。签发权与入口插件的一次激活关联，同名替换后宿主重新发放。普通请求字段和可写元数据无法签发身份。默认只传一跳，普通下游服务、后台任务和事件不会自动继承。常驻插件和动态库插件共用 SDK 的转交逻辑。比如认证插件把派生请求交给编辑插件，编辑插件无需签发权，调用 <code>ctx.at</code> 或亲和操作时，由 SDK 向成对授权的路由代理转交可委托的原身份。接收端重新准入，上游的 <code>ctx.binding()</code> 不随身份转交。远端只有具名获准且认证过的对端才能参与身份传递。双方约定 <code>Pool::principal_issuer</code>，端点重新检查签发域、隔离域和有效期。由部署配置选择可以代表该签发域的对端。</p>
+<p>使用 <code>Pool::affinity("documents", "directory", "issuer")</code> 为服务启用归属。第一个值是所有副本共享的逻辑目标，第二个是宿主装配的具名 <code>BindingStoreService</code> 依赖，第三个是受信签发域。该配置也启用请求身份。使用亲和性的调用插件声明同名的业务服务、<code>DiscoveryService</code> 和 <code>AffinityControlService</code> 依赖。服务用 <code>#[method(affinity)]</code> 标明需要绑定的异步方法。</p>
+<div class="snippet"><div class="code-head">RUST<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-rust">let route = ctx.affinity::&lt;DocumentService&gt;("docs", document_id)?;
+let binding = route.lookup().await?.ok_or("document has no binding")?;
+route.bound(&amp;binding)?.edit(patch).await?;
+</code></pre></div>
+<p>首次创建可依据 <code>ctx.instances</code> 和插件自己的选取规则调用 <code>route.bind_if_absent(&amp;candidate.instance)</code>。以返回的绑定为准。候选实例先检查自己是否可接收新绑定，再由绑定提供者裁决。相同隔离域、带主版本的服务地址、逻辑目标与亲和键只有一个有效归属。审批、续接和取消可只查询已有绑定。绑定提供者不可用时返回错误。受保护调用由目标端读取当前记录并对照提交的键、实例及归属代次，业务插件可以用 <code>ctx.binding()</code> 定位本跳已校验的对象。旧对端只有普通 <code>exchange</code> 授权时无法接受需要身份的请求。应用数据沿原有服务通道发送，绑定目录只处理归属。</p>
+<p>部署以普通插件提供 <code>BindingStoreService</code>。单进程可用内存实现，多入口和执行实例应访问同一单键线性化权威。绑定提供者需要原子申请、权威查询和按完整绑定比较后关闭。确认关闭的键需保留关闭记录，用新键创建新的业务对象。撤销或替换绑定提供者时应保留记录，无法恢复的提供者应以不可用状态启动。<code>release</code> 关闭后续亲和准入。目标端对权威目录的读取是这次亲和准入的时间点。已经读到有效绑定的调用仍可排队，并按本地调度、时限、取消和权限检查执行。关闭生效后才读取归属的调用会被拒绝。首版无自动接管，原实例失联时显式返回失败。缩容先用 <code>Drain::stop_new_bindings()</code> 停止新增归属，在候选列表中标为排空，仍可继续调用已经绑定的对象，最后用 <code>Drain::begin()</code> 关闭新调用准入。</p>
+<div class="snippet"><div class="code-head">SH<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-sh">cargo test --locked --manifest-path bridge/Cargo.toml --all-features --test routing affinity:: -- --nocapture
+</code></pre></div>
+<h3 id="distributed-routing--计划内交接">计划内交接</h3>
+<p>考虑两个入口分别收到文档请求。入口 A 已把文档交给实例 1。入口 B 扩出来后，只要读到 <code>Active</code> 就继续调用 1，无需知道 A 在哪里。发现新的实例 2 不会改变文档归属。等部署方准备移走 1，应用才决定哪些文档交给 2。任务执行器、编辑器等服务可以共用这个过程。</p>
+<div class="table-wrap" tabindex="0"><table>
+<thead>
+<tr>
+<th>步骤</th>
+<th>上层插件或部署方</th>
+<th>宿主和路由适配器</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1. 停止新分配</td>
+<td>提供端执行 <code>kernel retire POOL INSTANCE</code>，应用从自己的业务索引找出待处理的键</td>
+<td>关闭此激活的新分配，目录永久封存该 ID。既有绑定仍可调用</td>
+</tr>
+<tr>
+<td>2. 冻结一个键</td>
+<td>受权入口调用 <code>route.prepare_handoff(&amp;old)</code></td>
+<td>向原实例发送请求。比较完整绑定后把 <code>Active</code> 改为 <code>Draining</code>，阻止同一绑定的新调用。等早先调用退出后才写 <code>Ready</code></td>
+</tr>
+<tr>
+<td>3. 准备业务数据</td>
+<td>保存进度、建立新实例可读的恢复点，并让旧代次的延迟写入在存储端失效</td>
+<td>此时两边都不能通过该绑定接新请求。目录不读取或搬运业务数据</td>
+</tr>
+<tr>
+<td>4. 选择并提交</td>
+<td>可以由另一入口根据 <code>ctx.instances(pool)</code> 选择可用目标，调用 <code>route.commit_handoff(&amp;old, &amp;id)</code></td>
+<td>目标端复核权限和本次激活。目录以 <code>Ready(old)</code> 为条件写入 <code>Active(new)</code>，代次加一。并发提交至多一个成功</td>
+</tr>
+<tr>
+<td>5. 续接与下线</td>
+<td>任一入口查证新绑定，再调用 <code>bound</code>。部署方复查退役余量及其他插件工作</td>
+<td>旧绑定不能再用于执行、提交或关闭新代次。宿主不会自动停进程</td>
+</tr>
+</tbody>
+</table></div>
+<p>单独迁移一个键可以跳过步骤 1。以下片段中，<code>documents</code> 是业务插件自己的存储接口，<code>destination</code> 是插件已选好的实例 ID。业务写入与代次检查必须在同一存储事务内完成。</p>
+<div class="snippet"><div class="code-head">RUST<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-rust">let route = ctx.affinity::&lt;DocumentService&gt;("docs", document_id)?;
+let old = route.lookup().await?.ok_or("document has no owner")?;
+route.prepare_handoff(&amp;old).await?;
+documents.checkpoint_and_fence(&amp;old).await?;
+let current = route.commit_handoff(&amp;old, &amp;destination).await?;
+route.bound(&amp;current)?.edit(patch).await?;
+</code></pre></div>
+<p>不要在该键自己的绑定调用中等待它排空。由拥有调用权限的独立入口发起交接。等待范围包括在权威查询返回前已登记的请求、排队中的绑定调用和动态库方法本身。原调用方放弃等待后，仍在执行的方法继续占用这个位置。已发给别的系统的写入、插件另起的后台任务或自行派生的子工作需要应用自己约束。</p>
+<h4 id="distributed-routing--出错后的处理">出错后的处理</h4>
+<p>准备或提交回执丢失时，先按相同的身份范围和键查 <code>route.state().await?</code>。如果丢失的是退役回执，须在原提供端对<strong>同一个激活 ID</strong> 重跑 <code>kernel retire POOL INSTANCE</code>。单个键的状态无法说明整个实例是否已封存。权威读只能说明读取时的状态，仍在传输的请求可能随后提交。</p>
+<div class="table-wrap" tabindex="0"><table>
+<thead>
+<tr>
+<th>读到的状态</th>
+<th>如何处理</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>Vacant</code></td>
+<td>还没有绑定。只在业务确实允许新建时申请</td>
+</tr>
+<tr>
+<td><code>Active(b)</code></td>
+<td>按目录返回的完整绑定续接。若代次已前进，丢弃原代次操作。不能从归属推断先前业务写入是否成功</td>
+</tr>
+<tr>
+<td><code>Draining(old)</code></td>
+<td>可对同一绑定再次发起准备。原激活无法证明自己已排空时，保持阻断。重启、探测超时和发现同名实例都不能充当证明</td>
+</tr>
+<tr>
+<td><code>Ready(old)</code></td>
+<td>可以在原进程已退出后完成交接。先核对业务恢复点。允许选择尚未退役且仍接收分配的原激活，恢复时也会取得新代次</td>
+</tr>
+<tr>
+<td><code>Closed</code></td>
+<td>不可再用这个键。<code>release</code> 只能关闭匹配的活动绑定。它不会等待已获准的调用退出，也不能替代交接</td>
+</tr>
+</tbody>
+</table></div>
+<p><code>lookup</code> 和 <code>bind_if_absent</code> 对两种过渡状态均返回 <code>InTransition</code>。<code>Stale</code> 表示条件与当前记录不一致，<code>Retired</code> 表示目录已封存目标，<code>Exhausted</code> 表示无法再增加代次，<code>Unavailable</code> 表示当前无法确认。未拿到有效回执的写请求按 <code>OutcomeUnknown</code> 处理。禁止通过缩短超时、重用已关闭的键或把目录读失败解释成空记录来接管。</p>
+<p>业务请求超时后，调用方还要单独对账。以文档编辑为例，入口先保存操作 ID。业务服务把编辑结果和回执写入同一个事务，并按租户、服务、逻辑目标、文档键和操作 ID 查重。查到回执时核对调用者和完整的操作内容。相同操作返回原结果，内容或身份不符则拒绝。换实例后仍沿用原操作 ID。若暂时查不到回执，旧请求可能还在路上，只有业务存储能原子查重时才可用相同 ID 重发。内核不会自动重放写请求。</p>
+<h4 id="distributed-routing--目录插件的约定">目录插件的约定</h4>
+<p>交接默认关闭。嵌入式装配在 <code>Pool::affinity(...)</code> 后选择 <code>allow_handoff()?</code>。Profile 在受权的调用池及提供池分别设置 <code>"handoff": true</code>，仅能给已启用身份与绑定的池使用。调用池中获准的插件都能发起交接，应把调用权限限制到需要的插件，应用另做业务鉴权。独立目录的 <code>serve.clients</code> 只给执行交接的提供方身份添加 <code>"handoff": true</code>。入口侧通过路由发送交接请求，不需要目录的交接权限。挂载式目录使用 <code>local</code>。同一目录插件须实现 <code>BindingStoreService</code> 和 <code>BindingHandoffService</code>。</p>
+<p>目录的 <code>lookup</code>、<code>claim</code>、<code>close</code>、<code>advance</code> 和 <code>seal</code> 要共享一致的原子边界。<code>seal</code> 先永久封存完整激活 ID，再按同一快照返回仍归它的 <code>active</code>、<code>draining</code>、<code>ready</code> 数量。首次分配与接管都必须检查封存记录，覆盖封存前发出、封存后才到达的写入。目录在事务内读取当前状态，使用 <code>BindingState::advance(&amp;expected, &amp;step, destination_sealed)</code> 判断能否变更并持久化结果。原激活负责 <code>Freeze</code> 和 <code>Quiesce</code>，目标负责 <code>Activate</code>。不得向普通业务插件开放这些目录接口。目录信任得到此授权的宿主，部署方须防止把它授予无关节点。</p>
+<p>退役余量按激活汇总，包含仍在等待提交的 <code>Ready</code>。<code>bound_calls</code> 是随后采样的本机调用数量，含正在核验的请求。两者不构成全宿主的原子快照，也不含业务键清单、普通调用或外部任务。封存失败时本机不会重新开放。对同一激活重跑退役命令查证。目录故障恢复需要保留绑定、关闭记录及封存记录。这里只约定一致性语义，存储引擎由插件决定。</p>
+<p>当封存回执中的三个余量全部为零时，提供端先永久关闭该激活的绑定核验入口，再统计在途调用。已经登记的请求仍在计数中。后到的旧绑定会在查询目录前被拒绝。即使再次收到先前的非空回执，入口也不会重开。四项全为零后，这个激活的绑定工作才算结束。嵌入式宿主调用 <code>drain.retire(&amp;id)?</code> 后，向同一权威目录请求封存，核对返回的完整实例 ID，再调用 <code>drain.confirm_retirement(&amp;report)?</code> 获取在途数。单独停止本机新分配无法提供这个保证。</p>
+<h4 id="distributed-routing--版本与启用顺序">版本与启用顺序</h4>
+<p>先升级目录并保留记录，再升级提供端和入口。普通查询、调用与首次分配使用 <code>bridge.routing@2.0</code>。交接还要求当前直连授权声明 <code>2.1</code> 和对应方法。旧入口无法理解过渡状态，应等待或返回失败。新旧版本只能各自装载匹配自身 SDK 的动态库。升级 SDK 后重新构建、检查并批准镜像，检查对 <code>BindingState</code> 和 <code>AffinityError</code> 的穷举匹配。启用交接之前先验证各方权限和目录的恢复能力，保留过渡记录期间不能回退到不认识这些状态的目录实现。</p>
+<h3 id="distributed-routing--用标准宿主按-profile-启动">用标准宿主按 Profile 启动</h3>
+<p>默认构建的 <code>plugin-host</code> 提供 <code>kernel</code> 命令。每份 <code>kernel serve</code> 进程只启动一份内核。普通数组配置沿用本机路径。对象配置中的 <code>plugins</code> 使用相同的插件行，<code>bridge</code> 选择跨进程装配，<code>execution</code> 可独立启用受管阻塞任务。只需要本机宿主时可用 <code>cargo run --locked -p plugin-host --no-default-features --bin kernel -- prepare</code> 构建，遇到含 <code>bridge</code> 的配置会报错。</p>
+<p>以下两份示例分别用于查询端和标签提供端。调用插件以 <code>inject_named(SiteLabelService, "labels")</code> 声明具名依赖。<code>inventory</code> 是两个部署中各自的发现插件。本机复测时先在独立插件目录启动租约服务，配置为 <code>[{"id":"registry","name":"registry","config":"127.0.0.1:7700"}]</code>。这套 UDP 租约服务只用于隔离测试。实际部署时替换发现插件及其 <code>config</code>，业务契约与具名依赖保持不变。</p>
+<div class="snippet"><div class="code-head">JSON<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-json">{
+  "plugins": [
+    {"id":"inventory","name":"inventory","config":{"registry":"127.0.0.1:7700","role":"front","id":"reader1","incarnation":"r1"}},
+    {"id":"reader","name":"reader"}
+  ],
+  "bridge": {
+    "id":"reader1","scope":"lab","source":"inventory","timeout_ms":5000,
+    "tls":{"ca":"ca.der","certificate":"self.der","key":"self.key.der"},
+    "peer_group":{"pins":"pins","capacity":16,"server_suffix":"test","imports":["labels"]},
+    "pools":[{"name":"labels","namespace":"site","service":"site.labels","methods":["lookup"],"callers":["reader"]}]
+  }
+}
+</code></pre></div>
+<div class="snippet"><div class="code-head">JSON<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-json">{
+  "plugins": [
+    {"id":"inventory","name":"inventory","config":{"registry":"127.0.0.1:7700","role":"worker","id":"worker1","incarnation":"w1","address":"127.0.0.1:7701"}},
+    {"id":"site-provider","name":"site-provider","config":"north"}
+  ],
+  "bridge": {
+    "id":"worker1","scope":"lab","source":"inventory","listen":"127.0.0.1:7701",
+    "tls":{"ca":"ca.der","certificate":"self.der","key":"self.key.der"},
+    "peer_group":{"pins":"pins","capacity":16,"exports":["labels"]},
+    "pools":[{"name":"labels","namespace":"site","service":"site.labels","methods":["lookup"],"provider":"site-provider"}]
+  }
+}
+</code></pre></div>
+<p>每个节点使用独立的可信插件目录。先准备证书、密钥和对端公钥证书，再用 <code>kernel profile live --file live.json --plugins DIR</code> 导入配置。对每个本地制品执行 <code>kernel check</code> 和 <code>kernel install</code>，启动 <code>kernel serve --profile live --plugins DIR</code>。安装和管理命令使用相同的 <code>--profile</code> 与 <code>--plugins</code>。查询端就绪后可从另一终端执行 <code>kernel call site.reader read 45 --profile live --plugins DIR</code>。查询插件通过 <code>ctx.instances("labels")</code> 和 <code>ctx.at::&lt;SiteLabelService&gt;(...)</code> 调用对端，返回 <code>["north-45"]</code>。</p>
+<h4 id="distributed-routing--从地址到可调用实例">从地址到可调用实例</h4>
+<ol>
+<li><code>source</code> 指向本机一个已启用的根插件。插件用 <code>ctx.provide::&lt;NodeSourceService&gt;</code> 提供未命名服务。Bridge 在确认归属和激活版本后调用 <code>next(0)</code> 取全量。来源实现可以先 <code>ctx.subscribe</code> 再读取全量，用 <code>ctx.publish</code> 唤醒等待者，或者直接等待外部变化。<code>NodeSourceService</code> 本身不发布事件。空返回确认旧清单仍有效，首次读取须返回全量。重列、变化、失效和来源换代的规则与常驻插件相同。</li>
+<li>本地配置决定信任。<code>peer_group</code> 的 <code>capacity</code> 限制一份清单中的节点数，范围为 1 到 4096。<code>pins</code> 目录由独立的部署方管理。示例中查询端需要 <code>pins/worker1.w1.der</code>，提供端需要 <code>pins/reader1.r1.der</code>，内容为对端 DER 叶证书。文件名两段均为 1 到 63 字节的单个小写 DNS 标签。相对路径以插件目录为基准。缺失的凭据跳过该节点，非法清单撤下整个来源视图。工作负载代号在发现插件重载期间应保持稳定。重建工作负载时换代，并为新代号签发独立证书。</li>
+<li>有 <code>server_suffix</code> 的一端拨号，校验服务名 <code>&lt;节点名&gt;.&lt;后缀&gt;</code>。另一端绑定 <code>listen</code>。发现插件提供当前可连接的 <code>IP:端口</code>，应先按本地策略过滤地址。双方检查信任链、确切证书、作用域与池权限。<code>peer_group</code> 在新快照和等待期间重新检查信任目录，正常间隔一秒。长轮询期间的复核共用该请求的截止时间。复核超时会撤回旧清单并重新请求全量。单个订阅最多保留一个在途的文件读取任务，挂载本身仍需设置 I/O 超时。信任文件变更到本地撤回之间有检测和处理延迟。撤权按本地生效点判断，已准入的调用可继续完成。应将凭据以原子替换方式发布。</li>
+<li>固定成员可用 <code>peers</code> 数组替代 <code>peer_group</code>。每项写 <code>id</code>、<code>certificate</code> 和允许的 <code>imports</code> 或 <code>exports</code>。拨号端改用完整的 <code>server</code> 名称。节点地址仍由发现插件提供。固定成员的凭据随宿主启动读取。两种成员配置互斥。</li>
+<li>每个池绑定一个异步 <code>wire</code> 服务。<code>callers</code> 和 <code>provider</code> 二选一。仅消费池可选填 <code>watch_interval_ms</code>，取值为 100 至 1000 的整数，默认上限 1000。该参数只影响本机静默复查，不改变网络契约。宿主从本地已批准的镜像声明提取契约，核对方法、版本、签名及亲和要求。服务池名只在本地授权给声明了同名依赖的调用插件。即使 <code>discover</code> 配置允许同一命名空间，也不能绕过具名池、身份要求或内部目录。</li>
+<li>对端完成握手并公布服务后，调用方通过 <code>ctx.instances</code> 查询本次调用可见的实例。节点名、连接代次、服务实例 ID 和会话绑定各自有独立生命周期。<code>kernel status</code> 中的 <code>bridge.source</code> 表示源状态，<code>revision</code> 表示本机成员表版本，<code>links</code> 列出连接与服务，<code>directory</code> 表示目录服务已装配。目录后端能否读写仍需按请求检查。不要用一次就绪观察替代每次调用的准入检查。</li>
+</ol>
+<p>滚动替换同名节点时，单看本机的连接就绪或目录可查，仍可能碰到另一端撤销旧连接。可以在部署侧读取两端的 <code>kernel status</code>。动态成员的 <code>bridge.links[节点名].incarnation</code> 是本机已接受的工作负载代号，<code>draining</code> 是该成员的排空标志，<code>epoch</code> 标识本机的一次连接。检查目标成员的代号与预期一致，再检查连接和所需通告。其他成员变化也会推进整表修订。排空可以保留原连接，仅重连也可以保留原节点代号。宿主可用 <code>node.routing_links()</code> 读取同一份成员表中各自对应的连接状态，不复制证书。状态采样不保证请求到达时仍可用。写入遇到 <code>OutcomeUnknown</code> 时，按业务键核对结果，避免盲目补发。</p>
+<p>节点和业务插件可以独立上线、下线。标准宿主的 <code>peers</code> 和 <code>peer_group</code> 都从节点源获取清单。成员获准接入时可能还没有装载对应的服务插件，也可能刚刚撤下它。当前没有服务通告的节点不贡献实例。最后一个提供者退出后，<code>ctx.instances(pool)</code> 返回空候选，<code>ctx.watch_instances</code> 能观察到这个变化。调用旧实例会得到 <code>Unavailable</code>，待确认数另见 <code>unconfirmed</code>。</p>
+<p>存在同名通告却没有兼容的主版本、调用方法或必要的身份保护能力时，不能向其发送业务请求。若全池只有不兼容的通告且没有待确认的应答，查询返回 <code>Unsupported</code>。使用 Bridge 的常驻 API 明确指定固定提供方列表时，也保留原先对缺失通告的 <code>Unsupported</code> 诊断。任何情况下都不能借节点在线绕过服务授权。</p>
+<h4 id="distributed-routing--分开设置业务时限与连接保活">分开设置业务时限与连接保活</h4>
+<p>长请求可以跨过多个心跳周期。需要独立设置时，在双方 Profile 的 <code>bridge</code> 对象中配置 <code>liveness</code>。例如，保留 12 秒的调用和握手预算，每 500 毫秒发一次心跳，连续 4 秒读不到一个完整帧就终止该连接。</p>
+<div class="snippet"><div class="code-head">JSON<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-json">{
+  "timeout_ms": 12000,
+  "liveness": {"heartbeat_ms": 500, "idle_ms": 4000}
+}
+</code></pre></div>
+<ul>
+<li><code>heartbeat_ms</code> 和 <code>idle_ms</code> 必须成对填写，取整数毫秒，<code>1 ≤ heartbeat_ms &lt; idle_ms ≤ 86400000</code>。建议为网络延迟和工作负载抖动预留余量。心跳越密，空闲流量越多。静默时限过短会导致误断连。</li>
+<li><code>idle_ms</code> 也限制一次完整帧写入的耗时。读到部分字节、发送心跳或完成一个本地任务都不能重新开始本帧的读取计时。正常的业务帧和心跳回复都能维持连接。断连会中断这条连接上尚未结束的调用，已提交的写入仍可能执行。</li>
+<li>只设置 <code>liveness</code> 时，保留默认的 30 秒调用预算和 5 秒握手预算。只设置 <code>timeout_ms</code> 时仍按原规则，调用与握手使用该值，心跳间隔为它的四分之一，静默时限为三倍，最多一天。两者都不设置时，心跳间隔 10 秒，静默时限 35 秒。请求本身的截止时间与插件的调度设置仍然生效。</li>
+<li>通过 <code>kernel status</code> 的 <code>bridge.timing</code> 核对四个实际值。连接时限对该节点的连接生效。消费池的 <code>watch_interval_ms</code> 单独控制有等待者时多久复查服务。它不发送心跳，不决定何时关闭连接。</li>
+</ul>
+<p>例如，隔离一条静默链路后，<code>ctx.watch_instances</code> 可能先返回 <code>unconfirmed</code> 增加，此时 <code>links</code> 里仍可暂时看到 <code>ready</code>。等连接过期后，同一端点可能从视图中撤下。按新视图和原有身份继续核对即可。两次观察都不能授权把旧绑定指向另一个实例。</p>
+<h4 id="distributed-routing--用同一套装配延续会话">用同一套装配延续会话</h4>
+<p>入口插件在获准的服务里验证用户，调用 <code>ctx.with_principal</code> 生成仅本次调用有效的上下文。<code>issuers</code> 中的每一项声明 <code>plugin</code>、该插件自己的 <code>service</code> 和允许的 <code>issuer</code>。双方的 <code>pools</code> 需约定相同的 <code>namespace</code>、<code>issuer</code> 和逻辑 <code>target</code>。<code>target</code> 是长期稳定的业务对象类别。每次请求的对象键由调用方给出。</p>
+<div class="table-wrap" tabindex="0"><table>
+<thead>
+<tr>
+<th>目录配置</th>
+<th>用途</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>{"kind":"local","plugin":"store"}</code></td>
+<td>本机插件通过 <code>ctx.provide::&lt;BindingStoreService&gt;</code> 实现目录。各副本必须访问具备原子条件写语义的同一权威数据源</td>
+</tr>
+<tr>
+<td><code>{"kind":"connect","id":"d1","server":"d1.test","address":"127.0.0.1:7702","certificate":"d1.der"}</code></td>
+<td>入口和提供端都通过独立的双向 TLS 链路访问目录节点</td>
+</tr>
+<tr>
+<td><code>{"kind":"serve","listen":"127.0.0.1:7702","plugin":"store","clients":[{"id":"reader1","certificate":"reader1.der"}]}</code></td>
+<td>独立目录节点导出本机的存储插件。为所有允许的入口和提供端逐一配置客户端证书</td>
+</tr>
+</tbody>
+</table></div>
+<p>新入口收到同一会话后，先用 <code>ctx.affinity::&lt;S&gt;(pool, key)?.lookup().await?</code> 查已有绑定，再用 <code>bound(&amp;binding)</code> 调用。无需预先枚举所有实例。真实执行端再次核对身份、当前实例和绑定。只有首次申请时才由插件提议候选并调用 <code>bind_if_absent</code>。接到不同的获胜实例时以目录结果为准。若需要让排空实例继续服务原绑定，连接两端的成员权限都应配置 <code>retain_bound_calls</code>，提供端仍可停止准入。</p>
+<p>原实例丢失时旧绑定不会改投新实例。业务数据复制、归属迁移、再分配和请求去重由上层负责。目录不可用时拒绝受保护调用。写入结果未知时先查业务或目录状态，宿主不会自动重发。网络授权、宿主任务预算和受保护契约的变更需要重新启动宿主。兼容镜像可在线替换，受保护角色换版会取得新的激活身份。重新应用同一镜像不产生新实例。</p>
+<h3 id="distributed-routing--从节点配置启动发现与路由">从节点配置启动发现与路由</h3>
+<p>Bridge 产品宿主可用 <code>NodeConfig::read</code> 读取本地节点配置，再用 <code>ProductBuilder::start_with</code> 注册路由池与发现源工厂，由配置行选择工厂。需要具名导入映射时，宿主可用 <code>ProductSelections::selection</code> 安装该工厂的解码函数，并返回带指定依赖的 <code>ComponentSelection</code>。配置行与工厂 ID 的对应关系在装配前校验。同一个对端的连接权限由一处声明，重复定义会被拒绝。</p>
+<p>发现源的实现可以在本机通过 <code>ctx.publish</code> 通知清单更新。以事件驱动的来源可在实现 <code>NodeSource::next</code> 时先订阅，再读当前全量，收到通知或发现订阅历史缺口时重新读取全量。通知只唤醒读取。Bridge 继续通过 <code>Network::follow</code> 绑定经授权的来源，按修订号检验完整视图并应用本机信任规则。来源换代时从 <code>next(0)</code> 开始，仍需在规定时间内确认清单有效。</p>
 </article>
 <article id="channels" aria-labelledby="channels-title"><p class="eyebrow">专题参考</p><h2 id="channels-title">插件并发控制</h2>
 <p><strong>插件有受管异步入口时，默认启用自适应并发。</strong> 开发者按常规方式声明服务和监听器，通过 <code>ctx</code> 调用即可，无需填写线程数、并发度或队列长度。同一实例的服务、事件和 Hook 共用一份并发额度。</p>

@@ -5,7 +5,11 @@
 #[path = "events.rs"]
 pub mod events;
 mod incremental;
+use plugin_abi::routing::{Failure, FailureKind, RouteError, affinity::AffinityError};
+#[path = "../../../sdk/src/classify.rs"]
+mod classify;
 mod metadata;
+pub(crate) use metadata::current_contracts;
 pub use metadata::{check_image, read_contracts};
 mod scopes;
 use crate::{Artifact, Host, host::Instance, owner::Op};
@@ -26,6 +30,7 @@ mod effects;
 mod provision;
 pub(crate) mod request;
 mod returns;
+pub(super) mod routing;
 mod startup;
 mod task;
 pub(super) use effects::prepare_group;
@@ -38,6 +43,7 @@ use std::{
 use tokio::sync::{mpsc, oneshot};
 
 pub(super) struct Delivery {
+    pub binding_hold: Option<plugin_sdk::affinity::InvocationHold>,
     pub service: &'static str,
     pub implementation: Option<Arc<dyn Dispatch>>,
     pub method: Cow<'static, str>,
@@ -54,6 +60,7 @@ enum Import {
         present: fn(&Ctx<'_, Call>) -> Result<bool>,
         invoke: Invoke,
     },
+    Routed(Arc<routing::Routed>),
     Incremental(Arc<incremental::Contract>),
     Group(Arc<incremental::Contract>),
 }
@@ -62,6 +69,7 @@ impl Import {
         match self {
             Self::Typed { present, .. } => present(ctx),
             Self::Incremental(contract) => contract.present(ctx),
+            Self::Routed(route) => route.present(ctx),
             Self::Group(_) => Err("ordered group requires get_group".into()),
         }
     }
@@ -70,6 +78,11 @@ impl Import {
         match self {
             Self::Typed { invoke, .. } => invoke(ctx, method, payload).await,
             Self::Incremental(contract) => contract.invoke(ctx, method, payload).await,
+            Self::Routed(route) => {
+                route
+                    .invoke(ctx, routing::Request::Plain(method), payload)
+                    .await
+            }
             Self::Group(_) => Err("ordered group requires get_group".into()),
         }
     }
@@ -147,7 +160,10 @@ where
         proxy: Arc<Proxy>,
         base: Option<ReplacementBase>,
     ) -> ServiceFuture<'_, StartResult> {
-        Box::pin(async move { self.set_prepared(LocalProxy::<S>::new(proxy), base).await })
+        Box::pin(async move {
+            self.set_prepared(LocalProxy::<S>::implementation(proxy), base)
+                .await
+        })
     }
 }
 #[derive(Clone)]
@@ -171,6 +187,7 @@ pub struct Contracts(
     BTreeMap<&'static str, Binding>,
     EventCatalog,
     Option<incremental::Catalog>,
+    BTreeMap<&'static str, Arc<routing::Routed>>,
 );
 impl Contracts {
     pub fn new() -> Self {
@@ -184,6 +201,7 @@ impl Contracts {
             self.0.clone(),
             self.1.snapshot(),
             self.2.as_ref().map(incremental::Catalog::snapshot),
+            self.3.clone(),
         )
     }
     /// Accept additional async service interfaces from product-approved
@@ -206,6 +224,7 @@ impl Contracts {
             key: S::ID.name.into(),
             version: format!("{}.{}", S::ID.major, S::MINOR),
             methods: S::ARITIES.iter().map(|&(k, v)| (k.into(), v)).collect(),
+            affinity: S::AFFINITY_METHODS.iter().map(|m| (*m).into()).collect(),
             signatures: S::SIGNATURES
                 .iter()
                 .map(|&(k, v)| (k.into(), v.into()))
@@ -236,13 +255,13 @@ impl Contracts {
                     singleton: |ctx, invoker, check| {
                         Ok(Arc::new(ctx.register_slot::<S>(
                             None,
-                            invoker.map(|i| LocalProxy::<S>::new(i).into()),
+                            invoker.map(|i| LocalProxy::<S>::implementation(i).into()),
                             check,
                         )?))
                     },
                     replicas: |ctx, images| {
                         ctx.provide_factory::<S>(None, move |index| {
-                            Ok(LocalProxy::<S>::new(images.get(index)?).into())
+                            Ok(LocalProxy::<S>::implementation(images.get(index)?).into())
                         })
                     },
                 },
@@ -255,6 +274,27 @@ impl Contracts {
         );
         Ok(self)
     }
+    /// Approve a named async dependency backed by a host routing pool.
+    /// The image declares it with inject_named or optional_named.
+    pub fn add_routed<S: LocalService>(&mut self, pool: &'static str) -> Result<&mut Self> {
+        self.register_route(routing::Routed::new::<S>(pool)?)
+    }
+
+    /// Route only the explicitly approved, named image contract. The same
+    /// address identifies the service and both control dependencies.
+    pub fn add_incremental_route(&mut self, pool: &'static str, shape: Shape) -> Result<&mut Self> {
+        self.register_route(routing::Routed::incremental(pool, shape)?)
+    }
+
+    fn register_route(&mut self, slot: routing::Routed) -> Result<&mut Self> {
+        if self.3.contains_key(slot.shape.key.as_str()) {
+            return Err("duplicate routed dependency".into());
+        }
+        let name = incremental::intern(&[&slot.shape.key])?[0];
+        self.3.insert(name, Arc::new(slot));
+        Ok(self)
+    }
+
     /// Read the generated metadata without opening the library. A slot is a
     /// product-approved plugin id, not an arbitrary name supplied by a peer.
     pub fn resolve(&self, id: &'static str, spec: Description) -> Result<Plugin> {
@@ -305,6 +345,7 @@ impl Contracts {
             return Err("invalid or duplicate service group".into());
         }
         let mut additions = Vec::new();
+        let mut routing_pools = BTreeSet::new();
         if spec.optional.iter().any(|s| {
             spec.inject
                 .iter()
@@ -330,6 +371,18 @@ impl Contracts {
         {
             if !keys.insert(s.key.as_str()) {
                 return Err(format!("duplicate service contract {}", s.key).into());
+            }
+            if let Some((&name, route)) = self.3.get_key_value(s.key.as_str()) {
+                if &route.shape != s || !matches!(kind, Kind::Inject | Kind::Optional) {
+                    return Err(format!("incompatible routed import {name}").into());
+                }
+                manifest = route.declare(
+                    manifest,
+                    matches!(kind, Kind::Inject),
+                    routing_pools.insert(route.pool),
+                );
+                imports.insert(name, Import::Routed(route.clone()));
+                continue;
             }
             let Some((&name, b)) = self.0.get_key_value(s.key.as_str()) else {
                 if let Some((base, _)) = s.key.split_once('#')
@@ -382,6 +435,7 @@ impl Contracts {
             portable = portable.scheduling(policy);
         }
         Ok(Plugin {
+            issuer: None,
             manifest,
             portable,
             replicated,
@@ -397,6 +451,7 @@ type Imports = BTreeMap<&'static str, Import>;
 /// One reusable factory. A fresh target can point it at a new approved
 /// Artifact, including a version built after the host started.
 pub struct Plugin {
+    issuer: Option<Arc<routing::Issuer>>,
     manifest: Manifest,
     portable: Manifest,
     replicated: bool,
@@ -524,10 +579,12 @@ impl Plugin {
             imports,
             exports,
             portable: _,
+            issuer,
         } = self;
         let id = manifest.id;
         let addresses = Arc::new(scopes::Addresses::new(&imports, &exports));
         let factory = Arc::new(Factory {
+            issuer,
             loader: host.clone(),
             id,
             replicated,
@@ -549,6 +606,7 @@ fn append_entries(field: &mut Value, mut items: Vec<Value>) {
 }
 
 pub(super) struct Factory {
+    issuer: Option<Arc<routing::Issuer>>,
     loader: Host,
     id: &'static str,
     replicated: bool,
@@ -934,7 +992,27 @@ impl Proxy {
         payload: Value,
         options: plugin_abi::view::Options,
     ) -> Result<Value> {
-        Self::import_request(&self.imports, ctx, key, operation, payload, options).await
+        let mut options = options;
+        let issued = options
+            .principal
+            .take()
+            .map(|identity| {
+                self.scope
+                    .issuer
+                    .as_ref()
+                    .ok_or("unapproved principal issuer")?
+                    .issue(ctx, Arc::unwrap_or_clone(identity))
+            })
+            .transpose()?;
+        Self::import_request(
+            &self.imports,
+            issued.as_ref().unwrap_or(ctx),
+            key,
+            operation,
+            payload,
+            options,
+        )
+        .await
     }
     async fn import_request(
         imports: &Imports,
@@ -944,6 +1022,9 @@ impl Proxy {
         payload: Value,
         options: plugin_abi::view::Options,
     ) -> Result<Value> {
+        if options.principal.is_some() {
+            return Err("cannot issue identity during setup".into());
+        }
         let with_deadline = options
             .deadline
             .map(|at| ctx.with_timeout(at.saturating_duration_since(std::time::Instant::now())));
@@ -966,6 +1047,32 @@ impl Proxy {
                     .get(key)
                     .ok_or_else(|| format!("plugin did not declare {key}"))?;
                 dependency.invoke(ctx, method, payload).await
+            }
+            Operation::Routed(method, selector) => {
+                let Some(Import::Routed(route)) = imports.get(key) else {
+                    return Err("undeclared routed dependency".into());
+                };
+                route
+                    .invoke(ctx, routing::Request::Call(method, selector), payload)
+                    .await
+            }
+            Operation::Route(query) => {
+                use plugin_abi::routing::Query;
+                let route = if matches!(query, Query::Instances | Query::Watch) {
+                    imports.values().find_map(|entry| match entry {
+                        Import::Routed(route) if route.pool == key => Some(route),
+                        _ => None,
+                    })
+                } else {
+                    match imports.get(key) {
+                        Some(Import::Routed(route)) => Some(route),
+                        _ => None,
+                    }
+                }
+                .ok_or("undeclared routed dependency")?;
+                route
+                    .invoke(ctx, routing::Request::Query(query), payload)
+                    .await
             }
             // An owner-thread snapshot is for lookup only. Resolve again
             // on the admitted caller's SDK view for each nested operation.
@@ -1033,6 +1140,7 @@ impl Proxy {
             };
             let (reply, mut result) = oneshot::channel();
             let dispatch = self.instance.dispatch_async(Op::Service(Box::new(Delivery {
+                binding_hold: ctx.binding_hold(),
                 service,
                 implementation: self.implementation.clone(),
                 method,
@@ -1043,7 +1151,10 @@ impl Proxy {
                     discovered,
                     control,
                     tx,
-                    info: request::info(ctx),
+                    info: plugin_abi::view::CallInfo {
+                        issuer: self.scope.issuer.as_ref().map(|issuer| issuer.name.clone()),
+                        ..request::info(ctx)
+                    },
                     cancellation: None,
                 },
                 reply,

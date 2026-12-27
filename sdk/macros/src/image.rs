@@ -2,7 +2,7 @@
 //! image holds its vtables privately. Only owned values enter the handoff.
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
-use syn::{Ident, ItemTrait, LitStr};
+use syn::{Ident, ItemTrait, LitStr, Path};
 
 /// The host reads these pointer-free records from the approved ELF without
 /// running plugin code. An empty method name terminates each record.
@@ -11,9 +11,35 @@ pub(super) fn contract_record(
     version: &LitStr,
     metadata: &[TokenStream],
 ) -> TokenStream {
+    retained(encoding(key, version, metadata))
+}
+
+fn encoding(key: &LitStr, version: &LitStr, metadata: &[TokenStream]) -> TokenStream {
+    quote!(concat!(#key, "\0", #version, "\0", #(#metadata)* "\0"))
+}
+
+// The compiler resolves paths before comparing records. Repeated named
+// imports and type aliases must not consume additional contract slots.
+pub(super) fn declared_records(services: &[Path], sdk: &Ident) -> TokenStream {
+    if services.is_empty() {
+        return TokenStream::new();
+    }
+    let entries = (0..services.len())
+        .map(|index| retained(quote!(::#sdk::services::shared_record(RECORDS, #index))));
     quote! {
         const _: () = {
-            const RECORD: &str = concat!(#key, "\0", #version, "\0", #(#metadata)* "\0");
+            const RECORDS: &[&str] = &[
+                #(<#services as ::#sdk::services::Contract>::SHARED_RECORD),*
+            ];
+            #(#entries)*
+        };
+    }
+}
+
+fn retained(record: TokenStream) -> TokenStream {
+    quote! {
+        const _: () = {
+            const RECORD: &str = #record;
             // On the pinned Linux toolchain #[used] gives each input section
             // SHF_GNU_RETAIN. Leave symbol disambiguation to rustc: a single
             // macro expansion can declare the same trait in two local scopes.
@@ -30,12 +56,14 @@ pub(super) fn contract_record(
 
 #[derive(Default)]
 pub(super) struct Methods {
+    pub shared_record: bool,
     pub metadata: Vec<TokenStream>,
     pub receive: Vec<TokenStream>,
     pub send: Vec<TokenStream>,
     pub uses_ctx: bool,
     pub aliases: Vec<TokenStream>,
     pub scoped: Vec<String>,
+    pub affinity: Vec<LitStr>,
 }
 impl Methods {
     pub fn expand(
@@ -55,14 +83,24 @@ impl Methods {
         let client = format_ident!("{name}Client");
         let ext = format_ident!("{name}Ext");
         let Self {
+            shared_record,
             metadata,
             receive,
             send,
             uses_ctx,
             aliases,
             scoped,
+            affinity,
         } = self;
-        let record = contract_record(key, version, metadata);
+        let bytes = encoding(key, version, metadata);
+        let (record, shared) = if *shared_record {
+            (
+                quote!(),
+                quote!(const SHARED_RECORD: &'static str = #bytes;),
+            )
+        } else {
+            (retained(bytes), quote!())
+        };
         quote! {
             #contract
             #vis struct #marker;
@@ -87,9 +125,11 @@ impl Methods {
                 fn from(value:T)->Self{Self(::std::boxed::Box::new(#entry(value)))}
             }
             impl ::#sdk::services::Contract for #marker{
+                #shared
                 const KEY:&'static str=#key;
                 const VERSION:&'static str=#version;
                 const METHODS:&'static [(&'static str,u8)]=&[#(#arities),*];
+                const AFFINITY_METHODS:&'static [&'static str]=&[#(#affinity),*];
                 const SIGNATURES:&'static [(&'static str,&'static str)]=&[#(#signatures),*];
                 const SCOPED_MIXINS:&'static [&'static str]=&[#(#scoped),*];
                 type Implementation=#container;

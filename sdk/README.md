@@ -60,8 +60,8 @@ node sdk/cordis/examples/burst.mjs "${CARGO_TARGET_DIR:-target}/debug/examples/c
 
 ~~~bash
 bundle="$PWD"
-mkdir -p ../aios-cordis-example
-cd ../aios-cordis-example
+mkdir -p ../cordis-example
+cd ../cordis-example
 npm init -y
 npm install --offline --install-links --ignore-scripts --no-fund --no-audit \
   "$bundle/sdk/cordis/node_modules/@standard-schema/spec" \

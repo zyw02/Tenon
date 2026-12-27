@@ -11,11 +11,14 @@
 | 安装 | `kernel install NAME --sha256 HASH` | 校验通过后写入本机插件目录，不改变运行中的实例 |
 | 启动 | `kernel serve` 或 `kernel console` | 前台常驻或进入交互控制台 |
 | 查询 | `kernel status`、`kernel services`、`kernel manifest NAME` | 查看运行状态、可用服务和已安装的插件声明 |
+| 退役 | `kernel retire POOL INSTANCE` | 在提供端停止给指定激活分配新归属，并查询仍需处理的绑定数量 |
 | 装卸 | `kernel load NAME`、`kernel remove ID` | 在常驻进程中加载、替换或撤下插件 |
 | 调用 | `kernel call SERVICE METHOD JSON` | 向正在运行的底座提交一次服务调用 |
 | 停机 | `kernel stop` | 等待插件停用和资源回收 |
 
 未指定 `--profile` 时使用 `default` 配置，初始内容为空。使用其他配置时，为安装、启动和后续管理命令指定同一个 `--profile NAME`。管理命令需要已有的 `kernel serve` 进程，详见[底座进程入口](handbook-host.md#底座进程入口)。
+
+本机命令开始发送后，如果宿主退出、连接断开或没有返回完整的回执，CLI 会报告 `control command outcome unknown`。它表明操作结果尚未确认。命令行不会自动重发。对 `kernel call` 应按原业务操作 ID 查询结果，对 `kernel retire` 应核对原来的池和激活 ID，其他装卸命令先核对 `kernel status`。连接前就找不到运行中的宿主、宿主明确返回的错误，仍分别报告原来的原因。
 
 ## 5. 构建插件
 
@@ -123,6 +126,21 @@ echo-v1/
 
 宿主先登记子插件的服务和依赖。父插件通过 `ctx.child("memory")` 获取管理句柄，在调用期间请求挂载。父插件停用后，子插件不会自动转成根插件。管理授权与服务访问权限分别校验。需要读取记忆服务时，父插件还应声明可选依赖或获得 `discover` 授权。
 
+### 配置宿主级任务预算和跨节点服务
+
+已有数组格式保持有效。若插件需要在 `ctx.task_scope()` 上提交有限的阻塞工作，部署者可以用对象配置开启底座的共享任务池。此配置也适用于单机。以下参数最多允许两个并行阻塞任务，等待队列同时受 12 项和 256 KiB 申报载荷上限约束。
+
+~~~json
+{
+  "plugins":[{"id":"site-provider","name":"site-provider","config":"north"}],
+  "execution":{"blockingWorkers":2,"queueCapacity":12,"queueBytes":262144,"timeoutMs":3000}
+}
+~~~
+
+`blockingWorkers` 为正整数，`queueCapacity` 和 `queueBytes` 同为零时不设等待队列。可选的 `timeoutMs` 包括排队时间，范围为 1 到 86400000 毫秒。运行中的阻塞代码要主动响应取消，并为自己的系统调用设置时限。工作线程按需创建。用 `kernel status` 下的 `execution` 查看实际线程数、在途数、峰值、排队量与拒绝量。未配置时 `spawn_blocking` 返回 `unsupported`。普通异步调用、定时器和服务并发继续使用原有调度。变更宿主预算后重启进程。
+
+同一对象还可选配 `bridge`，按本地授权接入远端服务。见[标准宿主配置](distributed-routing.md#用标准宿主按-profile-启动)。切换到此版本时先比较两端的 `kernel sdk-id`，使用新的工具包重编并重新批准动态库。旧运行目录中的批准摘要不能替代重新校验。
+
 ### 校验并安装插件
 
 在目标机上，`--dist` 指向接收目录。例如接收 `inbox/echo-v1/` 后，先将插件 ID 登记到 `basic` profile。`--sha256` 使用独立审核记录中的动态库摘要。若只需安装，可省略单独的 `check`。
@@ -173,6 +191,12 @@ kernel console --profile basic
 | `load listener-v1` | 加载监听插件，注册 `Ping` 和 `Wrap` 的回调。 |
 | `action 42` | 监听器向标准错误流写入 `ping: 42`，调用结果为 `[42]`。 |
 | `action 0` | 返回 `skip`，不执行 `Echo::send`。 |
+
+### 有归属的实例如何缩容
+
+计划缩容时，在提供端执行 `kernel status`，从 `bridge.handoff_exports` 取出目标池下完整的实例 ID。这个 ID 随激活变化，不能用 Pod 名代替。使用同一个 Profile 和插件目录执行 `kernel retire POOL INSTANCE`。命令关闭该激活的新分配入口，向目录封存实例 ID，然后返回 `retirement.active`、`retirement.draining`、`retirement.ready` 和本机 `bound_calls`。它保留对既有归属的调用，不会卸载插件。
+
+先由应用确认每个对象已交接或确实可以关闭。再次执行同一条命令核对余量。目录确认归属清空后，宿主拒绝这次激活上新到达的绑定核验。必须等三个目录计数和 `bound_calls` 都为零。结果未确认时保持原实例运行并查证。绑定统计只覆盖该池的该激活，普通调用、插件的后台任务和外部写入要按各自的生命周期回收。若同一宿主上还有其他池或插件，也需要分别处理。详见[计划内交接](distributed-routing.md#计划内交接)。
 
 ### 检查卸载和依赖恢复
 

@@ -19,6 +19,6 @@
 
 mod runtime;
 
-pub use dylib_loader::services::Shape as ServiceDescription;
+pub use dylib_loader::services::{Contracts, Shape as ServiceDescription};
 pub use plugin_sdk::Result;
-pub use runtime::{Host, HostStatus, LoadResult, profile::PluginSource};
+pub use runtime::{Host, HostStatus, LoadResult, ProfileAssembly, profile::PluginSource};

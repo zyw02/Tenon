@@ -105,6 +105,8 @@ pub struct LinkLoad {
     pub outbound_bytes: usize,
 }
 pub(crate) struct Wire {
+    #[cfg(feature = "routing")]
+    pub routes: Mutex<BTreeMap<String, crate::routing::GatewayOffer>>,
     driver: Option<tokio::runtime::Handle>,
     pub local: Address,
     pub peer: Address,
@@ -139,6 +141,8 @@ impl Wire {
         let (tx, rx) = mpsc::channel(limits.pending * 2 + 16);
         (
             Arc::new(Self {
+                #[cfg(feature = "routing")]
+                routes: Default::default(),
                 driver: tokio::runtime::Handle::try_current().ok(),
                 local,
                 peer,
@@ -485,16 +489,7 @@ impl Wire {
     }
 }
 
-/// An error after handing a request to the writer cannot establish whether
-/// the peer committed side effects. Retrying requires application knowledge.
-#[derive(Debug)]
-pub struct OutcomeUnknown;
-impl std::fmt::Display for OutcomeUnknown {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("remote execution outcome unknown")
-    }
-}
-impl std::error::Error for OutcomeUnknown {}
+pub use plugin_sdk::channel::OutcomeUnknown;
 
 struct Guard<'a> {
     wire: &'a Wire,

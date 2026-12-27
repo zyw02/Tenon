@@ -260,7 +260,7 @@ pub fn apply(ctx: &mut Ctx<'_, Setup>) -> StartResult {
 
 ## 6　跨进程与跨设备部署
 
-每个进程的宿主建立自己的内核实例。服务所在的进程加载对应的动态库并装配到本地 Target。由 `aios-bridge` 发布允许跨进程访问的 wire 服务。调用端把远端服务绑定到本地 ctx 依赖，只需持有相同的服务契约。动态库制品由运行该插件的一侧部署。
+每个进程的宿主建立自己的内核实例。服务所在的进程加载对应的动态库并装配到本地 Target。由 `bridge` 发布允许跨进程访问的 wire 服务。调用端把远端服务绑定到本地 ctx 依赖，只需持有相同的服务契约。动态库制品由运行该插件的一侧部署。
 
 Rust 宿主用 `NodeBuilder::kernel()` 注册动态库插件，通过 `Peer::export::<S>()` 和 `Peer::import::<S>()` 为两端配置服务授权。同机通过 `listen_local/dial_local` 建立 Unix Socket 连接，跨设备通过 `listen_tls/dial_tls` 建立连接。使用 `Node::set_target` 在线切换本地部署。完整节点配置及复测命令见源码目录中的 `bridge/README.md`。
 

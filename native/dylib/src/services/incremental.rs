@@ -28,11 +28,12 @@ pub(super) fn compatible(a: &Shape, b: &Shape) -> bool {
         && a.version == b.version
         && a.methods == b.methods
         && a.signatures == b.signatures
+        && a.affinity == b.affinity
 }
 
 // Only approved descriptors and product-selected addresses may enter this
 // bounded table. A plugin cannot allocate permanent names from a request.
-fn intern(keys: &[&str]) -> Result<Vec<&'static str>> {
+pub(super) fn intern(keys: &[&str]) -> Result<Vec<&'static str>> {
     let mut names = NAMES.lock().expect("incremental service names");
     let needed = keys.iter().filter(|key| !names.contains(key)).count();
     if names.len() + needed > MAX_CONTRACTS {
@@ -204,6 +205,7 @@ pub(super) fn valid_interface(shape: &Shape) -> bool {
     version.is_some_and(|(a, b)| shape.version == format!("{a}.{b}"))
         && (1..=128).contains(&shape.methods.len())
         && shape.methods.len() == shape.signatures.len()
+        && shape.affinity.iter().all(|m| shape.methods.contains_key(m))
         && shape.methods.keys().all(|method| {
             identifier(method, false)
                 && shape
@@ -213,7 +215,7 @@ pub(super) fn valid_interface(shape: &Shape) -> bool {
         })
 }
 
-fn validate(shape: &Shape) -> Result<()> {
+pub(super) fn validate(shape: &Shape) -> Result<()> {
     if !identifier(base(&shape.key), true)
         || shape
             .key

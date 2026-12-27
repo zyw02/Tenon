@@ -2,14 +2,16 @@ use dylib_loader::{
     Artifact,
     services::{Deployment, Description},
 };
-use plugin_sdk::{Manifest, ManifestExt, Result};
+use plugin_sdk::{Manifest, ManifestExt, Result, host};
 use serde::Deserialize;
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
+    num::NonZeroUsize,
     path::{Path, PathBuf},
     sync::OnceLock,
+    time::Duration,
 };
 
 /// A trusted local directory of images, approval records and profiles.
@@ -32,7 +34,7 @@ impl PluginSource {
             return Err("invalid profile name".into());
         }
         let rows = Profile::read(directory, profile)?;
-        for (id, row) in &rows.0 {
+        for (id, row) in &rows.rows {
             row.check_policy(rows.slot(id)?)?;
         }
         Ok(())
@@ -55,7 +57,7 @@ impl PluginSource {
         let id = rows
             .slot(id)
             .map_err(|_| format!("unknown slot {id} in profile {profile}"))?;
-        rows.0[id].check_policy(id)?;
+        rows.rows[id].check_policy(id)?;
         Ok((rows, id))
     }
 
@@ -93,7 +95,46 @@ pub(super) struct Approved {
 }
 pub(crate) const DEFAULT_PROFILE: &str = "lab";
 
-pub(super) struct Profile(pub(super) BTreeMap<String, Row>);
+pub(super) struct Profile {
+    pub(super) execution: Option<Execution>,
+    pub(super) rows: BTreeMap<String, Row>,
+    #[cfg(feature = "bridge")]
+    pub(super) bridge: Option<super::network::Spec>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Document {
+    plugins: Vec<Row>,
+    execution: Option<Execution>,
+    #[cfg(feature = "bridge")]
+    bridge: Option<super::network::Spec>,
+}
+
+/// An explicit, host-wide budget for ctx.task_scope().spawn_blocking().
+/// Images cannot create a second pool or change a running host's limits.
+#[derive(Clone, Copy, Deserialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub(super) struct Execution {
+    blocking_workers: NonZeroUsize,
+    queue_capacity: usize,
+    queue_bytes: usize,
+    timeout_ms: Option<u64>,
+}
+
+impl Execution {
+    pub(super) fn limits(self) -> Result<host::BlockingLimits> {
+        let queue = host::QueueLimits::new(self.queue_capacity, self.queue_bytes)?;
+        let mut limits = host::BlockingLimits::new(self.blocking_workers, queue);
+        if let Some(ms) = self.timeout_ms {
+            if !(1..=86_400_000).contains(&ms) {
+                return Err("invalid execution timeout".into());
+            }
+            limits = limits.with_timeout(Duration::from_millis(ms));
+        }
+        Ok(limits)
+    }
+}
 
 #[derive(Clone, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -160,9 +201,21 @@ impl Profile {
         };
         match fs::read(path) {
             Ok(bytes) => {
-                let entries: Vec<Row> = serde_json::from_slice(&bytes)?;
+                let document = if bytes.iter().find(|c| !c.is_ascii_whitespace()) == Some(&b'{') {
+                    serde_json::from_slice::<Document>(&bytes)?
+                } else {
+                    Document {
+                        plugins: serde_json::from_slice(&bytes)?,
+                        execution: None,
+                        #[cfg(feature = "bridge")]
+                        bridge: None,
+                    }
+                };
+                if let Some(execution) = document.execution {
+                    execution.limits()?;
+                }
                 let mut rows = BTreeMap::new();
-                for row in entries {
+                for row in document.plugins {
                     let id = row.id.clone();
                     if !safe_name(&row.name) || rows.insert(id, row).is_some() {
                         return Err("invalid profile entry or duplicate plugin id".into());
@@ -183,7 +236,17 @@ impl Profile {
                         current = parent;
                     }
                 }
-                return Ok(Self(rows));
+                let profile = Self {
+                    rows,
+                    execution: document.execution,
+                    #[cfg(feature = "bridge")]
+                    bridge: document.bridge,
+                };
+                #[cfg(feature = "bridge")]
+                if let Some(bridge) = &profile.bridge {
+                    bridge.validate(&profile)?;
+                }
+                return Ok(profile);
             }
             Err(error)
                 if profile == DEFAULT_PROFILE && error.kind() == std::io::ErrorKind::NotFound => {}
@@ -215,11 +278,16 @@ impl Profile {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
             Err(error) => return Err(error.into()),
         }
-        Ok(Self(rows))
+        Ok(Self {
+            rows,
+            execution: None,
+            #[cfg(feature = "bridge")]
+            bridge: None,
+        })
     }
 
     pub(super) fn slot(&self, id: &str) -> Result<&'static str> {
-        if !self.0.contains_key(id) {
+        if !self.rows.contains_key(id) {
             return Err("unapproved plugin id".into());
         }
         slot(id)

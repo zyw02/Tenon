@@ -39,7 +39,7 @@ impl Clock {
         if !s.active {
             let timers = self.0.clone();
             std::thread::Builder::new()
-                .name("aios-deadlines".into())
+                .name("deadlines".into())
                 .spawn(move || timers.drive())
                 .map_err(|_| ScheduleError::ExecutorUnavailable)?;
             s.active = true;

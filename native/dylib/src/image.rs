@@ -43,7 +43,7 @@ impl Image {
         serial: u64,
         entry: Entry,
     ) -> Result<Self> {
-        let name = CString::new(format!("aios-rust-{serial}")).unwrap();
+        let name = CString::new(format!("plugin-rust-{serial}")).unwrap();
         // SAFETY: NUL-terminated name. Only a successful descriptor is adopted.
         let fd = unsafe {
             libc::memfd_create(name.as_ptr(), libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING)
@@ -94,7 +94,7 @@ impl Image {
     // Inspect the same sealed, digest-verified bytes that dlopen will receive.
     #[cfg(feature = "services")]
     pub(super) fn contracts(&self) -> Result<Vec<plugin_abi::services::Shape>> {
-        crate::services::read_contracts(&self.file).map_err(err)
+        crate::services::current_contracts(&self.file).map_err(err)
     }
 
     fn path(&self) -> CString {

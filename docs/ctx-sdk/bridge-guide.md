@@ -1,16 +1,16 @@
 # 跨进程装配与远程 Hook
 
-在多个进程中部署插件时，每个节点独立管理插件实例。`aios-bridge` 交换已授权的服务和监听目录，将远端服务绑定为本地代理。插件继续通过 `ctx` 解析依赖和发起调用。
+在多个进程中部署插件时，每个节点独立管理插件实例。`bridge` 交换已授权的服务和监听目录，将远端服务绑定为本地代理。插件继续通过 `ctx` 解析依赖和发起调用。
 
 ## 1. 选择连接方式
 
 | 部署方式 | 接入点 | 连接与身份 |
 |---|---|---|
-| 宿主管理子进程 | `aios-bridge/spawn` | 使用专用标准输入输出管道，程序和参数由本地配置指定。 |
+| 宿主管理子进程 | `bridge/spawn` | 使用专用标准输入输出管道，程序和参数由本地配置指定。 |
 | 同一设备上的独立进程 | `listen_local`、`dial_local` | Unix 域套接字，校验对端用户身份。 |
 | 跨设备节点 | `listen_tls`、`dial_tls` | TCP 与 TLS 1.3 双向证书认证，节点身份绑定到证书。 |
 
-`aios-node` 读取节点配置对象，其中 `rows` 同时包含连接和插件选择。单进程宿主的 `profile.json` 则是插件条目数组。两种配置由不同的宿主读取。
+`bridge-node` 读取节点配置对象，其中 `rows` 同时包含连接和插件选择。单进程宿主的 `profile.json` 则是插件条目数组。两种配置由不同的宿主读取。
 
 ## 2. 启动两个工作进程
 
@@ -18,7 +18,7 @@
 
 ```sh
 cargo +1.98.1 run --locked --manifest-path bridge/Cargo.toml \
-  --no-default-features --features cli --bin aios-node -- \
+  --no-default-features --features cli --bin bridge-node -- \
   run bridge/examples/assembly.json --stdio
 ```
 
@@ -76,6 +76,6 @@ preview.peer("reports").receive_waterfall::<WrapReport>()?;
 | Rust 原生节点 | 服务、反向回调、通知、裁决和包裹调用。同步远程方法、同步 `bail` 与同步 `waterfall` 需要 Tokio 多线程运行时。 |
 | Node.js / Bun 上的 Cordis 插件 | 双向服务、事件和异步 Hook。通过 `sendEvents`、`receiveEvents` 授权主题。JS 可接收 `bail`，主动发起跨端裁决时使用 `serial`。 |
 | Python、Go、Swift 端点 | 服务级调用、反向调用、配置更新和撤回。 |
-| 已部署的 Protocol 5 端点 | 使用可选的 `aios-bridge-compat5` 驱动接入 WebSocket 服务。驱动映射 JSON 服务、回调与装配操作，不转发原生节点事件和 Hook。 |
+| 已部署的 Protocol 5 端点 | 使用可选的 `bridge-compat5` 驱动接入 WebSocket 服务。驱动映射 JSON 服务、回调与装配操作，不转发原生节点事件和 Hook。 |
 
-AIOS 节点之间使用 `aios-bridge/1`。需要连接 Rutis Protocol 5 端点时，在自定义宿主中注册适配器，并分别配置允许使用的远端别名和对端可控制的本地插件。默认 `aios-node` 不含此驱动。
+AIOS 节点之间使用 `bridge/1`。需要连接 Rutis Protocol 5 端点时，在自定义宿主中注册适配器，并分别配置允许使用的远端别名和对端可控制的本地插件。默认 `bridge-node` 不含此驱动。

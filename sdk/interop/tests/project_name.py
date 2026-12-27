@@ -48,13 +48,13 @@ def public_names():
     ], text=True)
     linked = {row.split()[0] for row in tree.splitlines() if row.strip()}
     assert {"plugin-sdk", "kernel", "plugin-dylib-host"} <= linked, linked
-    assert not ({"aios-agent", "plugin-contracts", "greeting-plugin"} & linked), linked
+    assert not ({"agent", "plugin-contracts", "greeting-plugin"} & linked), linked
     for manifest in ("host/Cargo.toml", "native/dylib/Cargo.toml"):
         graph = subprocess.check_output([
             "cargo", "tree", "--offline", "--locked", "--all-features",
             "--edges", "normal,build,dev", "--prefix", "none", "--manifest-path", ROOT / manifest,
         ], text=True)
-        assert not any(line.split()[0] == "aios-agent" for line in graph.splitlines() if line.strip()), manifest
+        assert not any(line.split()[0] == "agent" for line in graph.splitlines() if line.strip()), manifest
     print("One kernel binary. Host and loader are independent of the Agent even with all features.")
 
     # Keep the dependency graph and author examples independent of the

@@ -36,7 +36,7 @@ const frameLimit = 1 << 20
 const byteLimit = 8 << 20
 const callLimit = 1024
 
-var invalid = errors.New("invalid AIOS message")
+var invalid = errors.New("invalid bridge message")
 var offline = errors.New("service is unavailable")
 
 type jsonMap = map[string]any
@@ -617,7 +617,7 @@ func (r *runtime) read(reader io.Reader) error {
 				Epoch                              uint64
 				MaxFrame                           int
 			}
-			if tag != hello || n != 0 || size > 4096 || json.Unmarshal(body, &h) != nil || h.Protocol != "aios-bridge/1" ||
+			if tag != hello || n != 0 || size > 4096 || json.Unmarshal(body, &h) != nil || h.Protocol != "bridge/1" ||
 				h.Sender != r.Peer || h.Recipient != r.ID || !valid(h.Scope) || h.Epoch == 0 || h.MaxFrame < 1024 {
 				return invalid
 			}
@@ -676,7 +676,7 @@ func Serve(reader io.Reader, writer io.Writer, config Config) error {
 		r.aliases = append(r.aliases, alias)
 	}
 	sort.Strings(r.aliases)
-	if err := r.write(hello, 0, 0, jsonMap{"protocol": "aios-bridge/1", "sender": r.ID, "recipient": r.Peer,
+	if err := r.write(hello, 0, 0, jsonMap{"protocol": "bridge/1", "sender": r.ID, "recipient": r.Peer,
 		"scope": r.Scope, "epoch": 1, "maxFrame": r.max}); err != nil {
 		return err
 	}
@@ -695,6 +695,6 @@ func Serve(reader io.Reader, writer io.Writer, config Config) error {
 }
 
 func Stdio(plugins map[string]Plugin) error {
-	return Serve(os.Stdin, os.Stdout, Config{ID: os.Getenv("AIOS_BRIDGE_ID"), Peer: os.Getenv("AIOS_BRIDGE_PEER"),
-		Scope: os.Getenv("AIOS_BRIDGE_SCOPE"), Plugins: plugins})
+	return Serve(os.Stdin, os.Stdout, Config{ID: os.Getenv("BRIDGE_ID"), Peer: os.Getenv("BRIDGE_PEER"),
+		Scope: os.Getenv("BRIDGE_SCOPE"), Plugins: plugins})
 }

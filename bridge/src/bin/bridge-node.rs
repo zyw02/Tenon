@@ -1,6 +1,6 @@
 //! Standalone transport and assembly host. The application catalogs belong
 //! to the endpoint processes. This executable has no business contracts.
-use aios_bridge::{NodeConfig, Product, ProductBuilder, Result};
+use bridge::{NodeConfig, Product, ProductBuilder, Result};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
@@ -102,7 +102,7 @@ async fn run(p: &mut Product, path: &Path, stdio: bool) -> Result<()> {
 }
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
-    const USAGE: &str = "usage: aios-node run <local-plan.json> [--stdio]";
+    const USAGE: &str = "usage: bridge-node run <local-plan.json> [--stdio]";
     let mut args = std::env::args_os().skip(1);
     if args.next().as_deref() != Some("run".as_ref()) {
         return Err(USAGE.into());

@@ -189,7 +189,7 @@ host::register(&mut builder, manifest, browser::apply)?;
 
 ## 跨进程装配
 
-`aios-bridge` 负责连接运行在不同进程中的节点。各节点管理本地插件，控制端只发送已授权的插件别名和配置。
+`bridge` 负责连接运行在不同进程中的节点。各节点管理本地插件，控制端只发送已授权的插件别名和配置。
 
 先在运行插件的节点上安装插件，并配置允许远端启用的插件别名。控制端通过连接发送别名和配置参数，不传输插件代码。远端节点收到配置后，按本地依赖关系启动插件。
 
@@ -197,11 +197,21 @@ host::register(&mut builder, manifest, browser::apply)?;
 
 | 接口 | 用途 |
 |---|---|
-| `aios-bridge/spawn` | 由宿主启动和管理本机子进程。 |
+| `bridge/spawn` | 由宿主启动和管理本机子进程。 |
 | `listen_local` / `dial_local` | 通过 Unix 域套接字连接同机独立进程。 |
 | `listen_tls` / `dial_tls` | 通过双向证书认证连接不同设备。 |
 | `Node::deploy` / `Node::unmount` | 启用、更新或撤回对端已开放的插件。 |
 | `Node::watch` | 观察连接、服务和待满足的依赖。 |
+
+### 给插件提供实例发现能力
+
+采用标准宿主时，直接在本地 [Profile](distributed-routing.md#用标准宿主按-profile-启动) 中声明发现插件、允许的对端和服务池。`kernel serve` 在同一个内核登记动态库和路由适配器。每个进程独立启动，管理套接字限本地使用。只导入一个无状态服务池时，可以省略身份签发和归属目录。
+
+应用自己组装常驻插件时可使用下面的宿主库接口。
+
+为 `bridge` 启用 `routing` 功能。宿主用 `Pool::<S>::new` 建立具名服务池，声明可调用方法。`Pool::local` 对接本机实现，`consume` 和 `provide` 分别装配跨节点调用的两端，`consume_with_local` 可同时提供本机和远端目标。动态扩缩由宿主从受信成员源获取带修订号的完整清单，再通过 `Network::apply` 提交成员和证书信息。
+
+常驻 Rust 插件声明具名的 `DiscoveryService` 和同名的业务服务。通过 [ctx.instances](ctx.md#ctx.instances) 查询候选，[ctx.watch_instances](ctx.md#ctx.watch_instances) 等待变更，[ctx.at](ctx.md#ctx.at) 调用选中的实例。应用决定用哪个实例和如何保存任务归属，宿主与 SDK 无需接入指定的存储服务。
 
 ### 启动两个 Python 工作进程
 
@@ -209,7 +219,7 @@ host::register(&mut builder, manifest, browser::apply)?;
 
 ```sh
 cargo +1.98.1 run --locked --manifest-path bridge/Cargo.toml \
-  --no-default-features --features cli --bin aios-node -- \
+  --no-default-features --features cli --bin bridge-node -- \
   run bridge/examples/assembly.json --stdio
 ```
 
@@ -266,4 +276,4 @@ node sdk/cordis/examples/roundtrip.mjs "${CARGO_TARGET_DIR:-target}/debug/exampl
 
 调用顺序为 `entry.run("AIOS")` → Rust `lookup.run` → JS `memory.search`，返回 `lookup(memory:AIOS)`。
 
-需要对接 Rutis Protocol 5 时，使用 `aios-bridge-compat5`。它支持 JSON 服务、回调和装配操作，不转发原生节点的事件和 Hook。
+需要对接 Rutis Protocol 5 时，使用 `bridge-compat5`。它支持 JSON 服务、回调和装配操作，不转发原生节点的事件和 Hook。
