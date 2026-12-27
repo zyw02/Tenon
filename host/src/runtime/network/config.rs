@@ -1,0 +1,435 @@
+//! Operator policy. Nothing in a node snapshot grants a route, chooses
+//! credentials, or supplies the service contract.
+use super::*;
+use serde::Deserialize;
+use std::{net::SocketAddr, path::PathBuf};
+
+#[derive(Clone, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(in crate::runtime) struct Spec {
+    pub(super) id: String,
+    pub(super) scope: String,
+    pub(super) tls: Identity,
+    timeout_ms: Option<u64>,
+    liveness: Option<Liveness>,
+    pub(super) listen: Option<SocketAddr>,
+    pub(super) source: Option<String>,
+    #[serde(default)]
+    pub(super) peers: Vec<Peer>,
+    pub(super) peer_group: Option<PeerGroup>,
+    #[serde(default)]
+    pub(super) pools: Vec<PoolSpec>,
+    #[serde(default)]
+    pub(super) issuers: Vec<Issuer>,
+    pub(super) directory: Option<Directory>,
+}
+
+#[derive(Clone, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Identity {
+    pub ca: PathBuf,
+    pub certificate: PathBuf,
+    pub key: PathBuf,
+}
+
+#[derive(Clone, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Peer {
+    pub id: String,
+    pub certificate: PathBuf,
+    // Setting the server name selects the dialer. The discovery plugin
+    // supplies the current address for this approved identity.
+    pub server: Option<String>,
+    #[serde(default)]
+    pub imports: Vec<String>,
+    #[serde(default)]
+    pub exports: Vec<String>,
+    #[serde(default)]
+    pub retain_bound_calls: bool,
+}
+
+#[derive(Clone, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(super) struct PeerGroup {
+    pub pins: PathBuf,
+    pub capacity: usize,
+    pub server_suffix: Option<String>,
+    #[serde(default)]
+    pub imports: Vec<String>,
+    #[serde(default)]
+    pub exports: Vec<String>,
+    #[serde(default)]
+    pub retain_bound_calls: bool,
+}
+
+#[derive(Clone, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(super) struct PoolSpec {
+    pub name: String,
+    pub service: String,
+    pub namespace: String,
+    pub methods: Vec<String>,
+    pub watch_interval_ms: Option<u64>,
+    #[serde(default)]
+    pub callers: Vec<String>,
+    pub provider: Option<String>,
+    pub issuer: Option<String>,
+    pub target: Option<String>,
+    #[serde(default)]
+    pub handoff: bool,
+}
+
+#[derive(Clone, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Issuer {
+    pub plugin: String,
+    pub service: String,
+    pub issuer: String,
+}
+
+#[derive(Clone, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Client {
+    pub id: String,
+    pub certificate: PathBuf,
+    #[serde(default)]
+    pub handoff: bool,
+}
+
+#[derive(Clone, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields, tag = "kind", rename_all = "lowercase")]
+pub(super) enum Directory {
+    Local {
+        plugin: String,
+    },
+    Connect {
+        id: String,
+        address: SocketAddr,
+        server: String,
+        certificate: PathBuf,
+    },
+    Serve {
+        plugin: String,
+        listen: SocketAddr,
+        clients: Vec<Client>,
+    },
+}
+
+// Also a single safe filename component. Forbid the separator between
+// node ID and incarnation, so two tuples can never select the same file.
+pub(super) fn label(id: &str) -> bool {
+    (1..=63).contains(&id.len())
+        && !id.starts_with('-')
+        && !id.ends_with('-')
+        && id
+            .bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+}
+
+fn identifier(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 128 && !id.chars().any(|c| c.is_control() || c.is_whitespace())
+}
+
+fn unique(names: &[String]) -> bool {
+    names.iter().all(|n| identifier(n))
+        && names.iter().collect::<BTreeSet<_>>().len() == names.len()
+}
+
+/// An optional pair. Do not silently derive one half from a different clock.
+#[derive(Clone, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct Liveness {
+    heartbeat_ms: u64,
+    idle_ms: u64,
+}
+
+impl Spec {
+    pub(super) fn provides_handoff(&self) -> bool {
+        self.pools.iter().any(|p| p.provider.is_some() && p.handoff)
+    }
+
+    pub(super) fn requires_local_handoff(&self) -> bool {
+        match &self.directory {
+            Some(Directory::Serve { clients, .. }) => clients.iter().any(|c| c.handoff),
+            Some(Directory::Local { .. }) => self.provides_handoff(),
+            _ => false,
+        }
+    }
+
+    pub(super) fn limits(&self) -> Result<Limits> {
+        let mut limits = Limits::default();
+        if let Some(ms) = self.timeout_ms {
+            if !(100..=86_400_000).contains(&ms) {
+                return Err("invalid bridge timeout_ms".into());
+            }
+            let timeout = Duration::from_millis(ms);
+            limits.timeout = timeout;
+            limits.handshake = timeout;
+            // Retain the original Profile behavior, including fractional ms.
+            limits.heartbeat = timeout / 4;
+            limits.idle = (timeout * 3).min(Duration::from_secs(86400));
+        }
+        if let Some(link) = &self.liveness {
+            limits.heartbeat = Duration::from_millis(link.heartbeat_ms);
+            limits.idle = Duration::from_millis(link.idle_ms);
+        }
+        limits.validate()?;
+        Ok(limits)
+    }
+
+    pub(super) fn capacity(&self) -> usize {
+        self.peer_group
+            .as_ref()
+            .map_or(self.peers.len(), |g| g.capacity)
+    }
+
+    pub(in crate::runtime) fn validate(&self, profile: &Profile) -> Result<()> {
+        let root = |id: &str| -> Result<()> {
+            let row = profile
+                .rows
+                .get(id)
+                .ok_or_else(|| format!("undefined profile component {id}"))?;
+            if row.disabled || row.owner.is_some() {
+                return Err(format!("bridge requires an enabled root: {id}").into());
+            }
+            Ok(())
+        };
+        self.limits()?;
+        let network = self.peer_group.is_some() || !self.peers.is_empty();
+        let inbound = self
+            .peer_group
+            .as_ref()
+            .is_some_and(|g| g.server_suffix.is_none())
+            || self.peers.iter().any(|p| p.server.is_none());
+        if !identifier(&self.id)
+            || !identifier(&self.scope)
+            || self.capacity() > 4096
+            || self.pools.len() > 64
+            || network == self.pools.is_empty()
+            || (!network && !matches!(self.directory, Some(Directory::Serve { .. })))
+            || self.source.is_some() != network
+            || self.listen.is_some() != inbound
+            || profile.rows.keys().any(|id| id.starts_with("bridge."))
+        {
+            return Err(
+                "invalid bridge identity, capacity, source or listener configuration".into(),
+            );
+        }
+        if let Some(source) = &self.source {
+            root(source)?;
+        }
+        let mut issuers = BTreeSet::new();
+        for issuer in &self.issuers {
+            root(&issuer.plugin)?;
+            if !identifier(&issuer.issuer)
+                || !identifier(&issuer.service)
+                || !issuers.insert(&issuer.plugin)
+                || issuer.service.contains('#')
+            {
+                return Err("invalid or duplicate identity grant".into());
+            }
+        }
+        let mut imports = BTreeSet::new();
+        let mut exports = BTreeSet::new();
+        for pool in &self.pools {
+            if !identifier(&pool.name)
+                || !identifier(&pool.service)
+                || !identifier(&pool.namespace)
+                || pool.name.contains('#')
+                || pool.service.contains('#')
+                || pool.name.len() + pool.service.len() + 1 > 128
+                || pool.service.starts_with("bridge.")
+                || pool.service.starts_with("ctx.")
+                || pool.watch_interval_ms.is_some_and(|ms| {
+                    pool.provider.is_some()
+                        || !bridge::routing::WATCH_INTERVAL.contains(&Duration::from_millis(ms))
+                })
+                || pool.methods.is_empty()
+                || !unique(&pool.methods)
+                || !unique(&pool.callers)
+                || pool.provider.is_some() != pool.callers.is_empty()
+                || imports.contains(&pool.name)
+                || exports.contains(&pool.name)
+                || pool.issuer.as_ref().is_some_and(|v| !identifier(v))
+                || pool.target.as_ref().is_some_and(|t| !identifier(t))
+                || !rules::affinity_profile(
+                    pool.handoff,
+                    pool.target.is_some(),
+                    pool.issuer.is_some(),
+                    matches!(
+                        self.directory,
+                        Some(Directory::Connect { .. } | Directory::Local { .. })
+                    ),
+                )
+            {
+                return Err(format!("invalid routing pool {}", pool.name).into());
+            }
+            if let Some(provider) = &pool.provider {
+                root(provider)?;
+                exports.insert(pool.name.clone());
+            } else {
+                for id in &pool.callers {
+                    root(id)?;
+                }
+                imports.insert(pool.name.clone());
+            }
+        }
+        let mut identities = BTreeSet::from([self.id.as_str()]);
+        let mut imported = BTreeSet::new();
+        let mut exported = BTreeSet::new();
+        if let Some(group) = &self.peer_group {
+            if !self.peers.is_empty()
+                || group.capacity == 0
+                || group.pins.as_os_str().is_empty()
+                || !unique(&group.imports)
+                || !unique(&group.exports)
+                || group
+                    .server_suffix
+                    .as_ref()
+                    .is_some_and(|s| !identifier(s) || s.split('.').any(|part| !label(part)))
+            {
+                return Err("invalid peer group".into());
+            }
+            imported.extend(group.imports.iter().cloned());
+            exported.extend(group.exports.iter().cloned());
+        }
+        for peer in &self.peers {
+            if !identifier(&peer.id)
+                || !identities.insert(&peer.id)
+                || peer.server.as_ref().is_some_and(|v| !identifier(v))
+                || !unique(&peer.imports)
+                || !unique(&peer.exports)
+                || (peer.imports.is_empty() && peer.exports.is_empty())
+            {
+                return Err("invalid or repeated bridge peer".into());
+            }
+            imported.extend(peer.imports.iter().cloned());
+            exported.extend(peer.exports.iter().cloned());
+        }
+        if imports != imported || exports != exported {
+            return Err("peer grants do not match pool directions".into());
+        }
+        match &self.directory {
+            Some(Directory::Local { plugin }) => root(plugin)?,
+            Some(Directory::Serve {
+                plugin, clients, ..
+            }) => {
+                root(plugin)?;
+                if clients.is_empty()
+                    || clients
+                        .iter()
+                        .any(|client| !identifier(&client.id) || !identities.insert(&client.id))
+                {
+                    return Err("invalid or repeated directory client".into());
+                }
+            }
+            Some(Directory::Connect { id, server, .. })
+                if !identifier(server) || !identifier(id) || identities.contains(id.as_str()) =>
+            {
+                return Err("invalid or conflicting directory peer".into());
+            }
+            None | Some(Directory::Connect { .. }) => {}
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Duration, Spec, label};
+    use serde_json::{Value, json};
+
+    fn parse(extra: Value) -> serde_json::Result<Spec> {
+        let mut doc = json!({
+            "id": "reader", "scope": "lab",
+            "tls": {"ca":"ca", "certificate":"cert","key":"key"}
+        });
+        doc.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        serde_json::from_value(doc)
+    }
+
+    #[test]
+    fn absent_liveness_preserves_existing_clocks() {
+        let default = parse(json!({})).unwrap().limits().unwrap();
+        assert_eq!(default.timeout, Duration::from_secs(30));
+        assert_eq!(default.handshake, Duration::from_secs(5));
+        assert_eq!(default.heartbeat, Duration::from_secs(10));
+        assert_eq!(default.idle, Duration::from_secs(35));
+        for ms in [100, 101, 1800, 12000, 86_400_000] {
+            let val = parse(json!({"timeout_ms":ms})).unwrap().limits().unwrap();
+            let t = Duration::from_millis(ms);
+            assert_eq!((val.timeout, val.handshake), (t, t));
+            assert_eq!(val.heartbeat, t / 4);
+            assert_eq!(val.idle, (t * 3).min(Duration::from_secs(86400)));
+        }
+    }
+
+    #[test]
+    fn liveness_does_not_change_the_handshake_or_request_deadline() {
+        for base in [
+            json!({}),
+            json!({"timeout_ms":101}),
+            json!({"timeout_ms":12000}),
+        ] {
+            let legacy = parse(base.clone()).unwrap().limits().unwrap();
+            let mut doc = base;
+            doc["liveness"] = json!({"heartbeat_ms":500,"idle_ms":4000});
+            let tuned = parse(doc).unwrap().limits().unwrap();
+            assert_eq!(tuned.timeout, legacy.timeout);
+            assert_eq!(tuned.handshake, legacy.handshake);
+            assert_eq!(tuned.heartbeat, Duration::from_millis(500));
+            assert_eq!(tuned.idle, Duration::from_secs(4));
+        }
+    }
+
+    #[test]
+    fn malformed_link_timing_cannot_fall_back_to_defaults() {
+        for value in [
+            json!({}),
+            json!({"heartbeat_ms":500}),
+            json!({"idle_ms":4000}),
+            json!({"heartbeat_ms":1,"idle_ms":2,"timeout_ms":4}),
+            json!({"heartbeat_ms":-1,"idle_ms":4}),
+            json!({"heartbeat_ms":1,"idle_ms":1.5}),
+        ] {
+            assert!(parse(json!({"liveness":value})).is_err());
+        }
+        for (beat, idle) in [
+            (0u64, 5u64),
+            (1, 1),
+            (2, 1),
+            (10, 86_400_001),
+            (u64::MAX - 1, u64::MAX),
+        ] {
+            assert!(
+                parse(json!({"liveness":{"heartbeat_ms":beat,"idle_ms":idle}}))
+                    .unwrap()
+                    .limits()
+                    .is_err()
+            );
+        }
+        for ms in [0, 99, 86_400_001, u64::MAX] {
+            assert!(
+                parse(json!({"timeout_ms":ms, "liveness":{"heartbeat_ms":1,"idle_ms":2}}))
+                    .unwrap()
+                    .limits()
+                    .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn pin_selectors_have_one_unambiguous_filename() {
+        for value in [
+            "", "..", ".", "a.b", "a/b", "a\\b", "a b", "-a", "a-", "A", "a\0", "α",
+        ] {
+            assert!(!label(value), "{value:?}");
+        }
+        assert!(label("worker-a"));
+        assert!(label("7bd1440f-16b3-44d1-ad98-ca6b78ce8be4"));
+        assert!(label(&"n".repeat(63)));
+        assert!(!label(&"n".repeat(64)));
+    }
+}

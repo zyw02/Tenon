@@ -130,6 +130,71 @@ impl Invocation {
     }
 }
 
+/// A transport handler can already be running while its declared dependency
+/// is still in a different service queue. The parent invocation wakes its
+/// dispatch on cancel. Withdraw only a child which has not started, letting
+/// the normal kernel reservation drop release its credit and queue position.
+/// After entry the handler owns the slot and observes cancellation via ctx.
+#[doc(hidden)]
+pub async fn invoke_dependency<S, T, E>(
+    ctx: Option<&crate::Ctx<'_, crate::Call>>,
+    proxy: &kernel::ServiceProxy<'_, S>,
+    bytes: usize,
+    run: impl for<'a> FnOnce(
+        &'a S::Api,
+        kernel::CallContext<'a>,
+    ) -> ServiceFuture<'a, std::result::Result<T, E>>,
+) -> std::result::Result<T, E>
+where
+    S: Contract,
+    T: Send + 'static,
+    E: From<CallError> + From<crate::ComponentError> + Send + 'static,
+{
+    let parent = ctx.and_then(|c| c.0.envelope::<Invocation>());
+    let cancelled = || parent.is_some_and(Invocation::cancelled);
+    // Per invocation, never per client or activation. A caller can reuse a
+    // client concurrently. The kernel deadline can preempt the adapter's
+    // own result (including OutcomeUnknown) on either side of a poll.
+    const QUEUED: u8 = 0;
+    const ENTERED: u8 = 1;
+    const ROUTED: u8 = 2;
+    let phase = AtomicU8::new(QUEUED);
+    let mut work = std::pin::pin!(proxy.invoke_charged_async(bytes, |api, call| {
+        if cancelled() {
+            return Box::pin(std::future::ready(Err(CallError::from(
+                ScheduleError::Cancelled,
+            )
+            .into())));
+        }
+        let selected = call
+            .call_attachment::<crate::routing::InstanceId>()
+            .is_some()
+            || call
+                .call_attachment::<crate::affinity::BoundCall>()
+                .is_some();
+        phase.store(if selected { ROUTED } else { ENTERED }, Ordering::Relaxed);
+        run(api, call)
+    }));
+    let result = std::future::poll_fn(|cx| {
+        if phase.load(Ordering::Relaxed) == QUEUED && cancelled() {
+            return Poll::Ready(Err(CallError::from(ScheduleError::Cancelled)));
+        }
+        work.as_mut().poll(cx)
+    })
+    .await;
+    match result {
+        Ok(value) => value,
+        // After entering an explicit route, a lost result cannot prove
+        // non-execution. Keep definite pre-entry and adapter errors intact.
+        Err(CallError::Scheduling(ScheduleError::DeadlineExceeded | ScheduleError::Cancelled))
+            if phase.load(Ordering::Relaxed) == ROUTED =>
+        {
+            Err(E::from(crate::ComponentError::from(OutcomeUnknown)))
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
 /// Implemented by the service macro when its wire option is enabled.
 pub trait WireService: Contract {
     /// Parameter counts exclude the receiver and the injected ctx.
@@ -170,8 +235,18 @@ pub trait LocalDispatch: Send + Sync + 'static {
     ) -> ServiceFuture<'a, Result<Value>>;
 }
 
+/// Adapter selection for a previously declared typed service dependency.
+#[doc(hidden)]
+pub enum LocalTarget<'a> {
+    Default,
+    Named(&'static str),
+    At(&'static str, &'a crate::routing::InstanceId),
+    Bound(&'static str, &'a crate::affinity::Binding),
+}
+
 /// Generated only for fully asynchronous wire contracts.
 pub trait LocalService: WireService {
+    const AFFINITY_METHODS: &'static [&'static str] = &[];
     /// Extra compatibility check for an implementation compiled from the
     /// same Rust contract. Never add these spellings to a Cordis envelope.
     const SIGNATURES: &'static [(&'static str, &'static str)];
@@ -181,12 +256,34 @@ pub trait LocalService: WireService {
         method: &'a str,
         payload: Value,
     ) -> ServiceFuture<'a, Result<Value>>;
+    #[doc(hidden)]
+    fn call_selected<'a>(
+        ctx: &'a crate::Ctx<'_, crate::Call>,
+        target: LocalTarget<'a>,
+        method: &'a str,
+        payload: Value,
+    ) -> ServiceFuture<'a, Result<Value>> {
+        match target {
+            LocalTarget::Default => Self::call_dependency(ctx, method, payload),
+            _ => Box::pin(async { Err("service does not implement routed dispatch".into()) }),
+        }
+    }
 }
 
-pub struct LocalProxy<S>(Arc<dyn LocalDispatch>, std::marker::PhantomData<fn() -> S>);
+pub struct LocalProxy<S>(
+    Arc<dyn LocalDispatch>,
+    std::marker::PhantomData<fn() -> S>,
+    bool,
+);
 impl<S: LocalService> LocalProxy<S> {
     pub fn new(target: Arc<dyn LocalDispatch>) -> Self {
-        Self(target, std::marker::PhantomData)
+        Self(target, std::marker::PhantomData, false)
+    }
+    /// A local implementation behind an adapter must pass the same admission
+    /// check as an ordinary compiled provider.
+    #[doc(hidden)]
+    pub fn implementation(target: Arc<dyn LocalDispatch>) -> Self {
+        Self(target, std::marker::PhantomData, true)
     }
     #[doc(hidden)]
     pub async fn request(
@@ -196,6 +293,9 @@ impl<S: LocalService> LocalProxy<S> {
         source: Option<&crate::Ctx<'_, crate::Call>>,
     ) -> Result<Value> {
         let ctx = source.ok_or("native proxy requires a kernel-issued call context")?;
+        if self.2 && S::AFFINITY_METHODS.contains(&method) {
+            crate::affinity::require_binding(&ctx.0, S::ID, method)?;
+        }
         self.0.invoke(ctx, S::ID.name, method, payload).await
     }
 }
@@ -781,3 +881,14 @@ impl std::fmt::Display for RemoteError {
     }
 }
 impl std::error::Error for RemoteError {}
+
+/// An error after handing a request to the writer cannot establish whether
+/// the peer committed side effects. Retrying requires application knowledge.
+#[derive(Debug)]
+pub struct OutcomeUnknown;
+impl std::fmt::Display for OutcomeUnknown {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("remote execution outcome unknown")
+    }
+}
+impl std::error::Error for OutcomeUnknown {}

@@ -97,7 +97,7 @@ def verify(mutants: bool):
     jar = Path(os.environ.get("AIOS_TLA_JAR", ROOT/"target/tla2tools.jar")).resolve(strict=True)
     if sha256(jar.read_bytes()).hexdigest() != "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88":
         raise SystemExit("expected the TLC 1.7.4 jar used by verification/check.sh")
-    with TemporaryDirectory(prefix="aios-dylib-proof-") as tmp:
+    with TemporaryDirectory(prefix="plugin-dylib-proof-") as tmp:
         lab = Path(tmp)/"native/dylib"
         for file in [VFILE, GATE, NATIVE, TLA, CFG, SWITCH, SWITCH_CFG]:
             (lab/file).parent.mkdir(parents=True, exist_ok=True)

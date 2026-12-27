@@ -254,7 +254,7 @@ export async function routeServices(ctx, options) {
   for (const { local } of bindings.values()) scoped = scoped.isolate(local)
   let channel
   const owner = await activate(scoped, {
-    name: 'aios-service-route',
+    name: 'service-route',
     apply(child) {
       channel = bindServices(child, ctx, options)
     },
@@ -284,7 +284,7 @@ export async function routeLocalServices(ctx, options) {
   }
   let channel, scoped, closing
   const owner = await activate(ctx, {
-    name: 'aios-local-route',
+    name: 'local-route',
     inject: [...bindings.values()].map((b) => b.key),
     apply(provider) {
       scoped = provider
@@ -443,7 +443,7 @@ async function delegateServices(ctx, options) {
   })
   try {
     owner = await activate(ctx, {
-      name: 'aios-local-channel',
+      name: 'local-channel',
       inject: [binding.key],
       apply(provider) {
         if (draining) return

@@ -49,7 +49,7 @@ async fn maintain(link: Connection, shutdown: &CancellationToken) -> Result<()> 
 /// Serving a link must not prevent accepting a replacement. Limit incomplete
 /// handshakes separately from the configured number of active peer slots.
 #[cfg(any(unix, feature = "tls"))]
-async fn serve_listener<S, Addr, A, F>(
+pub(crate) async fn serve_listener<S, Addr, A, F>(
     stop: CancellationToken,
     bound: usize,
     accept: impl Fn() -> A,
@@ -87,7 +87,7 @@ where
 }
 
 impl Node {
-    fn reconnect<F: Future<Output = Result<Connection>> + Send + 'static>(
+    pub(crate) fn reconnect<F: Future<Output = Result<Connection>> + Send + 'static>(
         &self,
         id: &str,
         connect: impl Fn() -> F + Send + 'static,
@@ -216,13 +216,21 @@ mod network {
         },
     };
 
+    // Both indexes belong to one copy-on-write snapshot. Check the exact
+    // public DER bytes, including when multiple peers share a CA.
+    #[derive(Clone, Default)]
+    struct Pins {
+        names: BTreeSet<Arc<str>>,
+        by_leaf: BTreeMap<Arc<[u8]>, Arc<str>>,
+    }
+
     /// Dedicated TLS 1.3 client and server configurations. Anonymous clients
     /// are never accepted. Every allowed leaf maps to a single node name.
     #[derive(Clone)]
     pub struct Tls {
         server: TlsAcceptor,
         client: TlsConnector,
-        peers: Arc<BTreeMap<String, CertificateDer<'static>>>,
+        peers: Arc<Pins>,
     }
     impl Tls {
         /// A DER trust anchor, a leaf-first DER certificate chain and a private
@@ -264,15 +272,28 @@ mod network {
                 peers: Default::default(),
             })
         }
-        pub fn trust(mut self, id: &str, leaf: Vec<u8>) -> Result<Self> {
+        #[cfg(feature = "routing")]
+        pub(crate) fn without_peers(&self) -> Self {
+            Self {
+                peers: Default::default(),
+                ..self.clone()
+            }
+        }
+        pub fn trust(self, id: &str, leaf: Vec<u8>) -> Result<Self> {
+            self.trust_pin(id, leaf.into())
+        }
+        pub(crate) fn trust_pin(mut self, id: &str, leaf: Arc<[u8]>) -> Result<Self> {
             if !valid(id)
                 || leaf.is_empty()
-                || self.peers.contains_key(id)
-                || self.peers.values().any(|v| v.as_ref() == leaf)
+                || self.peers.names.contains(id)
+                || self.peers.by_leaf.contains_key(&leaf)
             {
                 return Err("invalid or duplicate TLS peer".into());
             }
-            Arc::make_mut(&mut self.peers).insert(id.into(), CertificateDer::from(leaf));
+            let pins = Arc::make_mut(&mut self.peers);
+            let id: Arc<str> = id.into();
+            pins.names.insert(id.clone());
+            pins.by_leaf.insert(leaf, id);
             Ok(self)
         }
         fn identify(
@@ -287,11 +308,9 @@ mod network {
                 .and_then(|v| v.first())
                 .ok_or("peer certificate missing")?;
             self.peers
-                .iter()
-                .find_map(|(name, cert)| {
-                    let id = name.as_str();
-                    (cert.as_ref() == peer.as_ref()).then_some(id)
-                })
+                .by_leaf
+                .get(peer.as_ref())
+                .map(AsRef::as_ref)
                 .ok_or_else(|| "unrecognized peer certificate".into())
         }
         pub(crate) async fn accept(
@@ -312,7 +331,7 @@ mod network {
             server: &str,
             wait: Duration,
         ) -> Result<tokio_rustls::client::TlsStream<TcpStream>> {
-            if !self.peers.contains_key(id) {
+            if !self.peers.names.contains(id) {
                 return Err("missing peer certificate".into());
             }
             let name = ServerName::try_from(server.to_owned())?;
@@ -352,7 +371,7 @@ mod network {
             tls: Tls,
         ) -> Result<Supervisor> {
             let id = self.0.port(id)?.policy.id.clone();
-            if !tls.peers.contains_key(&id) {
+            if !tls.peers.names.contains(id.as_str()) {
                 return Err("missing peer certificate".into());
             }
             ServerName::try_from(server.to_owned())?;
@@ -368,11 +387,13 @@ mod network {
             }))
         }
         pub fn listen_tls(&self, listener: TcpListener, tls: Tls) -> Result<Supervisor> {
-            if tls.peers.is_empty() || tls.peers.keys().any(|id| !self.0.peers.contains_key(id)) {
+            if tls.peers.names.is_empty()
+                || tls.peers.names.iter().any(|id| self.0.port(id).is_err())
+            {
                 return Err("TLS pins need corresponding configured peers".into());
             }
             let node = self.clone();
-            let bound = tls.peers.len() + node.limits().pending.min(32);
+            let bound = tls.peers.names.len() + node.limits().pending.min(32);
             Ok(Supervisor::start(move |stop| async move {
                 serve_listener(
                     stop,

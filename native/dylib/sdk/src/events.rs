@@ -121,6 +121,9 @@ impl Identity {
 
 #[doc(hidden)]
 pub trait Portal: Control {
+    fn issuer(&self) -> Option<&str>;
+    fn principal(&self) -> Option<&crate::routing::affinity::Principal>;
+    fn binding(&self) -> Option<&crate::routing::affinity::Binding>;
     fn instance_id(&self) -> crate::InstanceId;
     fn caller(&self) -> Option<crate::InstanceId>;
     fn revision(&self) -> Option<u64>;
@@ -158,7 +161,7 @@ pub trait Portal: Control {
         method: crate::services::Operation<&'a str>,
         payload: Value,
         options: crate::view::Options,
-    ) -> ServiceFuture<'a, Result<Value>>;
+    ) -> ServiceFuture<'a, crate::routing::Classified<Value>>;
     fn endpoint(&self, event: &EventShape) -> Result<Box<dyn Endpoint + '_>>;
     fn snapshot(&self, event: &EventShape) -> Result<Vec<Box<dyn Endpoint + '_>>>;
     fn register(&self, registration: Registration) -> ServiceFuture<'_, Result<Fiber>>;

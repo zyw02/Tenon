@@ -52,6 +52,28 @@
 
 [进程内动态库测试](../native/tests/lifecycle.rs)直接装载独立构建的 Rust 库，检查同一文件的两次加载相互独立。正常退出依次核对调用返回、后台任务结束、停止回调、实例析构、线程局部变量析构和映射消失。另行制造清理失败、后台任务异常、执行线程退出超时、系统加载器仍持有引用等故障，验证底座拒绝误报卸载成功。
 
+## 标准宿主通过 Profile 接入分布式服务
+
+本地验证使用 `5c4464b` 上的工作区，后续同步至 `8e2033b`，其间上游只修改本验收清单。`kernel serve` 在一个内核中启动经审批的插件、显式路由池和端点管理。`execution` 使用内核已有的有限任务队列。网络、任务池均按部署选择。发现插件提供数据，宿主配置授予权限，业务插件决定候选选择和会话策略。
+
+| 准则 | 安全与活性条件 | 实现、模型和反例 |
+| --- | --- | --- |
+| 1、2、3、6、8 | 来源失活或清单失效后停止接纳旧路径。其他入口保持可用。来源、信任与网络稳定后重新收敛 | [来源管理](../bridge/src/routing/source.rs)、[来源模型](../verification/NodeSource.tla)、[动态信任](../verification/ProfileTrust.tla)与[发现超时](../verification/SourceDeadline.tla)。检查旧来源的迟到结果、凭据丢失、同一长轮询中的撤销与恢复以及[阻塞复核](../bridge/src/routing/source/tests.rs) |
+| 4、5、9、10 | 仅当前授权、正确租户、方法契约和实例能接收受保护请求。相同制品重复应用不换代。原处理者消失不产生隐式转移 | [授权装配](../host/src/runtime/network/grants.rs)、[激活判定](../host/src/runtime/rules.rs)、[路由判定](../bridge/src/rules.rs)与[准入模型](../verification/StandardProfile.tla)。检查伪造主体、越权枚举、错租户、重放、重建、接口变化和相同文本但不同 JSON 类型的配置换代 |
+| 7、11 | 已批准根插件才能承担桥接角色。装配不能让调用方绕过父子归属、未满足依赖、审批或当前激活版本 | [装配器](../host/src/runtime.rs)、[公开接口联合验收](../tests/extension_contract.rs)和[标准进程验收](../verification/distributed-profile/standard.py)。检查错误 Profile、替换授权、目录卸载和切换预算时的拒绝 |
+| 1、4、9 | 有限阻塞工作归属于当前插件的任务组。正常退出时回收任务。I/O 代码需要有界和响应取消 | [任务组](../src/scheduling/scope.rs)、[TaskScope](../verification/TaskScope.tla)、[任务组反例](../verification/runtime_mutations.py)与[测试目录](../verification/distributed-profile/fixtures/store.rs)。检查停用后的任务和队列、峰值、拒绝与重复装配 |
+| 1、5、6、9 | 长请求和整帧时限可以独立设置。健康帧按时到达时保持连接。持续静默且时钟持续推进时撤下连接。部分字节不续期 | [时间范围](../bridge/src/rules.rs)、[时间模型](../verification/LinkTiming.tla)、[Profile 装配](../host/src/runtime/network/config.rs)、[断帧测试](../bridge/src/protocol/tests.rs) |
+| 1、3、5、6、9、10 | 同一获准视图的等待者可以共用采样。没有事件仍会复查。单个等待结束释放自己的连接占用。发布前复核成功和超时的授权 | [在途撤销](../verification/InspectRevalidation.tla)、[等待模型](../verification/InstanceWatch.tla)、[按需连接](../bridge/tests/routing/cluster.rs)和[错峰等待](../bridge/tests/routing/fanout.rs) |
+| 4、5、9、11 | 动态库跨越调用边界时保留受保护方法的准入要求，并发请求各自返回结果分类 | [契约检查](../native/dylib/tests/preflight.rs)、[回执模型](../verification/CallOutcome.tla)、[调用测试](../sdk/tests/routing.rs)和[正式宿主](../verification/distributed-profile/standard.py) |
+| 1、3、5、6、9 | 节点保持在线时，最后一项服务通告撤回也必须移除候选。重新装入的实例不能接管旧绑定 | [服务通告判定](../bridge/src/routing/mod.rs)、[通告模型](../verification/OfferLifecycle.tla)、[在线撤回反例](../bridge/tests/routing/fanout.rs)和[独立扩缩实验](../verification/distributed-profile/asymmetric.py) |
+| 1、2、5、8 | 旧代次从读归属前到方法实际退出一直占用调用登记。等待者撤销不能放行下一代。其他键可继续工作 | [调用组](../bridge/src/routing/handoff.rs)、[动态库所有者](../native/dylib/src/owner.rs)、[延迟读取与重复取消](../bridge/tests/routing/affinity.rs)、[跨进程中断](../verification/distributed-profile/handoff.py) |
+| 3、4、7、9、10 | 已授权的业务插件才能经具名依赖请求交接。目录扩展与原目录同属一个获准根插件。按隔离域、规范服务、逻辑目标、业务键及原激活和代次比较 | [Profile 授权](../host/src/runtime/network/grants.rs)、[SDK 判定](../sdk/src/affinity_values.rs)、[交接规则及源码证明](../sdk/src/affinity_rules.rs)、[编译后反例](../bridge/verification/mutations.py) |
+| 5、6、11 | 先冻结，再确认旧调用退出，最后仅一个新归属可激活。退役后才到达的申请不能突破封存。进度依赖目录可达、原实例可确认、现有调用退出且应用持续推进 | [交接模型](../verification/AffinityHandoff.tla)、[封存模型](../verification/RetireSeal.tla)、[模型反例](../verification/model_mutations.py)、[实现和证明边界](reliability.md#计划内交接和实例退役) |
+
+上述检查假设可信的本机代码和配置、受控私钥、满足契约的身份与目录插件。状态模型不证明证书实现、持续网络分区下的进展或业务数据恢复。正式入口的观测来自 `--standard`、`--asymmetric` 和 `--standard-guests`。嵌入式故障与容量结果独立统计。
+
+[独立扩缩实验](../verification/distributed-profile/asymmetric.py)在同一台机器运行五轮，每轮 11 个阶段。中间五个阶段保持十个宿主进程和发现插件不变，只装卸业务插件。调用方和提供方数量依次为 5∶3、1∶3、4∶3、4∶1、4∶3。核对实际映射、连接代次、服务通告、实例 ID、绑定及提供方计数。混合流量共 930 次成功写入、930 次跨租户拒绝。另有 40 次旧绑定拒绝。控制器和有状态文档服务都是测试插件，未涵盖完整应用。
+
 ## 工程验收结果
 
 以下为各版本的历史验证记录。完整应用与对照评测已拆出，当前源码的复测范围见文末。
@@ -65,6 +87,45 @@
 五项联调覆盖现场编译的 Rust 工具、共享依赖整组更新、自动检查与后台准备、上线后故障回退、跨生态插件联合换版。跨生态测试使用 OpenClaw 原生加载器、DSH Cordis 运行时和 Claude Code 命令 Hook 接口加载测试插件。
 
 Agent 动态库联调在进程外核对宿主映射、文件描述符、线程数和子进程。覆盖在途调用跨越换版和回退、容量释放后自动重试、动态库与工作进程整组提交、逐个卸载、系统析构超时，以及 OpenClaw Loop 调用 DSH 工具时替换 Rust 权限插件并保留 Claude Code 命令 Hook。
+
+### 2026-12-26　单机多宿主、分区与恢复
+
+[单机实验](../verification/distributed-profile/README.md)在无外部集群的环境重建动态库、Profile 和五个独立宿主。进程模式暂停加密流量，虚拟机模式隔离独立 Linux 内核并定向丢弃以太网帧。测试使用本地独占目录卷，只向产品暴露 `BindingStoreService`。下表覆盖本次变更涉及的准则，其他准则沿用联合验收。
+
+| 准则 | 检查条件 | 对应证据与失效条件 |
+| --- | --- | --- |
+| 1、2、3、6、8、11 | 来源撤回后旧连接不得授权。未受影响的服务继续工作。全量重取和重连后服务可再次定位 | [故障脚本](../verification/distributed-profile/partitions.py)、[节点源](../verification/NodeSource.tla)、[端点撤销](../bridge/tests/assembly.rs)。需要可信来源恢复、握手完成且撤销工作得到调度 |
+| 4、5、9、10 | 同键不同隔离域互不干扰。新入口无预热续接原实例。同名重建后拒绝旧绑定。丢应答不能变成可安全重试的明确失败 | [动态库调用](../verification/distributed-profile/fixtures/controller.rs)、[业务计数](../verification/distributed-profile/fixtures/agent.rs)、[结果模型](../verification/RoutedDeadline.tla)。跨租户重放和关闭均须拒绝 |
+| 1、5、6、9 | 目录中断时缺少权威读不得派发。原卷恢复后不得发布暂存写入或复活已关闭记录 | [独占目录](../verification/distributed-profile/directory.rs)、[恢复模型](../verification/DirectoryRecovery.tla)。假定单写者、原子替换、文件与父目录同步且底层卷没有回滚 |
+| 3、6、9 | 长队列不会按批次叠加完整探测时间。稳定授权下慢对端和未发出探测的对端能轮到探测。新查询不得沿用未完成定位的失败 | [循环游标与授权判定](../bridge/src/rules.rs)、[受控时钟和容量测试](../bridge/tests/routing/fanout.rs)、[TLS 握手等待](../bridge/tests/routing/cluster.rs)。需要充足的调用预算和持续的调度机会 |
+| 2、3、6、9 | 冷查只能依据已获准的唯一对端提示缩小范围。具备空余探测名额时，查找另一目标不依赖慢查询完成。迟到的旧扫描不得清除新连接 | [定位模型](../verification/DirectedInspect.tla)、[并发模型](../verification/ConcurrentInspect.tla)、[探测实现](../bridge/src/routing/consumer/inspect.rs)、[调用与探测测试](../bridge/tests/routing.rs)。发送需完整 ID 和实时授权，进展依赖执行器调度和足够的调用预算 |
+
+[独立进程扩缩容](../bridge/tests/routing/affinity.rs)将入口从 2 扩到 3 再缩回 2，提供端从 3 扩到 5 再缩回 3。另用 [68 个 Profile 宿主](../verification/distributed-profile/fanout.py)验证 65 个提供端中有 64 条应答路径停顿时，剩余实例仍可处理原绑定。容量测试开启 4,096 个进程内提供端内核后缩至 2,048 个，逐一检查实际执行 ID。多轮覆盖只在测试固定成员集期间统计。虚拟机重启验证、受控时钟测试和容量测试分别统计。[证明范围](reliability.md#结果未知与目录恢复)说明存储与故障模型的边界。
+
+### Context 调用身份和亲和性
+
+签发权限与插件激活绑定。普通调用只传一跳，显式定向和亲和调用仅转交可委托的认证身份。常驻测试分别装配独立认证插件和业务内认证，对照同一份文档服务。受保护服务在接收端复核隔离域、规范键、实例和代次。目录配置通过具名依赖装配，发现、选择、持久化和恢复各由插件实现。
+
+节点配置启动用例通过同一个 `ctx` 客户端覆盖冷启动、发现事件、跨入口续接和两级排空。目标端对权威目录读到有效归属后，之后发生的释放不会回收已授权的调用。释放后的新读拒绝旧归属。模型将授权读和派发分开，运行时用例在目录读与响应之间暂停一次调用并完成释放。
+
+- [纯 SDK 渲染示例](../sdk/tests/routing.rs)对照发现、等待和显式定向调用的身份范围。[发现回归](../bridge/tests/routing.rs)验证完整采样合并重复查询，缺少应答时重新定位。
+- [安全与时序范围](reliability.md#调用身份与强绑定)。
+- [本地及 TCP 多进程验收](../bridge/tests/routing/affinity.rs)，以及[动态库 Profile 跨进程验收](../verification/distributed-profile.py)和[身份转交模型](../verification/ImageRouting.tla)。
+
+### 2026-12-25　Context 实例发现和定向调用
+
+[插件接入指南](ctx-sdk/distributed-routing.md)覆盖本地、远端和混合装配。本机插件以 `NodeSourceService` 提供节点变化，可通过具名依赖再组合。宿主独立授权，业务插件选择实例、定义租户边界和管理业务状态。下列增量检查与既有装配、依赖和撤销检查共同适用。
+
+| 准则 | 新增约束 | 证据 |
+| --- | --- | --- |
+| 1、2、8 | 发现、等待和定向客户端受调用视图约束。撤销后旧客户端不能重入。卸载或替换节点源即关闭旧绑定的新准入。单独替换选路插件时保留其他租户和有效连接 | [调用视图](../tests/ctx.rs)、[进程内换版](../bridge/tests/routing/cluster.rs)、[撤销中的节点源](../bridge/tests/routing/source.rs) |
+| 3、5、11 | 明确选择目标。排空和服务替换阻止旧目标的新准入，结果未知时不重发。公平刷新下成员视图最终收敛 | [断线与重启](../bridge/verification/routing_cluster.py)、[发现模型](../verification/InstanceDiscovery.tla)、[节点源模型](../verification/NodeSource.tla) |
+| 4、9、10 | 复核具名依赖、共同提供者、授权调用者和允许方法。双向调用和本地与远端混用时不能串服务 | [双向服务与策略替换](../bridge/tests/routing/membership.rs)、[误装配与越权](../bridge/tests/routing.rs) |
+| 6、7 | 有界全量成员清单不改变注册的组件集合。不同角色均以普通插件提供和消费服务，实例增减不改应用依赖契约 | [组合节点源](../sdk/tests/routing.rs)、[成员修订](../bridge/src/routing/members.rs)、[联合验收](../tests/extension_contract.rs)、[应用插件](../bridge/tests/routing/application.rs) |
+
+[排队统计](../tests/scheduling.rs)沿用第 9 项的句柄检查，仅记录排队后实际放行的等待。[跨连接取消测试](../bridge/tests/routing.rs)分别检查已开始的处理器与队列中尚未开始的调用。
+
+源码级判定与模型的假设见[可靠性说明](reliability.md#实例发现与定向调用)。[容器及独立内核场景](ctx-sdk/distributed-routing.md#复测)单独执行，不计入默认单元测试数。
 
 ### 2026-12-24　根工作区、可嵌入宿主与动态库兼容
 
@@ -142,7 +203,7 @@ Agent 动态库联调在进程外核对宿主映射、文件描述符、线程�
 
 ### 2026-12-23　跨进程与跨设备动态装配
 
-[aios-bridge](../bridge/README.md) 按需编进宿主。远端服务通过 SDK 代理参与本地依赖解析，插件继续使用 ctx。产品配置声明连接、装配目标和授权。Rust 核心、原生桥接与外部协议驱动是三个可独立构建的层次。原生路径不需要安装 Rutis 或外部协议驱动。
+[bridge](../bridge/README.md) 按需编进宿主。远端服务通过 SDK 代理参与本地依赖解析，插件继续使用 ctx。产品配置声明连接、装配目标和授权。Rust 核心、原生桥接与外部协议驱动是三个可独立构建的层次。原生路径不需要安装 Rutis 或外部协议驱动。
 
 | 对应准则 | 新增检查 |
 | --- | --- |
@@ -305,10 +366,11 @@ GNU/Linux x86_64 本地通过 1 项映射识别测试和 12 项动态库生命�
 
 | 检查层次 | 验收结果 |
 | --- | --- |
-| Rust 决策函数与协议证明 | 底座仓库的 Verus 报告 `143 verified, 0 errors`，包含函数、循环和协议证明。覆盖[局部注入遮蔽和拦截顺序](../verification/scope_proof.rs)、按名发现授权、连接代次、远端授权、路由、撤权保持、分片额度守恒、局部交接条件、混合服务与异步监听的默认准入判定、自动窗口增幅与内存放行条件、有限任务上限、调用链借用名额和已选定依赖的预解析等价性。向底座规则及协议的临时副本注入 97 处错误，Verus 全部拒绝。上层应用的依赖图证明独立通过 6 项，检出 3 处错误。 |
+| Rust 决策函数与协议证明 | 底座仓库的 Verus 报告 `170 verified, 0 errors`，包含函数、循环和协议证明。覆盖[局部注入遮蔽和拦截顺序](../verification/scope_proof.rs)、按名发现授权、连接代次、远端授权、成员修订、节点源修订和恢复、成对依赖、实例身份、完整采样复用、等待复查间隔、写入回执丢失、重叠定位、探测游标递减、无装配根的连接清理、绑定核对、[交接状态与代次上限](../sdk/src/affinity_rules.rs)、[交接装配与目录角色](../host/src/runtime/rules.rs)、退役确认的单调性、排空准入、导出授权、撤权保持、分片额度守恒、局部交接条件、混合服务与异步监听的默认准入判定、自动窗口增幅与内存放行条件、有限任务上限、调用链借用名额和已选定依赖的预解析等价性。反例脚本向底座规则及协议的临时副本注入 152 处错误，要求 Verus 逐一拒绝。拆分前的应用依赖图证明另有 6 项通过，检出 3 处错误，不计入本仓库复测。 |
 | 调度模型的数学核验 | [Z3 核验](../verification/concurrency/theory/README.md)通过 77 组整数命题。每组分别检查前提有解和否定结论无解。范围限于明确给出的代数关系。 |
-| 并发状态模型 | 54 份 TLA+ 模型按各自有限配置检查，共计 4,602,764 个不同状态，其中默认异步准入 1,242 个、连接启停 9 个、通知顺序 57 个、监听路径 66 个、运行时恢复 24 个、节点连接 50 个、断开撤权 12 个、异步回调 67 个、嵌套等待 51 个、调用链借用 9,225 个、有限任务调度 8,193 个、分片名额交接 655 个、服务调度 35,975 个、发送等待 2,383 个、副本路由 2,128 个、联合准入 4,637 个、任务组 3,248 个、跨进程请求 229 个、原生执行准入 240 个、专用通道委托 21 个、回收交接 27 个、局部挂载 150 个、挂载控制 996 个、动态库子插件换版 26 个、初始化与清理绑定 33 个、单服务换版 17 个、串行实例等待 37 个、多名额等待 358 个、在途访问与退役唤醒 30 个。42 份模型的 163 组错误变体均得到预期的安全性或活性反例。状态数按模型分别统计后相加。 |
-| Rust 运行时反例 | [故障注入](../verification/runtime_mutations.py)覆盖十一项准则。在同一源码快照中分别注入 110 处错误，包含错误地串行执行异步服务、忽略异步监听器、放宽未分类接口的并发限制、忽略可用 CPU 数、将等待误计为拒绝、漏发共享额度通知、按名发现时跳过产品授权、忽略私有服务隔离、用过期修订替换服务、允许已结束的调用继续编辑等反例。每个变体均通过编译并触发指定的公开接口测试失败。十一项联合测试通过。 |
+| 并发状态模型 | 73 份 TLA+ 模型按各自有限配置检查，共计 4,645,625 个不同状态，其中[归属交接](../verification/AffinityHandoff.tla) 8,800 个、[退役封存](../verification/RetireSeal.tla) 1,928 个、[等待变化](../verification/InstanceWatch.tla) 125 个、[调用回执](../verification/CallOutcome.tla) 90 个、[在途撤销](../verification/InspectRevalidation.tla) 56 个、[节点代次与连接](../verification/MemberLink.tla) 184 个、[连接计时](../verification/LinkTiming.tla) 149 个、[服务通告生命周期](../verification/OfferLifecycle.tla) 2,256 个、标准宿主准入 4,728 个、本地信任 1,971 个、发现超时 30 个、并发探测 208 个、定向冷查 223 个、定向调用结果 14 个、目录恢复 47 个、身份转交 289 个、调用亲和 21,632 个、节点源换版 47 个、分布式实例发现 84 个、默认异步准入 1,242 个、连接启停 9 个、通知顺序 57 个、监听路径 66 个、运行时恢复 24 个、节点连接 50 个、断开撤权 12 个、异步回调 67 个、嵌套等待 51 个、调用链借用 9,225 个、有限任务调度 8,193 个、分片名额交接 655 个、服务调度 35,975 个、发送等待 2,383 个、副本路由 2,128 个、联合准入 4,637 个、任务组 3,248 个、跨进程请求 229 个、原生执行准入 240 个、专用通道委托 21 个、回收交接 27 个、局部挂载 150 个、挂载控制 996 个、动态库子插件换版 26 个、初始化与清理绑定 33 个、单服务换版 17 个、串行实例等待 37 个、多名额等待 358 个、在途访问与退役唤醒 30 个。反例脚本对 61 份模型注入 304 组错误，逐一核对指定的安全性或活性反例。状态数按模型分别统计后相加。 |
+| Rust 运行时反例 | [故障注入](../verification/runtime_mutations.py)覆盖十一项准则。在同一源码快照中分别注入 115 处错误，包含错误延长已撤销节点源的绑定、不同提供者或服务名错误配对、错误地串行执行异步服务、允许用已撤销的句柄读队列耗时、漏记已放行请求的等待时间、忽略异步监听器、放宽未分类接口的并发限制、忽略可用 CPU 数、将等待误计为拒绝、漏发共享额度通知、按名发现时跳过产品授权、忽略私有服务隔离、用过期修订替换服务、允许已结束的调用继续编辑等反例。每个变体均通过编译并触发指定的公开接口测试失败。十一项联合测试通过。 |
+| 可选适配器与动态库宿主 | [Bridge 行为反例](../bridge/verification/mutations.py)的默认组 66 项，含封存清零后的迟到请求、延迟回执、在途计数、计时边界、断帧、节点代次与连接状态错配、探测期间撤销与换连接、错峰复查、排空唤醒、[在线节点撤下最后一个提供者](../bridge/tests/routing/fanout.rs)和长轮询期间信任文件读取阻塞的截止时间，另用 `--affinity` 检查亲和、交接授权、旧调用排空与按需连接 10 项。[动态库宿主](../native/dylib/verification/runtime_mutations.py)另有 18 项。各组均要求原测试通过，变体通过编译并被指定的断言检出。与内核 115 项分开统计。 |
 
 ## 适用范围
 
@@ -321,5 +383,7 @@ GNU/Linux x86_64 本地通过 1 项映射识别测试和 12 项动态库生命�
 底座、SDK、动态库、跨进程通信和形式化检查的复测步骤见[本地验证指南](../verification/README.md)。[动态装配示例](../examples/dynamic-assembly/README.md)可单独复现服务接入、换版和撤回。
 
 桥接层分别验证两类行为。运行 `sh bridge/verification/check.sh --mutations` 检查错误改动能否被测试检出，按[桥接层指南](../bridge/README.md)配置 DSH 后运行 `sh bridge/verification/check.sh --dsh` 检查插件互通。
+
+另用 `python3 -B bridge/verification/mutations.py --affinity` 检查亲和与按需连接。[分布式 Profile 复测](../verification/distributed-profile/README.md)分别说明正式宿主、独立装卸插件、虚拟机和嵌入式故障实验的前置条件与运行方式。
 
 上文的应用联调和性能数据属于历史记录。涉及完整 Agent、外部工具或产品配置的场景由相应应用工程维护，不能用本仓库的检查结果代替。

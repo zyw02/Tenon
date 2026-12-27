@@ -35,6 +35,16 @@ formal() (
     python3 -B native/dylib/verification/runtime_mutations.py
 )
 
+distributed() (
+    echo '==> Standard Profile hosts and independent plugin scaling'
+    export PLUGIN_SDK_HOME="$scratch/distributed"
+    cargo fetch --locked
+    cargo run --locked --bin kernel -- prepare
+    python3 -B verification/distributed-profile.py --standard
+    python3 -B verification/distributed-profile.py --asymmetric
+    python3 -B verification/distributed-profile.py --handoff
+)
+
 benchmark() (
     echo '==> Two Rust plugins, 1,000 service calls'
     export PLUGIN_SDK_HOME="$scratch/pressure"
@@ -352,13 +362,14 @@ PY
         grep -Fq 'unclassified project input: extra/required.rs' "$scratch/unknown-copy"
         tail -1 "$scratch/receipt" | sha256sum -c -
         git rm -q extra/required.rs
-        chmod -x verify
+        # Name all classes so a restrictive umask cannot leave execute bits set.
+        chmod a-x verify
         git add --chmod=-x verify
         git commit -qm 'non-executable entry'
         if bash verify source >"$scratch/mode-check" 2>&1; then exit 1; fi
         grep -q 'expected executable verify' "$scratch/mode-check"
         tail -1 "$scratch/receipt" | sha256sum -c -
-        chmod +x verify
+        chmod u+x verify
         git add --chmod=+x verify
         ln -s lib.rs sdk/src/symlink.rs
         git add sdk/src/symlink.rs
@@ -455,7 +466,7 @@ adapter_checks() (
     cargo clippy --manifest-path "$manifest" --locked --workspace --all-targets -- -D warnings
     cargo test --manifest-path "$manifest" --locked --workspace --all-targets --no-fail-fast
     # Run only this slow scripted case. Other ignored cases require a paid model account.
-    cargo test --manifest-path "$manifest" --locked -p aios-adapter-dsh --test sdk-minimal-tool-bash \
+    cargo test --manifest-path adapter/ecosystems/dsh/Cargo.toml --locked --test sdk-minimal-tool-bash \
         -- --ignored --exact scripted_bash_callback_exceeds_thirty_seconds | tee "$scratch/slow-case"
     grep -Fq 'test result: ok. 1 passed;' "$scratch/slow-case"
     "$AIOS_NODE" --test adapter/interop/node/test/*.test.mjs adapter/ecosystems/dsh/tests/fixtures/*.test.mjs

@@ -1,6 +1,6 @@
 <?xml version='1.0' encoding='UTF-8'?>
 <mxfile host="app.diagrams.net" compressed="false">
-  <diagram name="AIOS 可组装底座分层架构" id="aios-layers">
+  <diagram name="AIOS 可组装底座分层架构" id="layers">
     <mxGraphModel dx="0" dy="0" grid="1" gridSize="5" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1240" pageHeight="865" math="0" shadow="0" background="#ffffff">
       <root>
         <mxCell id="0" />
@@ -281,7 +281,7 @@
       </root>
     </mxGraphModel>
   </diagram>
-  <diagram name="可组装底座核心模块协作" id="aios-coordination">
+  <diagram name="可组装底座核心模块协作" id="coordination">
     <mxGraphModel dx="0" dy="0" grid="1" gridSize="5" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1240" pageHeight="785" math="0" shadow="0" background="#ffffff">
       <root>
         <mxCell id="0" />
@@ -592,7 +592,7 @@
       </root>
     </mxGraphModel>
   </diagram>
-  <diagram name="组件装配与原生动态库卸载" id="aios-sequence">
+  <diagram name="组件装配与原生动态库卸载" id="sequence">
     <mxGraphModel dx="0" dy="0" grid="1" gridSize="5" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1240" pageHeight="922" math="0" shadow="0" background="#ffffff">
       <root>
         <mxCell id="0" />

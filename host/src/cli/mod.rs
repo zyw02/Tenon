@@ -36,6 +36,7 @@ Run
   console                                run with commands on stdin
   status | services | manifest NAME      inspect the running process
   load NAME | remove ID                  activate, replace or withdraw a plugin
+  retire POOL INSTANCE                   seal one handoff-enabled export and report bindings
   call SERVICE METHOD JSON               invoke a service
   stop                                   shut down the running process
 
@@ -274,9 +275,10 @@ pub(crate) fn run() -> Result<()> {
             let _kit = ready_kit(&home)?;
             process::Mode::from_profile(&directory, &selected, command == "console")?.run()
         }
-        "status" | "services" | "stop" | "manifest" | "load" | "remove" | "call" => {
+        "status" | "services" | "stop" | "manifest" | "load" | "remove" | "call" | "retire" => {
             let n = match command.as_str() {
                 "load" | "manifest" | "remove" => 1,
+                "retire" => 2,
                 "call" => 3,
                 _ => 0,
             };

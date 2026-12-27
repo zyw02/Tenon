@@ -5,8 +5,14 @@
 mod rules;
 #[path = "../native/shared/unload.rs"]
 mod native_rules;
+#[path = "../native/dylib/sdk/src/receipt.rs"]
+mod receipt;
 #[path = "../bridge/src/rules.rs"]
 mod bridge_rules;
+#[path = "../host/src/runtime/rules.rs"]
+mod profile_rules;
+#[path = "../sdk/src/affinity_rules.rs"]
+mod affinity_rules;
 mod native_unload;
 mod admissions;
 mod cleanup_order;

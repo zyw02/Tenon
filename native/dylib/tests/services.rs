@@ -25,6 +25,7 @@ mod reader_contract {
 fn spec() -> Description {
     let mut d = Description::new("text-provider");
     d.provide.push(Shape {
+        affinity: Default::default(),
         key: TextService::KEY.into(),
         version: TextService::VERSION.into(),
         methods: TextService::ARITIES

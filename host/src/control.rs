@@ -64,7 +64,7 @@ pub(crate) fn request(dir: &Path, profile: &str, line: &str) -> Result<()> {
     if line.len() > MAX_REQUEST {
         return Err("control request too large".into());
     }
-    let mut conn = UnixStream::connect_addr(&address(dir, profile)?).map_err(|e| {
+    let conn = UnixStream::connect_addr(&address(dir, profile)?).map_err(|e| {
         format!(
             "no running {} serve for profile {profile} in {}: {e}",
             env!("CARGO_BIN_NAME"),
@@ -73,18 +73,29 @@ pub(crate) fn request(dir: &Path, profile: &str, line: &str) -> Result<()> {
     })?;
     same_user(&conn)?;
     conn.set_write_timeout(Some(CLIENT_WAIT))?;
-    conn.write_all(line.as_bytes())?;
-    conn.shutdown(Shutdown::Write)?;
-    let mut reply: Value = serde_json::from_reader(io::BufReader::new(conn))?;
-    if let Some(message) = reply["error"].as_str() {
-        return Err(message.to_owned().into());
+    crate::process::send(exchange(conn, line)?)
+}
+
+/// The server can complete a retirement or a plugin write and then exit
+/// before delivering the receipt. Once sending begins, a broken exchange
+/// cannot establish whether it ran. Never reconnect or replay here.
+fn exchange(mut conn: UnixStream, line: &str) -> Result<Value> {
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "lowercase")]
+    enum Response {
+        Ok(Value),
+        Error(String),
     }
-    crate::process::send(
-        reply
-            .get_mut("ok")
-            .ok_or("invalid control response")?
-            .take(),
-    )
+    const UNKNOWN: &str = "control command outcome unknown";
+    conn.write_all(line.as_bytes())
+        .and_then(|()| conn.shutdown(Shutdown::Write))
+        .map_err(|e| format!("{UNKNOWN}: {e}"))?;
+    match serde_json::from_reader(io::BufReader::new(conn))
+        .map_err(|_| format!("{UNKNOWN}: missing or invalid reply"))?
+    {
+        Response::Ok(value) => Ok(value),
+        Response::Error(message) => Err(message.into()),
+    }
 }
 
 type Reply = oneshot::Sender<Value>;
@@ -205,5 +216,49 @@ impl Endpoint {
                 .map_err(|_| "local control reader panicked")??;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn reply(bytes: &'static [u8]) -> Result<Value> {
+        let (client, mut server) = UnixStream::pair()?;
+        let line = "retire pool activation";
+        let host = thread::spawn(move || {
+            assert_eq!(read(&mut server).unwrap(), line);
+            server.write_all(bytes).unwrap();
+        });
+        let result = exchange(client, line);
+        host.join().unwrap();
+        result
+    }
+
+    #[test]
+    fn control_requires_one_complete_receipt_after_submission() {
+        assert_eq!(reply(br#"{"ok":null}"#).unwrap(), Value::Null);
+        assert_eq!(
+            reply(br#"{"ok":{"active":2}}"#).unwrap(),
+            json!({"active":2})
+        );
+        assert_eq!(
+            reply(br#"{"error":"affinity: Stale"}"#)
+                .unwrap_err()
+                .to_string(),
+            "affinity: Stale"
+        );
+        for data in [
+            b"".as_slice(),
+            br#"{"ok":"#,
+            br#"{"error":42}"#,
+            br#"{"ok":true,"error":"rejected"}"#,
+            br#"{"ok":true}{}"#,
+        ] {
+            assert_eq!(
+                reply(data).unwrap_err().to_string(),
+                "control command outcome unknown: missing or invalid reply"
+            );
+        }
     }
 }

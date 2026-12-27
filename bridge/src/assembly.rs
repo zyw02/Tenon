@@ -11,10 +11,14 @@ use kernel::{ComponentState, ReconcileError, ServiceKey};
 use tokio::sync::{Mutex as AsyncMutex, watch};
 
 pub struct NodeBuilder {
+    #[cfg(feature = "routing")]
+    pub(crate) routing: routing::Host,
+    #[cfg(feature = "routing")]
+    pub(crate) profiles: routing::Profiles,
     id: String,
     scope: String,
     kernel: KernelBuilder,
-    limits: Limits,
+    pub(crate) limits: Limits,
     peers: BTreeMap<String, Peer>,
     extra_codecs: BTreeMap<ServiceKey, plugin_sdk::channel::ServiceCodec>,
 }
@@ -29,6 +33,10 @@ impl NodeBuilder {
     ) -> Self {
         kernel.require_service_channels();
         Self {
+            #[cfg(feature = "routing")]
+            routing: Default::default(),
+            #[cfg(feature = "routing")]
+            profiles: Default::default(),
             id: id.into(),
             scope: scope.into(),
             kernel,
@@ -100,6 +108,18 @@ impl NodeBuilder {
                 return Err("conflicting discovery contract".into());
             }
         }
+        #[cfg(feature = "routing")]
+        for &key in &self.profiles.protected {
+            // Protect only this address. Other named implementations and
+            // other major versions retain their ordinary Bridge policies.
+            codecs.remove(&key);
+            let wire = Key::local(key);
+            if self.peers.values().any(|p| {
+                p.exports.contains_key(&wire) || p.imports.values().any(|i| i.local == key)
+            }) {
+                return Err("plain grant bypasses a routed service".into());
+            }
+        }
         for (index, (id, p)) in self.peers.iter_mut().enumerate() {
             p.inbox = crate::slot(index)?;
             if p.imports
@@ -165,13 +185,19 @@ impl NodeBuilder {
             peers: self
                 .peers
                 .into_iter()
-                .map(|(id, p)| (id, Port::new(p)))
+                .map(|(id, p)| (id, Arc::new(Port::new(p))))
                 .collect(),
             proxy_ids,
             reserved: ids,
             bus,
+            #[cfg(feature = "routing")]
+            members: routing::Members::new(self.profiles),
+            #[cfg(feature = "routing")]
+            isolated_routes: Mutex::default(),
             state: AsyncMutex::new(State::default()),
         }));
+        #[cfg(feature = "routing")]
+        self.routing.attach(&node)?;
         node.set_target(base).await?;
         Ok(node)
     }
@@ -185,7 +211,11 @@ pub(crate) struct Core {
     pub id: String,
     pub scope: String,
     pub limits: Limits,
-    pub peers: BTreeMap<String, Port>,
+    pub peers: BTreeMap<String, Arc<Port>>,
+    #[cfg(feature = "routing")]
+    pub members: routing::Members,
+    #[cfg(feature = "routing")]
+    isolated_routes: Mutex<BTreeSet<ServiceKey>>,
     pub proxy_ids: BTreeSet<Id>,
     pub bus: Option<events::Bus>,
     reserved: BTreeSet<Id>,
@@ -227,6 +257,11 @@ impl Node {
     pub fn kernel(&self) -> &Kernel {
         &self.0.kernel
     }
+    /// For activation-bound grants. An installed factory may retain this
+    /// reference without keeping the assembly alive after shutdown.
+    pub fn weak_kernel(&self) -> std::sync::Weak<Kernel> {
+        Arc::downgrade(&self.0.kernel)
+    }
     pub fn id(&self) -> &str {
         &self.0.id
     }
@@ -247,7 +282,18 @@ impl Node {
             base,
             ..state.clone()
         };
-        self.0.commit(&mut state, next).await
+        // Do not wait for assembly from a call which assembly may be draining.
+        // Tighten isolation before publication and relax it only afterwards.
+        // A cancelled waiter leaves a conservative union until the next edit.
+        // Unrelated routes keep serving during the whole edit.
+        #[cfg(feature = "routing")]
+        lock(&self.0.isolated_routes).extend(self.0.members.isolated(&next.base));
+        let result = self.0.commit(&mut state, next).await;
+        #[cfg(feature = "routing")]
+        {
+            *lock(&self.0.isolated_routes) = self.0.members.isolated(&state.base);
+        }
+        result
     }
 }
 
@@ -329,6 +375,16 @@ impl State {
 }
 
 impl Core {
+    #[cfg(feature = "routing")]
+    pub(crate) fn peer_owned(&self, id: Id) -> bool {
+        self.reserved.contains(id)
+    }
+
+    #[cfg(feature = "routing")]
+    pub(crate) fn route_visible(&self, key: ServiceKey) -> bool {
+        !lock(&self.isolated_routes).contains(&key)
+    }
+
     pub fn refresh_catalogs(&self) {
         if let Some(tx) = lock(&self.observer).as_ref() {
             tx.send_replace(());
@@ -397,10 +453,11 @@ impl Core {
         }
         Ok(result?)
     }
-    pub fn port(&self, name: &str) -> Result<&Port> {
-        self.peers
-            .get(name)
-            .ok_or_else(|| "unknown bridge peer".into())
+    pub fn port(&self, name: &str) -> Result<Arc<Port>> {
+        let port = self.peers.get(name).cloned();
+        #[cfg(feature = "routing")]
+        let port = port.or_else(|| self.members.port(name));
+        port.ok_or_else(|| "unknown bridge peer".into())
     }
 
     pub async fn join(&self, wire: &Wire) -> Result<()> {
@@ -432,8 +489,6 @@ impl Core {
         {
             return Ok(());
         }
-        let mut next = state.clone();
-        next.links.remove(id);
         // Use the complete local policy, even if an edit lost its waiter
         // immediately after publishing and before updating the shadow state.
         let policy = &self.port(id)?.policy;
@@ -446,6 +501,22 @@ impl Core {
         if !policy.send.is_empty() {
             roots.push(policy.inbox);
         }
+        // A routing-only connection has no assembly roots. Never infer
+        // that from the current extension alone: an interrupted publication
+        // could have installed work not yet reflected in the shadow state.
+        let link = &state.links[id];
+        if rules::forget_link(
+            state.detach_pending,
+            !roots.is_empty(),
+            !link.imports.is_empty(),
+            !link.rows.is_empty(),
+            !link.topics.is_empty(),
+        ) {
+            state.links.remove(id);
+            return Ok(());
+        }
+        let mut next = state.clone();
+        next.links.remove(id);
         if !roots.is_empty() {
             loop {
                 let Some(snapshot) = self.kernel.registry(&self.scope) else {
@@ -540,11 +611,11 @@ impl Core {
         catalog.validate(&wire.peer.id, &self.id)?;
         let policy = &self.port(&wire.peer.id)?.policy;
         let mut state = self.state.lock().await;
-        let mut next = state.clone();
-        let ext = next.link(wire)?;
+        // Validate and diff against the live link under the original lock.
+        // Empty routing-only catalogs must not clone every other peer.
+        let ext = state.link(wire)?;
         let topics = events::Bus::select(policy, catalog);
         let mut changed = topics != ext.topics;
-        ext.topics = topics;
         let mut imported = BTreeMap::new();
         let mut refused = Vec::new();
         for offer in &catalog.services {
@@ -578,6 +649,9 @@ impl Core {
             state.link(wire)?.unsupported = refused;
             return Ok(state.declined(&wire.peer.id));
         }
+        let mut next = state.clone();
+        let ext = next.link(wire)?;
+        ext.topics = topics;
         ext.imports = imported;
         ext.unsupported = refused;
         self.commit(&mut state, next).await?;
@@ -587,8 +661,7 @@ impl Core {
     pub async fn deploy(&self, wire: &Wire, desired: Desired) -> Result<Vec<String>> {
         let granted = &self.port(&wire.peer.id)?.policy.plugins;
         let mut state = self.state.lock().await;
-        let mut next = state.clone();
-        let ext = next.link(wire)?;
+        let ext = state.link(wire)?;
         if ext.rows.len() == desired.len()
             && desired
                 .iter()
@@ -616,7 +689,8 @@ impl Core {
                 },
             );
         }
-        ext.rows = rows;
+        let mut next = state.clone();
+        next.link(wire)?.rows = rows;
         let prior = state.clone();
         let result = self.commit(&mut state, next).await;
         let failed = match &result {

@@ -5,8 +5,8 @@ import { randomUUID } from 'node:crypto'
 import { decodeEnvelope, encodeEnvelope, protocolVersion, validateEnvelope } from '../../sdk/cordis/index.mjs'
 import { check, inbox, tag, valid } from './stream.mjs'
 
-const internal = 'aios.bridge.inbox'
-const paths = Object.freeze({ name: 'aios.bridge.paths', major: 1, minor: 0, mode: 'emit' })
+const internal = 'bridge.inbox'
+const paths = Object.freeze({ name: 'bridge.paths', major: 1, minor: 0, mode: 'emit' })
 const fromPeer = Symbol('incoming event')
 const receiver = Object.freeze({ [fromPeer]: true })
 const modes = ['emit', 'parallel', 'serial', 'waterfall', 'bail']

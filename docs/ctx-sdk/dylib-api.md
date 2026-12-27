@@ -185,6 +185,17 @@ pub trait Catalog {
 
 完整示例见[服务提供方](../../sdk/interop/tutorial/directory.rs)、[调用方](../../sdk/interop/unit-a/src/lib.rs)和[共享契约](../../sdk/interop/contracts/src/lib.rs)。
 
+### 跨实例调用与身份
+
+标准宿主按 [Profile](distributed-routing.md#用标准宿主按-profile-启动) 装配具名服务池。以下接口仅在 `Call` 阶段可用。动态库通过 `Ctx` 直接调用，错误通过动态库的字符串结果返回。
+
+| 接口 | 用途 |
+|---|---|
+| [`ctx.instances`](ctx.md#ctx.instances)、[`ctx.watch_instances`](ctx.md#ctx.watch_instances) | 异步读取可见实例快照或等待其变化。 |
+| [`ctx.at`](ctx.md#ctx.at) | 为指定实例取得类型化客户端。 |
+| [`ctx.with_principal(value)`](ctx.md#ctx.with_principal)、[`ctx.principal()`](ctx.md#ctx.principal) | 获授权的入口签发身份，业务方法读取有效身份。 |
+| [`ctx.affinity`](ctx.md#ctx.affinity)、[`ctx.binding()`](ctx.md#ctx.binding) | 按隔离域与业务键续接、查证或分步交接归属。目标方法读取本跳已核对的绑定。 |
+
 ### 按名称查询服务
 
 `ctx.get(key)` 接受契约中的服务键，如 `"catalog"`。启动时仅查询宿主已经装配的绑定。运行期间，动态库默认能发现当前作用域内后装入的可见增量服务。产品可以用 `discover` 限定范围。缺失的可选依赖不会改用其他实现。调用方无需预先枚举服务。

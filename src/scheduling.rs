@@ -741,6 +741,28 @@ pub struct ExecutionResources {
     pub queue_bytes: usize,
 }
 
+/// Service-queue waits completed by handing a reservation to a waiter.
+/// Counts buffered and backpressured senders. Excludes time waiting on a
+/// separate host/scope quota, immediate calls and withdrawals before grant.
+/// A handoff is counted even if the caller later drops the reservation.
+#[cfg(feature = "queue-metrics")]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[non_exhaustive]
+pub struct QueueWait {
+    pub handoffs: u64,
+    pub total: Duration,
+    pub longest: Duration,
+}
+
+#[cfg(feature = "queue-metrics")]
+impl QueueWait {
+    fn observe(&mut self, elapsed: Duration) {
+        self.handoffs = self.handoffs.saturating_add(1);
+        self.total = self.total.saturating_add(elapsed);
+        self.longest = self.longest.max(elapsed);
+    }
+}
+
 /// Simultaneous reservations and monotonic counters for one pool. A
 /// reservation handed to a woken future counts against the execution limit.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]

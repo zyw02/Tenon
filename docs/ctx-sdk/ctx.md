@@ -1,6 +1,6 @@
 # ctx 运行时上下文
 
-`ctx` 是 SDK 传入插件入口和回调的运行时上下文。内置插件和动态库插件都使用 `plugin_sdk::Ctx<'a, P>`。本章列出两种构建共用的方法，签名以内置构建为例。动态库的配置读取、错误类型及返回值见[动态库接口](developer.html#dylib-api)。JavaScript 和 TypeScript 使用 Cordis `Context`。其他接口见 [SDK 接口参考](sdk.md)。
+`ctx` 是 SDK 传入插件入口和回调的运行时上下文。内置插件和动态库插件都使用 `plugin_sdk::Ctx<'a, P>`。签名以内置构建为例。路由与亲和接口要求常驻构建启用 `wire`，动态库构建启用服务支持。动态库的配置读取、错误类型及返回值见[动态库接口](developer.html#dylib-api)。JavaScript 和 TypeScript 使用 Cordis `Context`。其他接口见 [SDK 接口参考](sdk.md)。
 
 两种构建模式下，`ctx.plugin` 挂载子插件，`ctx.inject` 按依赖启停局部功能，`ctx.isolate` 隔离服务，`ctx.set` 更新实现，`ctx.effect` 登记清理。独立交付时请查阅[阶段和返回值](developer.html#dylib-api--局部挂载与清理)。
 
@@ -420,6 +420,13 @@ let limits = ctx.resolve_intercept::<SearchPolicy>()?;
 |---|---|---|
 | [`ctx.get`](#ctx.get) | Setup · Call · Cleanup | 按名称或契约标记查询服务。清理时仅可凭契约标记查询已绑定服务 |
 | [`ctx.get_named`](#ctx.get_named) | Setup · Call · Cleanup | 按指定名称获取服务客户端 |
+| [`ctx.instances`](#ctx.instances) | Call | 查看获准的服务实例和负载 |
+| [`ctx.watch_instances`](#ctx.watch_instances) | Call | 等待同一服务池的可见实例状态变化 |
+| [`ctx.at`](#ctx.at) | Call | 取得面向指定实例的客户端 |
+| [`ctx.principal`](#ctx.principal) | Call | 读取本次调用中仍然有效的业务身份 |
+| [`ctx.with_principal`](#ctx.with_principal) | Call | 获授权的认证插件为此次请求签发身份 |
+| [`ctx.affinity`](#ctx.affinity) | Call | 查询、申请、使用、交接或关闭某个键的实例归属 |
+| [`ctx.binding`](#ctx.binding) | Call | 读取本跳受保护方法准入时核对的绑定 |
 | [`ctx.get_group`](#ctx.get_group) | Setup · Call · Cleanup | 按顺序获取同一服务的多个客户端 |
 | [`ctx.provide`](#ctx.provide) | Setup | 登记默认实现 |
 | [`ctx.provide_named`](#ctx.provide_named) | Setup | 登记具名实现 |
@@ -491,6 +498,137 @@ pub fn get_named<S: ClientService>(
 ~~~rust
 let cache = ctx.get_named::<MemoryService>("cache")?;
 ~~~
+
+<a id="ctx.instances"></a>
+
+### ctx.instances
+
+~~~rust
+// Call · wire · use plugin_sdk::RoutingExt;
+fn instances(&self, pool: &'static str) -> impl Future<Output = Result<Snapshot>> + Send
+~~~
+
+通过具名的 `plugin_sdk::routing::DiscoveryService` 查看当前获准的服务实例。常驻 Rust 插件通过 `plugin_sdk::prelude::*` 引入 `RoutingExt`，动态库插件可直接调用 `instances`、`watch_instances` 和 `at`。宿主确定池名、命名空间、允许的调用者和方法。插件可以决定如何选取实例。
+
+**参数**　`pool` 是声明的具名服务池。不要从请求正文读取池名。
+
+**返回值**　`Snapshot` 的 `candidates` 列出观察到的实例，`accepting()` 过滤排空中的实例。`unconfirmed` 是本轮已连接但未能返回探测结果的端点数。空列表表示当前没有已确认的可用实例。负载采样不预留执行名额。
+
+**示例**
+
+~~~rust
+let view = ctx.instances("workers").await?;
+let target = view.accepting().min_by_key(|c| c.running.saturating_add(c.queued));
+~~~
+
+<a id="ctx.watch_instances"></a>
+
+### ctx.watch_instances
+
+~~~rust
+// Call · wire · use plugin_sdk::RoutingExt;
+fn watch_instances(&self, pool: &'static str, previous: Snapshot)
+    -> impl Future<Output = Result<Snapshot>> + Send
+~~~
+
+等待同一服务池的实例增减、排空或探测确认状态变化。发现插件可用统一的 ctx 事件总线通知本机 Bridge 更新节点清单。业务插件等待的是本次授权范围内的服务快照变化，无需订阅原始节点事件。每次返回一份完整视图。连续变化可能合并，单纯的负载变化不唤醒等待者。重新读取负载时使用 [ctx.instances](#ctx.instances)。
+
+**参数**　`previous` 是之前观察到的快照。修订号只适用于同一个发现代理的本次激活。跨节点比较使用实例 ID。
+
+**错误**　撤权、取消或超时会结束等待。丢弃等待中的 Future 会撤销本次调用。
+
+**示例**
+
+~~~rust
+let budget = ctx.with_timeout(std::time::Duration::from_secs(3));
+let mut view = budget.instances("workers").await?;
+while view.accepting().next().is_none() {
+    view = budget.watch_instances("workers", view).await?;
+}
+~~~
+
+<a id="ctx.at"></a>
+
+### ctx.at
+
+~~~rust
+// Call · wire · use plugin_sdk::RoutingExt;
+fn at<S: Contract>(&self, pool: &'static str, instance: &InstanceId)
+    -> Result<S::Client<'_>>
+~~~
+
+使用异步 `wire` 服务的类型化客户端，显式调用指定实例。`S` 是服务契约标记。服务和发现依赖必须声明同一名字，并由同一代理提供。每次调用独立核对授权，实例 ID 本身不授予访问权。
+
+**错误**　地址不匹配、实例已更换、排空或撤权时拒绝调用。远端执行结果无法确认时返回 `OutcomeUnknown`。宿主不会自动改选或重发。
+
+**示例**
+
+~~~rust
+let view = ctx.instances("workers").await?;
+let target = view.accepting().next().ok_or("暂时没有可用的实例")?;
+let client = ctx.at::<EchoService>("workers", &target.instance)?;
+let result = client.echo("hello".into()).await?;
+~~~
+
+<a id="ctx.principal"></a>
+
+### ctx.principal
+
+~~~rust
+// Call
+fn principal(&self) -> Option<&Principal>
+~~~
+
+返回调用中经过认证且仍有效的业务身份，包括签发域、主体标识、隔离域和到期时间。没有有效身份时返回 `None`。它与插件挂载身份 [ctx.instance_id](#ctx.instance_id) 分开。业务插件仍须检查主体对目标对象和操作的权限。
+
+<a id="ctx.with_principal"></a>
+
+### ctx.with_principal
+
+~~~rust
+// Call · 常驻
+fn with_principal(&self, grant: &kernel::InvocationGrant<Principal>,
+                  value: Principal) -> Result<Self>
+// Call · 动态库
+fn with_principal(&self, value: Principal) -> Result<Ctx<'_, Call>>
+~~~
+
+认证插件先按产品规则校验外部凭据，再派生仅用于该次请求的上下文。常驻插件提交宿主发放的授权，动态库插件的签发域由宿主按 Profile 授予。缺少授权或身份过期时返回错误。不能用请求参数代替签发授权。普通下游调用、事件和后台任务不会自动逐跳转交身份。
+
+<a id="ctx.affinity"></a>
+
+### ctx.affinity
+
+~~~rust
+// Call
+fn affinity<S: Contract>(&self, pool: &'static str, key: &str)
+    -> Result<Affinity<'_, S>>
+~~~
+
+为当前身份的隔离域、具名服务池和业务键创建调用视图。键为 1 到 256 字节的字符串，不含控制字符。插件决定何时创建归属和推荐哪个实例。插件通过 `lookup().await?` 查询已有归属，首次创建时调用 `bind_if_absent(&instance).await?`，并以返回的绑定为准。`release(&binding).await?` 比较完整绑定后关闭后续准入。目录失联或原实例离线时，底座不会自动改投其他实例。
+
+**示例**　任何获准的入口都可以用同一个业务键续接请求。只续接已存在的文档时，无须先枚举实例。
+
+~~~rust
+let route = ctx.affinity::<DocumentService>("docs", document_id)?;
+let binding = route.lookup().await?.ok_or("文档尚未绑定")?;
+route.bound(&binding)?.edit(patch).await?;
+~~~
+
+同一个视图也能处理计划内交接。`route.state().await?` 返回 `BindingState`。`Vacant` 表示尚未分配，`Active(b)` 可用，`Draining(b)` 正在等待原绑定的调用结束，`Ready(b)` 可以交接，`Closed` 表示终态。`lookup` 在交接期间返回 `InTransition`，只有 `Vacant` 才返回 `None`。
+
+在已授权的服务池中，`route.prepare_handoff(&old).await?` 冻结原绑定，等原实例确认相关调用结束。应用完成状态恢复准备并在实际存储端阻止旧代次写入后，调用 `route.commit_handoff(&old, &destination).await?` 获得新绑定。目标由插件选择。确认结果丢失时用 `state` 查证。`release` 用于关闭对象，关闭后不能再交接。详见[计划内交接](distributed-routing.md#计划内交接)。
+
+<a id="ctx.binding"></a>
+
+### ctx.binding
+
+~~~rust
+// Call
+fn binding(&self) -> Option<&Binding>
+~~~
+
+受保护的方法在执行端读取本跳准入时核对的键、实例和绑定代次。普通调用返回 `None`。这份记录只描述当前调用。下一跳使用亲和调用时需要重新核对归属。详见[调用身份和强绑定](distributed-routing.md#调用身份和强绑定)。
 
 <a id="ctx.get_group"></a>
 

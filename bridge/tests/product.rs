@@ -1,5 +1,5 @@
 #![cfg(unix)]
-use aios_bridge::{Node, NodeBuilder, NodeConfig, ProductBuilder, Result};
+use bridge::{Node, NodeBuilder, NodeConfig, ProductBuilder, Result};
 use plugin_sdk::{
     host::{self, Target},
     prelude::*,
@@ -78,7 +78,7 @@ impl Temp {
     fn new() -> Result<Self> {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let dir = std::env::temp_dir().join(format!(
-            "aios-prod-{}-{}",
+            "prod-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         ));
@@ -88,7 +88,7 @@ impl Temp {
     fn write(&self, id: &str, peer: &str, listen: bool, extra: Vec<Value>) -> Result<NodeConfig> {
         let uid = fs::metadata(&self.0)?.uid();
         let mut rows = vec![json!({
-            "name":if listen{"aios-bridge/listen"}else{"aios-bridge/dial"},"id":peer,
+            "name":if listen{"bridge/listen"}else{"bridge/dial"},"id":peer,
             "config":{"address":"unix:app.sock","uid":uid,"scope":peer,
             "allow":if listen{vec!["format"]}else{vec![]}}
         })];
@@ -253,10 +253,10 @@ async fn local_config_errors_are_rejected_before_dialing() -> Result<()> {
         json!([{"name":"client","id":"client","extra":true}]),
         json!([{"name":"bad","id":"no-factory"}]),
         json!([{"name":"absent:format","id":"unknown"}]),
-        json!([{"name":"aios-bridge/dial","id":"peer","config":{"address":"unix:app.sock"}}]),
-        json!([{"name":"aios-bridge/dial","id":"peer","config":{"address":"tls://127.0.0.1:0"}}]),
-        json!([{"name":"aios-bridge/dial","id":"peer","config":{"address":"tcp://127.0.0.1:0"}}]),
-        json!([{"name":"aios-bridge/dial","id":"peer","config":{"address":"unix:a","uid":0,"allow":["format"]}},{"id":"same","name":"format","config":"x"}]),
+        json!([{"name":"bridge/dial","id":"peer","config":{"address":"unix:app.sock"}}]),
+        json!([{"name":"bridge/dial","id":"peer","config":{"address":"tls://127.0.0.1:0"}}]),
+        json!([{"name":"bridge/dial","id":"peer","config":{"address":"tcp://127.0.0.1:0"}}]),
+        json!([{"name":"bridge/dial","id":"peer","config":{"address":"unix:a","uid":0,"allow":["format"]}},{"id":"same","name":"format","config":"x"}]),
     ] {
         if let Ok(c) = NodeConfig::parse(&json!({"id":"a","rows":rows}).to_string()) {
             assert!(build()?.start(c).await.is_err(), "{rows}");
@@ -355,4 +355,53 @@ async fn disabling_one_peer_retires_grants_and_resumes_only_the_latest_plan() ->
     assert!(AppService::bind(&old).go().await.is_err());
     a.close().await?;
     b.close().await
+}
+
+#[tokio::test]
+async fn product_profile_does_not_merge_preinstalled_peer_permissions() -> Result<()> {
+    let config = NodeConfig::parse(
+        r#"{
+      "id":"local",
+      "rows":[{"id":"peer","name":"fixture/peer","config":{}}]
+    }"#,
+    )?;
+    let mut product = ProductBuilder::new();
+    product.driver("fixture/peer", |_, _, _, _| {
+        panic!("duplicate peer must be rejected before the driver starts")
+    })?;
+    let failure = product
+        .start_with(config, |builder, _| {
+            builder.peer("peer").discover();
+            Ok(())
+        })
+        .await
+        .err()
+        .expect("duplicate peer");
+    assert!(
+        failure.to_string().contains("duplicate bridge peer"),
+        "{failure}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn product_profile_decoder_cannot_select_another_factory() -> Result<()> {
+    let config = NodeConfig::parse(
+        r#"{
+      "id":"local",
+      "rows":[{"id":"selected","name":"client"}]
+    }"#,
+    )?;
+    let failure = build()?
+        .start_with(config, |_, selectors| {
+            selectors.selection("client", |_| Ok(host::ComponentSelection::new("private")))
+        })
+        .await
+        .err()
+        .expect("wrong factory");
+    assert!(
+        failure.to_string().contains("selection changed"),
+        "{failure}"
+    );
+    Ok(())
 }

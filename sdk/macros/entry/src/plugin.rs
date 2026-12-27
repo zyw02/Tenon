@@ -78,6 +78,42 @@ pub fn expand(
     }
 }
 
+// The compiler resolves paths before comparing records. Repeated named
+// imports and type aliases must not consume additional contract slots.
+fn declared_records(services: &[Path], sdk: &Ident) -> TokenStream {
+    if services.is_empty() {
+        return TokenStream::new();
+    }
+    let entries = (0..services.len())
+        .map(|index| retained(quote!(::#sdk::services::shared_record(RECORDS, #index))));
+    quote! {
+        const _: () = {
+            const RECORDS: &[&str] = &[
+                #(<#services as ::#sdk::services::Contract>::SHARED_RECORD),*
+            ];
+            #(#entries)*
+        };
+    }
+}
+
+fn retained(record: TokenStream) -> TokenStream {
+    quote! {
+        const _: () = {
+            const RECORD: &str = #record;
+            // On the pinned Linux toolchain #[used] gives each input section
+            // SHF_GNU_RETAIN. Leave symbol disambiguation to rustc: a single
+            // macro expansion can declare the same trait in two local scopes.
+            #[used]
+            #[unsafe(link_section = ".aios.contracts")]
+            static CONTRACT: [u8; RECORD.len()] = {
+                let mut bytes = [0; RECORD.len()];
+                bytes.copy_from_slice(RECORD.as_bytes());
+                bytes
+            };
+        };
+    }
+}
+
 fn expand_entry(
     args: TokenStream,
     mut entry: ItemFn,
@@ -88,6 +124,7 @@ fn expand_entry(
     use syn::parse::Parser;
     let mut name: Option<LitStr> = None;
     let mut declarations = Vec::new();
+    let mut services = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
     let parser = syn::meta::parser(|meta| {
         let key = meta
@@ -125,6 +162,7 @@ fn expand_entry(
                 return Err(meta.error("expected service type and a valid binding name"));
             }
             if image {
+                services.push(path.clone());
                 declarations.push(quote!(.#key::<#path>(#alias)));
             } else {
                 let method = if key == "optional_named" {
@@ -166,6 +204,9 @@ fn expand_entry(
         }
         for path in paths {
             if image {
+                if key == "provide" || key == "inject" || key == "optional" {
+                    services.push(path.clone());
+                }
                 declarations.push(quote!(.#key::<#path>()));
                 continue;
             }
@@ -208,9 +249,11 @@ fn expand_entry(
         } else {
             quote!(::#sdk::export_services!(plugin_manifest, apply);)
         };
+        let records = declared_records(&services, sdk);
         // Reload compares descriptors exactly. Preserve explicit declarations
         // and execution order in apply, sorting only the inferred suffixes.
         return Ok(quote! {
+            #records
             #entry
             pub fn plugin_manifest() -> ::#sdk::services::Description {
                 let __sdk_manifest = ::#sdk::services::Description::new(#name) #(#declarations)*;

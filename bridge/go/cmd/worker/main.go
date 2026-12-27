@@ -1,11 +1,12 @@
 package main
 
 import (
-	bridge "aios.local/bridge"
 	"encoding/json"
 	"errors"
 	"log"
 	"os"
+
+	"git.xiling.dev/Tenon/kernel/bridge/go"
 )
 
 type render string

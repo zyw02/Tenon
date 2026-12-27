@@ -124,6 +124,13 @@ SCHEDULING_CASES = [
      "free && !state.waiting.contains(&flow) && job.ticket.try_activate()",
      "free && job.ticket.try_activate()",
      "removing_a_mixed_head_keeps_the_other_class_charged_and_in_order"),
+    ("9. skip authorization on queue observations", "service.rs",
+     "Result<Option<(crate::Load, crate::QueueWait)>, CallError> {\n        self.recheck()?;",
+     "Result<Option<(crate::Load, crate::QueueWait)>, CallError> {",
+     "queue_wait_is_measured_at_handoff_and_requires_a_live_handle"),
+    ("9. omit granted waiters from queue timing", "scheduling/service.rs",
+     "self.queue_wait.observe(node.enqueued.elapsed());", "let _ = node.enqueued;",
+     "queue_wait_is_measured_at_handoff_and_requires_a_live_handle"),
     ("9. omit direct handoffs from admission counts", "scheduling/service.rs",
      "self.load.admitted = self.load.admitted.saturating_add(1);", "self.load.admitted = self.load.admitted.saturating_add(0);",
      "every_reserved_slot_goes_to_the_selected_waiter_only_once"),
@@ -278,6 +285,15 @@ TASK_SCOPE_CASES = [
      "adapter_can_supply_a_missing_declaration_but_cannot_raise_an_existing_limit"),
 ]
 CTX_CASES = [
+    ("9. keep a revoked source handle current", "service.rs",
+     "self.recheck().is_ok()", "self.state.strong_count() > 0",
+     "checking_a_binding_does_not_pin_it_or_follow_a_reused_name"),
+    ("9. pair a named dependency with an unrelated provider", "rules.rs",
+     "!shadowed && same_name && same_provider", "!shadowed && same_name",
+     "paired_clients_require_the_same_named_provider_and_do_not_retarget_siblings"),
+    ("9. pair two service addresses on one provider", "rules.rs",
+     "!shadowed && same_name && same_provider", "!shadowed && same_provider",
+     "paired_clients_require_the_same_named_provider_and_do_not_retarget_siblings"),
     ("7. borrow imports using another plugin's activation", "service/scoped/provision.rs",
      "if !control.belongs_to(&owner.context) {", "if false {",
      "replacement_only_borrows_its_own_optional_imports_and_rejects_stale_values"),
@@ -404,7 +420,9 @@ def run(directory: Path, suite: str, test: str | None = None) -> subprocess.Comp
                "--", "--test-threads=1", "--color", "never"]
     feature = {"replica_routing": "scheduling", "task_scope": "scheduling", "dispatch": "transport",
                "joint_scheduling": "joint-scheduling"}.get(suite, suite)
-    if feature == "local_channel":
+    if suite == "scheduling":
+        command[2:2] = ["--features", "queue-metrics"]
+    elif feature == "local_channel":
         command[2:2] = ["--features", "ctx,scheduling,contract-metadata"]
     elif feature in ("ctx", "inline_events"):
         command[2:2] = ["--features", "ctx,scheduling"]
@@ -422,7 +440,7 @@ def run(directory: Path, suite: str, test: str | None = None) -> subprocess.Comp
 
 def check() -> None:
     covered = set()
-    with tempfile.TemporaryDirectory(prefix="aios-runtime-negative-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="runtime-negative-") as tmp:
         scratch = Path(tmp)
         for name in ("Cargo.toml", "Cargo.lock"):
             shutil.copyfile(ROOT / name, scratch / name)

@@ -302,9 +302,11 @@ def export_source(roots):
                         if blob.hexdigest() != oid or entry.mode != (0o755 if executable else 0o644):
                             raise SystemExit(f"archive differs from commit: {entry.name}")
                         name = entry.name.removeprefix("kernel/")
+                        with archive.extractfile(entry) as data:
+                            content = data.read()
+                        check_component_name(name, content)
                         if is_manual(name):
-                            with archive.extractfile(entry) as data:
-                                check_manual(name, data.read().decode("utf-8"))
+                            check_manual(name, content.decode("utf-8"))
                 if expected:
                     raise SystemExit(f"missing archive entry: {min(expected)}")
                 stream.seek(0)
@@ -326,6 +328,12 @@ def check_names(files):
         raise SystemExit(f"expected only {ENTRY}, found {entries}")
 
 
+def check_component_name(name, data):
+    forbidden = rb"aios(?:-|_bridge|_kernel|bridge|_native\b)"
+    if re.search(forbidden, os.fsencode(name), re.I) or re.search(forbidden, data, re.I):
+        raise SystemExit(f"obsolete component prefix in {name}")
+
+
 def is_manual(name):
     path = Path(name)
     return path.name == "README.md" or (
@@ -344,8 +352,10 @@ def main() -> None:
     # Cargo auto-discovers tests. Check the inventory before missing tests can silently disappear.
     check_inputs(files, (), (ROOT / INPUTS).read_bytes)
     for name in files:
+        content = (ROOT / name).read_bytes()
+        check_component_name(name, content)
         if is_manual(name):
-            check_manual(name, (ROOT / name).read_text(encoding="utf-8"))
+            check_manual(name, content.decode("utf-8"))
 
     root = metadata("Cargo.toml")
     packages = {p["name"]: p for p in root["packages"]}
@@ -391,7 +401,9 @@ def main() -> None:
     for workspace in workspaces:
         for p in workspace["packages"]:
             manifest = Path(p["manifest_path"])
-            if "agent" in p["features"] or any(d["name"] == "aios-agent" for d in p["dependencies"]):
+            if "agent" in p["features"] or any(
+                d["name"].split("-") in (["agent"], ["aios", "agent"]) for d in p["dependencies"]
+            ):
                 raise SystemExit(f"application dependency in {manifest}")
             binaries = [
                 (target["name"], str(Path(target["src_path"]).relative_to(ROOT)))
@@ -400,6 +412,13 @@ def main() -> None:
             expected = [("kernel", ENTRY)] if p["id"] == host["id"] else []
             if binaries != expected:
                 raise SystemExit(f"{manifest}: expected {expected}, found {binaries}")
+    for location, expected in [
+        ("native", "native"), ("bridge", "bridge"), ("bridge/compat5", "bridge-compat5")
+    ]:
+        data = metadata(f"{location}/Cargo.toml")
+        root_package = str(ROOT / location / "Cargo.toml")
+        if not any(p["manifest_path"] == root_package and p["name"] == expected for p in data["packages"]):
+            raise SystemExit(f"expected {expected} in {location}")
     print(f"Workspace: {', '.join(sorted(packages))}. Only binary: kernel ({ENTRY}).")
 
 

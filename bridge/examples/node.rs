@@ -1,6 +1,6 @@
 //! Two processes, two separate kernels. Each compiles its own implementation
 //! and shares only the wire service definitions. See bridge/README.md.
-use aios_bridge::{Node, NodeBuilder, Result};
+use bridge::{Node, NodeBuilder, Result};
 use plugin_sdk::{
     host::{self, Target},
     prelude::*,
@@ -118,7 +118,7 @@ async fn exercise(node: &Node) -> Result<()> {
             .is_empty()
     );
     let skills = node.kernel().service::<SkillsService>(node.scope());
-    if std::env::var_os("AIOS_BRIDGE_REQUIRE_SKILLS").is_some() {
+    if std::env::var_os("BRIDGE_REQUIRE_SKILLS").is_some() {
         let service = skills.as_ref().ok_or("DSH service not assembled")?;
         let data = SkillsService::bind(service).get("item-42".into()).await?;
         assert_eq!(data["content"], "blue");
@@ -184,9 +184,9 @@ async fn exercise(node: &Node) -> Result<()> {
 }
 
 #[cfg(feature = "tls")]
-fn identity(dir: &str, id: &str, peer: &'static str) -> Result<aios_bridge::Tls> {
+fn identity(dir: &str, id: &str, peer: &'static str) -> Result<bridge::Tls> {
     let read = |s: &str| std::fs::read(std::path::Path::new(dir).join(s));
-    aios_bridge::Tls::new(
+    bridge::Tls::new(
         read("ca.der")?,
         vec![read(&format!("{id}.der"))?],
         read(&format!("{id}.key.der"))?,

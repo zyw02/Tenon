@@ -36,6 +36,11 @@ impl PluginBatch {
     pub fn new() -> Self {
         Self::default()
     }
+    /// Install all registrations into a builder, or leave it unchanged on error.
+    pub fn install_at_boot(self, builder: &mut KernelBuilder) -> crate::StartResult {
+        Ok(builder.register_service_components(self.0)?)
+    }
+
     fn checked(self, kernel: &Kernel) -> crate::Result<ComponentBatch> {
         if !kernel.requires_service_channels() {
             return Err("SDK plugins require a host built with host::builder()".into());

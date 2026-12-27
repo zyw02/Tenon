@@ -9,6 +9,9 @@ from tempfile import TemporaryDirectory
 
 LAB = Path(__file__).resolve().parents[1]
 CASES = [
+    ("drop the admission requirement from static service metadata", "services/metadata.rs",
+     "shape.affinity.insert(method.into());", "let _ = method;",
+     "preflight", "direct_rustc_keeps_unused_contracts_with_linker_gc"),
     ("reject an admitted call while the previous command drains", "host.rs",
      "Ok(Some((cmd, lane.root.counts.room())))",
      'Err("plugin owner busy".into())',
@@ -72,7 +75,8 @@ def run(path, suite, name):
     choice = ["--lib"] if suite in ("lib", "shared_lib") else ["--test",suite]
     if suite in ("shared", "shared_lib"):
         choice = ["--features", "shared-runtime", *choice]
-    elif suite in ("events", "incremental_events", "services"):
+    elif (suite in ("events", "incremental_events", "services")
+          or name == "direct_rustc_keeps_unused_contracts_with_linker_gc"):
         choice = ["--features", "services", *choice]
     # Cold compilation is separate from the actual test deadline. A compiler
     # failure must never count as detecting a behavioral counterexample.

@@ -106,6 +106,9 @@ pub struct CallInfo {
     pub replica: usize,
     pub deadline: Option<Instant>,
     pub tags: Option<Arc<Tags>>,
+    pub issuer: Option<String>,
+    pub principal: Option<crate::routing::affinity::Principal>,
+    pub binding: Option<crate::routing::affinity::Binding>,
 }
 
 pub trait Setting: 'static {
@@ -133,10 +136,12 @@ pub struct Tags {
 #[derive(Default)]
 pub struct Options {
     pub deadline: Option<Instant>,
+    pub principal: Option<Arc<crate::routing::affinity::Principal>>,
     pub bytes: Option<usize>,
     pub tags: Option<Arc<Tags>>,
 }
 enum Entry {
+    Principal(Arc<crate::routing::affinity::Principal>),
     Metadata(Box<dyn Any + Send + Sync>),
     Policy(&'static str, &'static str, Result<Value>),
     Deadline(Instant),
@@ -161,6 +166,15 @@ impl Layers {
             policy_key::<P>(),
             crate::services::encode(value),
         ))
+    }
+    pub(crate) fn issued(&self) -> Option<&crate::routing::affinity::Principal> {
+        self.iter().find_map(|entry| match entry {
+            Entry::Principal(value) => Some(value.as_ref()),
+            _ => None,
+        })
+    }
+    pub(crate) fn issue(&self, value: crate::routing::affinity::Principal) -> Self {
+        self.append(Entry::Principal(Arc::new(value)))
     }
     fn due(&self) -> Option<Instant> {
         self.iter()
@@ -188,6 +202,7 @@ impl Layers {
                 Entry::Deadline(d) => {
                     result.deadline = Some(result.deadline.map_or(*d, |prev| prev.min(*d)))
                 }
+                Entry::Principal(value) => result.principal = Some(value.clone()),
                 Entry::Charge(n) if result.bytes.is_none() => result.bytes = Some(*n),
                 _ => {}
             }

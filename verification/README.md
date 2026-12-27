@@ -10,6 +10,7 @@
 | `./verify adapter` | 单独构建和测试可选的插件适配层，覆盖进程通信、DSH、OpenClaw 和 Claude Code |
 | `./verify dylib` | 用 Rust 插件验证热替换、卸载、回退、服务、事件、Hook 和独立交付 |
 | `./verify interop` | 在 dylib 基础上增加与原版 Cordis 的行为对照 |
+| `./verify distributed` | 临时构建配套 SDK，运行正式宿主的跨进程故障和非等比扩缩容测试 |
 | `./verify benchmark` | 在同一进程内通过两个动态库插件发起 1,000 次服务调用 |
 | `./verify formal` | Verus 证明、Z3 检查、TLC 模型、内核和动态库的违规改动检出 |
 | `./verify all` | 顺序运行 check、interop、formal 和 benchmark，任一失败即退出 |
@@ -154,6 +155,10 @@ uri=$(python3 -c 'from pathlib import Path; print(Path.cwd().as_uri())')
 python3 -B verification/check_git_consumer.py "$uri" "$(git rev-parse HEAD)"
 ```
 
+## 按 Profile 验证跨进程装配
+
+在 Linux x86_64 上运行 `./verify distributed` 可依次执行 `--standard`、`--asymmetric` 和 `--handoff`。测试会临时启动多个宿主，使用回环网络、OpenSSL 和临时存储，完成后释放。该专项独立于 `./verify all`。需要分别保留证据时，准备独立的 `PLUGIN_SDK_HOME` 并用 `kernel prepare` 构建后运行 `python3 -B verification/distributed-profile.py --standard --repeat 3 --report target/profile-tests`。`--standard-guests` 单独验证六个 Linux 内核。正式宿主与嵌入式补充实验分别记录，见[环境与断言](distributed-profile/README.md)。[Profile 模型](StandardProfile.tla)检查首次定向、授权、替换和完成，[本地信任模型](ProfileTrust.tla)检查挂起期间的独立撤权与恢复。
+
 ## 可组合性与可靠性
 
 ```sh
@@ -163,6 +168,10 @@ python3 -B verification/runtime_mutations.py
 python3 -B native/dylib/verification/check.py --mutations
 python3 -B native/dylib/verification/runtime_mutations.py
 ```
+
+[计划内交接](AffinityHandoff.tla)检查旧调用延迟、等待者取消、同实例恢复和竞争提交。[退役封存](RetireSeal.tla)检查封存前发出的初次分配与交接请求在封存后的处理。两个模型把请求未知与已提交分开。目录事务判定直接调用[共享规则](../sdk/src/affinity_rules.rs)。源码反例与模型反例分别由 `sh verification/prove.sh --mutations` 和 `sh verification/check.sh --mutations` 执行。另运行 `python3 -B bridge/verification/mutations.py --affinity`，要求取消等待、跳过登记等违规改动先通过编译，再被指定的行为测试检出。三种检查的范围见[可靠性说明](../docs/reliability.md#计划内交接和实例退役)。
+
+[节点发现插件](NodeSource.tla)检查来源激活、迟到响应、撤销和重新收敛。[业务实例发现](InstanceDiscovery.tla)检查定向选择、授权与排空。订阅实现的正向检查可运行 `sh bridge/verification/routing.sh`。另用 `python3 -B bridge/verification/mutations.py` 检查跨节点实现的可编译反例。容器、网络故障和独立 Linux 内核的运行条件见[复测说明](../docs/ctx-sdk/distributed-routing.md#复测)。
 
 源码级证明、有限状态模型和真实运行时测试分别提供证据。工具依赖、假设与覆盖范围见[可靠性说明](../docs/reliability.md#形式化检查及范围)。实现与测试的对应关系见[十一项验收要求](../docs/composability-status.md)。
 

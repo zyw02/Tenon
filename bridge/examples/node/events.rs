@@ -84,7 +84,7 @@ impl Probe for Log {
 }
 
 fn enabled() -> bool {
-    std::env::var_os("AIOS_BRIDGE_JS_EVENTS").is_some()
+    std::env::var_os("BRIDGE_JS_EVENTS").is_some()
 }
 pub fn prepare(b: &mut NodeBuilder, base: Target) -> Result<Target> {
     if !enabled() {

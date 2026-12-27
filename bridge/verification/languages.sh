@@ -6,7 +6,7 @@ export CARGO_TARGET_DIR="$(realpath -m "${CARGO_TARGET_DIR:-$PWD/bridge/target}"
 export RUSTUP_TOOLCHAIN="${RUSTUP_TOOLCHAIN:-1.98.1}"
 if [ "$#" -eq 0 ]; then set -- python node bun go swift; fi
 manifest=bridge/Cargo.toml
-cargo build --manifest-path "$manifest" --all-features --locked --example node --bin aios-worker
+cargo build --manifest-path "$manifest" --all-features --locked --example node --bin bridge-worker
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
 for guest; do
@@ -20,7 +20,7 @@ for guest; do
             (cd bridge/go && go vet ./... && CGO_ENABLED=0 go build -mod=readonly -o "$program" ./cmd/worker) ;;
         swift)
             program="$scratch/guest-swift"
-            swiftc -swift-version 6 -warnings-as-errors bridge/swift/AIOSBridge.swift \
+            swiftc -swift-version 6 -warnings-as-errors bridge/swift/Bridge.swift \
                 bridge/examples/lang/Worker.swift -o "$program" ;;
         *) echo "unknown guest $guest" >&2; exit 2 ;;
     esac

@@ -27,12 +27,7 @@ struct RelayCall {
     method: String,
     payload: Value,
 }
-#[plugin_sdk::service(
-    key = "aios.bridge.relay",
-    accessor = "bridge_relay",
-    version = "1.0",
-    wire
-)]
+#[plugin_sdk::service(key = "bridge.relay", accessor = "bridge_relay", version = "1.0", wire)]
 pub(crate) trait Transit {
     async fn forward(&self, ctx: &Ctx<'_, Call>, entry: Value) -> Result<Value>;
 }
