@@ -33,7 +33,7 @@
 "bridge/src/transport" = ["messages.rs", "websocket.rs"]
 "bridge/swift" = ["Bridge.swift", "MessageChannel.swift"]
 "bridge/tests" = ["assembly.rs", "channel_faults.rs", "events.rs", "host.rs", "language_events.rs", "languages.rs", "message_channel.rs", "mesh_events.rs",
-    "network.rs", "pressure.rs", "product.rs", "references.rs", "routing.rs", "sessions.rs", "synchronous.rs", "websocket.rs"]
+    "network.rs", "pressure.rs", "product.rs", "references.rs", "routing.rs", "sessions.rs", "synchronous.rs", "typed_values.rs", "websocket.rs"]
 "bridge/tests/routing" = ["affinity.rs", "application.rs", "cluster.rs", "fanout.rs", "ingress.rs",
     "inventory.rs", "membership.rs", "source.rs", "usage.rs"]
 "bridge/values" = ["Cargo.toml", "Cargo.lock"]
