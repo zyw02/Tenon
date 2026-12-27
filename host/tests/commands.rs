@@ -199,6 +199,7 @@ fn main() {
     let failure = build();
     assert!(!failure.status.success());
     assert!(String::from_utf8_lossy(&failure.stderr).contains("broken edit"));
+    assert!(!String::from_utf8_lossy(&failure.stdout).contains("broken edit"));
     assert_eq!(read(), good);
     assert!(fs::read(package.join("next.so")).unwrap() == image);
 }
@@ -1656,6 +1657,10 @@ labels = { path = "../../labels" }
     let original = reader_serial();
     fs::write(&source, r#"compile_error!("bad provider");"#).unwrap();
     wait("first", "dev memory:");
+    // A failed dependency must surface its diagnostic as well as the
+    // plugin name, while the previous generation is still answering.
+    let log = fs::read_to_string(&errors).unwrap();
+    assert!(log.contains("bad provider"), "{log}");
     fs::write(&source, r#"pub const PROJECT: &str = "updated";"#).unwrap();
     wait("updated", "");
     assert!(request(&["remove", "memory"]).status.success());

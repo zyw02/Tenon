@@ -196,6 +196,8 @@ impl Project {
                 "--lib",
                 "--crate-type=dylib",
                 "--release",
+                // Cargo renders diagnostics on inherited stderr. Plain
+                // `json` would send compiler messages to captured stdout.
                 "--message-format=json-render-diagnostics",
             ])
             .args([
