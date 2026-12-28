@@ -309,3 +309,202 @@ impl BindingHandoff for SharedFile {
         self.run(true, move |db| db.seal(instance)).await
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kernel::{BlockingLimits, QueueLimits};
+    use plugin_sdk::{affinity::AffinityError, host::Target};
+    use std::{num::NonZeroUsize, sync::Barrier};
+
+    struct Volume(PathBuf);
+
+    impl Volume {
+        fn new() -> Result<Self> {
+            let mut random = [0; 8];
+            getrandom::getrandom(&mut random)?;
+            let path = std::env::temp_dir()
+                .join(format!("bridge-volume-{:x}", u64::from_le_bytes(random)));
+            fs::create_dir(&path)?;
+            fs::write(path.join("bindings"), "[]")?;
+            Ok(Self(path))
+        }
+        fn write<T>(&self, op: impl FnOnce(&mut Table) -> T) -> Result<T> {
+            transaction(&self.0, true, || false, op)
+        }
+        fn read(&self) -> Result<BindingState> {
+            transaction(&self.0, false, || false, |db| db.lookup(&key()))
+        }
+    }
+
+    impl Drop for Volume {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn key() -> BindingKey {
+        BindingKey {
+            isolation: "team".into(),
+            service: "labels@1".into(),
+            target: "local".into(),
+            key: "item".into(),
+        }
+    }
+    fn id(name: &str) -> InstanceId {
+        InstanceId::from_host(name.into())
+    }
+
+    #[test]
+    fn simultaneous_claims_across_independent_handles_have_one_durable_winner() -> Result<()> {
+        let volume = Volume::new()?;
+        let barrier = Barrier::new(8);
+        let borrowed = (&barrier, &volume);
+        let contenders = std::thread::scope(|scope| {
+            (0..8)
+                .map(|n| {
+                    scope.spawn(move || {
+                        let (barrier, volume) = borrowed;
+                        let instance = id(&format!("candidate-{n}"));
+                        barrier.wait();
+                        volume.write(|db| db.claim(key(), instance))
+                    })
+                })
+                .collect::<Vec<_>>()
+                .into_iter()
+                .map(|job| job.join().unwrap())
+                .collect::<Result<Vec<_>>>()
+        })?;
+        let saved = volume.read()?;
+        assert!(matches!(saved, BindingState::Active(_)));
+        assert!(contenders.iter().all(|reply| reply == &saved));
+        let BindingState::Active(binding) = saved else {
+            unreachable!()
+        };
+        assert!(volume.write(|db| db.close(binding))?);
+        assert_eq!(
+            volume.write(|db| db.claim(key(), id("new")))?,
+            BindingState::Closed
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn unreadable_or_conflicting_state_never_becomes_a_vacant_claim() -> Result<()> {
+        let volume = Volume::new()?;
+        let path = volume.0.join("bindings");
+        fs::remove_file(&path)?;
+        assert!(volume.read().is_err());
+        assert!(volume.write(|db| db.claim(key(), id("new"))).is_err());
+        assert!(!path.exists());
+        let item = (key(), BindingState::Closed);
+        let duplicates = serde_json::to_vec(&[&item, &item])?;
+        for bad in [b"{".to_vec(), b"null".to_vec(), duplicates] {
+            fs::write(&path, &bad)?;
+            assert!(volume.write(|db| db.claim(key(), id("new"))).is_err());
+            assert_eq!(fs::read(&path)?, bad);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn cancellation_and_interrupted_publication_leave_the_previous_record() -> Result<()> {
+        let volume = Volume::new()?;
+        let BindingState::Active(old) = volume.write(|db| db.claim(key(), id("a")))? else {
+            unreachable!()
+        };
+        let lock = File::open(&volume.0)?;
+        lock.try_lock()?;
+        let attempts = std::cell::Cell::new(0);
+        let cancel = || {
+            attempts.set(attempts.get() + 1);
+            attempts.get() >= 2
+        };
+        assert!(transaction(&volume.0, true, cancel, |_| panic!("entered while held")).is_err());
+        drop(lock);
+        fs::write(volume.0.join(".bindings.tmp"), "{")?;
+        attempts.set(0);
+        assert!(transaction(&volume.0, true, cancel, |db| db.close(old.clone())).is_err());
+        assert_eq!(volume.read()?, BindingState::Active(old.clone()));
+        assert!(volume.write(|db| db.close(old))?);
+        assert_eq!(volume.read()?, BindingState::Closed);
+        Ok(())
+    }
+
+    #[test]
+    fn sealing_and_handoff_commit_share_one_serialization_boundary() -> Result<()> {
+        let volume = Volume::new()?;
+        let BindingState::Active(old) = volume.write(|db| db.claim(key(), id("a")))? else {
+            unreachable!()
+        };
+        assert_eq!(volume.write(|db| db.seal(id("a")))?.active, 1);
+        let advance = |step| volume.write(|db| db.advance(old.clone(), step));
+        advance(HandoffStep::Freeze)??;
+        assert!(!volume.write(|db| db.close(old.clone()))?);
+        advance(HandoffStep::Quiesce)??;
+        assert_eq!(volume.write(|db| db.seal(id("a")))?.ready, 1);
+        volume.write(|db| db.seal(id("b")))?;
+        assert_eq!(
+            advance(HandoffStep::Activate(id("b")))?,
+            Err(AffinityError::Retired)
+        );
+        let successor = advance(HandoffStep::Activate(id("c")))??;
+        assert_eq!(successor, BindingState::Active(old.successor(id("c"))?));
+        assert!(!volume.write(|db| db.close(old))?);
+        assert_eq!(volume.read()?, successor);
+        assert_eq!(volume.write(|db| db.seal(id("a")))?.active, 0);
+        let other = BindingKey {
+            isolation: "other".into(),
+            ..key()
+        };
+        assert_eq!(
+            volume.write(|db| db.claim(other, id("a")))?,
+            BindingState::Vacant
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn named_store_lives_with_bridge_and_reopens_the_same_volume() -> Result<()> {
+        let volume = Volume::new()?;
+        let storage = BindingStorage::SharedFile {
+            path: volume.0.clone(),
+        };
+        let mut builder = NodeBuilder::new("local", "test");
+        builder.kernel().blocking_pool(BlockingLimits::new(
+            NonZeroUsize::MIN,
+            QueueLimits::new(4, 16384)?,
+        ));
+        storage.register(&mut builder, "private", false)?;
+        let target = || Target::from_ids(&[BindingStorage::ID]);
+        let node = builder.start(target()).await?;
+        let get = || {
+            node.kernel()
+                .service_named::<BindingStoreService>(node.scope(), "private")
+        };
+        assert!(
+            node.kernel()
+                .service::<BindingStoreService>(node.scope())
+                .is_none()
+        );
+        assert!(
+            node.kernel()
+                .service_named::<BindingHandoffService>(node.scope(), "private")
+                .is_none()
+        );
+        let original = get().unwrap();
+        let client = BindingStoreService::bind(&original);
+        let saved = client.claim(key(), id("first")).await?;
+        node.set_target(Target::default()).await?;
+        assert!(get().is_none());
+        node.set_target(target()).await?;
+        assert!(client.lookup(key()).await.is_err());
+        assert_eq!(
+            BindingStoreService::bind(&get().unwrap())
+                .lookup(key())
+                .await?,
+            saved
+        );
+        Ok(())
+    }
+}
