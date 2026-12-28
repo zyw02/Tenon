@@ -299,9 +299,18 @@ impl Grants {
         contracts: &mut Contracts,
     ) -> Result<Roots> {
         let mut roots = Roots::default();
-        if self.spec.source.is_some() {
-            contracts.add::<NodeSourceService>()?;
+        if self.spec.source_id().is_some() {
             builder.routing_capacity(self.spec.capacity())?;
+            if let Some(discovery) = &self.spec.discovery {
+                // Keep the source selected on every target change. It is never
+                // enrolled as a dynamic image or exposed to the image catalog.
+                discovery.register(builder)?;
+                roots
+                    .imports
+                    .push(host::ComponentSelection::new(NodeDiscovery::ID));
+            } else {
+                contracts.add::<NodeSourceService>()?;
+            }
         }
         if let Some(Directory::Serve { plugin, .. } | Directory::Local { plugin }) =
             &self.spec.directory

@@ -1,11 +1,12 @@
 //! The standard host owns one Bridge node, one kernel and one Profile.
-//! Discovery, authentication and the binding store are approved plugins.
+//! Bridge owns node discovery by default. An operator may select a local
+//! source instead. Authentication and the binding store are approved plugins.
 use super::*;
 use bridge::{
     Limits, Node, NodeBuilder, Supervisor, Tls,
     routing::{
-        Drain, ImageContract, Member, Network, NodeRecord, Pool, RetirementStatus, SourceState,
-        Subscription,
+        Drain, ImageContract, Member, Network, NodeDiscovery, NodeRecord, Pool, RetirementStatus,
+        SourceState, Subscription,
     },
 };
 use plugin_sdk::{
@@ -66,7 +67,7 @@ struct Listener {
 }
 
 /// An operator-controlled, read-only trust directory, independent of the
-/// discovery plugin. Files contain public leaf certificates only. Never
+/// discovery source. Files contain public leaf certificates only. Never
 /// derive permissions from an observed node name or from a remote claim.
 struct Group {
     pins: PathBuf,
@@ -190,7 +191,7 @@ async fn prepare_links(
         }
         Ok(cert)
     };
-    let mut listener = if let Some(source) = &spec.source {
+    let mut listener = if let Some(source) = spec.source_id() {
         let mut peers = BTreeMap::new();
         for peer in &spec.peers {
             let grant = member(

@@ -16,6 +16,8 @@ pub(in crate::runtime) struct Spec {
     #[serde(default)]
     pub(super) transport: Transport,
     pub(super) listen: Option<SocketAddr>,
+    pub(super) discovery: Option<NodeDiscovery>,
+    // Compatibility with deployments using a custom local NodeSourceService.
     pub(super) source: Option<String>,
     #[serde(default)]
     pub(super) peers: Vec<Peer>,
@@ -48,7 +50,7 @@ pub(super) struct Identity {
 pub(super) struct Peer {
     pub id: String,
     pub certificate: PathBuf,
-    // Setting the server name selects the dialer. The discovery plugin
+    // Setting the server name selects the dialer. The discovery source
     // supplies the current address for this approved identity.
     pub server: Option<String>,
     // Only aliases of reviewed plugins travel over the wire.
@@ -209,6 +211,13 @@ struct Liveness {
 }
 
 impl Spec {
+    pub(super) fn source_id(&self) -> Option<&str> {
+        match &self.discovery {
+            Some(_) => Some(NodeDiscovery::ID),
+            None => self.source.as_deref(),
+        }
+    }
+
     pub(super) fn provides_handoff(&self) -> bool {
         self.pools.iter().any(|p| p.provider.is_some() && p.handoff)
     }
@@ -291,7 +300,16 @@ impl Spec {
     }
 
     pub(in crate::runtime) fn validate(&self, profile: &Profile) -> Result<()> {
-        if self.transport == Transport::Wss && self.source.is_none() {
+        if let Some(discovery) = &self.discovery {
+            if self.source.is_some() {
+                return Err("bridge.discovery and bridge.source are mutually exclusive".into());
+            }
+            discovery.validate(&self.id)?;
+            if discovery.requires_blocking_pool() && profile.execution.is_none() {
+                return Err("Kubernetes discovery requires a Profile execution budget".into());
+            }
+        }
+        if self.transport == Transport::Wss && self.source_id().is_none() {
             return Err("WSS peer transport requires a discovery source".into());
         }
         let root = |id: &str| -> Result<()> {
@@ -366,7 +384,7 @@ impl Spec {
             || self.pools.len() > 64
             || network == (self.pools.is_empty() && topics.is_empty() && !has_plugins)
             || (!network && !matches!(self.directory, Some(Directory::Serve { .. })))
-            || self.source.is_some() != network
+            || self.source_id().is_some() != network
             || self.listen.is_some() != inbound
             || profile.rows.keys().any(|id| id.starts_with("bridge."))
         {
