@@ -26,6 +26,7 @@ pub(in crate::runtime) struct Spec {
     pub(super) pools: Vec<PoolSpec>,
     #[serde(default)]
     pub(super) issuers: Vec<Issuer>,
+    pub(super) bindings: Option<BindingStorage>,
     pub(super) directory: Option<Directory>,
 }
 
@@ -309,6 +310,22 @@ impl Spec {
                 return Err("Kubernetes discovery requires a Profile execution budget".into());
             }
         }
+        if let Some(storage) = &self.bindings {
+            if self.directory.is_some() {
+                return Err("bridge.bindings and bridge.directory are mutually exclusive".into());
+            }
+            storage.validate()?;
+            if profile.execution.is_none() {
+                return Err("shared binding storage requires a Profile execution budget".into());
+            }
+            if !self.pools.iter().any(|p| p.target.is_some()) {
+                return Err("bridge.bindings requires a pool with a binding target".into());
+            }
+            // A store alone cannot attest that the previous writer was fenced.
+            if self.pools.iter().any(|p| p.recovery.is_some()) {
+                return Err("binding recovery requires a verified external authority".into());
+            }
+        }
         if self.transport == Transport::Wss && self.source_id().is_none() {
             return Err("WSS peer transport requires a discovery source".into());
         }
@@ -438,10 +455,11 @@ impl Spec {
                     pool.handoff,
                     pool.target.is_some(),
                     pool.issuer.is_some(),
-                    matches!(
-                        self.directory,
-                        Some(Directory::Connect { .. } | Directory::Local { .. })
-                    ),
+                    self.bindings.is_some()
+                        || matches!(
+                            self.directory,
+                            Some(Directory::Connect { .. } | Directory::Local { .. })
+                        ),
                 )
             {
                 return Err(format!("invalid routing pool {}", pool.name).into());

@@ -1,12 +1,12 @@
 //! The standard host owns one Bridge node, one kernel and one Profile.
-//! Bridge owns node discovery by default. An operator may select a local
-//! source instead. Authentication and the binding store are approved plugins.
+//! Bridge can own discovery and binding storage for the lifetime of the node.
+//! Profiles may instead select approved adapters for either capability.
 use super::*;
 use bridge::{
     Limits, Node, NodeBuilder, Supervisor, Tls,
     routing::{
-        Drain, ImageContract, Member, Network, NodeDiscovery, NodeRecord, Pool, RetirementStatus,
-        SourceState, Subscription,
+        BindingStorage, Drain, ImageContract, Member, Network, NodeDiscovery, NodeRecord, Pool,
+        RetirementStatus, SourceState, Subscription,
     },
 };
 use plugin_sdk::{
@@ -602,7 +602,9 @@ impl Running {
         json!({"activated_plugins":activated,"id":self.node.id(),"scope":self.node.scope(),"transport":self.grants.spec.transport,"source":source,"revision":revision,"timing":timing,"links":links,
             "handoff_exports": exports,
             "planned_retirements": self.planned_retirements().collect::<Vec<_>>(),
+            // Registration, not a storage health check. Do not publish volume paths.
             "directory":directory,
+            "bindings":self.grants.spec.bindings.as_ref().map(BindingStorage::kind),
             "probes":stats.probes,"hits":stats.locator_hits,"misses":stats.locator_misses,
             "failed":stats.failed_probes,"deferred":stats.deferred_probes})
     }

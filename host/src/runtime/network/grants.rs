@@ -312,7 +312,14 @@ impl Grants {
                 contracts.add::<NodeSourceService>()?;
             }
         }
-        if let Some(Directory::Serve { plugin, .. } | Directory::Local { plugin }) =
+        if let Some(storage) = &self.spec.bindings {
+            // Only the Bridge route adapters use this private, named service.
+            // No dynamic image gains a contract or an activation grant.
+            storage.register(builder, STORE, self.spec.provides_handoff())?;
+            roots
+                .imports
+                .push(host::ComponentSelection::new(BindingStorage::ID));
+        } else if let Some(Directory::Serve { plugin, .. } | Directory::Local { plugin }) =
             &self.spec.directory
         {
             contracts.add::<BindingStoreService>()?;
