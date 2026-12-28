@@ -16,9 +16,7 @@ import tomllib
 ROOT = Path(__file__).resolve().parents[1]
 ENTRY = "host/src/main.rs"
 LOCAL_FILES = {"credentials", "credentials.toml", "npmrc", ".npmrc"}
-HIDDEN_INPUTS = {".gitignore", "native/dylib/.gitignore", "native/dylib/.cargo/config.toml",
-                 "adapter/ecosystems/claude-code/tests/fixtures/dice-tool/.claude-plugin/plugin.json",
-                 "adapter/ecosystems/claude-code/tests/fixtures/middleware-probe/.claude-plugin/plugin.json"}
+HIDDEN_INPUTS = {".gitignore", "native/dylib/.gitignore", "native/dylib/.cargo/config.toml"}
 INPUTS = "verification/inputs.toml"
 BOOTSTRAP = {INPUTS, "verify", "verification/check_layout.py", "verification/suites.sh",
              "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ENTRY, "src/lib.rs"} | HIDDEN_INPUTS
@@ -34,7 +32,7 @@ ADAPTER_FIXTURES = {
     for name in ("dice-tool", "middleware-probe")
 }
 ADAPTER_INPUTS = ADAPTER_FIXTURES | {
-    "adapter/Cargo.toml", "adapter/Cargo.lock", "adapter/interop/Cargo.toml",
+    "adapter/Cargo.toml", "adapter/Cargo.lock", "adapter/README.md", "adapter/interop/Cargo.toml",
     "adapter/interop/node/test/interop.test.mjs", "adapter/interop/tests/protocol_contract.rs",
     "adapter/interop/tests/public_api.rs",
     "adapter/ecosystems/dsh/Cargo.toml", "adapter/ecosystems/openclaw/Cargo.toml",

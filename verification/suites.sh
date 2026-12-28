@@ -315,6 +315,47 @@ PY
         for fixture in adapter/Cargo.lock adapter/ecosystems/claude-code/tests/fixtures/*/.claude-plugin/plugin.json; do
             tar -xOf target/kernel-source.tar "kernel/$fixture" | cmp - "$fixture"
         done
+        # The optional workspace is all-or-nothing in an exported Git tree too.
+        # Test in a separate clone so $receipt continues to name the full archive.
+        git clone -q --no-local . "$scratch/optional-adapter-repo"
+        (
+            cd "$scratch/optional-adapter-repo"
+            git config --local user.name Verification
+            git config --local user.email verification@example.invalid
+            git config --local core.hooksPath /dev/null
+            if git ls-files --error-unmatch adapter/Cargo.toml >/dev/null 2>&1; then
+                fixture=adapter/ecosystems/claude-code/tests/fixtures/dice-tool/.claude-plugin/plugin.json
+                git rm -q -- "$fixture"
+                git commit -qm 'omit one adapter hidden fixture'
+                if python3 -IB verification/check_layout.py >"$scratch/missing-adapter-fixture" 2>&1; then exit 1; fi
+                grep -Fq "missing project input: $fixture" "$scratch/missing-adapter-fixture"
+                if ./verify source >"$scratch/missing-adapter-fixture-source" 2>&1; then exit 1; fi
+                grep -Fq "missing project input: $fixture" "$scratch/missing-adapter-fixture-source"
+                git reset -q --hard HEAD~1
+
+                git rm -q -r -- adapter
+                git commit -qm 'omit optional adapter'
+            fi
+            python3 -IB verification/check_layout.py
+            ./verify source >"$scratch/no-adapter-receipt"
+            if tar -tf target/kernel-source.tar | grep -q '^kernel/adapter/'; then exit 1; fi
+            mkdir "$scratch/no-adapter-unpacked"
+            tar -xf target/kernel-source.tar -C "$scratch/no-adapter-unpacked"
+            (cd "$scratch/no-adapter-unpacked/kernel" && python3 -IB verification/check_layout.py)
+
+            # An untracked partial workspace breaks local layout checks, and a
+            # committed partial workspace cannot pass source export either.
+            mkdir adapter
+            printf 'version = 3\n' > adapter/Cargo.lock
+            if python3 -IB verification/check_layout.py >"$scratch/partial-adapter" 2>&1; then exit 1; fi
+            grep -Fq 'missing project input: adapter/Cargo.toml' "$scratch/partial-adapter"
+            git add -f adapter/Cargo.lock
+            git commit -qm 'partial optional adapter'
+            if python3 -IB verification/check_layout.py >"$scratch/partial-adapter-index" 2>&1; then exit 1; fi
+            grep -Fq 'missing project input: adapter/Cargo.toml' "$scratch/partial-adapter-index"
+            if ./verify source >"$scratch/partial-adapter-source" 2>&1; then exit 1; fi
+            grep -Fq 'missing project input: adapter/Cargo.toml' "$scratch/partial-adapter-source"
+        )
         mkdir -p examples/extra
         touch examples/extra/main.rs
         git add examples/extra/main.rs
