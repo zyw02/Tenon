@@ -1,19 +1,18 @@
-//! An independently compiled replacement for greeting, with the same public API.
-#[path = "../greeting-plugin/src/api.rs"]
-mod api;
-
-use api::{Greeting, GreetingService};
+//! The caller keeps its trait. This image derives the same contract from the implementation.
 use plugin_sdk::prelude::*;
 
-struct Chinese;
+struct Greeting {
+    prefix: &'static str,
+}
 
-impl Greeting for Chinese {
-    async fn greet(&self, name: String) -> Result<String> {
-        Ok(format!("你好，{name}！"))
+#[service("greeting")]
+impl Greeting {
+    pub async fn greet(&self, name: &str) -> String {
+        format!("{}，{name}！", self.prefix)
     }
 }
 
 #[plugin(name = "greeting")]
 fn apply(ctx: _) {
-    ctx.provide(GreetingService, Chinese)?;
+    ctx.provide(Greeting { prefix: "你好" })?;
 }
