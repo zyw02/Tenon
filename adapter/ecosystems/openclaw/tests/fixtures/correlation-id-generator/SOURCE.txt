@@ -1,0 +1,7 @@
+Origin: /home/10361094/Desktop/hxli/code/aios/unified-plugin-layer/zte-plugin/openclaw/openclaw插件/correlation-id-generator
+Copied without modifying index.ts, package.json, or openclaw.plugin.json.
+
+SHA-256:
+index.ts 4f5c3a9ef020e538ac477071fde4b2e104efc8dcb8742b9d446a431cb5c9f41b
+openclaw.plugin.json 3d62426c5abcc04c65dda173592e45ba435cf7a6e59f0e586c47509dcd9eec85
+package.json 601c4cfccc3c8fac9d4bf64baf1f237feb5b6ecac4b970f3e4042019706c29f5

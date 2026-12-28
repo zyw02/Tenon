@@ -1,0 +1,8 @@
+{
+  "id": "correlation-id-generator",
+  "name": "Correlation ID Generator",
+  "description": "为每次排障请求生成唯一的 correlation_id,格式 fault-{YYYYMMDD}-{HHmmss}-{4位随机hex}",
+  "contracts": { "tools": ["generate_correlation_id"] },
+  "activation": { "onStartup": true },
+  "configSchema": { "type": "object", "additionalProperties": false }
+}

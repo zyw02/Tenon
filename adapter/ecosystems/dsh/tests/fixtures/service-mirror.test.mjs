@@ -1,0 +1,834 @@
+import assert from 'node:assert/strict';
+import { writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import { setTimeout as delay } from 'node:timers/promises';
+import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { Worker } from 'node:worker_threads';
+import test from 'node:test';
+import { connectEndpoint } from '../../../../interop/node/endpoint.mjs';
+import { createValueCodec, endpointReferenceStats } from '../../../../interop/node/proxy.mjs';
+import { TestHost } from '../../../../interop/node/test/host.mjs';
+import { createServiceMirror } from '../../node/service-mirror.mjs';
+
+const DSH_ROOT = fileURLToPath(new URL('../../../../../../dsh-releases/0.3.0-rc.4', import.meta.url));
+const require = createRequire(resolve(DSH_ROOT, 'package.json'));
+const { Context } = require('@deepseek-ai/cordis');
+const TEST_OPTIONS = { timeout: 10_000, concurrency: false };
+const FS_DESCRIPTOR = {
+  service: 'dsh.fs',
+  version: 1,
+  methods: [
+    { name: 'resolve', sync: false },
+    { name: 'stat', sync: false },
+    { name: 'readText', sync: false },
+    { name: 'processPath', sync: true },
+  ],
+};
+const TOOLS_DESCRIPTOR = {
+  service: 'dsh.tools',
+  version: 1,
+  methods: [{ name: 'register', sync: true }],
+};
+const TOOLS_ROOT_DESCRIPTOR = {
+  service: 'dsh.tools.root',
+  version: 1,
+  methods: [{ name: 'setRoot', sync: true }],
+};
+const SYSTEM_PROMPT_DESCRIPTOR = {
+  service: 'dsh.systemPrompt',
+  version: 1,
+  methods: [
+    { name: 'section', sync: true },
+    { name: 'getSectionOrder', sync: true },
+  ],
+};
+const TERMINALS_DESCRIPTOR = {
+  service: 'dsh.terminals',
+  version: 1,
+  methods: [
+    { name: 'spawn', sync: false },
+    { name: 'startSend', sync: true },
+    { name: 'read', sync: true },
+    { name: 'kill', sync: false },
+    { name: 'list', sync: true },
+  ],
+};
+
+async function waitFor(predicate, timeoutMs = 4_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (!predicate()) {
+    if (Date.now() >= deadline) throw new Error('timed out waiting for condition');
+    await delay(5);
+  }
+}
+
+function makeRpc(endpointPort) {
+  let nextId = 1;
+  const pending = new Map();
+  endpointPort.on('message', message => {
+    const entry = pending.get(message?.id);
+    if (!entry) return;
+    pending.delete(message.id);
+    if (message.error) entry.reject(new Error(message.error));
+    else entry.resolve(message);
+  });
+  return (op, body = {}) => new Promise((resolve, reject) => {
+    const id = nextId++;
+    pending.set(id, { resolve, reject });
+    endpointPort.postMessage(op.startsWith('peer:')
+      ? { id, type: 'rpc', op: op.slice(5), body }
+      : { ...body, id, op });
+  });
+}
+
+async function syncMirrorFixture(t) {
+  const hostWorker = new Worker(new URL('../../../../interop/node/test/host-worker.mjs', import.meta.url));
+  const hostReady = await new Promise((resolve, reject) => {
+    hostWorker.once('message', message => {
+      if (message?.type === 'ready') resolve(message);
+    });
+    hostWorker.once('error', reject);
+  });
+  const hostRpc = makeRpc(hostWorker);
+  const peerWorker = new Worker(new URL('./service-mirror-peer.mjs', import.meta.url), {
+    workerData: { options: hostReady.optionsB, epoch: 22, dshRoot: DSH_ROOT },
+  });
+  const peerRpcRaw = makeRpc(peerWorker);
+  const peerRpc = (op, body) => peerRpcRaw(op, body).then(message => message.result);
+  await new Promise((resolve, reject) => {
+    const onMessage = message => {
+      if (message?.type !== 'ready') return;
+      peerWorker.off('message', onMessage);
+      peerWorker.off('error', onError);
+      resolve();
+    };
+    const onError = error => reject(error);
+    peerWorker.on('message', onMessage);
+    peerWorker.once('error', onError);
+  });
+  const ctx = new Context();
+  const mirror = await withEpoch(11, () => createServiceMirror({
+    ctx,
+    handlers: new Map(),
+    connection: hostReady.optionsA,
+    dshRoot: DSH_ROOT,
+  }));
+  for (const service of ['dsh.tools', 'dsh.systemPrompt', 'dsh.terminals']) {
+    await hostRpc('provide', { service, worker: 'b' });
+  }
+  t.after(async () => {
+    try { await mirror.close(); } catch (e) { }
+    try { await Promise.race([peerRpc('peer:close'), delay(2_000)]); } catch {}
+    try { await peerWorker.terminate(); } catch {}
+    try { await mirror.endpoint.close(); } catch {}
+    try { await hostRpc('close'); } catch {}
+    try { await hostWorker.terminate(); } catch {}
+  });
+  return { hostRpc, peerRpc, ctx, mirror };
+}
+
+async function withEpoch(epoch, operation) {
+  const previous = process.env.AIOS_INTEROP_EPOCH;
+  process.env.AIOS_INTEROP_EPOCH = String(epoch);
+  try {
+    return await operation();
+  } finally {
+    if (previous === undefined) delete process.env.AIOS_INTEROP_EPOCH;
+    else process.env.AIOS_INTEROP_EPOCH = previous;
+  }
+}
+
+async function fixture(t, { beforeReport } = {}) {
+  const host = await TestHost.create();
+  await host.addWorker('a', 11);
+  await host.addWorker('b', 22);
+  const reports = [];
+  const handlersB = new Map([
+    ['adapter.dsh.sync.report', payload => {
+      beforeReport?.(payload);
+      reports.push(structuredClone(payload));
+      return { accepted: true };
+    }],
+  ]);
+  const b = await withEpoch(22, () => connectEndpoint({
+    ...host.options('b'),
+    handlers: handlersB,
+  }));
+  host.provide('adapter.dsh.sync', 'b');
+  const ctx = new Context();
+  const handlers = new Map();
+  const mirror = await withEpoch(11, () => createServiceMirror({
+    ctx,
+    handlers,
+    connection: host.options('a'),
+    dshRoot: DSH_ROOT,
+    testNativeProvider: 'fs-local',
+  }));
+  t.after(async () => {
+    await mirror.close();
+    await b.close();
+    await host.close();
+  });
+  const controller = action => handlers.get(`adapter.dsh.test.nativeProvider.${action}`);
+  return { host, ctx, handlers, mirror, reports, controller, b, handlersB };
+}
+
+function lastServices(reports) {
+  return reports.at(-1)?.services;
+}
+
+test('flush gates reports and real fs-local drives native snapshots', TEST_OPTIONS, async t => {
+  const { mirror, reports, controller } = await fixture(t);
+  await delay(10);
+  assert.equal(reports.length, 0, 'must not report before the first flush');
+  assert.deepEqual(mirror.nativeSnapshot(), []);
+
+  await mirror.flush();
+  assert.equal(reports.length, 1);
+  assert.deepEqual(lastServices(reports), []);
+
+  await controller('mount')({ cwd: process.cwd() });
+  await mirror.flush();
+  assert.deepEqual(lastServices(reports), [FS_DESCRIPTOR]);
+  assert.equal(mirror.describe().controller.state, 'mounted');
+
+  await controller('unmount')();
+  await mirror.flush();
+  assert.deepEqual(lastServices(reports), []);
+  assert.equal(mirror.describe().controller.state, 'unmounted');
+});
+
+test('remote proxies never replace or impersonate native services', TEST_OPTIONS, async t => {
+  const { ctx, mirror, reports, controller } = await fixture(t);
+  await mirror.flush();
+  await mirror.replace({ services: [FS_DESCRIPTOR] });
+  assert.equal(mirror.describe().mirroredServices[0].service, 'dsh.fs');
+  assert.equal(typeof ctx.reflect.get('fs').readText, 'function');
+  assert.deepEqual(mirror.nativeSnapshot(), [], 'a remote proxy is not a native provider');
+  await mirror.flush();
+  assert.ok(reports.every(report => report.services.every(service => service.service !== 'dsh.fs')));
+
+  await mirror.replace({ services: [] });
+  await controller('mount')({ cwd: process.cwd() });
+  await assert.rejects(
+    () => mirror.replace({ services: [FS_DESCRIPTOR] }),
+    /existing native service|failed to replace/,
+  );
+  assert.equal(mirror.describe().nativeServices[0].service, 'dsh.fs');
+
+  const disposing = controller('unmount')();
+  assert.deepEqual(
+    mirror.nativeSnapshot(),
+    [],
+    'strict ACTIVE lookup must reject a provider that is unloading even if its old value remains stored',
+  );
+  await disposing;
+});
+
+test('native handlers call the real provider and reject unavailable services', TEST_OPTIONS, async t => {
+  const { host, handlers, mirror, controller } = await fixture(t);
+  const readText = handlers.get('dsh.fs.readText');
+  await assert.rejects(
+    () => Promise.resolve().then(() => readText({ args: [null, null] }, { version: '1', sync: false })),
+    error => error.code === 'dependency_unavailable',
+  );
+
+  await controller('mount')({ cwd: process.cwd() });
+  const marker = join(host.directory, 'marker.txt');
+  await writeFile(marker, 'real fs-local marker\n');
+  const resolveHandler = handlers.get('dsh.fs.resolve');
+  const target = await resolveHandler({
+    args: [marker, {}],
+  }, { version: '1', sync: false });
+  const processPath = handlers.get('dsh.fs.processPath')({
+    args: [target],
+  }, { version: '1', sync: true });
+  assert.equal(processPath, marker);
+  const text = await readText({
+    args: [target],
+  }, { version: '1', sync: false });
+  assert.equal(text, 'real fs-local marker\n');
+});
+
+test('failed reports stay dirty and flush retries the full snapshot', TEST_OPTIONS, async t => {
+  let failures = 1;
+  const { mirror, reports } = await fixture(t, {
+    beforeReport() {
+      if (failures > 0) {
+        failures -= 1;
+        throw new Error('injected report failure');
+      }
+    },
+  });
+  await assert.rejects(() => mirror.flush(), /injected report failure/);
+  assert.equal(mirror.describe().dirty, true);
+  assert.equal(reports.length, 0);
+  await mirror.flush();
+  assert.equal(mirror.describe().dirty, false);
+  assert.deepEqual(lastServices(reports), []);
+});
+
+test('native registration disposers remain synchronous', TEST_OPTIONS, async t => {
+  const { ctx, handlers, mirror } = await fixture(t);
+  const tools = new Set();
+  const sections = new Set();
+  ctx.provide('tools', {
+    register(tool) {
+      tools.add(tool.name);
+      return () => tools.delete(tool.name);
+    },
+  });
+  ctx.provide('systemPrompt', {
+    section(section) {
+      sections.add(section.name);
+      return () => sections.delete(section.name);
+    },
+    getSectionOrder() {
+      return 1;
+    },
+  });
+  const codec = createValueCodec(mirror.endpoint);
+  const toolResult = handlers.get('dsh.tools.register')({
+    args: [{ name: 'read' }],
+  }, { version: '1', sync: true });
+  assert.equal(toolResult.$aiosRef.sync, true);
+  const toolDisposer = codec.decode(toolResult);
+  assert.equal(typeof toolDisposer, 'function');
+  assert.equal(toolDisposer().then, undefined);
+  assert.equal(tools.size, 0);
+
+  const sectionResult = handlers.get('dsh.systemPrompt.section')({
+    args: [{ name: 'deployment:test', text: 'test', order: 1 }],
+  }, { version: '1', sync: true });
+  assert.equal(sectionResult.$aiosRef.sync, true);
+  const sectionDisposer = codec.decode(sectionResult);
+  assert.equal(sectionDisposer().then, undefined);
+  assert.equal(sections.size, 0);
+});
+
+test('close retains failed registrations for a real retry', TEST_OPTIONS, async t => {
+  let failures = 1;
+  const tools = new Set();
+  const { ctx, handlers, mirror } = await fixture(t);
+  ctx.provide('tools', {
+    register(tool) {
+      tools.add(tool.name);
+      return () => {
+        if (failures > 0) {
+          failures -= 1;
+          throw new Error('injected close failure');
+        }
+        return tools.delete(tool.name);
+      };
+    },
+  });
+  handlers.get('dsh.tools.register')({
+    args: [{ name: 'read' }],
+  }, { version: '1', sync: true });
+  await assert.rejects(() => mirror.close(), /injected close failure/);
+  assert.equal(mirror.describe().nativeRegistrations, 1);
+  assert.equal(tools.size, 1);
+  await mirror.close();
+  assert.equal(mirror.describe().nativeRegistrations, 0);
+  assert.equal(tools.size, 0);
+});
+
+test('sync registration disposers release returned tags and preserve caller-fiber ownership', TEST_OPTIONS, async t => {
+  const { hostRpc, peerRpc, ctx, mirror } = await syncMirrorFixture(t);
+  await mirror.replace({ services: [TOOLS_DESCRIPTOR, SYSTEM_PROMPT_DESCRIPTOR] });
+  const baselineA = endpointReferenceStats(mirror.endpoint);
+  const baselinePeer = await peerRpc('peer:stats');
+  const baselineGrants = (await hostRpc('grantTotal')).value;
+
+  // Two independent caller fibers keep their own registration ownership.
+  let fiberOne;
+  let fiberTwo;
+  await ctx.plugin(pluginCtx => {
+    fiberOne = pluginCtx.fiber;
+    pluginCtx.reflect.get('tools').register({ name: 'one' });
+    pluginCtx.reflect.get('systemPrompt').section({ name: 'sec-one', text: 'one', order: 1 });
+  });
+  await ctx.plugin(pluginCtx => {
+    fiberTwo = pluginCtx.fiber;
+    pluginCtx.reflect.get('tools').register({ name: 'two' });
+  });
+  assert.equal(mirror.describe().callerRegistrations, 3);
+  assert.equal(mirror.describe().callerRegistrationOwners, 2);
+  assert.equal(endpointReferenceStats(mirror.endpoint).remoteReferences, baselineA.remoteReferences + 3);
+  const midPeer = await peerRpc('peer:stats');
+  assert.equal(midPeer.references.localReferences, baselinePeer.references.localReferences + 3);
+  assert.equal(midPeer.nativeRegistrations, 3);
+  assert.equal((await hostRpc('grantTotal')).value, baselineGrants + 3);
+
+  // Disposing fiberOne only touches fiberOne's native bindings and tags.
+  await mirror.disposeCaller(fiberOne);
+  assert.equal(mirror.describe().callerRegistrations, 1);
+  assert.equal(mirror.describe().callerRegistrationOwners, 1);
+  let peerStats = await peerRpc('peer:stats');
+  assert.equal(peerStats.nativeTools, 1);
+  assert.equal(peerStats.nativeSections, 0);
+  assert.equal(peerStats.references.localReferences, baselinePeer.references.localReferences + 1);
+  assert.equal(endpointReferenceStats(mirror.endpoint).remoteReferences, baselineA.remoteReferences + 1);
+  assert.equal((await hostRpc('grantTotal')).value, baselineGrants + 1);
+
+  await mirror.disposeCaller(fiberTwo);
+  await mirror.drainReleases();
+  assert.deepEqual(endpointReferenceStats(mirror.endpoint), baselineA);
+  peerStats = await peerRpc('peer:stats');
+  assert.deepEqual(peerStats.references, baselinePeer.references);
+  assert.equal(peerStats.nativeRegistrations, 0);
+  assert.equal(peerStats.nativeTools, 0);
+  assert.equal(peerStats.nativeSections, 0);
+  assert.equal((await hostRpc('grantTotal')).value, baselineGrants);
+
+  // Repeated register/dispose cycles on fresh fibers restore exact baselines.
+  for (let round = 0; round < 5; round += 1) {
+    let ownerFiber;
+    await ctx.plugin(pluginCtx => {
+      ownerFiber = pluginCtx.fiber;
+      pluginCtx.reflect.get('tools').register({ name: `round-${round}-a` });
+      pluginCtx.reflect.get('tools').register({ name: `round-${round}-b` });
+      pluginCtx.reflect.get('systemPrompt').section({ name: `sec-${round}`, text: 'body', order: 2 });
+    });
+    assert.equal(mirror.describe().callerRegistrations, 3);
+    await mirror.disposeCaller(ownerFiber);
+    assert.deepEqual(endpointReferenceStats(mirror.endpoint), baselineA);
+    const roundPeer = await peerRpc('peer:stats');
+    assert.deepEqual(roundPeer.references, baselinePeer.references);
+    assert.equal(roundPeer.nativeRegistrations, 0);
+    assert.equal(roundPeer.nativeTools, 0);
+    assert.equal(roundPeer.nativeSections, 0);
+    assert.equal((await hostRpc('grantTotal')).value, baselineGrants);
+  }
+});
+
+test('disposer release failure after native disposal retries release without double-dispose', TEST_OPTIONS, async t => {
+  const { hostRpc, peerRpc, ctx, mirror } = await syncMirrorFixture(t);
+  await mirror.replace({ services: [TOOLS_DESCRIPTOR] });
+  const baselineA = endpointReferenceStats(mirror.endpoint);
+  const baselinePeer = await peerRpc('peer:stats');
+  const baselineGrants = (await hostRpc('grantTotal')).value;
+
+  let ownerFiber;
+  await ctx.plugin(pluginCtx => {
+    ownerFiber = pluginCtx.fiber;
+    pluginCtx.reflect.get('tools').register({ name: 'release-retry' });
+  });
+  const callsBefore = (await peerRpc('peer:stats')).nativeDisposerCalls;
+
+  // Native disposal succeeds; only interop.reference.release fails once.
+  await hostRpc('failNextReleases', { count: 1, code: 'dependency_unavailable' });
+  await assert.rejects(
+    () => mirror.disposeCaller(ownerFiber),
+    /failed to release remote disposer reference/,
+  );
+  let peerStats = await peerRpc('peer:stats');
+  assert.equal(peerStats.nativeDisposerCalls, callsBefore + 1, 'native disposer ran once');
+  assert.equal(peerStats.nativeTools, 0, 'native tool was already removed');
+  assert.equal(peerStats.nativeRegistrations, 0, 'provider native disposer tracking completed');
+  assert.equal(mirror.describe().callerRegistrations, 1, 'retryable caller record retained');
+  assert.equal(endpointReferenceStats(mirror.endpoint).remoteReferences, baselineA.remoteReferences + 1);
+  assert.equal(peerStats.references.localReferences, baselinePeer.references.localReferences + 1);
+  assert.equal((await hostRpc('grantTotal')).value, baselineGrants + 1);
+  assert.equal(endpointReferenceStats(mirror.endpoint).failedContinuationReleases, 1);
+
+  // A real retry releases the reference and never invokes the native disposer again.
+  await mirror.disposeCaller(ownerFiber);
+  await mirror.drainReleases();
+  assert.equal(mirror.describe().callerRegistrations, 0);
+  peerStats = await peerRpc('peer:stats');
+  assert.equal(peerStats.nativeDisposerCalls, callsBefore + 1, 'retry did not double-dispose natively');
+  assert.deepEqual(peerStats.references, baselinePeer.references);
+  assert.deepEqual(endpointReferenceStats(mirror.endpoint), baselineA);
+  assert.equal((await hostRpc('grantTotal')).value, baselineGrants);
+
+  // close() also retries a failed disposer reference release cleanly.
+  let closeFiber;
+  await ctx.plugin(pluginCtx => {
+    closeFiber = pluginCtx.fiber;
+    pluginCtx.reflect.get('tools').register({ name: 'close-release-retry' });
+  });
+  void closeFiber;
+  await hostRpc('failNextReleases', { count: 1, code: 'dependency_unavailable' });
+  await assert.rejects(() => mirror.close(), /failed to release remote disposer reference/);
+  assert.equal(mirror.describe().callerRegistrations, 1);
+  await mirror.close();
+  assert.equal(mirror.describe().callerRegistrations, 0);
+  assert.equal((await peerRpc('peer:stats')).nativeDisposerCalls, callsBefore + 2);
+  assert.equal((await peerRpc('peer:stats')).nativeTools, 0);
+});
+
+test('native disposer failure retries native disposal and binding_retired releases cleanly', TEST_OPTIONS, async t => {
+  const { hostRpc, peerRpc, ctx, mirror } = await syncMirrorFixture(t);
+  await mirror.replace({ services: [TOOLS_DESCRIPTOR] });
+  const baselineA = endpointReferenceStats(mirror.endpoint);
+  const baselinePeer = await peerRpc('peer:stats');
+  const baselineGrants = (await hostRpc('grantTotal')).value;
+
+  let failFiber;
+  await ctx.plugin(pluginCtx => {
+    failFiber = pluginCtx.fiber;
+    pluginCtx.reflect.get('tools').register({ name: 'native-fail' });
+  });
+  const callsBefore = (await peerRpc('peer:stats')).nativeDisposerCalls;
+  await peerRpc('peer:failNativeDispose', { count: 1 });
+  await assert.rejects(() => mirror.disposeCaller(failFiber), /injected native disposer failure/);
+  let peerStats = await peerRpc('peer:stats');
+  assert.equal(peerStats.nativeTools, 1, 'failed native disposer left native tool live');
+  assert.equal(peerStats.nativeRegistrations, 1);
+  assert.equal(endpointReferenceStats(mirror.endpoint).remoteReferences, baselineA.remoteReferences + 1);
+  assert.equal((await hostRpc('grantTotal')).value, baselineGrants + 1);
+
+  await mirror.disposeCaller(failFiber);
+  peerStats = await peerRpc('peer:stats');
+  assert.equal(peerStats.nativeDisposerCalls, callsBefore + 2, 'native disposal retried after native failure');
+  assert.equal(peerStats.nativeTools, 0);
+  assert.deepEqual(peerStats.references, baselinePeer.references);
+  assert.deepEqual(endpointReferenceStats(mirror.endpoint), baselineA);
+  assert.equal((await hostRpc('grantTotal')).value, baselineGrants);
+
+  // binding_retired on native disposal means already withdrawn, not a stuck record.
+  let retiredFiber;
+  await ctx.plugin(pluginCtx => {
+    retiredFiber = pluginCtx.fiber;
+    pluginCtx.reflect.get('tools').register({ name: 'native-retired' });
+  });
+  await peerRpc('peer:retireNativeDispose', { count: 1 });
+  await mirror.disposeCaller(retiredFiber);
+  peerStats = await peerRpc('peer:stats');
+  assert.equal(mirror.describe().callerRegistrations, 0);
+  assert.equal(peerStats.nativeTools, 0);
+  assert.equal(peerStats.nativeRegistrations, 0);
+  assert.deepEqual(peerStats.references, baselinePeer.references);
+  assert.deepEqual(endpointReferenceStats(mirror.endpoint), baselineA);
+  assert.equal((await hostRpc('grantTotal')).value, baselineGrants);
+});
+
+test('startSend handles stay strongly tracked until done settles and restore exact baselines', TEST_OPTIONS, async t => {
+  const { hostRpc, peerRpc, ctx, mirror } = await syncMirrorFixture(t);
+  await mirror.replace({ services: [TERMINALS_DESCRIPTOR] });
+  const terminals = ctx.reflect.get('terminals');
+  const baselineA = endpointReferenceStats(mirror.endpoint);
+  const baselinePeer = await peerRpc('peer:stats');
+  const baselineGrants = (await hostRpc('grantTotal')).value;
+  for (let round = 0; round < 5; round += 1) {
+    const id = `op-${round}`;
+    const operation = terminals.startSend('owner', id, { text: 'hello' });
+    assert.equal(mirror.describe().trackedOperations, 1, 'operation handle strongly tracked');
+    assert.equal(typeof operation.done.then, 'function');
+
+    // Before done settles, the handle is neither released nor dropped.
+    await delay(15);
+    assert.equal(mirror.describe().trackedOperations, 1);
+    const output = operation.readOutput();
+    assert.equal(typeof output.then, 'undefined', 'readOutput stays synchronous');
+    assert.deepEqual(output, { delta: `chunk:${id}`, truncated: false });
+    assert.equal(endpointReferenceStats(mirror.endpoint).remoteReferences, baselineA.remoteReferences + 1);
+    const pendingPeer = await peerRpc('peer:stats');
+    assert.equal(pendingPeer.references.localReferences, baselinePeer.references.localReferences + 1);
+    assert.ok((await hostRpc('grantTotal')).value > baselineGrants);
+    if (round % 2 === 1) {
+      await peerRpc('peer:finishSend', { id, reject: true, reason: `send-failed-${round}` });
+      const rejected = await operation.done.then(
+        value => ({ value }),
+        reason => ({ reason }),
+      );
+      assert.equal(rejected.reason, `send-failed-${round}`);
+    } else {
+      await peerRpc('peer:finishSend', { id });
+      const done = await operation.done;
+      assert.deepEqual(done, { viewport: `done:${id}`, sessionStatus: 'ok' });
+      // Callers resuming from await done can still synchronously readOutput.
+      assert.deepEqual(operation.readOutput(), { delta: `chunk:${id}`, truncated: false });
+    }
+    await waitFor(() => mirror.describe().trackedOperations === 0);
+    await mirror.drainReleases();
+    assert.deepEqual(endpointReferenceStats(mirror.endpoint), baselineA, `round ${round} A baseline`);
+    const settledPeer = await peerRpc('peer:stats');
+    assert.deepEqual(settledPeer.references, baselinePeer.references, `round ${round} B baseline`);
+    assert.equal(settledPeer.nativeRegistrations, 0);
+    assert.equal(settledPeer.liveSends, 0);
+    assert.equal((await hostRpc('grantTotal')).value, baselineGrants, `round ${round} grants baseline`);
+  }
+  // A transient release failure after done settles also drains back to baseline.
+  const operation = terminals.startSend('owner', 'op-flaky-release', { text: 'x' });
+  await hostRpc('failNextReleases', { count: 2, code: 'dependency_unavailable' });
+  await peerRpc('peer:finishSend', { id: 'op-flaky-release' });
+  await operation.done;
+  await waitFor(() => endpointReferenceStats(mirror.endpoint).failedContinuationReleases > 0);
+  await mirror.drainReleases();
+  assert.equal(mirror.describe().trackedOperations, 0);
+  assert.deepEqual(endpointReferenceStats(mirror.endpoint), baselineA);
+  assert.deepEqual((await peerRpc('peer:stats')).references, baselinePeer.references);
+  assert.equal((await hostRpc('grantTotal')).value, baselineGrants);
+  const releaseFramesAfterOneDrain = (await hostRpc('releaseFrameCount')).value;
+  await mirror.drainReleases();
+  assert.equal((await hostRpc('releaseFrameCount')).value, releaseFramesAfterOneDrain,
+    'a second drain sends no redundant release frame');
+});
+
+test('replace removal failure keeps failed property tracked without blocking other removals', TEST_OPTIONS, async t => {
+  const { ctx, mirror } = await fixture(t);
+  const originalProvide = ctx.reflect.provide;
+  const failures = new Map();
+  const disposerCalls = new Map();
+  ctx.reflect.provide = function (name, value, check) {
+    const dispose = originalProvide.call(this, name, value, check);
+    return async () => {
+      disposerCalls.set(name, (disposerCalls.get(name) ?? 0) + 1);
+      if (failures.get(name) > 0) {
+        failures.set(name, failures.get(name) - 1);
+        throw new Error(`injected removal failure for ${name}`);
+      }
+      return dispose();
+    };
+  };
+
+  await mirror.replace({ services: [FS_DESCRIPTOR, TOOLS_DESCRIPTOR] });
+  assert.deepEqual(mirror.describe().mirroredServices.map(s => s.service).sort(), ['dsh.fs', 'dsh.tools']);
+  failures.set('fs', 1);
+
+  await assert.rejects(
+    () => mirror.replace({ services: [] }),
+    /injected removal failure for fs/,
+  );
+  assert.deepEqual(mirror.describe().mirroredServices.map(s => s.service), ['dsh.fs']);
+  assert.ok(ctx.reflect._getImpl('fs', false)?.value, 'failed fs proxy is still provided');
+  assert.equal(ctx.reflect._getImpl('tools', false), undefined, 'tools removal still succeeded');
+
+  await mirror.replace({ services: [] });
+  assert.deepEqual(mirror.describe().mirroredServices, []);
+  assert.equal(ctx.reflect._getImpl('fs', false), undefined);
+  assert.equal(disposerCalls.get('tools'), 1, 'successful removal not repeated on retry');
+});
+
+test('replace confirms withdrawal and replacement-of-existing failure stays retryable', TEST_OPTIONS, async t => {
+  const { ctx, mirror } = await fixture(t);
+  const originalProvide = ctx.reflect.provide;
+  let skipDisposeTimes = 0;
+  let failDisposeTimes = 0;
+  const provideCounts = new Map();
+  ctx.reflect.provide = function (name, value, check) {
+    provideCounts.set(name, (provideCounts.get(name) ?? 0) + 1);
+    const dispose = originalProvide.call(this, name, value, check);
+    return async () => {
+      if (skipDisposeTimes > 0) {
+        skipDisposeTimes -= 1;
+        return; // resolves without actually withdrawing the service
+      }
+      if (failDisposeTimes > 0) {
+        failDisposeTimes -= 1;
+        throw new Error('injected replacement-of-existing disposer failure');
+      }
+      return dispose();
+    };
+  };
+
+  await mirror.replace({ services: [TOOLS_DESCRIPTOR] });
+  const firstImpl = ctx.reflect._getImpl('tools', false);
+  assert.equal(provideCounts.get('tools'), 1);
+
+  // Disposer success alone is not enough: service must actually be withdrawn.
+  skipDisposeTimes = 1;
+  await assert.rejects(() => mirror.replace({ services: [] }), /still provided after disposal/);
+  assert.equal(ctx.reflect._getImpl('tools', false)?.value, firstImpl.value);
+  assert.deepEqual(mirror.describe().mirroredServices.map(s => s.service), ['dsh.tools']);
+
+  await mirror.replace({ services: [] });
+  assert.equal(ctx.reflect._getImpl('tools', false), undefined);
+  assert.deepEqual(mirror.describe().mirroredServices, []);
+
+  // Replacement of an existing property failing withdrawal stays retryable and
+  // still rolls back other properties added in the failed pass.
+  await mirror.replace({ services: [TOOLS_DESCRIPTOR] });
+  const oldToolsProxy = ctx.reflect._getImpl('tools', false)?.value;
+  failDisposeTimes = 1;
+  await assert.rejects(
+    () => mirror.replace({ services: [TOOLS_ROOT_DESCRIPTOR, FS_DESCRIPTOR] }),
+    /injected replacement-of-existing disposer failure/,
+  );
+  assert.equal(ctx.reflect._getImpl('tools', false)?.value, oldToolsProxy);
+  assert.deepEqual(mirror.describe().mirroredServices.map(s => s.service), ['dsh.tools']);
+  assert.equal(ctx.reflect._getImpl('fs', false), undefined, 'newly added fs rolled back');
+
+  await mirror.replace({ services: [TOOLS_ROOT_DESCRIPTOR] });
+  assert.deepEqual(mirror.describe().mirroredServices.map(s => s.service), ['dsh.tools.root']);
+  assert.equal(typeof ctx.reflect.get('tools').setRoot, 'function');
+  assert.equal(ctx.reflect.get('tools').register, undefined);
+});
+
+test('rollback failure keeps survivor tracked, avoids double-provide, and close retries', TEST_OPTIONS, async t => {
+  const { ctx, mirror } = await fixture(t);
+  const originalProvide = ctx.reflect.provide;
+  let failFsDisposeTimes = 0;
+  const fsProvideCalls = { count: 0 };
+  ctx.reflect.provide = function (name, value, check) {
+    if (name === 'fs') fsProvideCalls.count += 1;
+    const dispose = originalProvide.call(this, name, value, check);
+    if (name !== 'fs') return dispose;
+    return async () => {
+      if (failFsDisposeTimes > 0) {
+        failFsDisposeTimes -= 1;
+        throw new Error('injected rollback failure for fs');
+      }
+      return dispose();
+    };
+  };
+
+  // Native Cordis conflict on tools forces replace into rollback after fs was added.
+  const nativeToolsDisposer = ctx.provide('tools', { register() {} });
+  failFsDisposeTimes = 1;
+  let caught;
+  await assert.rejects(
+    () => mirror.replace({ services: [FS_DESCRIPTOR, TOOLS_DESCRIPTOR] }),
+    error => {
+      caught = error;
+      return true;
+    },
+  );
+  assert.ok(caught instanceof AggregateError);
+  assert.ok(caught.errors.length >= 2, 'native conflict and rollback failure both reported');
+  assert.ok(caught.errors.some(error => /existing native service/.test(error.message)));
+  assert.ok(caught.errors.some(error => /injected rollback failure for fs/.test(error.message)));
+  assert.deepEqual(mirror.describe().mirroredServices.map(s => s.service), ['dsh.fs']);
+  const survivorProxy = ctx.reflect._getImpl('fs', false)?.value;
+  assert.ok(survivorProxy, 'rollback survivor still provided');
+
+  // Clear native conflict; retry desired still includes fs and must not double-provide it.
+  await nativeToolsDisposer();
+  await mirror.replace({ services: [FS_DESCRIPTOR] });
+  assert.equal(fsProvideCalls.count, 1, 'survivor was not provided a second time');
+  assert.equal(ctx.reflect._getImpl('fs', false)?.value, survivorProxy);
+  assert.deepEqual(mirror.describe().mirroredServices.map(s => s.service), ['dsh.fs']);
+
+  // close() withdrawal failure also keeps the record and retries for real.
+  failFsDisposeTimes = 1;
+  await assert.rejects(() => mirror.close(), /injected rollback failure for fs/);
+  assert.equal(ctx.reflect._getImpl('fs', false)?.value, survivorProxy);
+  assert.deepEqual(mirror.describe().mirroredServices.map(s => s.service), ['dsh.fs']);
+  await mirror.close();
+  assert.equal(ctx.reflect._getImpl('fs', false), undefined);
+  assert.deepEqual(mirror.describe().mirroredServices, []);
+});
+
+test('binding_retired on disposer release after native disposal completes without retry loop', TEST_OPTIONS, async t => {
+  const { hostRpc, peerRpc, ctx, mirror } = await syncMirrorFixture(t);
+  await mirror.replace({ services: [TOOLS_DESCRIPTOR] });
+  const baselineA = endpointReferenceStats(mirror.endpoint);
+
+  let ownerFiber;
+  await ctx.plugin(pluginCtx => {
+    ownerFiber = pluginCtx.fiber;
+    pluginCtx.reflect.get('tools').register({ name: 'release-binding-retired' });
+  });
+  const nativeCallsBefore = (await peerRpc('peer:stats')).nativeDisposerCalls;
+  await hostRpc('failNextReleases', { count: 1, code: 'binding_retired' });
+  await mirror.disposeCaller(ownerFiber);
+
+  assert.equal(mirror.describe().callerRegistrations, 0);
+  assert.equal(mirror.describe().callerRegistrationOwners, 0);
+  const statsA = endpointReferenceStats(mirror.endpoint);
+  assert.equal(statsA.localReferences, baselineA.localReferences);
+  assert.equal(statsA.remoteReferences, baselineA.remoteReferences);
+  assert.equal(statsA.pendingContinuationReleases, 0);
+  assert.equal(statsA.failedContinuationReleases, 0);
+  assert.equal((await peerRpc('peer:stats')).nativeDisposerCalls, nativeCallsBefore + 1);
+  const releaseFrames = (await hostRpc('releaseFrameCount')).value;
+  await delay(40);
+  await mirror.drainReleases();
+  assert.equal((await hostRpc('releaseFrameCount')).value, releaseFrames, 'withdrawn release is not retried');
+  assert.equal(endpointReferenceStats(mirror.endpoint).failedContinuationReleases, 0);
+  await mirror.close();
+});
+
+test('binding_retired on startSend handle release after done drops tracking without retry loop', TEST_OPTIONS, async t => {
+  const { hostRpc, peerRpc, ctx, mirror } = await syncMirrorFixture(t);
+  await mirror.replace({ services: [TERMINALS_DESCRIPTOR] });
+  const terminals = ctx.reflect.get('terminals');
+  const baselineA = endpointReferenceStats(mirror.endpoint);
+
+  const operation = terminals.startSend('owner', 'retired-release-op', { text: 'x' });
+  assert.equal(mirror.describe().trackedOperations, 1);
+  // Two release batches follow done: the done.then callback batch and the
+  // operation handle release. Both observe binding_retired from the host.
+  await hostRpc('failNextReleases', { count: 2, code: 'binding_retired' });
+  await peerRpc('peer:finishSend', { id: 'retired-release-op' });
+  await operation.done;
+
+  await waitFor(() => mirror.describe().trackedOperations === 0);
+  await mirror.drainReleases();
+  assert.equal(mirror.describe().trackedOperations, 0);
+  assert.deepEqual(endpointReferenceStats(mirror.endpoint), baselineA);
+  const releaseFrames = (await hostRpc('releaseFrameCount')).value;
+  await delay(40);
+  await mirror.drainReleases();
+  assert.equal((await hostRpc('releaseFrameCount')).value, releaseFrames, 'handle release was not retried');
+  assert.deepEqual(endpointReferenceStats(mirror.endpoint), baselineA);
+  await mirror.close();
+});
+
+test('done.then bridge failure rejects done and releases handle in one drain with host alive', TEST_OPTIONS, async t => {
+  const { hostRpc, peerRpc, ctx, mirror } = await syncMirrorFixture(t);
+  await mirror.replace({ services: [TERMINALS_DESCRIPTOR] });
+  const terminals = ctx.reflect.get('terminals');
+  const baselineA = endpointReferenceStats(mirror.endpoint);
+  const baselinePeer = await peerRpc('peer:stats');
+  const baselineGrants = (await hostRpc('grantTotal')).value;
+
+  await hostRpc('failNextInvokes', { count: 1, code: 'dependency_unavailable', method: 'done.then' });
+  const operation = terminals.startSend('owner', 'bridge-fail-op', { text: 'x' });
+  assert.equal(mirror.describe().trackedOperations, 1);
+  await assert.rejects(
+    operation.done,
+    error => error?.code === 'dependency_unavailable'
+      && /Injected test invoke failure/.test(error.message),
+  );
+
+  // ONE drain settles pending release work and restores exact baselines.
+  await mirror.drainReleases();
+  assert.equal(mirror.describe().trackedOperations, 0);
+  assert.deepEqual(endpointReferenceStats(mirror.endpoint), baselineA);
+  assert.deepEqual((await peerRpc('peer:stats')).references, baselinePeer.references);
+  assert.equal((await hostRpc('grantTotal')).value, baselineGrants);
+  const releaseFramesAfterOneDrain = (await hostRpc('releaseFrameCount')).value;
+  await mirror.drainReleases();
+  assert.equal((await hostRpc('releaseFrameCount')).value, releaseFramesAfterOneDrain);
+
+  // Host transport survived the injected fault: subsequent operation succeeds.
+  const healthy = terminals.startSend('owner', 'after-bridge-fail', { text: 'y' });
+  await peerRpc('peer:finishSend', { id: 'after-bridge-fail' });
+  await healthy.done;
+  await mirror.drainReleases();
+  assert.equal(mirror.describe().trackedOperations, 0);
+  assert.deepEqual(endpointReferenceStats(mirror.endpoint), baselineA);
+  assert.deepEqual((await peerRpc('peer:stats')).references, baselinePeer.references);
+  assert.equal((await hostRpc('grantTotal')).value, baselineGrants);
+});
+
+test('close reports persistent operation release failure and second close retries for real', TEST_OPTIONS, async t => {
+  const { hostRpc, peerRpc, ctx, mirror } = await syncMirrorFixture(t);
+  await mirror.replace({ services: [TERMINALS_DESCRIPTOR] });
+  const terminals = ctx.reflect.get('terminals');
+  const baselinePeer = await peerRpc('peer:stats');
+  const baselineGrants = (await hostRpc('grantTotal')).value;
+
+  const operation = terminals.startSend('owner', 'close-release-op', { text: 'x' });
+  await hostRpc('failNextReleases', { count: 50, code: 'dependency_unavailable' });
+  await peerRpc('peer:finishSend', { id: 'close-release-op' });
+  await operation.done;
+
+  await assert.rejects(
+    () => mirror.close(),
+    error => error instanceof AggregateError
+      && error.errors.some(item => /failed to release operation handles during mirror close/.test(item.message)),
+  );
+  assert.equal(mirror.describe().trackedOperations, 1, 'failed handle record retained across failed close');
+  assert.ok((await hostRpc('grantTotal')).value > baselineGrants, 'handle grant still held while release fails');
+
+  await hostRpc('clearReleaseFailures');
+  await mirror.close();
+  assert.equal(mirror.describe().trackedOperations, 0);
+  assert.deepEqual((await peerRpc('peer:stats')).references, baselinePeer.references);
+  assert.equal((await hostRpc('grantTotal')).value, baselineGrants);
+});

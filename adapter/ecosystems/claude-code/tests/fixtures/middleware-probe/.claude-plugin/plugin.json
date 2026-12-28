@@ -1,0 +1,5 @@
+{
+  "name": "middleware-probe",
+  "version": "0.1.0",
+  "description": "Adapter-owned regression fixture for catch and continuation fidelity"
+}

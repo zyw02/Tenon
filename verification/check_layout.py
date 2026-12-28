@@ -38,7 +38,7 @@ ADAPTER_FIXTURES = {
     for name in ("dice-tool", "middleware-probe")
 }
 ADAPTER_INPUTS = ADAPTER_FIXTURES | {
-    "adapter/Cargo.toml", "adapter/Cargo.lock", "adapter/interop/Cargo.toml",
+    "adapter/Cargo.toml", "adapter/Cargo.lock", "adapter/README.md", "adapter/interop/Cargo.toml",
     "adapter/interop/node/test/interop.test.mjs", "adapter/interop/tests/protocol_contract.rs",
     "adapter/interop/tests/public_api.rs",
     "adapter/ecosystems/dsh/Cargo.toml", "adapter/ecosystems/openclaw/Cargo.toml",

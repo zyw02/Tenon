@@ -1,0 +1,322 @@
+import { existsSync, unlinkSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { createServiceMirror } from './service-mirror.mjs';
+
+const COMPONENT_MODULES = Object.freeze({
+  'tool-fs': '@deepseek-ai/dsh-tool-fs',
+  'persistent-bash': '@deepseek-ai/dsh-tool-bash-persistent',
+  filesystem: '@deepseek-ai/dsh-fs-local',
+  'tool-registry-native': '@deepseek-ai/dsh-tool-registry-native',
+});
+const COMPONENT_SERVICES = Object.freeze({
+  'tool-fs': ['dsh.fs', 'dsh.tools', 'dsh.systemPrompt', 'dsh.workingDirectory'],
+  'persistent-bash': ['dsh.tools', 'dsh.terminals', 'dsh.workingDirectory'],
+  filesystem: [],
+  'tool-registry-native': ['dsh.tools.root'],
+});
+const COMPONENT_EXPORTS = Object.freeze({
+  filesystem: [{
+    service: 'dsh.fs',
+    version: 1,
+    methods: [
+      { name: 'resolve', sync: false },
+      { name: 'stat', sync: false },
+      { name: 'readText', sync: false },
+      { name: 'processPath', sync: true },
+    ],
+  }],
+});
+const READ_ONLY_CONFIG = Object.freeze({
+  read: true,
+  readImage: false,
+  write: false,
+  edit: false,
+  applyPatch: false,
+});
+const PERSISTENT_BASH_CONFIG = Object.freeze({
+  backendType: 'shell',
+  timeoutMs: 300_000,
+  maxOutputChars: 16_000,
+  description: 'Run commands in a persistent bash shell.',
+});
+const TOOL_REGISTRY_CONFIG = Object.freeze({ allow: ['read'] });
+
+function invalidRequest(message) {
+  return Object.assign(new Error(message), {
+    code: 'invalid_request',
+    stage: 'admission',
+    started: false,
+  });
+}
+
+function connectionOptions() {
+  return {
+    worker: process.env.AIOS_INTEROP_WORKER,
+    socketPath: process.env.AIOS_INTEROP_CONTROL,
+    syncSocketPath: process.env.AIOS_INTEROP_SYNC,
+    token: process.env.AIOS_INTEROP_TOKEN,
+  };
+}
+
+function dshRequire(root) {
+  if (typeof root !== 'string' || root.length === 0) {
+    throw invalidRequest('mount requires AIOS_DSH_ROOT, a dshRoot argument, or payload.dshRoot');
+  }
+  return createRequire(resolve(root, 'package.json'));
+}
+
+async function loadCordis(root) {
+  const require = dshRequire(root);
+  const { Context } = await Promise.resolve().then(() => require('@deepseek-ai/cordis'));
+  return Context;
+}
+
+async function loadPlugin(root, moduleName) {
+  const require = dshRequire(root);
+  return import(pathToFileURL(require.resolve(moduleName)).href);
+}
+
+function descriptorsFrom(payload, instance) {
+  const required = COMPONENT_SERVICES[instance];
+  if (!required) throw invalidRequest(`unsupported DSH component: ${instance}`);
+  const descriptors = payload?.descriptors;
+  if (!Array.isArray(descriptors)) throw invalidRequest('mount requires a descriptors array');
+  const seen = new Set();
+  for (const descriptor of descriptors) {
+    if (!descriptor || typeof descriptor.service !== 'string'
+      || !required.includes(descriptor.service)) {
+      throw invalidRequest(`unsupported DSH service descriptor: ${descriptor?.service ?? '<missing>'}`);
+    }
+    if (seen.has(descriptor.service)) {
+      throw invalidRequest(`duplicate DSH service descriptor: ${descriptor.service}`);
+    }
+    seen.add(descriptor.service);
+  }
+  for (const service of required) {
+    if (!seen.has(service)) throw invalidRequest(`missing DSH service descriptor: ${service}`);
+  }
+  return descriptors;
+}
+
+function exportsFrom(payload, instance) {
+  const required = COMPONENT_EXPORTS[instance] ?? [];
+  const supplied = payload?.exports ?? [];
+  if (!Array.isArray(supplied) || supplied.length !== required.length) {
+    throw invalidRequest(`unexpected exports for DSH component: ${instance}`);
+  }
+  for (let index = 0; index < required.length; index += 1) {
+    const expected = required[index];
+    const actual = supplied[index];
+    if (actual?.service !== expected.service || String(actual?.version) !== String(expected.version)
+      || JSON.stringify(actual?.methods) !== JSON.stringify(expected.methods)) {
+      throw invalidRequest(`invalid export descriptor for DSH component: ${instance}`);
+    }
+  }
+  return required;
+}
+
+function mountDescription(instance, mounted) {
+  return {
+    instance,
+    module: mounted.module,
+    callback: mounted.fiber.runtime?.callback?.name,
+    config: { ...mounted.config },
+    services: mounted.services.slice(),
+    exports: (mounted.exports ?? []).map(descriptor => ({
+      service: descriptor.service,
+      version: descriptor.version,
+      methods: descriptor.methods,
+    })),
+    fiberState: mounted.fiber.state,
+    cleanup: mounted.cleanup ?? (mounted.fiber.state === 2 ? 'active' : 'pending'),
+    ...(mounted.fiber._error ? { startupError: String(mounted.fiber._error.stack ?? mounted.fiber._error) } : {}),
+    ...(mounted.disposeError ? { disposeError: mounted.disposeError } : {}),
+  };
+}
+
+function isRevokedCleanup(error) {
+  if (['dependency_unavailable', 'binding_retired', 'outcome_unknown'].includes(error?.code)) {
+    return true;
+  }
+  return Array.isArray(error?.errors) && error.errors.length > 0
+    && error.errors.every(isRevokedCleanup);
+}
+
+export async function startWorker(options = {}) {
+  const mounts = new Map();
+  let endpoint;
+  let mirror;
+  let ctx;
+  let shuttingDown = false;
+  let dshRoot = options.dshRoot ?? process.env.AIOS_DSH_ROOT ?? process.argv[2];
+
+  async function disposeMounted(mounted) {
+    if (!mounted) return;
+    mounted.closed = true;
+    let failure;
+    for (const disposer of mounted.disposers.splice(0).reverse()) {
+      try {
+        await disposer();
+      } catch (error) {
+        failure ??= error;
+      }
+    }
+    try {
+      await mirror.disposeCaller(mounted.fiber);
+    } catch (error) {
+      failure ??= error;
+    }
+    try {
+      await mounted.fiber.dispose();
+    } catch (error) {
+      failure ??= error;
+    }
+    if (failure) {
+      if (isRevokedCleanup(failure) && mounted.fiber.state === 4) {
+        mounted.cleanup = 'revoked';
+        return;
+      }
+      mounted.cleanup = 'failed';
+      mounted.disposeError = String(failure?.message ?? failure);
+      throw failure;
+    }
+    mounted.cleanup = 'disposed';
+  }
+
+  async function mount(payload = {}) {
+    if (shuttingDown) throw invalidRequest('worker is shutting down');
+    const instance = payload.instance ?? 'tool-fs';
+    const descriptors = descriptorsFrom(payload, instance);
+    const exports = exportsFrom(payload, instance);
+    if (mounts.has(instance)) throw invalidRequest(`duplicate mount instance: ${instance}`);
+    dshRoot = payload.dshRoot ?? dshRoot;
+    const plugin = await loadPlugin(dshRoot, COMPONENT_MODULES[instance]);
+    const config = instance === 'persistent-bash'
+      ? PERSISTENT_BASH_CONFIG
+      : instance === 'tool-registry-native' ? TOOL_REGISTRY_CONFIG
+        : instance === 'filesystem' ? {} : READ_ONLY_CONFIG;
+    const componentPlugin = instance === 'filesystem' ? plugin.default : plugin;
+    const fiber = ctx.plugin(componentPlugin, { ...config });
+    const mounted = {
+      fiber,
+      services: descriptors.map(descriptor => descriptor.service),
+      exports,
+      module: COMPONENT_MODULES[instance],
+      config: { ...config },
+      supportPlugins: [],
+      disposers: [],
+      cleanup: undefined,
+      closed: false,
+    };
+    // Publish the real fiber immediately so describe can observe PENDING while
+    // native Cordis waits for synchronized services.
+    mounts.set(instance, mounted);
+    try {
+      await fiber;
+      return mountDescription(instance, mounted);
+    } catch (error) {
+      mounts.delete(instance);
+      await fiber.dispose().catch(() => {});
+      throw error;
+    }
+  }
+
+  async function unmount(payload = {}) {
+    const instance = typeof payload === 'string' ? payload : payload.instance;
+    if (typeof instance !== 'string' || !mounts.has(instance)) {
+      throw invalidRequest(`unknown mount instance: ${instance ?? '<missing>'}`);
+    }
+    const mounted = mounts.get(instance);
+    await disposeMounted(mounted);
+    mounts.delete(instance);
+    return mountDescription(instance, mounted);
+  }
+
+  function describe() {
+    const closeFlag = process.env.AIOS_DSH_TEST_CLOSE_ENDPOINT_FLAG;
+    if (closeFlag && endpoint && existsSync(closeFlag)) {
+      unlinkSync(closeFlag);
+      // Test-only abrupt endpoint close: leaves the process and mounts alive
+      // without host-verified unmount (any close disposal is fire-and-forget).
+      void endpoint.close().catch(() => {});
+    }
+    return {
+      pid: process.pid,
+      mounts: [...mounts].map(([instance, mounted]) => mountDescription(instance, mounted)),
+      nativeDependencies: [...mounts.values()].flatMap(mounted => mounted.supportPlugins.slice()),
+      mirror: mirror?.describe() ?? null,
+    };
+  }
+
+  async function disposeAll() {
+    const instances = [...mounts.keys()].reverse();
+    const results = await Promise.allSettled(instances.map(instance => unmount({ instance })));
+    const errors = results.filter(result => result.status === 'rejected').map(result => result.reason);
+    if (errors.length > 0) {
+      throw new AggregateError(errors, `failed to dispose DSH mounts: ${errors.map(error => error?.stack ?? error).join('\n')}`);
+    }
+  }
+
+  async function shutdown() {
+    if (!shuttingDown) {
+      shuttingDown = true;
+      try {
+        await disposeAll();
+        // Root disposal runs the mirror's own native effect and closes the
+        // endpoint. No adapter-owned component state machine is involved.
+        await ctx.fiber.dispose();
+      } catch (error) {
+        // A cleanup failure remains retryable. The next shutdown must not be
+        // reduced to replaying a cached rejection.
+        shuttingDown = false;
+        throw error;
+      }
+    }
+    return describe();
+  }
+
+  const handlers = new Map(Object.entries({
+    'adapter.dsh.worker.mount': mount,
+    'adapter.dsh.worker.unmount': unmount,
+    'adapter.dsh.worker.describe': describe,
+    'adapter.dsh.worker.shutdown': shutdown,
+  }));
+
+  const Context = await loadCordis(dshRoot);
+  ctx = new Context();
+  mirror = await createServiceMirror({
+    ctx,
+    handlers,
+    connection: {
+      ...connectionOptions(),
+      ...options.connection,
+      onClose(error) {
+        options.onClose?.(error);
+        if (!shuttingDown) {
+          shuttingDown = true;
+          void disposeAll()
+            .then(() => ctx.fiber.dispose())
+            .catch(disposeError => {
+              process.stderr.write(`DSH worker cleanup failed: ${disposeError.message}\n`);
+            });
+        }
+      },
+    },
+    dshRoot,
+  });
+  endpoint = mirror.endpoint;
+  return { endpoint, mount, unmount, describe, shutdown };
+}
+
+const isMain = process.argv[1]
+  && import.meta.url === pathToFileURL(resolve(process.argv[1])).href;
+if (isMain) {
+  try {
+    await startWorker();
+  } catch (error) {
+    process.stderr.write(`DSH worker startup failed: ${error.stack ?? error}\n`);
+    process.exitCode = 1;
+  }
+}

@@ -1,0 +1,237 @@
+# Unified plugin adapter: M0 and selected single-component extensions
+
+This independent workspace separates runtime-neutral interoperability
+(`interop/`) from ecosystem adapters (`ecosystems/`). It is outside the
+kernel's default build and adds no host `main.rs`.
+
+## Implemented topology
+
+```text
+Rust DshHost + Kernel + interop supervisor
+       │ contract calls / references / cancellation / epochs
+       ├── UDS control + sync ── A: native Cordis + original tool + mirrored proxies
+       └── UDS control + sync ── B: official dsh --profile sdk-minimal
+                                   + native service mirror + scripted or live model
+```
+
+- A mounts only the unmodified DSH 0.3.0-rc.4 `tool-fs` with read enabled and
+  image/write/edit/apply-patch disabled. It does not mount native support
+  plugins.
+- B boots the official CLI/profile. Its overlay disables the selected native
+  row and adds only the adapter standin and deterministic test model (or the
+  existing native DeepSeek provider for opt-in live tests).
+- The additional `persistent-bash` scenario mounts only the original
+  `dsh-tool-bash-persistent` in A and disables that row in B. Its native PTY,
+  terminal backend, directory, tools, and all other components remain in B.
+- `fs`, `tools`, `systemPrompt`, `terminals`, and `workingDirectory` use
+  separate versioned contracts. There is no arbitrary
+  `remote.call(service, method, args)` slot.
+- Calls enter dedicated `KernelInvoker` services, then use `call_remote` to the
+  native provider. This avoids bypassing the kernel and avoids invoker
+  recursion.
+- Each native Cordis reports full snapshots of services whose providers are
+  actually `ACTIVE`. Rust selects predeclared typed proxy components into the
+  corresponding target, then mirrors those services into the other process's
+  native Cordis with `ctx.provide` and native disposal. No proxy is provided
+  before the real service exists, and no adapter-owned lifecycle state machine
+  decides when a business fiber starts, stops, or resumes.
+- ToA and ToB use independent Kernel scopes. Service discovery does not widen
+  the component-specific method bindings: `tool-fs`, persistent Bash, reverse
+  fs-local, and the native tool root each retain their authorized contracts.
+- Tool callbacks and short service calls pass derived child AbortSignals.
+  Cleanup aborts/releases only those derived signals, leaving the parent tool
+  execution and its final result intact. Long-lived terminal operations keep
+  their native operation-scoped cancellation rather than being cancelled at
+  method return. Mirrored sync registration disposers release their remote
+  reference after successful native disposal (`binding_retired` counts as
+  already withdrawn) without re-running native disposal on a release-only
+  retry; `terminals.startSend` handles stay strongly tracked until `done`
+  settles and are released afterwards. Mirrored service `replace`/`close`
+  keep any still-provided proxy tracked on cleanup or rollback failure for a
+  real retry, removing only records whose disposal and withdrawal are both
+  confirmed.
+- B stdin/stdout remains native SDK JSON-RPC. Interop frames never use it.
+
+The adapter leaf protocol is not the kernel bridge protocol, S3, or Rutis
+protocol 5. It fills the existing Cordis bridge's documented JS object-reference
+and synchronous-return gap. See `docs/interop-protocol.md` for exact semantics
+and scope.
+
+## Verification
+
+Use the repository-pinned Rust toolchain (currently 1.97.1), Node 24.22.3, and
+the pinned DSH release. The default release
+path is `../dsh-releases/0.3.0-rc.4` relative to the unified-plugin-layer
+checkout. Override it with `AIOS_DSH_ROOT`; override Node with `AIOS_NODE`.
+
+```sh
+export AIOS_NODE=/home/10361094/.config/nvm/versions/node/v24.22.3/bin/node
+
+cargo clippy --manifest-path adapter/Cargo.toml --workspace --all-targets -- -D warnings
+cargo test --manifest-path adapter/Cargo.toml --workspace --all-targets
+
+/home/10361094/.config/nvm/versions/node/v24.22.3/bin/node --test \
+  adapter/interop/node/test/*.test.mjs \
+  adapter/ecosystems/dsh/tests/fixtures/*.test.mjs
+
+python3 verification/check_layout.py
+```
+
+The additional `sdk-minimal-service-sync` integration mounts no model or fake
+provider. A test controller mounts and disposes the real `dsh-fs-local` in B,
+while A's original tool-fs is observed moving through native Cordis
+`PENDING → ACTIVE → PENDING → ACTIVE`. The test proves that a missing service
+blocks activation, a later real provider releases it, a single-service
+withdrawal revokes dependents without killing B, and restoration uses the same
+pending fiber. Explicit disposal is tested separately as non-recoverable.
+
+The real `sdk-minimal-tool-fs` integration covers:
+
+- the original SDK turn: scripted model → `read` → native tool result → second
+  model request containing the marker → final response;
+- strict A mounts, exact read-only config, and independent A/B processes;
+- async `execute`, synchronous rendering, and synchronous `fs.processPath`;
+- Agent/Session identity returned across service-codec boundaries;
+- dedicated-method and forged-identity rejection with native call counts;
+- an actual in-flight `fs.readText` stopped with B, A remaining alive;
+- B restart with a new epoch and rejection of an old disposer;
+- native `systemPrompt.section` disposer rejection as a cleanup counterexample;
+- a separate unmodified native sdk-minimal baseline using the same assertions;
+- native SDK shutdown, process reaping, and socket/directory cleanup.
+
+The additional `sdk-minimal-tool-bash` integration covers native/split state
+parity across two commands, real PTY creation and explicit kill, forged Agent
+rejection, an actual in-flight `terminals.startSend` failure, A survival and B
+restart, and normal cleanup. Its class-based operation fixture covers a
+Promise-valued `done` getter, synchronous `readOutput`, and nested
+`agent.ctx.effect` with a callable thenable Cordis disposer. An explicit slow
+test also proves a 31-second command is not cut off by a 30-second bridge
+timeout.
+
+The reverse `sdk-minimal-fs-local` integration keeps native read-only `tool-fs`
+in B while A mounts only the original `dsh-fs-local`. B's dedicated fs proxy
+calls A through Rust; `processPath` remains synchronous and the other three
+methods remain asynchronous. Tests verify actual A/B invocation counts, strict
+mounts, stale B rejection, restart, and cleanup. A separate native-only
+`sdk-minimal-read-image` live case exercises the profile's default `read_image`
+tool with a tiny local PNG. Image splitting remains blocked on attachment/blob
+contracts and is not inferred from the text-read result.
+
+The `sdk-minimal-tool-registry-native` split mounts only the original
+allow-filtered root in A and disables that root in B. A dedicated synchronous
+`dsh.tools.root.setRoot` contract keeps root/register/include/get/getAll and
+disposers synchronous while tool execution stays asynchronous. B preserves
+exact ToolDefinition identity through its native registrations view; tests
+cover real model enumeration/execution, restart, forged references, and cleanup.
+
+`AIOS_DSH_TEST_STOP_BEFORE_READ`,
+`AIOS_DSH_TEST_STOP_BEFORE_TERMINAL_SEND`,
+`AIOS_DSH_TEST_CLOSE_ENDPOINT_FLAG`, and
+`AIOS_DSH_TEST_DISPOSE_ERROR` are opt-in fault-injection file paths used only
+by these scenarios. `AIOS_DSH_TEST_KILL_RECORD_FILE` is an opt-in test-only
+JSONL path where B's mirror handler appends a record after a real
+`terminals.kill` succeeds, letting tests verify PTY disposal after B has
+stopped. All are inert when unset (or when their fault files are absent).
+
+Additional lifecycle cases verify external `SIGKILL` of B without
+`stop_provider` for both `DshHost` and `DirectToolHost` (automatic
+`ServiceMirror` / Kernel target withdrawal, A pid/epoch preservation, DSH
+native fiber PENDING, then restart and real tool recovery) and ordered
+`DshHost::shutdown` (unmounts a live persistent Bash PTY through B before
+stopping B, skips unmount when never mounted, and reports disposal failures
+or an unhealthy or exited A instead of returning false success).
+
+### Live DeepSeek and slow opt-in tests
+
+Live tests are ignored by default and use the lowest-priced currently listed
+`deepseek-flash` model with reasoning disabled and at most 512 output tokens.
+The credential is read only from `DEEPSEEK_API_KEY`; it is never written to an
+overlay or fixture. Native and split runs use the same prompt and tool config,
+and assertions inspect actual `tool/call` and non-error `tool/result` events.
+
+```sh
+export DEEPSEEK_API_KEY='...'
+cargo test --manifest-path adapter/ecosystems/dsh/Cargo.toml \
+  --test sdk-minimal-tool-fs real_deepseek_native_and_split_read -- --ignored
+cargo test --manifest-path adapter/ecosystems/dsh/Cargo.toml \
+  --test sdk-minimal-tool-bash real_deepseek_native_and_split_bash -- --ignored
+cargo test --manifest-path adapter/ecosystems/dsh/Cargo.toml \
+  --test sdk-minimal-fs-local real_deepseek_native_and_reverse_split_fs_local_read -- --ignored
+cargo test --manifest-path adapter/ecosystems/dsh/Cargo.toml \
+  --test sdk-minimal-tool-registry-native real_deepseek_native_and_split_tool_root_read -- --ignored
+cargo test --manifest-path adapter/ecosystems/dsh/Cargo.toml \
+  --test sdk-minimal-read-image real_deepseek_native_read_image -- --ignored
+cargo test --manifest-path adapter/ecosystems/openclaw/Cargo.toml \
+  --test correlation-id-generator real_deepseek_calls_original_openclaw_tool -- --ignored
+cargo test --manifest-path adapter/ecosystems/claude-code/Cargo.toml \
+  --test dice-tool real_deepseek_calls_original_claude_mod -- --ignored
+
+cargo test --manifest-path adapter/ecosystems/dsh/Cargo.toml \
+  --test sdk-minimal-tool-bash scripted_bash_callback_exceeds_thirty_seconds -- --ignored
+```
+
+The [live DeepSeek report](docs/live-deepseek-verification.md) lists every
+executed external-model case. The
+[sdk-minimal component matrix](docs/sdk-minimal-component-matrix.md)
+inventories all 39 bundle entries and records each live result or exact
+architectural boundary; it does not treat the other components as implicitly
+compatible.
+
+## Direct external tool pilots
+
+Two independent pilots reuse `DirectToolHost` without changing the original
+plugin sources. Core registration services are mounted before A loads its
+plugin; B runs the complete native sdk-minimal application with no component
+disabled. Successful SDK registrations form a catalog used for process-scoped
+restoration and complete withdrawal, not a second plugin lifecycle manager.
+
+- `ecosystems/openclaw`: original `correlation-id-generator`; synchronous
+  `api.registerTool` reaches B's native `ctx.tools.register`, retaining the
+  native four-argument execute and `content/details` projection.
+- `ecosystems/claude-code`: original `dice-tool` Mod; awaited native DSH
+  `agent/created` drives `session.start`, native `tools/execute` drives direct
+  `tool.call`, and a dedicated continuation-token method implements the
+  supported unchanged `next(e)` path. `{ result, isError }` is projected into
+  DSH's canonical result. The `mcp__` prefix is only Claude Code's tool naming
+  rule; there is no MCP server or transport.
+
+See their local READMEs for contracts and fixture provenance. Run:
+
+```sh
+cargo test --manifest-path adapter/ecosystems/openclaw/Cargo.toml --all-targets
+cargo test --manifest-path adapter/ecosystems/claude-code/Cargo.toml --all-targets
+
+/home/10361094/Desktop/hxli/code/aios/unified-plugin-layer/claude-code-release/node_modules/@anthropic-ai/claude-code-linux-x64/claude \
+  plugin test adapter/ecosystems/claude-code/tests/fixtures/dice-tool
+```
+
+The integration includes native callback checks, model tool/result events,
+invalid arguments, forged-callback rejection, B stop/restart, stale-reference
+rejection, fail-once disposal retry, live-B transport-loss rejection, per-call
+signal accounting, and cleanup. These are two direct-tool proofs, not general
+OpenClaw or Claude Code plugin-system compatibility.
+
+## M0 scope limit
+
+The M0 baseline supports the **sdk-minimal read-only tool-fs path and the
+small generic call/reference/process skeleton** described above. The selected
+**persistent-bash**, reverse **fs-local read**, and allow-filtered
+**tool-registry-native** extensions are additionally verified; this is not a
+claim that every sdk-minimal component can already be split. The implementation does
+not claim:
+
+- every DSH service, large streaming reads, images, mutation tools, general
+  events, or all hook modes;
+- general OpenClaw or Claude Code compatibility beyond the two documented
+  direct-tool pilots, including gateways, channels, skills, agents, general
+  hooks, UI, or MCP support;
+- replacement of the native B Agent Loop with a completed Rust core loop;
+- arbitrary JavaScript Futures, generators, async iterables, or transparent
+  behavior for every class instance;
+- detection of every distributed or thread-pool deadlock.
+
+The wait graph handles independent synchronous cycles. A nested reference
+callback may return to the ancestor actively pumping it. Explicit release
+removes one grant and destroys the owner's local object only after the last
+grantee is gone (or after an owner-wide revocation). Owner-side signal aborts
+are broadcast to current grantees.

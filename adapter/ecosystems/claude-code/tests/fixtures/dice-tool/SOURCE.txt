@@ -1,0 +1,14 @@
+Upstream: https://github.com/BeLazy167/claude-mods-skill
+Path: examples/dice-tool
+Pinned commit: 396f0d4dd66760e7efa04f0cda6f529d2f695056
+
+The plugin files and tests/register.test.ts were copied without modification.
+LICENSE.upstream is the repository's MIT license.
+
+SHA-256:
+hooks/register.ts 5654872389263a3381a5ab539b48a524bfad4705582b5c25698687173af07458
+.claude-plugin/plugin.json 25b21277219ef1c30f593325a90c69aeb89ae893805534331f8368b3234eb543
+hooks/hooks.json c835c92d8e1159d20a40ca78ad654da7433942c3694ffeda0b376b0c4dfd52cf
+
+This is a direct Claude Code Mod. The mcp__ tool-name prefix is native Claude
+Code naming; there is no MCP server or MCP transport in this fixture.
