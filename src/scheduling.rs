@@ -33,6 +33,8 @@ pub(crate) use timer::Clock;
 #[derive(Default)]
 pub(crate) struct DispatchSlot {
     borrowed: std::sync::atomic::AtomicBool,
+    // Local evidence for the automatic controller, never an admission right.
+    clock_waits: std::sync::atomic::AtomicUsize,
     waitable: bool,
     // Physical accounting only. Continuations borrow the original permit.
     stripe: Option<u8>,
