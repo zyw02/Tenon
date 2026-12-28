@@ -180,10 +180,14 @@ async fn prepare_links(
     spec: &Spec,
     root: &Path,
 ) -> Result<(Option<Listener>, Option<StoreLink>)> {
+    if matches!(spec.bindings, Some(BindingStorage::Memory {})) {
+        return Ok((None, None));
+    }
+    let identity = spec.tls.as_ref().ok_or("missing Bridge TLS identity")?;
     let read = |path: &Path| credential(&root.join(path));
-    let leaf = read(&spec.tls.certificate)?;
+    let leaf = read(&identity.certificate)?;
     let mut identities = BTreeSet::from([leaf.clone()]);
-    let tls = Tls::new(read(&spec.tls.ca)?, vec![leaf], read(&spec.tls.key)?)?;
+    let tls = Tls::new(read(&identity.ca)?, vec![leaf], read(&identity.key)?)?;
     let mut pin = |file: &Path| -> Result<Vec<u8>> {
         let cert = read(file)?;
         if !identities.insert(cert.clone()) {

@@ -481,6 +481,42 @@ mod tests {
     }
 
     #[test]
+    fn memory_and_loopback_bindings_cannot_span_hosts() -> Result<()> {
+        let mut profile = binding_profile()?;
+        let validates = |doc: &Value, profile: &Profile| -> Result<()> {
+            serde_json::from_value::<Spec>(doc.clone())?.validate(profile)
+        };
+        let mut network = binding_document();
+        network["listen"] = json!("0.0.0.0:7801");
+        assert!(validates(&network, &profile).is_err());
+        let remote = json!({"kind":"etcd", "endpoint":"https://10.0.0.1:2379",
+            "ca_file":"/ca.pem", "certificate_file":"/worker.pem", "key_file":"/worker.key",
+            "cluster_id":"123", "prefix":"/lab/bindings"});
+        network["bindings"] = remote;
+        validates(&network, &profile)?;
+        network["tls"] = Value::Null;
+        assert!(validates(&network, &profile).is_err());
+        let mut doc = binding_document();
+        doc["discovery"]["nodes"][0]["address"] = json!("10.0.0.1:7801");
+        assert!(validates(&doc, &profile).is_err());
+        doc["bindings"] = json!({"kind":"memory"});
+        assert!(validates(&doc, &profile).is_err());
+        profile.execution = None;
+        profile
+            .rows
+            .insert("reader".into(), profile::Row::default());
+        for key in ["peers", "tls", "listen", "discovery"] {
+            doc.as_object_mut().unwrap().remove(key);
+        }
+        assert!(validates(&doc, &profile).is_err());
+        doc["pools"][0]["callers"] = json!(["reader"]);
+        validates(&doc, &profile)?;
+        doc["discovery"] = binding_document()["discovery"].clone();
+        assert!(validates(&doc, &profile).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn builtin_storage_is_exclusive_and_cannot_attest_to_recovery() -> Result<()> {
         let mut profile = binding_profile()?;
         let doc = binding_document();

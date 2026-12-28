@@ -34,6 +34,21 @@ impl NodeDiscovery {
     /// ID when following its private NodeSourceService.
     pub const ID: &'static str = "bridge.discovery";
 
+    /// Shared-file test profiles may only dial fixed loopback addresses.
+    pub fn loopback_only(&self) -> bool {
+        let Mode::Static(config) = &self.0 else {
+            return false;
+        };
+        fixed::Inventory::try_from(config.clone()).is_ok_and(|inventory| {
+            inventory.0.nodes.iter().all(|node| {
+                node.address.as_ref().is_none_or(|addr| {
+                    addr.parse::<std::net::SocketAddr>()
+                        .is_ok_and(|a| a.ip().is_loopback())
+                })
+            })
+        })
+    }
+
     pub fn requires_blocking_pool(&self) -> bool {
         matches!(self.0, Mode::Kubernetes(_))
     }

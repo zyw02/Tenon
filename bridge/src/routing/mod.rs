@@ -4,6 +4,8 @@
 mod affinity;
 mod bindings;
 pub use bindings::BindingStorage;
+#[cfg(feature = "etcd")]
+pub use bindings::EtcdConfig;
 mod consumer;
 #[cfg(feature = "discovery")]
 mod discovery;
@@ -359,7 +361,7 @@ impl<S: ServiceContract> Pool<S> {
             }
             builder.peer(id);
         }
-        if ids.is_empty() {
+        if ids.is_empty() && !builder.profiles.local_only {
             if builder.profiles.capacity == 0 {
                 return Err("no fixed peers or dynamic routing capacity".into());
             }

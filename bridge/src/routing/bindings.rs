@@ -1,7 +1,10 @@
-//! Optional, private Bridge bindings. A shared-file volume requires coherent
-//! cross-host advisory locks, atomic rename and durable file/directory sync.
-//! Provision a dedicated trusted directory containing "bindings" set to []
-//! before first use. Never bootstrap on lookup or roll back a live volume.
+//! Private, deployment-selected binding services for Bridge route adapters.
+//! Memory is scoped to one local activation. A shared file is a loopback
+//! fixture. Cross-host deployments use a transactional authority over mTLS.
+#[cfg(feature = "etcd")]
+mod etcd;
+#[cfg(feature = "etcd")]
+mod transport;
 use super::{Binding, BindingState, InstanceId, Manifest, NodeBuilder, Result, host, valid};
 use plugin_sdk::{
     TaskScope,
@@ -16,16 +19,23 @@ use std::{
     fs::{self, File, TryLockError},
     io::{ErrorKind, Read, Write},
     path::{Path, PathBuf},
-    sync::{Arc, OnceLock},
+    sync::{Arc, Mutex, OnceLock},
     time::{Duration, Instant},
 };
+#[cfg(feature = "etcd")]
+pub use transport::Config as EtcdConfig;
 
-/// Storage for a single routing deployment. All participating nodes must
-/// reference the same physical volume. No external worker or replica cache.
+/// A Profile selects one authority. There is no fallback to process-local
+/// state on timeouts, contention, restart or loss of the external store.
 #[derive(Clone, PartialEq, Eq, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum BindingStorage {
-    SharedFile { path: PathBuf },
+    Memory {},
+    #[cfg(feature = "etcd")]
+    Etcd(EtcdConfig),
+    SharedFile {
+        path: PathBuf,
+    },
 }
 
 impl BindingStorage {
@@ -33,16 +43,23 @@ impl BindingStorage {
 
     pub fn kind(&self) -> &'static str {
         match self {
+            Self::Memory {} => "memory",
+            #[cfg(feature = "etcd")]
+            Self::Etcd(_) => "etcd",
             Self::SharedFile { .. } => "shared-file",
         }
     }
 
     pub fn validate(&self) -> Result<()> {
-        let Self::SharedFile { path } = self;
-        if !path.is_absolute() || path.file_name().is_none() {
-            return Err("expected an absolute dedicated binding volume path".into());
+        match self {
+            Self::Memory {} => Ok(()),
+            #[cfg(feature = "etcd")]
+            Self::Etcd(config) => config.validate(),
+            Self::SharedFile { path } if path.is_absolute() && path.file_name().is_some() => Ok(()),
+            Self::SharedFile { .. } => {
+                Err("expected an absolute dedicated binding volume path".into())
+            }
         }
-        Ok(())
     }
 
     /// Add the resident component to the builder. Select Self::ID with the
@@ -54,15 +71,18 @@ impl BindingStorage {
         handoff: bool,
     ) -> Result<()> {
         self.validate()?;
-        let Self::SharedFile { path } = self.clone();
+        if matches!(self, Self::Memory {}) {
+            builder.profiles.local_only = true;
+        }
+        let storage = self.clone();
         let mut manifest = Manifest::new(Self::ID).provide_named::<BindingStoreService>(name, 0);
         if handoff {
             manifest = manifest.provide_named::<BindingHandoffService>(name, 0);
         }
         host::register(builder.kernel(), manifest, move |ctx| {
-            let store = SharedFile {
-                path: path.clone(),
-                tasks: Arc::new(ctx.task_scope()?),
+            let store = match &storage {
+                Self::Memory {} => Store::Memory(Arc::new(Mutex::new(Table::default()))),
+                _ => Store::Managed(Arc::new((storage.clone(), ctx.task_scope()?))),
             };
             if handoff {
                 ctx.provide_named::<BindingHandoffService>(name, store.clone())?;
@@ -84,6 +104,7 @@ struct Snapshot {
     sealed: BTreeSet<InstanceId>,
 }
 
+#[derive(Default)]
 struct Table {
     rows: BTreeMap<BindingKey, BindingState>,
     sealed: BTreeSet<InstanceId>,
@@ -250,23 +271,54 @@ fn transaction<T>(
 }
 
 #[derive(Clone)]
-struct SharedFile {
-    path: PathBuf,
-    tasks: Arc<TaskScope<'static>>,
+enum Store {
+    Memory(Arc<Mutex<Table>>),
+    Managed(Arc<(BindingStorage, TaskScope<'static>)>),
 }
 
-impl SharedFile {
+enum Access<'a> {
+    Table(&'a mut Table),
+    #[cfg(feature = "etcd")]
+    Remote(etcd::Etcd<'a>),
+}
+
+impl Store {
     async fn run<T: Send + Sync + 'static>(
         &self,
         write: bool,
-        operation: impl FnOnce(&mut Table) -> T + Send + 'static,
+        operation: impl FnOnce(Access<'_>) -> Result<T> + Send + 'static,
     ) -> Result<T> {
-        let work = self.tasks.child()?;
+        let backend = match self {
+            Self::Memory(table) => {
+                let mut table = table
+                    .lock()
+                    .map_err(|_| "memory binding store unavailable")?;
+                return operation(Access::Table(&mut table));
+            }
+            Self::Managed(backend) => backend.clone(),
+        };
+        let work = backend.1.child()?;
         let output = Arc::new(OnceLock::new());
         let destination = output.clone();
-        let path = self.path.clone();
+        #[cfg(feature = "etcd")]
+        let start = Instant::now();
         work.spawn_blocking("bridge-bindings", 4096, move |task| {
-            let result = transaction(&path, write, || task.is_cancelled(), operation);
+            let cancelled = || task.is_cancelled();
+            let result = match &backend.0 {
+                BindingStorage::Memory {} => unreachable!(),
+                BindingStorage::SharedFile { path } => {
+                    transaction(path, write, cancelled, |table| {
+                        operation(Access::Table(table))
+                    })
+                    .and_then(|outcome| outcome)
+                }
+                #[cfg(feature = "etcd")]
+                BindingStorage::Etcd(config) => {
+                    let deadline = start + Duration::from_millis(config.timeout_ms);
+                    etcd::Etcd::new(config, deadline, &cancelled)
+                        .and_then(|remote| operation(Access::Remote(remote)))
+                }
+            };
             let _ = destination.set(result);
             Ok(())
         })?;
@@ -277,36 +329,61 @@ impl SharedFile {
     }
 }
 
-impl BindingStore for SharedFile {
+impl BindingStore for Store {
     async fn lookup(&self, key: BindingKey) -> Result<BindingState> {
-        self.run(false, move |db| db.lookup(&key)).await
+        self.run(false, move |db| match db {
+            Access::Table(table) => Ok(table.lookup(&key)),
+            #[cfg(feature = "etcd")]
+            Access::Remote(remote) => remote.lookup(key),
+        })
+        .await
     }
 
     async fn claim(&self, key: BindingKey, instance: InstanceId) -> Result<BindingState> {
         if !valid(instance.as_str()) {
             return Err("invalid claim instance".into());
         }
-        self.run(true, move |db| db.claim(key, instance)).await
+        self.run(true, move |db| match db {
+            Access::Table(table) => Ok(table.claim(key, instance)),
+            #[cfg(feature = "etcd")]
+            Access::Remote(remote) => remote.claim(key, instance),
+        })
+        .await
     }
 
     async fn close(&self, expected: Binding) -> Result<bool> {
-        self.run(true, move |db| db.close(expected)).await
+        self.run(true, move |db| match db {
+            Access::Table(table) => Ok(table.close(expected)),
+            #[cfg(feature = "etcd")]
+            Access::Remote(remote) => remote.close(expected),
+        })
+        .await
     }
 }
 
-impl BindingHandoff for SharedFile {
+impl BindingHandoff for Store {
     async fn advance(&self, expected: Binding, step: HandoffStep) -> Result<HandoffResult> {
         if matches!(&step, HandoffStep::Activate(id) if !valid(id.as_str())) {
             return Err("invalid handoff instance".into());
         }
-        self.run(true, move |db| db.advance(expected, step)).await
+        self.run(true, move |db| match db {
+            Access::Table(table) => Ok(table.advance(expected, step)),
+            #[cfg(feature = "etcd")]
+            Access::Remote(remote) => remote.advance(expected, step),
+        })
+        .await
     }
 
     async fn seal(&self, instance: InstanceId) -> Result<Retirement> {
         if !valid(instance.as_str()) {
             return Err("invalid seal instance".into());
         }
-        self.run(true, move |db| db.seal(instance)).await
+        self.run(true, move |db| match db {
+            Access::Table(table) => Ok(table.seal(instance)),
+            #[cfg(feature = "etcd")]
+            Access::Remote(remote) => remote.seal(instance),
+        })
+        .await
     }
 }
 

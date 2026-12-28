@@ -103,7 +103,9 @@ pub(super) struct Interest {
 
 #[derive(Default)]
 pub(crate) struct Profiles {
-    pub(super) capacity: usize,
+    // An activation-local binding table cannot be used for a remote pool.
+    pub(crate) local_only: bool,
+    pub(crate) capacity: usize,
     pub(super) imports: BTreeSet<Id>,
     pub(super) exports: BTreeMap<Id, &'static [Id]>,
     pub(super) interests: Vec<Interest>,

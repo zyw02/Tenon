@@ -328,3 +328,32 @@ def exercise(work, dist, images, report, number, *, transport="tls", plugin=Fals
                        watch=[v["revision"] for v in history], local="local-45", labels=labels))
     print(f"PASS {transport}: fixed inventory, cold affinity, isolation, withdrawal, reload, ordinary service",
           flush=True)
+
+
+def memory(work, dist, images, report, number):
+    """Repeat a bound edit with the same images in a single, disconnected host."""
+    config = std.profile("c1", {}, work, work, builtin=True)
+    bridge = config["bridge"]
+    del bridge["tls"], bridge["peers"], config["execution"]
+    bridge["bindings"] = {"kind": "memory"}
+    for pool in bridge["pools"]:
+        pool["provider"] = "agent"
+    config["plugins"].append(std.row("agent", config="w1"))
+    host = std.Host(work, "memory", config, dist, images)
+    try:
+        host.start()
+        status = host.network()
+        require(status["bindings"] == "memory" and not status["source"] and not status["links"], status)
+        instance = std.instance_map(host, 1)["w1"]
+        binding = std.create(host, "w1", instance, "shared")
+        std.check_edit(host, binding, "w1", who="red-two")
+        host.stop()
+        host.start()
+        require(host.request("Lookup", "shared") == {"Owner": None}, "memory survived restart")
+        host.stop()
+        if report:
+            lab.write_json(report / f"memory-{number}.json",
+                           dict(images=images, boots=host.boots, binding=binding, reset=True))
+        print("PASS memory: same images, local binding and reset on restart", flush=True)
+    finally:
+        host.kill()

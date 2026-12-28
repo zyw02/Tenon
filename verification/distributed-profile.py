@@ -114,6 +114,7 @@ def run(work, options):
                                             application_journal="shared handoff-only test fixture",
                                             kernel=lab.sha(lab.PROGRAM)))
                 print("PASS built-in Bridge: planned handoff and close on four hosts", flush=True)
+                static_source.memory(folder, dist, images, options.report, i+1)
         return
     images = {name: lab.build(name, standard.SOURCES / f"{name}.rs", dist)
               for name in ("controller", "agent")}

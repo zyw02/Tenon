@@ -9,7 +9,7 @@ use std::{net::SocketAddr, path::PathBuf};
 pub(in crate::runtime) struct Spec {
     pub(super) id: String,
     pub(super) scope: String,
-    pub(super) tls: Identity,
+    pub(super) tls: Option<Identity>,
     timeout_ms: Option<u64>,
     pub(super) deadline_clock_skew_ms: Option<u64>,
     liveness: Option<Liveness>,
@@ -310,12 +310,39 @@ impl Spec {
                 return Err("Kubernetes discovery requires a Profile execution budget".into());
             }
         }
+        let local = matches!(self.bindings, Some(BindingStorage::Memory {}));
+        if local != self.tls.is_none() {
+            return Err(
+                "bridge.tls is required for networked profiles and excluded in memory mode".into(),
+            );
+        }
+        if local
+            && (self.peer_group.is_some()
+                || !self.peers.is_empty()
+                || self
+                    .pools
+                    .iter()
+                    .any(|p| p.provider.is_none() || p.callers.is_empty()))
+        {
+            return Err("memory bindings require local plugins only".into());
+        }
         if let Some(storage) = &self.bindings {
             if self.directory.is_some() {
                 return Err("bridge.bindings and bridge.directory are mutually exclusive".into());
             }
             storage.validate()?;
-            if profile.execution.is_none() {
+            if matches!(storage, BindingStorage::SharedFile { .. })
+                && (self.listen.is_some_and(|addr| !addr.ip().is_loopback())
+                    || !self
+                        .discovery
+                        .as_ref()
+                        .is_some_and(NodeDiscovery::loopback_only))
+            {
+                return Err(
+                    "shared-file is a static loopback fixture; use etcd for remote hosts".into(),
+                );
+            }
+            if !local && profile.execution.is_none() {
                 return Err("shared binding storage requires a Profile execution budget".into());
             }
             if !self.pools.iter().any(|p| p.target.is_some()) {
@@ -399,8 +426,8 @@ impl Spec {
             || !identifier(&self.scope)
             || self.capacity() > 4096
             || self.pools.len() > 64
-            || network == (self.pools.is_empty() && topics.is_empty() && !has_plugins)
-            || (!network && !matches!(self.directory, Some(Directory::Serve { .. })))
+            || (network || local) == (self.pools.is_empty() && topics.is_empty() && !has_plugins)
+            || (!network && !local && !matches!(self.directory, Some(Directory::Serve { .. })))
             || self.source_id().is_some() != network
             || self.listen.is_some() != inbound
             || profile.rows.keys().any(|id| id.starts_with("bridge."))
@@ -515,7 +542,7 @@ impl Spec {
             imported.extend(peer.imports.iter().cloned());
             exported.extend(peer.exports.iter().cloned());
         }
-        if imports != imported
+        if (!local && imports != imported)
             || !exported.is_subset(&exports)
             || !required_exports.is_subset(&exported)
         {

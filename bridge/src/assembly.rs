@@ -108,6 +108,10 @@ impl NodeBuilder {
     /// Bind one product scope to its base target. Use Node::set_target thereafter.
     pub async fn start(mut self, base: Target) -> Result<Node> {
         self.limits.validate()?;
+        #[cfg(feature = "routing")]
+        if self.profiles.local_only && (!self.peers.is_empty() || self.profiles.capacity != 0) {
+            return Err("memory bindings require an isolated local node".into());
+        }
         if !valid(&self.id) || !valid(&self.scope) {
             return Err("invalid local identity".into());
         }
