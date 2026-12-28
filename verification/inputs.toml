@@ -28,6 +28,7 @@
 "bridge/src/protocol" = ["tests.rs"]
 "bridge/src/references" = ["deferred.rs"]
 "bridge/src/relay" = ["grants.rs"]
+"bridge/src/routing/bindings" = ["etcd.rs", "transport.rs"]
 "bridge/src/routing" = ["affinity.rs", "bindings.rs", "consumer.rs", "discovery.rs", "handoff.rs", "idle.rs", "locator.rs", "members.rs",
     "mod.rs", "network.rs", "provider.rs", "source.rs"]
 "bridge/src/routing/consumer" = ["inspect.rs"]
@@ -204,7 +205,7 @@
     "InspectRevalidation.cfg", "InspectRevalidation.tla", "InstanceCapacity.cfg",
     "InstanceCapacity.tla", "InstanceDiscovery.cfg", "InstanceDiscovery.tla", "InstanceReuse.cfg",
     "InstanceReuse.tla", "InstanceWatch.cfg", "InstanceWatch.tla", "InvocationAffinity.cfg",
-    "InvocationAffinity.tla", "SharedBindings.cfg", "SharedBindings.tla", "JointAdmission.cfg", "JointAdmission.tla", "LinkSuspend.cfg",
+    "InvocationAffinity.tla", "RemoteBindings.cfg", "RemoteBindings.tla", "SharedBindings.cfg", "SharedBindings.tla", "JointAdmission.cfg", "JointAdmission.tla", "LinkSuspend.cfg",
     "LinkSuspend.tla", "LinkTiming.cfg", "LinkTiming.tla", "ListenerMesh.cfg",
     "ListenerMesh.tla", "LocalChannel.cfg", "LocalChannel.tla", "ManagedAssembly.cfg",
     "ManagedAssembly.tla", "MemberLink.cfg", "MemberLink.tla", "MeshLinks.cfg", "MeshLinks.tla", "MessageRetention.cfg",
@@ -242,7 +243,7 @@
     "joint_scheduling.smt2", "replica_routing.smt2", "route_optimum.smt2", "stream_admission.smt2",
     "stream_pacing.smt2"]
 "verification/distributed-profile" = ["README.md", "acceptance.rs", "asymmetric.py", "control_plane.py", "directory.rs",
-    "activation.py", "combined.py", "events.py", "kubernetes.py", "mixed_pool.py", "static_source.py",
+    "activation.py", "combined.py", "etcd.py", "events.py", "kubernetes.py", "mixed_pool.py", "static_source.py",
     "fanout.py", "guests.py", "handoff.py", "links.py", "partitions.py", "recovery.py", "standard.py", "standard_guests.py"]
 "verification/distributed-profile/fixtures" = ["agent.rs", "agent_owner.rs", "api.rs", "beacon.rs", "controller.rs", "document.rs",
     "event_client.rs", "event_probe.rs", "ingress.rs", "inventory.rs", "journal.rs", "reader.rs", "registry.rs", "store.rs"]

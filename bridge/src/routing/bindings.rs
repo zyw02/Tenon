@@ -542,6 +542,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn memory_tracks_one_activation_and_cannot_become_a_network_store() -> Result<()> {
+        let build = || -> Result<NodeBuilder> {
+            let mut builder = NodeBuilder::new("local", "test");
+            BindingStorage::Memory {}.register(&mut builder, "private", true)?;
+            Ok(builder)
+        };
+        let target = || Target::from_ids(&[BindingStorage::ID]);
+        let mut invalid = build()?;
+        invalid.peer("remote");
+        assert!(invalid.start(target()).await.is_err());
+
+        let node = build()?.start(target()).await?;
+        let get = || {
+            node.kernel()
+                .service_named::<BindingStoreService>(node.scope(), "private")
+                .unwrap()
+        };
+        let original = get();
+        let client = BindingStoreService::bind(&original);
+        let saved = client.claim(key(), id("first")).await?;
+        node.set_target(target()).await?;
+        assert_eq!(
+            BindingStoreService::bind(&get()).lookup(key()).await?,
+            saved
+        );
+        node.set_target(Target::default()).await?;
+        assert!(client.lookup(key()).await.is_err());
+        node.set_target(target()).await?;
+        assert_eq!(
+            BindingStoreService::bind(&get()).lookup(key()).await?,
+            BindingState::Vacant
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn named_store_lives_with_bridge_and_reopens_the_same_volume() -> Result<()> {
         let volume = Volume::new()?;
         let storage = BindingStorage::SharedFile {

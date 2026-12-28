@@ -147,6 +147,11 @@ proofs = ["bridge: accept a handshake begun before suspension", "bridge: allow o
           "bridge: reuse withdrawn export"]
 
 [contract.distributed]
+# RemoteBindings assumes one non-rollback etcd namespace per deployment,
+# linearizable conditional writes and exclusive ownership by Bridge. Two
+# plugin hosts racing a seal or a lost reply must never admit a stale claim,
+# report a false winner or change a record after loss of the authority marker.
+# Memory is confined to a single activation. Static loopback tests only:
 # SharedBindings assumes one trusted volume with coherent cross-process locks,
 # atomic same-directory rename and no rollback. BindingStorage is private to
 # route adapters. Both controllers must see the same winner; loss of the file
@@ -162,7 +167,7 @@ paths = ["bridge/src/routing/*", "bridge/plugins/*", "bridge/tests/routing*",
 models = ["MeshLinks", "MixedPool", "MemberLink", "NodeSource", "SourceDeadline", "StandardProfile",
           "ProfileTrust", "InstanceDiscovery", "InstanceWatch", "InspectRevalidation",
           "DirectedInspect", "ConcurrentInspect", "ImageRouting", "RoutedDeadline",
-          "InvocationAffinity", "SharedBindings", "AffinityHandoff", "FencedRecovery", "RetireSeal",
+          "InvocationAffinity", "RemoteBindings", "SharedBindings", "AffinityHandoff", "FencedRecovery", "RetireSeal",
           "PlannedDecommission", "DirectoryRecovery", "AuthorityContinuity", "NamedPeerAssembly",
           "ProfileEventSlots"]
 proofs = ["profile: allow transfer without a binding",
