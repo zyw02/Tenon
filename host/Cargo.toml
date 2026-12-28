@@ -14,7 +14,7 @@ doc = false
 
 [features]
 default = ["bridge"]
-bridge = ["dep:bridge", "bridge/discovery", "bridge/websocket", "tokio/net", "tokio/rt-multi-thread"]
+bridge = ["dep:bridge", "bridge/discovery", "bridge/etcd", "bridge/websocket", "tokio/net", "tokio/rt-multi-thread"]
 examples = ["dep:plugin-contracts"]
 
 [dependencies]
