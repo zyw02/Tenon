@@ -51,7 +51,7 @@ impl Drain {
         self.advance(CLOSED);
     }
 
-    /// Start draining ownership without closing calls on existing bindings.
+    /// Reject unbound calls and new bindings. Existing bindings may continue.
     pub fn stop_new_bindings(&self) {
         self.advance(EXISTING_ONLY);
     }
@@ -475,7 +475,14 @@ impl<S: ServiceContract> Provider<S> {
         principal: Option<Principal>,
         binding: Option<Binding>,
     ) -> Result<Result<Value>> {
-        let draining = self.drain.draining() || (binding.is_none() && self.flights.retiring());
+        // Local and fixed-peer calls may have no membership gate. Check
+        // this activation even when the caller still sees an open route.
+        let level = self.drain.level.load(Ordering::Acquire);
+        let draining = !rules::member_call_allowed(
+            level != OPEN || self.flights.retiring(),
+            level != CLOSED,
+            binding.is_some(),
+        );
         if !rules::route_allowed(
             self.pool.methods.contains_key(method),
             instance == self.id,

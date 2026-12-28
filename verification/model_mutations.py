@@ -492,6 +492,7 @@ FAULTS = [
     ("ReferenceReservations", "keep expired at capacity", "ReclaimsExpiredCapacity"),
     ("ReferenceReservations", "keep old active grants", "WireBound"),
     ("ReferenceReservations", "keep old reservations", "WireBound"),
+    ("RetirementReceipts", "ignore later retirement", "NoEarlyHostReceipt"),
     ("RetirementReceipts", "idle counts as published", "NoEarlyHostReceipt"),
     ("RetirementReceipts", "empty collection skips failure", "NoSilentHostFailure"),
     ("RetirementReceipts", "filter away the latest failure", "NoSilentHostFailure"),

@@ -527,7 +527,13 @@ async fn local_affinity_protects_both_typed_entry_points() -> Result<()> {
         err.downcast_ref::<AffinityError>(),
         Some(&AffinityError::Closed)
     );
+    assert_eq!(request("doc", Use::Ordinary(id.clone())).await?, "local");
     gates[0].stop_new_bindings();
+    let err = request("doc", Use::Ordinary(id.clone())).await.unwrap_err();
+    assert_eq!(
+        err.downcast_ref::<RouteError>(),
+        Some(&RouteError::Draining)
+    );
     // The probes coalesce briefly. The next membership revision must mark
     // the existing owner ineligible for new work while continuations succeed.
     timeout(Duration::from_secs(2), async {

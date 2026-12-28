@@ -632,9 +632,17 @@ async fn explicit_route_uses_the_declared_method_and_never_falls_back() -> Resul
             .await
             .is_err()
     );
-    drain.begin();
+    // The caller still has the pre-drain view. The fixed peer must
+    // reject this unbound call before a watcher receives the new view.
+    drain.stop_new_bindings();
+    let err = api.direct(id.clone(), "late".into()).await.unwrap_err();
+    assert_eq!(
+        err.downcast_ref::<RouteError>(),
+        Some(&RouteError::Draining)
+    );
     let change = timeout(Duration::from_secs(3), api.watch(view.clone())).await??;
     assert!(change.revision > view.revision && change.candidates[0].draining);
+    drain.begin();
     assert!(api.direct(id, "two".into()).await.is_err());
     Ok(())
 }

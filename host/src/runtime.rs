@@ -526,9 +526,9 @@ impl Host {
                     .min()
                 {
                     self.kernel.wait_reclaimed_at(&view, revision).await?;
-                    if revision == through {
-                        break;
-                    }
+                    // Keep the wait bound fixed, but refresh even after the
+                    // last receipt. A target refresh may have retired another
+                    // view while we waited. Never acknowledge it as complete.
                     let mut next = self.kernel.collect_retired_async().await;
                     retired.cleaned.append(&mut next.cleaned);
                     retired.pending = next.pending;
@@ -568,6 +568,9 @@ impl Host {
         }
         if let Some(failure) = failure {
             return Err(format!("retirement failed, inspect status: {failure:?}").into());
+        }
+        if retired.pending != 0 || !retired.pending_retirements.is_empty() {
+            return Err(format!("retirement incomplete, inspect status: {retired:?}").into());
         }
         Ok(())
     }
@@ -878,6 +881,56 @@ mod retirement_tests {
         waiting.await?;
         assert_eq!(runtime.kernel.scope_usage(scope).unwrap().retirements, 0);
         assert_eq!(disposals.load(Ordering::Relaxed), 1);
+        runtime.shutdown().await
+    }
+
+    #[tokio::test]
+    async fn collector_reports_later_retirement_pending_at_the_last_receipt() -> Result<()> {
+        let mut builder = host::builder();
+        let (first, wait_first) = tokio::sync::oneshot::channel::<()>();
+        let (second, wait_second) = tokio::sync::oneshot::channel::<()>();
+        for (name, wait) in [("first", wait_first), ("second", wait_second)] {
+            let gate = Mutex::new(Some(wait));
+            host::register(&mut builder, plugin_sdk::Manifest::new(name), move |ctx| {
+                let wait = gate.lock().unwrap().take().unwrap();
+                ctx.defer_async(move |_| {
+                    Box::pin(async move {
+                        wait.await?;
+                        Ok(())
+                    })
+                });
+                Ok(())
+            })?;
+        }
+        let mut runtime = Host::start(None).await?;
+        runtime.kernel = Engine::Local(builder.build());
+        let scope = runtime.scope();
+        runtime
+            .kernel
+            .set_target_async(scope, Target::from_ids(&["first"]))
+            .await?;
+        let mut cx = Context::from_waker(Waker::noop());
+        let mut older = Box::pin(
+            runtime
+                .kernel
+                .set_target_async(scope, Target::from_ids(&["second"])),
+        );
+        assert!(older.as_mut().poll(&mut cx).is_pending());
+        let mut waiting = Box::pin(runtime.collect());
+        assert!(waiting.as_mut().poll(&mut cx).is_pending());
+
+        // Publish another retirement after the collector captured its prefix.
+        let mut newer = Box::pin(runtime.kernel.set_target_async(scope, Target::default()));
+        assert!(newer.as_mut().poll(&mut cx).is_pending());
+        first.send(()).unwrap();
+        older.await?;
+        let error = waiting.await.unwrap_err();
+        assert!(error.to_string().contains("retirement incomplete"));
+        assert_eq!(runtime.kernel.scope_usage(scope).unwrap().retirements, 1);
+
+        second.send(()).unwrap();
+        newer.await?;
+        runtime.collect().await?;
         runtime.shutdown().await
     }
 

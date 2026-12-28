@@ -17,7 +17,7 @@ Callbacks == {"listener", "notification"}
 
 Init ==
     /\ cleanup!Init /\ mode \in {"kernel", "peer"}
-    /\ observer = [phase |-> "idle", through |-> 0, original |-> 0, sampledFailure |-> 0,
+    /\ observer = [phase |-> "idle", through |-> 0, original |-> 0, sampledFailure |-> 0, laterPending |-> FALSE,
                    registered |-> FALSE, cancelled |-> FALSE, ticks |-> 0]
     /\ lastFailure = 0
     /\ \E grant \in BOOLEAN :
@@ -70,6 +70,8 @@ ObserveResult ==
     /\ observer.phase \in {"collect", "waiting"}
     /\ (Pending(observer.through) = {} \/ Fault = "idle counts as published")
     /\ LET errors == Failures(observer.through)
+           later == Pending(2) \ Pending(observer.through) # {}
+           incomplete == later /\ Fault # "ignore later retirement"
            failure ==
                IF Fault = "empty collection skips failure" /\ observer.phase = "collect"
                THEN 0
@@ -77,7 +79,8 @@ ObserveResult ==
                        /\ lastFailure \notin errors
                     THEN 0 ELSE lastFailure
        IN observer' = [observer EXCEPT
-                        !.phase = IF failure # 0 THEN "error" ELSE "ok",
+                        !.laterPending = later,
+                        !.phase = IF failure # 0 \/ incomplete THEN "error" ELSE "ok",
                         !.sampledFailure = lastFailure,
                         !.registered = FALSE]
     /\ UNCHANGED <<mode, active, held, retired, stack, claimed, failed, finished,
@@ -178,6 +181,7 @@ TypeOK ==
     /\ observer.phase \in {"idle", "work", "collect", "waiting", "ok", "error",
                           "cancelled", "timeout"}
     /\ observer.through \in 0..2 /\ observer.original \in 0..2 /\ observer.ticks \in 0..2
+    /\ observer.laterPending \in BOOLEAN
     /\ observer.sampledFailure \in 0..2
     /\ <<observer.registered, observer.cancelled>> \in BOOLEAN \X BOOLEAN
     /\ peer.phase \in {"live", "withdrawn", "cleaning", "closed"}
@@ -186,7 +190,7 @@ TypeOK ==
     /\ <<peer.approved, peer.failed, peer.ingressExact, peer.sendExact>>
        \in BOOLEAN \X BOOLEAN \X BOOLEAN \X BOOLEAN
 
-NoEarlyHostReceipt == observer.phase = "ok" => Pending(observer.through) = {}
+NoEarlyHostReceipt == observer.phase = "ok" => Pending(observer.through) = {} /\ ~observer.laterPending
 NoSilentHostFailure == observer.phase = "ok" =>
     Failures(observer.through) = {} /\ observer.sampledFailure = 0
 FixedWait == observer.through = observer.original

@@ -160,6 +160,9 @@ proofs = ["bridge: accept a handshake begun before suspension", "bridge: allow o
 # atomic same-directory rename and no rollback. BindingStorage is private to
 # route adapters. Both controllers must see the same winner; loss of the file
 # must not create a fresh key, allow a stale write or block ordinary reads.
+# Provider delivery checks the local gate even with a stale client view.
+# local_affinity_protects_both_typed_entry_points and explicit_route_uses_the_declared_method_and_never_falls_back
+# reject unbound calls during drain. Only valid continuations may enter.
 # Peer-enabled Profiles choose one approved source. Built-in discovery is
 # resident for the Bridge lifetime. Kubernetes requires a blocking pool.
 # network::discovery_tests rejects conflicting configuration and verifies
@@ -228,6 +231,9 @@ paths = ["bridge/src/references*", "bridge/src/relay*", "bridge/src/catalog.rs",
 models = ["ReferenceGrants", "ReferenceReservations", "RelayReferenceGrants"]
 
 [contract.host_retirement]
+# The host waits for a fixed prefix. A later retirement still pending at
+# the final collection must not yield a successful lifecycle receipt.
+# See collector_reports_later_retirement_pending_at_the_last_receipt.
 requirements = [1, 2, 5, 8, 11]
 paths = ["host/src/runtime.rs", "src/runtime/reaper.rs", "src/runtime.rs",
          "bridge/src/routing/handoff.rs", "bridge/cordis/index.mjs", "bridge/verification/cordis-unload.test.mjs"]
