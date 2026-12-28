@@ -2,7 +2,7 @@
 //! snapshot, with waits still performed on the kernel's cancellable clock.
 use plugin_abi::{
     InstanceId,
-    view::{CallInfo, Tags},
+    view::{CallInfo, Options, Tags},
 };
 use plugin_sdk::{Call, Ctx};
 use std::{sync::Arc, time::Instant};
@@ -27,16 +27,31 @@ pub(super) fn info(ctx: &Ctx<'_, Call>) -> CallInfo {
         tags: ctx.call_attachment::<Arc<Tags>>().cloned(),
     }
 }
+// Keep only the final view across a nested call, not a copy for each option.
+pub(super) fn derive<'c>(ctx: &Ctx<'c, Call>, options: Options) -> Option<Ctx<'c, Call>> {
+    let mut view = options
+        .deadline
+        .map(|at| ctx.with_timeout(at.saturating_duration_since(Instant::now())));
+    if let Some(bytes) = options.bytes {
+        view = Some(view.as_ref().unwrap_or(ctx).with_payload_floor(bytes));
+    }
+    if let Some(tags) = options.tags {
+        view = Some(view.as_ref().unwrap_or(ctx).with_call_attachment(tags));
+    }
+    view
+}
+
 pub(super) async fn wait(
     ctx: &Ctx<'_, Call>,
     until: Instant,
     deadline: Option<Instant>,
 ) -> plugin_abi::StartResult {
     let limited = deadline.map(|d| ctx.with_timeout(d.saturating_duration_since(Instant::now())));
-    limited
-        .as_ref()
-        .unwrap_or(ctx)
-        .timeout(until.saturating_duration_since(Instant::now()))
+    wait_on(limited.as_ref().unwrap_or(ctx), until).await
+}
+
+pub(super) async fn wait_on(ctx: &Ctx<'_, Call>, until: Instant) -> plugin_abi::StartResult {
+    ctx.timeout(until.saturating_duration_since(Instant::now()))
         .await
         .map_err(|e| e.to_string())
 }

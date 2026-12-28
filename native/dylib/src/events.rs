@@ -3,6 +3,7 @@
 //! Synchronous re-entry borrows the current frame instead of queueing a request
 //! back to a worker that may already be servicing the outer call.
 use super::{Contracts, Description, Proxy, Resolution};
+use futures_util::TryFutureExt;
 use kernel::{TopicContract, TopicId};
 use plugin_abi::{
     events::{
@@ -521,7 +522,14 @@ impl<'c, C: Borrow<CallCtx<'c>> + Send + Sync> Portal for Frame<'_, 'c, C> {
         at: std::time::Instant,
         deadline: Option<std::time::Instant>,
     ) -> ServiceFuture<'_, Guest<()>> {
-        Box::pin(super::request::wait(self.view(), at, deadline))
+        // The guest passes the effective deadline back, even when it did
+        // not add a timeout. Borrow that same cancellable view in this case.
+        let ctx = self.view();
+        if deadline.is_none() || deadline == ctx.deadline() {
+            Box::pin(super::request::wait_on(ctx, at))
+        } else {
+            Box::pin(super::request::wait(ctx, at, deadline))
+        }
     }
     fn limited(&self, timeout: Option<Duration>, bytes: Option<usize>) -> Box<dyn Portal + '_> {
         let ctx = match timeout {
@@ -611,12 +619,15 @@ impl<'c, C: Borrow<CallCtx<'c>> + Send + Sync> Portal for Frame<'_, 'c, C> {
         payload: Value,
         options: plugin_abi::view::Options,
     ) -> ServiceFuture<'a, Guest<Value>> {
-        Box::pin(async move {
-            self.owner
-                .dependency(self.view(), key, method, payload, options)
-                .await
-                .map_err(err)
-        })
+        let call = Proxy::import_request(
+            &self.owner.imports,
+            self.view(),
+            key,
+            method,
+            payload,
+            options,
+        );
+        Box::pin(call.map_err(err))
     }
     fn endpoint(&self, spec: &EventShape) -> Guest<Box<dyn Endpoint + '_>> {
         let d = self.contract(spec)?;

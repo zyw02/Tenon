@@ -128,7 +128,9 @@ impl Proxy {
                 tokio::select! {
                     biased;
                     _ = result.closed() => (),
-                    value = self.dependency(&scoped, &service, borrowed(&method), payload, options) => {
+                    value = Self::import_request(
+                        &self.imports, &scoped, &service, borrowed(&method), payload, options,
+                    ) => {
                         let _ = result.send(value.map_err(|e| e.to_string()));
                     }
                 }
