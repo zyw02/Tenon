@@ -247,7 +247,7 @@ pub async fn request_named(
     ctx: &Ctx<'_, Call>,
     validate: impl FnOnce(&str, &Value) -> Result<&'static str>,
     method: &str,
-    payload: Value,
+    mut payload: Value,
 ) -> Result<Value> {
     let name = validate(method, &payload)?;
     let bytes = request_charge(method, &payload)?
@@ -256,7 +256,9 @@ pub async fn request_named(
         .invoke_named_charged_async::<IncrementalServiceService, _>(
             name,
             bytes,
-            move |api, call| api.__plugin_request(call, method.to_owned(), payload),
+            // The one-shot dispatch borrows its inputs while queued. Move the
+            // payload into the provider only after admission.
+            |api, call| api.__plugin_request(call, method.to_owned(), payload.take()),
         )
         .await?
         .ok_or("incremental dependency unavailable")?

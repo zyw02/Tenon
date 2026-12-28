@@ -1151,21 +1151,24 @@ impl Proxy {
 
     fn invoke_request<'a, 'c: 'a>(
         &'a self,
-        ctx: impl Borrow<Ctx<'c, Call>> + Send + 'a,
+        ctx: impl Borrow<Ctx<'c, Call>> + Send + Sync + 'a,
         service: &'static str,
         method: impl FnOnce(&Value) -> Result<Cow<'static, str>> + Send + 'a,
         payload: Value,
     ) -> ServiceFuture<'a, Result<Value>> {
+        // Capture the view in its final frame instead of retaining both a
+        // context and a frame borrowing that context across suspension.
+        // Frame construction is inert. Only the first poll enters the image.
         // Private overrides run inline: they may be called from the
         // same owner's current operation. A new public value inherits
         // the original scheduling path, including after ctx.set().
         if let Some(implementation) = &self.implementation
             && (self.scope.direct() || self.imports.contains_key(service))
         {
+            let frame = events::Frame::new(self, ctx);
             return Box::pin(async move {
                 let method = method(&payload)?;
-                let _flight = self.instance.enter_image(false)?;
-                let frame = events::Frame::new(self, ctx.borrow());
+                let _flight = frame.owner.instance.enter_image(false)?;
                 Ok(plugin_abi::services::Routes::invoke_local(
                     implementation.as_ref(),
                     &frame,
@@ -1176,11 +1179,11 @@ impl Proxy {
             });
         }
         if self.scope.direct() {
+            let frame = events::Frame::new(self, ctx);
             return Box::pin(async move {
                 let method = method(&payload)?;
-                let _flight = self.instance.enter_image(false)?;
-                let routes = self.routes.upgrade().ok_or("retired plugin image")?;
-                let frame = events::Frame::new(self, ctx.borrow());
+                let _flight = frame.owner.instance.enter_image(false)?;
+                let routes = frame.owner.routes.upgrade().ok_or("retired plugin image")?;
                 Ok(routes.invoke(&frame, service, &method, payload).await?)
             });
         }

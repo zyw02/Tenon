@@ -671,56 +671,83 @@ impl CallContext<'_> {
     /// borrowed call continues to pin its original instance and admission.
     #[doc(hidden)]
     #[cfg(feature = "ctx")]
-    pub async fn wait_until(&self, due: Instant, limit: Option<Instant>) -> Result<(), CallError> {
-        let ServiceAccess::Committed(view) = self.access else {
-            return Err(CallError::TaskOutsideCall);
-        };
+    pub fn wait_until(
+        &self,
+        due: Instant,
+        limit: Option<Instant>,
+    ) -> impl Future<Output = Result<(), CallError>> + Unpin {
+        // Only the independently cancellable subtree needs a pinned child.
+        // A plain call owns its two registrations inline, without borrowing
+        // either across a poll. The SDK can then poll this wait by value.
+        enum Wait<'a> {
+            Child(crate::ServiceFuture<'a, Result<(), CallError>>),
+            Direct(Option<Waiting<'a>>, CallWait<'a>),
+        }
         let limit = match limit {
             Some(at) => self.request.options.with_deadline(at).deadline,
             None => self.request.options.deadline,
         };
-        if self.branch_tasks().is_some() || self.private_parent().is_some() {
-            // Keep a real child in a subtree that can be joined or cancelled
-            // independently. Keep its larger future off the common call path.
-            return Box::pin(async {
-                let mut scope = self.task_scope()?;
-                scope.request.options.deadline = limit;
-                scope.wait_until(Some(due)).await
-            })
-            .await;
-        }
-        let (owner, pool) = view.task_origin(self.component());
-        let mut target = CallWait {
-            tree: Tree::for_owner(owner, pool),
-            owner,
-            ticket: None,
-        };
-        let mut waiting: Option<Waiting<'_>> = None;
+        let mut state = None;
         poll_fn(move |cx| {
-            if limit.is_some_and(|at| Instant::now() >= at) {
-                return Poll::Ready(Err(ScheduleError::DeadlineExceeded.into()));
-            }
-            if self.request.signal.is_some_and(|s| s.cancelled()) {
-                return Poll::Ready(Err(ScheduleError::Cancelled.into()));
-            }
-            let wait = match &mut waiting {
+            let current = match &mut state {
                 Some(wait) => wait,
                 None => {
-                    target.watch(cx.waker())?;
-                    waiting.insert(Waiting::new(
-                        self.request.inline,
-                        Some(due),
-                        limit,
-                        cx.waker(),
-                    ))
+                    let ServiceAccess::Committed(view) = self.access else {
+                        return Poll::Ready(Err(CallError::TaskOutsideCall));
+                    };
+                    if self.branch_tasks().is_some() || self.private_parent().is_some() {
+                        state.insert(Wait::Child(Box::pin(async move {
+                            let mut scope = self.task_scope()?;
+                            scope.request.options.deadline = limit;
+                            scope.wait_until(Some(due)).await
+                        })))
+                    } else {
+                        let (owner, pool) = view.task_origin(self.component());
+                        let target = CallWait {
+                            tree: Tree::for_owner(owner, pool),
+                            owner,
+                            ticket: None,
+                        };
+                        state.insert(Wait::Direct(None, target))
+                    }
                 }
             };
-            if owner.is_cancelled() {
-                return Poll::Ready(Err(ScheduleError::Cancelled.into()));
+            let result = match current {
+                Wait::Child(child) => child.as_mut().poll(cx),
+                Wait::Direct(waiting, target) => {
+                    let owner = target.owner;
+                    if limit.is_some_and(|at| Instant::now() >= at) {
+                        Poll::Ready(Err(ScheduleError::DeadlineExceeded.into()))
+                    } else if self.request.signal.is_some_and(|s| s.cancelled()) {
+                        Poll::Ready(Err(ScheduleError::Cancelled.into()))
+                    } else {
+                        let wait = match waiting {
+                            Some(wait) => wait,
+                            None => {
+                                target.watch(cx.waker())?;
+                                waiting.insert(Waiting::new(
+                                    self.request.inline,
+                                    Some(due),
+                                    limit,
+                                    cx.waker(),
+                                ))
+                            }
+                        };
+                        if owner.is_cancelled() {
+                            Poll::Ready(Err(ScheduleError::Cancelled.into()))
+                        } else {
+                            wait.poll(cx.waker(), owner, limit, |w| target.watch(w))
+                        }
+                    }
+                }
+            };
+            // A completed future can be retained by the caller. Release
+            // both the timer and the owner ticket before reporting completion.
+            if result.is_ready() {
+                state = None;
             }
-            wait.poll(cx.waker(), owner, limit, |w| target.watch(w))
+            result
         })
-        .await
     }
 }
 
@@ -1357,6 +1384,39 @@ fn only_live_finite_waits_count_toward_the_current_call() {
         drop(b);
         assert_eq!(count(), 0);
         assert_eq!(hint(), u32::MAX);
+    });
+}
+
+#[cfg(all(test, feature = "ctx"))]
+#[test]
+fn moving_a_parked_call_wait_keeps_one_live_registration() {
+    use std::pin::Pin;
+    use std::task::Context;
+    use std::time::Duration;
+
+    with_clock_call(|kernel, ctx| {
+        let live = || {
+            ctx.request
+                .inline
+                .unwrap()
+                .clock_waits
+                .load(Ordering::Relaxed)
+        };
+        let mut cx = Context::from_waker(Waker::noop());
+        let mut wait = ctx.wait_until(Instant::now() + Duration::from_secs(60), None);
+        assert_eq!(live(), 0);
+        assert!(Pin::new(&mut wait).poll(&mut cx).is_pending());
+        assert_eq!(live(), 1);
+        let mut moved = Box::new(wait);
+        assert!(Pin::new(&mut *moved).poll(&mut cx).is_pending());
+        assert_eq!(live(), 1);
+        kernel.close_scope("app");
+        assert_eq!(
+            Pin::new(&mut *moved).poll(&mut cx),
+            Poll::Ready(Err(CallError::Scheduling(ScheduleError::Cancelled)))
+        );
+        assert_eq!(live(), 0);
+        drop(moved);
     });
 }
 

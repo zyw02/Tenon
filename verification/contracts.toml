@@ -96,6 +96,8 @@ suites = ["ctx", "inline_events", "extension_contract"]
 # addons exercises both owner and direct dispatch. Unpolled writes must not
 # mutate, expired waits must fail and dropped waits must not block teardown.
 # A finite first poll registers once. A repoll can migrate to another task.
+# Moving an inline timer must preserve a single live wait. The owner may
+# withdraw while it is parked. Require zero live waits on Ready before Drop.
 # Named delivery reuses the selected binding only within one request. The
 # final admission check must still reject withdrawal during a queued call.
 requirements = [1, 4, 5, 6, 9, 11]

@@ -321,22 +321,29 @@ impl<'call> Ctx<'call, Call> {
     /// Same-process transport carries monotonic instants. Preserve both
     /// the requested wake and any shorter deadline across the boundary.
     #[doc(hidden)]
-    pub async fn wait_until(ctx: &Self, end: Instant, limit: Option<Instant>) -> Result<()> {
-        let mut alarm = std::pin::pin!(ctx.0.wait_until(end, limit));
-        poll_fn(|cx| {
+    pub fn wait_until(
+        ctx: &Self,
+        end: Instant,
+        limit: Option<Instant>,
+    ) -> impl Future<Output = Result<()>> {
+        let mut alarm = Some(ctx.0.wait_until(end, limit));
+        poll_fn(move |cx| {
             // The wire endpoint wakes this operation on explicit cancellation.
             // Check before re-parking a long wait on the shared kernel clock.
             if ctx.deadline().is_some_and(|at| Instant::now() >= at)
                 || limit.is_some_and(|at| Instant::now() >= at)
             {
+                alarm.take();
                 return Poll::Ready(Err(ScheduleError::DeadlineExceeded.into()));
             }
             if ctx.cancelled() {
+                alarm.take();
                 return Poll::Ready(Err(ScheduleError::Cancelled.into()));
             }
-            alarm.as_mut().poll(cx).map_err(Into::into)
+            std::pin::Pin::new(alarm.as_mut().expect("poll after cancellation"))
+                .poll(cx)
+                .map_err(Into::into)
         })
-        .await
     }
     /// Cordis timeout(delay) on a call returns a cancellable wait.
     pub async fn timeout(&self, delay: Duration) -> Result<()> {
