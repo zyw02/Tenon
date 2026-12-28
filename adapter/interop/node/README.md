@@ -49,7 +49,10 @@ The fifth argument is only needed when the fourth argument is an options
 object. Do not put `version` inside that object. The default version is `1.0`.
 Options are `signal`, `timeoutMs` (default 30000, or `Infinity` for no local
 deadline), and `parentRequestId`. A timeout or abort removes the local pending
-entry and sends an advisory `cancel`; a later response is ignored. Inside a
+entry and sends an advisory `cancel` with `reason` set to `"deadline_exceeded"`
+or `"cancelled"` respectively; a later response is ignored. Incoming cancels
+may omit `reason` for legacy explicit cancellation (`"cancelled"`); the first
+abort reason is never overwritten by a later cancel or timer. Inside a
 handler, an `AsyncLocalStorage` scope makes nested `request` and `requestSync`
 calls inherit the current `requestId` as `parentRequestId`. Their absolute
 deadline is the earlier of the parent deadline and the newly requested timeout;

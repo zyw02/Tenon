@@ -22,8 +22,8 @@ use uuid::Uuid;
 use crate::{
     CallOptions, Contract, ContractInvoker, InteropError, Result, RoutedCall, WorkerSpec,
     protocol::{
-        Cancel, Channel, Frame, Hello, Request, ResponseStatus, WRITER_CAPACITY, read_frame,
-        response, validate_frame, write_frame,
+        Cancel, CancelReason, Channel, Frame, Hello, Request, ResponseStatus, WRITER_CAPACITY,
+        read_frame, response, validate_frame, write_frame,
     },
     reference::{ReferenceGrants, ReferenceKind, reference_from_value},
 };
@@ -673,7 +673,12 @@ impl InteropInner {
                 .expect("cancel target poisoned")
                 .take()
             {
-                send_cancel(&target.worker, &target.request_id, target.channel);
+                send_cancel(
+                    &target.worker,
+                    &target.request_id,
+                    target.channel,
+                    CancelReason::Cancelled,
+                );
             }
         }
         let replaced = self
@@ -1557,7 +1562,12 @@ async fn handle_frame(
                     .expect("cancel target poisoned")
                     .as_ref()
             {
-                send_cancel(&target.worker, &target.request_id, target.channel);
+                send_cancel(
+                    &target.worker,
+                    &target.request_id,
+                    target.channel,
+                    cancel.reason.unwrap_or(CancelReason::Cancelled),
+                );
             }
             Ok(())
         }
@@ -1637,7 +1647,7 @@ async fn send_request(
                 .lock()
                 .expect("pending poisoned")
                 .remove(&request_id);
-            send_cancel(worker, &request_id, channel);
+            send_cancel(worker, &request_id, channel, CancelReason::DeadlineExceeded);
             Err(InteropError::new(
                 "deadline_exceeded",
                 "provider did not respond before its deadline",
@@ -1658,13 +1668,19 @@ fn channel_sender(worker: &WorkerControl, channel: Channel) -> Result<mpsc::Send
         .ok_or_else(|| InteropError::unavailable("worker channel is closed"))
 }
 
-fn send_cancel(worker: &Arc<WorkerControl>, request_id: &str, channel: Channel) {
+fn send_cancel(
+    worker: &Arc<WorkerControl>,
+    request_id: &str,
+    channel: Channel,
+    reason: CancelReason,
+) {
     if let Ok(sender) = channel_sender(worker, channel) {
         let _ = sender.try_send(Frame::Cancel(Cancel {
             v: 1,
             worker: worker.id.clone(),
             epoch: worker.epoch,
             request_id: request_id.into(),
+            reason: Some(reason),
         }));
     }
 }

@@ -16,6 +16,7 @@ import {
 export const kEndpointState = Symbol("aios.interop.endpoint.state");
 
 const DEFAULT_TIMEOUT_MS = 30_000;
+const CANCEL_REASONS = new Set(["cancelled", "deadline_exceeded"]);
 
 class ControlConnection {
   #socket;
@@ -316,16 +317,23 @@ export async function connectEndpoint({
       abortReason: undefined,
       timer: undefined,
     };
+    request.abortRequest = reason => {
+      if (request.abortReason !== undefined) return;
+      request.abortReason = reason;
+      clearTimeout(request.timer);
+      request.timer = undefined;
+      controller.abort(protocolError(reason, reason === "deadline_exceeded"
+        ? "Request deadline exceeded" : "Request cancelled", {
+        stage: "execution",
+        started: true,
+        name: "AbortError",
+      }));
+    };
     active.set(frame.requestId, request);
     if (frame.deadline !== undefined) {
       request.timer = setTimeout(() => {
         if (active.get(frame.requestId) !== request) return;
-        request.abortReason = "deadline";
-        controller.abort(protocolError("deadline_exceeded", "Request deadline exceeded", {
-          stage: "execution",
-          started: true,
-          name: "AbortError",
-        }));
+        request.abortRequest("deadline_exceeded");
       }, Math.max(0, frame.deadline - Date.now()));
     }
 
@@ -349,7 +357,7 @@ export async function connectEndpoint({
         let fallback;
         if (request.abortReason && (error === controller.signal.reason || error.name === "AbortError")) {
           fallback = {
-            code: request.abortReason === "deadline" ? "deadline_exceeded" : "cancelled",
+            code: request.abortReason,
             stage: "execution",
             started: true,
           };
@@ -426,14 +434,15 @@ export async function connectEndpoint({
         startRequest(frame, channel);
         return;
       case "cancel": {
+        if (frame.reason !== undefined && !CANCEL_REASONS.has(frame.reason)) {
+          throw protocolError("invalid_request", "Cancel reason must be cancelled or deadline_exceeded", {
+            stage: "admission",
+            started: false,
+          });
+        }
         const request = active.get(frame.requestId);
         if (!request) return;
-        request.abortReason = "cancel";
-        request.controller.abort(protocolError("cancelled", "Request cancelled", {
-          stage: "execution",
-          started: true,
-          name: "AbortError",
-        }));
+        request.abortRequest(frame.reason ?? "cancelled");
         return;
       }
       case "bye":
@@ -538,21 +547,21 @@ export async function connectEndpoint({
         timer: undefined,
         onAbort: undefined,
       };
-      const settleLocally = error => {
+      const settleLocally = (error, reason) => {
         if (!pending.delete(requestId)) return;
         clearTimeout(entry.timer);
         entry.signal?.removeEventListener("abort", entry.onAbort);
-        bestEffort(() => sendControl({ kind: "cancel", requestId }));
+        bestEffort(() => sendControl({ kind: "cancel", requestId, reason }));
         reject(error);
       };
-      entry.onAbort = () => settleLocally(abortError(entry.signal.reason));
+      entry.onAbort = () => settleLocally(abortError(entry.signal.reason), "cancelled");
       pending.set(requestId, entry);
       if (call.deadline !== undefined) {
         entry.timer = setTimeout(() => {
           settleLocally(protocolError("deadline_exceeded", `Request ${requestId} timed out`, {
             stage: "execution",
             started: true,
-          }));
+          }), "deadline_exceeded");
         }, Math.max(0, call.deadline - Date.now()));
       }
       call.signal?.addEventListener("abort", entry.onAbort, { once: true });
@@ -610,7 +619,7 @@ export async function connectEndpoint({
       let observed = Atomics.load(syncSignal, 0);
       while (true) {
         if (call.signal?.aborted) {
-          bestEffort(() => writeSync({ kind: "cancel", requestId }));
+          bestEffort(() => writeSync({ kind: "cancel", requestId, reason: "cancelled" }));
           throw abortError(call.signal.reason);
         }
         const response = syncResponses.get(requestId);
@@ -631,7 +640,7 @@ export async function connectEndpoint({
         }
         const remaining = call.deadline === undefined ? 10_000 : call.deadline - Date.now();
         if (remaining <= 0) {
-          bestEffort(() => writeSync({ kind: "cancel", requestId }));
+          bestEffort(() => writeSync({ kind: "cancel", requestId, reason: "deadline_exceeded" }));
           throw protocolError("deadline_exceeded", `Synchronous request ${requestId} timed out`, {
             stage: "execution",
             started: true,

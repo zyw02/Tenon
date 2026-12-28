@@ -44,9 +44,17 @@ M0 codes include `invalid_request`, `unsupported`, `permission_denied`,
 `deadline_exceeded`, `cancelled`, `outcome_unknown`, `queue_full`, `too_large`,
 and `internal`.
 
-`cancel` has only the common fields and `requestId`. Cancellation is advisory;
-a response still determines completion. A cancel for an already completed or
-unknown request is ignored.
+`cancel` has the common fields, `requestId`, and an optional `reason` whose only
+wire values are `"cancelled"` and `"deadline_exceeded"`. An omitted `reason`
+means `"cancelled"`, preserving legacy explicit-cancellation frames; any other
+value (including JSON `null`) fails closed and closes the receiving connection.
+JS caller timeouts and Rust host request timeouts send `"deadline_exceeded"`,
+while AbortSignal and explicit cancellation send `"cancelled"`. The first abort
+reason sticks: a later cancel or local timer cannot overwrite an already-aborted
+request's signal or fallback terminal code. Cancellation is advisory; a
+response still determines completion. A valid cancel for an already completed
+or unknown request is ignored. These rules apply equally to `control` and
+`sync` channels.
 
 ## Contracts, not arbitrary forwarding
 

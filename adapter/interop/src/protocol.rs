@@ -1,4 +1,4 @@
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
 
@@ -61,6 +61,13 @@ pub struct Request {
     pub sync: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CancelReason {
+    Cancelled,
+    DeadlineExceeded,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Cancel {
     pub v: u32,
@@ -68,6 +75,21 @@ pub struct Cancel {
     pub epoch: u64,
     #[serde(rename = "requestId")]
     pub request_id: String,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_cancel_reason",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub reason: Option<CancelReason>,
+}
+
+fn deserialize_cancel_reason<'de, D>(
+    deserializer: D,
+) -> std::result::Result<Option<CancelReason>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    CancelReason::deserialize(deserializer).map(Some)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -237,5 +259,62 @@ mod tests {
         let value = serde_json::to_value(frame).unwrap();
         assert!(value.get("parentRequestId").is_none());
         assert!(value.get("deadline").is_none());
+    }
+
+    #[test]
+    fn cancel_reason_is_bounded_optional_and_strictly_typed() {
+        let legacy: Frame = serde_json::from_value(serde_json::json!({
+            "v": 1,
+            "kind": "cancel",
+            "worker": "a",
+            "epoch": 1,
+            "requestId": "request-1"
+        }))
+        .expect("legacy cancel without a reason is explicit cancellation");
+        assert!(matches!(legacy, Frame::Cancel(Cancel { reason: None, .. })));
+        assert!(
+            serde_json::to_value(legacy)
+                .unwrap()
+                .get("reason")
+                .is_none()
+        );
+
+        for (wire, expected) in [
+            ("cancelled", CancelReason::Cancelled),
+            ("deadline_exceeded", CancelReason::DeadlineExceeded),
+        ] {
+            let decoded: Frame = serde_json::from_value(serde_json::json!({
+                "v": 1,
+                "kind": "cancel",
+                "worker": "a",
+                "epoch": 1,
+                "requestId": "request-1",
+                "reason": wire
+            }))
+            .unwrap();
+            assert!(
+                matches!(decoded, Frame::Cancel(Cancel { reason: Some(reason), .. }) if reason == expected)
+            );
+            let encoded = serde_json::to_value(&decoded).unwrap();
+            assert_eq!(encoded["reason"], wire);
+        }
+
+        for invalid in ["deadline", "cancel", "", "future_reason"]
+            .into_iter()
+            .map(Value::from)
+            .chain([Value::Null, Value::from(1), Value::from(true)])
+        {
+            assert!(
+                serde_json::from_value::<Frame>(serde_json::json!({
+                    "v": 1,
+                    "kind": "cancel",
+                    "worker": "a",
+                    "epoch": 1,
+                    "requestId": "request-1",
+                    "reason": invalid
+                }))
+                .is_err()
+            );
+        }
     }
 }

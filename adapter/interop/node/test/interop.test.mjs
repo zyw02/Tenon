@@ -12,6 +12,14 @@ import { createEndpointPair, createSyncProviderPair } from "./host.mjs";
 
 const TEST_OPTIONS = { timeout: 5_000, concurrency: false };
 
+async function waitFor(predicate, timeoutMs = 2_000) {
+  const end = Date.now() + timeoutMs;
+  while (!await predicate()) {
+    if (Date.now() >= end) throw new Error("Timed out waiting for test condition");
+    await delay(2);
+  }
+}
+
 test("async and sync calls carry versions, deadlines, and BigInt values", TEST_OPTIONS, async t => {
   const { host, a } = await createSyncProviderPair(t);
   await host.provide("meta", "b");
@@ -258,6 +266,9 @@ test("timeout sends cancel and a late response does not poison the channel", TES
     error => error.code === "deadline_exceeded",
   );
   assert.equal(await cancelled, "deadline_exceeded");
+  await waitFor(() => host.received.some(entry => entry.source === "a" && entry.frame.kind === "cancel"));
+  const cancelFrame = host.received.find(entry => entry.source === "a" && entry.frame.kind === "cancel");
+  assert.equal(cancelFrame?.frame.reason, "deadline_exceeded");
   await delay(90);
   assert.deepEqual(await a.request("slow", "healthy", { still: "open" }), { still: "open" });
 });
@@ -282,8 +293,153 @@ test("AbortSignal cancellation settles locally and aborts the remote handler", T
   setTimeout(() => controller.abort(), 10);
   await assert.rejects(pending, error => error.name === "AbortError" && error.code === "cancelled");
   assert.equal(await cancelled, "cancelled");
+  await waitFor(() => host.received.some(entry => entry.source === "a" && entry.frame.kind === "cancel"));
+  const cancelFrame = host.received.find(entry => entry.source === "a" && entry.frame.kind === "cancel");
+  assert.equal(cancelFrame?.frame.reason, "cancelled");
   await delay(20);
   assert.equal(await a.request("work", "healthy", null), "healthy");
+});
+
+test("cancel reasons preserve terminal codes in both arrival orders and legacy frames", TEST_OPTIONS, async t => {
+  const { host, a, handlersB } = await createEndpointPair(t);
+  const entries = new Map();
+  handlersB.set("race.wait", (payload, context) => {
+    let reject;
+    const done = new Promise((resolve, rejectPromise) => {
+      reject = rejectPromise;
+    });
+    let markAborted;
+    const aborted = new Promise(resolve => { markAborted = resolve; });
+    context.signal.addEventListener("abort", markAborted, { once: true });
+    entries.set(context.requestId, { context, reject, aborted });
+    return done;
+  });
+  handlersB.set("race.healthy", () => "healthy");
+  host.provide("race", "b");
+
+  const responseFor = requestId => host.received.find(entry => entry.source === "b"
+    && entry.frame.kind === "response" && entry.frame.requestId === requestId)?.frame;
+  const injectRequest = async (requestId, timeoutMs) => {
+    assert.equal(await host.injectFrame("b", {
+      kind: "request",
+      requestId,
+      service: "race",
+      method: "wait",
+      version: "1",
+      payload: null,
+      deadline: Date.now() + timeoutMs,
+      sync: false,
+    }), true);
+  };
+  const drainInbound = async afterId => {
+    const barrierId = `${afterId}-barrier`;
+    assert.equal(await host.injectFrame("b", {
+      kind: "request",
+      requestId: barrierId,
+      service: "race",
+      method: "healthy",
+      version: "1",
+      payload: null,
+      sync: false,
+    }), true);
+    await waitFor(() => responseFor(barrierId));
+  };
+  const finishAndReadCode = async (requestId, entry) => {
+    entry.reject(entry.context.signal.reason);
+    await waitFor(() => responseFor(requestId));
+    assert.equal(responseFor(requestId).status, "error");
+    return responseFor(requestId).error.code;
+  };
+
+  // A forwarded deadline cancel arrives while the provider's own timer is later.
+  const cancelDeadlineId = "cancel-deadline-before-local-deadline";
+  await injectRequest(cancelDeadlineId, 2_000);
+  await waitFor(() => entries.has(cancelDeadlineId));
+  await host.injectFrame("b", { kind: "cancel", requestId: cancelDeadlineId, reason: "deadline_exceeded" });
+  const first = entries.get(cancelDeadlineId);
+  await first.aborted;
+  assert.equal(first.context.signal.reason.code, "deadline_exceeded");
+  // Later cancels, including explicit and legacy frames, cannot rewrite the cause.
+  await host.injectFrame("b", { kind: "cancel", requestId: cancelDeadlineId, reason: "cancelled" });
+  await host.injectFrame("b", { kind: "cancel", requestId: cancelDeadlineId });
+  await drainInbound(cancelDeadlineId);
+  assert.equal(first.context.signal.reason.code, "deadline_exceeded");
+  assert.equal(await finishAndReadCode(cancelDeadlineId, first), "deadline_exceeded");
+
+  // The provider's local deadline wins before a delayed explicit/legacy cancel.
+  const localDeadlineId = "local-deadline-before-delayed-cancel";
+  await injectRequest(localDeadlineId, 40);
+  await waitFor(() => entries.has(localDeadlineId));
+  const second = entries.get(localDeadlineId);
+  await second.aborted;
+  assert.equal(second.context.signal.reason.code, "deadline_exceeded");
+  await host.injectFrame("b", { kind: "cancel", requestId: localDeadlineId, reason: "cancelled" });
+  await host.injectFrame("b", { kind: "cancel", requestId: localDeadlineId });
+  await drainInbound(localDeadlineId);
+  assert.equal(second.context.signal.reason.code, "deadline_exceeded");
+  assert.equal(await finishAndReadCode(localDeadlineId, second), "deadline_exceeded");
+
+  for (const [requestId, reason] of [
+    ["explicit-cancellation", "cancelled"],
+    ["legacy-explicit-cancellation", undefined],
+  ]) {
+    await injectRequest(requestId, 2_000);
+    await waitFor(() => entries.has(requestId));
+    const frame = { kind: "cancel", requestId };
+    if (reason !== undefined) frame.reason = reason;
+    await host.injectFrame("b", frame);
+    const entry = entries.get(requestId);
+    await entry.aborted;
+    assert.equal(entry.context.signal.reason.code, "cancelled");
+    assert.equal(await finishAndReadCode(requestId, entry), "cancelled");
+  }
+
+  // Late cancels for completed ids and live traffic leave both channels healthy.
+  await host.injectFrame("b", { kind: "cancel", requestId: localDeadlineId });
+  assert.equal(await a.request("race", "healthy", null), "healthy");
+});
+
+test("invalid cancel reasons fail closed without harming the peer channel", TEST_OPTIONS, async t => {
+  for (const reason of ["deadline", null, 7, { code: "cancelled" }]) {
+    let notifyClose;
+    const closed = new Promise(resolve => { notifyClose = resolve; });
+    const { host, b } = await createEndpointPair(t, {
+      onCloseB: error => notifyClose(error),
+    });
+    assert.equal(await host.injectFrame("b", {
+      kind: "cancel",
+      requestId: "unknown-request-is-still-validated",
+      reason,
+    }), true);
+    const error = await closed;
+    assert.equal(error?.code, "invalid_request");
+    await assert.rejects(b.request("race", "healthy", null), failure => failure.code === "binding_retired");
+  }
+});
+
+test("sync timeout and AbortSignal send distinct bounded cancel reasons", TEST_OPTIONS, async t => {
+  const { host, a } = await createSyncProviderPair(t);
+  await host.provide("meta", "b");
+  assert.throws(
+    () => a.requestSync("meta", "delayed", null, { timeoutMs: 10 }),
+    error => error.code === "deadline_exceeded",
+  );
+  await waitFor(async () => (await host.cancels()).length >= 1);
+
+  const abortAt = Date.now() + 20;
+  const signal = {
+    get aborted() { return Date.now() >= abortAt; },
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  assert.throws(
+    () => a.requestSync("meta", "delayed", null, { timeoutMs: 1_000, signal }),
+    error => error.code === "cancelled" && error.name === "AbortError",
+  );
+  await waitFor(async () => (await host.cancels()).length >= 2);
+  const cancels = await host.cancels();
+  assert.deepEqual(cancels.map(frame => frame.reason), ["deadline_exceeded", "cancelled"]);
+  assert.equal(a.requestSync("meta", "inspect", null, { timeoutMs: 1_000 }).hasDeadline, true);
 });
 
 test("AbortSignal references propagate abort and ignore duplicate notification", TEST_OPTIONS, async t => {

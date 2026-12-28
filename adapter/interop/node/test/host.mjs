@@ -19,6 +19,7 @@ export class TestHost {
     this.grants = new Map();
     this.servers = [];
     this.sockets = new Set();
+    this.received = [];
   }
 
   async addWorker(worker, epoch, token = `token-${worker}`) {
@@ -110,8 +111,18 @@ export class TestHost {
     for (const item of Object.values(value)) this.#walkReferences(item, source, target);
   }
 
+  async injectFrame(worker, frame, channel = "control") {
+    const deadline = Date.now() + 2_000;
+    while (!this.#send(worker, channel, frame)) {
+      if (Date.now() >= deadline) return false;
+      await new Promise(resolve => setTimeout(resolve, 1));
+    }
+    return true;
+  }
+
   #route(sourceEntry, channel, frame) {
     const source = sourceEntry.worker;
+    this.received.push({ source, channel, frame: { ...frame } });
     if (frame.kind === "bye") {
       this.#send(source, channel, { kind: "bye" });
       return;
@@ -215,6 +226,9 @@ export async function createSyncProviderPair(t, { handlersA = new Map() } = {}) 
   const host = {
     provide(service, worker) {
       return rpc("provide", { service, worker });
+    },
+    async cancels() {
+      return (await rpc("cancels")).value;
     },
     async close() {
       await rpc("close");

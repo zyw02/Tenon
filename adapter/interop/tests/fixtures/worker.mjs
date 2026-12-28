@@ -13,6 +13,8 @@ let releaseDelayMs = 0;
 let abortOnSignal = false;
 let ignoreOnSignal = false;
 const cancellable = new Map();
+const cancelReasons = [];
+const childRequests = new Map();
 let cancellationCount = 0;
 
 function reference(kind, token, sync = false) {
@@ -57,8 +59,7 @@ function protocolError(code, message) {
   return { code, message, stage: 'fixture', started: true };
 }
 
-function requestOn(channel, service, method, payload, parent = null, deadline = null) {
-  const requestId = crypto.randomUUID();
+function requestOn(channel, service, method, payload, parent = null, deadline = null, requestId = crypto.randomUUID()) {
   const frame = {
     ...common('request', channel),
     requestId,
@@ -164,6 +165,38 @@ async function execute(request, channel) {
       });
     case 'cancelCount':
       return cancellationCount;
+    case 'cancelReasons':
+      return cancelReasons;
+    case 'pendingCancel':
+      return request.payload?.requestId
+        ? cancellable.has(request.payload.requestId)
+        : cancellable.size > 0;
+    case 'startChild': {
+      const requestId = crypto.randomUUID();
+      childRequests.set(requestId, requestOn(
+        'control', 'fixture.rpc', 'cancel', null, null, null, requestId,
+      ));
+      return { requestId };
+    }
+    case 'sendCancel': {
+      const frame = {
+        ...common('cancel', 'control'),
+        requestId: request.payload.requestId,
+      };
+      if (request.payload.includeReason !== false) frame.reason = request.payload.reason;
+      write('control', frame);
+      return null;
+    }
+    case 'finishChild': {
+      const result = childRequests.get(request.payload?.requestId);
+      childRequests.delete(request.payload?.requestId);
+      try {
+        await result;
+        return { code: 'ok' };
+      } catch (error) {
+        return { code: error?.code ?? null };
+      }
+    }
     case 'disconnect':
       process.exit(0);
       break;
@@ -228,7 +261,8 @@ function onLine(channel, line) {
     if (reject) {
       cancellable.delete(frame.requestId);
       cancellationCount += 1;
-      reject(protocolError('cancelled', 'request cancelled by host'));
+      cancelReasons.push(frame.reason ?? 'cancelled');
+      reject(protocolError(frame.reason ?? 'cancelled', 'request cancelled by host'));
     }
     return;
   }

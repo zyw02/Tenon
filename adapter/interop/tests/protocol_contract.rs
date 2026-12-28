@@ -131,6 +131,7 @@ async fn deadlines_cancel_and_late_responses_do_not_poison_the_epoch() -> Result
             ("echo", false),
             ("cancel", false),
             ("cancelCount", false),
+            ("cancelReasons", false),
         ],
     )
     .await?;
@@ -185,6 +186,18 @@ async fn deadlines_cancel_and_late_responses_do_not_poison_the_epoch() -> Result
             .await?,
         json!(1)
     );
+    assert_eq!(
+        worker
+            .call(
+                "fixture.rpc",
+                "1",
+                "cancelReasons",
+                Value::Null,
+                CallOptions::default(),
+            )
+            .await?,
+        json!(["deadline_exceeded"])
+    );
     tokio::time::sleep(Duration::from_millis(170)).await;
     assert_eq!(
         worker
@@ -197,6 +210,158 @@ async fn deadlines_cancel_and_late_responses_do_not_poison_the_epoch() -> Result
             )
             .await?,
         json!({"value": "still healthy"})
+    );
+    interop.shutdown().await
+}
+
+#[tokio::test]
+async fn cancel_reason_is_forwarded_and_legacy_cancel_is_explicit() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let interop = Interop::new(root.path())?;
+    let caller = interop.spawn(spec(None)).await?;
+    let provider = interop.spawn(spec(None)).await?;
+    interop.bind_remote(
+        caller.id(),
+        caller.id(),
+        contract(&[
+            ("startChild", false),
+            ("sendCancel", false),
+            ("finishChild", false),
+        ]),
+    )?;
+    interop.bind_remote(caller.id(), provider.id(), contract(&[("cancel", false)]))?;
+    interop.bind_remote(
+        provider.id(),
+        provider.id(),
+        contract(&[
+            ("pendingCancel", false),
+            ("cancelReasons", false),
+            ("echo", false),
+        ]),
+    )?;
+
+    for (reason, expected) in [
+        (Some("deadline_exceeded"), "deadline_exceeded"),
+        (Some("cancelled"), "cancelled"),
+        (None, "cancelled"),
+    ] {
+        let started = caller
+            .call(
+                "fixture.rpc",
+                "1",
+                "startChild",
+                json!({}),
+                options(Duration::from_secs(2)),
+            )
+            .await?;
+        let child_id = started["requestId"]
+            .as_str()
+            .expect("child request id")
+            .to_owned();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if provider
+                    .call(
+                        "fixture.rpc",
+                        "1",
+                        "pendingCancel",
+                        json!({}),
+                        options(Duration::from_secs(1)),
+                    )
+                    .await
+                    .expect("query pending cancel")
+                    == json!(true)
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("child cancel request reached provider");
+
+        caller
+            .call(
+                "fixture.rpc",
+                "1",
+                "sendCancel",
+                json!({
+                    "requestId": child_id,
+                    "includeReason": reason.is_some(),
+                    "reason": reason,
+                }),
+                options(Duration::from_secs(2)),
+            )
+            .await?;
+        let finished = caller
+            .call(
+                "fixture.rpc",
+                "1",
+                "finishChild",
+                json!({"requestId": child_id}),
+                options(Duration::from_secs(2)),
+            )
+            .await?;
+        assert_eq!(finished, json!({"code": expected}));
+        let reasons = provider
+            .call(
+                "fixture.rpc",
+                "1",
+                "cancelReasons",
+                Value::Null,
+                CallOptions::default(),
+            )
+            .await?;
+        assert_eq!(
+            reasons.as_array().and_then(|list| list.last()),
+            Some(&json!(expected))
+        );
+    }
+
+    assert!(caller.healthy() && provider.healthy());
+    interop.shutdown().await
+}
+
+#[tokio::test]
+async fn invalid_cancel_reason_on_wire_fails_closed() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let interop = Interop::new(root.path())?;
+    let worker = interop.spawn(spec(None)).await?;
+    let peer = interop.spawn(spec(None)).await?;
+    interop.bind_remote(worker.id(), worker.id(), contract(&[("sendCancel", false)]))?;
+    interop.bind_remote(peer.id(), peer.id(), contract(&[("echo", false)]))?;
+
+    let _ = worker
+        .call(
+            "fixture.rpc",
+            "1",
+            "sendCancel",
+            json!({
+                "requestId": uuid::Uuid::new_v4().to_string(),
+                "reason": "not-a-cancel-reason",
+            }),
+            options(Duration::from_secs(1)),
+        )
+        .await;
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while worker.healthy() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("invalid cancel reason revokes the sending epoch");
+
+    assert!(peer.healthy());
+    assert_eq!(
+        peer.call(
+            "fixture.rpc",
+            "1",
+            "echo",
+            json!({"healthy": true}),
+            CallOptions::default(),
+        )
+        .await?,
+        json!({"healthy": true})
     );
     interop.shutdown().await
 }
