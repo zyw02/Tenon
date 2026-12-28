@@ -22,6 +22,8 @@ pub(super) use nodes::{Line, Links, Nodes};
 pub(crate) struct ServicePool {
     pub(crate) policy: ServiceSchedule,
     state: Mutex<State>,
+    // Hint only. The controller rechecks eligibility under the queue lock.
+    ramping: std::sync::atomic::AtomicBool,
     ready: ready::Ready,
 }
 
@@ -388,6 +390,7 @@ impl ServicePool {
         let keyed = policy.replication == Replication::Keyed;
         Arc::new(Self {
             policy,
+            ramping: Default::default(),
             ready: ready::Ready::new(policy),
             state: Mutex::new(State {
                 destination,
@@ -546,13 +549,12 @@ impl ServicePool {
         wakes: &mut WakeBatch,
     ) {
         state.release(&self.policy, slot, key, wakes);
-        // Reset the whole controller, including the memory veto and retry
-        // delay, only after the last permit exits. A handoff is still busy.
+        // A handoff is still busy. Only a full drain resets admission.
         if state.load.running == 0
             && state.load.pending() == 0
             && let Some(control) = &mut state.feedback
         {
-            **control = window::Feedback::default();
+            self.reset_feedback(control);
             state.adjust_window(self.policy.max_in_flight);
         }
         self.ready.reopen(state);

@@ -1498,6 +1498,7 @@ impl<S: Service> DependencyMember<'_, S> {
                 )?;
                 let result = crate::scheduling::Permit::run(
                     permit.as_ref(),
+                    Some(self.target),
                     run.invoke(api.as_ref(), context),
                 )
                 .await;
@@ -1818,7 +1819,7 @@ impl<S: Service> ServiceHandle<S> {
         )?;
         let task = run(api.as_ref(), context);
         #[cfg(feature = "scheduling")]
-        return Ok(crate::scheduling::Permit::run(permit, task).await);
+        return Ok(crate::scheduling::Permit::run(permit, Some(self.key), task).await);
         #[cfg(not(feature = "scheduling"))]
         Ok(task.await)
     }

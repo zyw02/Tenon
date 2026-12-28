@@ -470,7 +470,7 @@ impl<T: Topic> Delivery<'_, T> {
                 });
             // A nested continuation borrows its caller's slot. Only the
             // outer permit reports a sample, including time spent suspended.
-            let result = Permit::run(permit.as_ref(), guarded).await;
+            let result = Permit::run(permit.as_ref(), None, guarded).await;
             let dropped = run_component(|| {
                 drop(job);
                 Ok(())
