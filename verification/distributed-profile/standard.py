@@ -449,7 +449,7 @@ def scale_out(hosts, a, old, red, record):
     return b, current
 
 
-def compete(a, b, current, red, record):
+def race_claim(a, b, current):
     start = Barrier(2)
 
     def race(host, candidate):
@@ -461,6 +461,11 @@ def compete(a, b, current, red, record):
         right = pool.submit(race, b, current["w2"])
         winner = left.result()
         require(winner == right.result() and winner["instance"] in current.values(), winner)
+    return winner
+
+
+def compete(a, b, current, red, record):
+    winner = race_claim(a, b, current)
     require(a.request({"Release": winner}, "race") == {"Released": True}, "release")
     reject(lambda: b.request({"Claim": current["w2"]}, "race"), "affinity: Closed")
     classify(b, {"Claim": current["w2"]}, "closed", "race")
