@@ -23,7 +23,8 @@ python3 -B verification/distributed-profile.py --partitions --guests --fanout --
 
 | 模式 | 执行路径 | 故障和证据 |
 | --- | --- | --- |
-| `--static` | 正式宿主使用 SDK 随附的固定清单，增加 `--transport wss` 复测 WebSocket | 检查独立扩缩容、旧绑定、撤回、普通服务、租户隔离 |
+| `--static` | 正式宿主使用 Bridge 内置的固定清单，增加 `--transport wss` 复测 WebSocket | 检查独立扩缩容、旧绑定、撤回、普通服务、租户隔离 |
+| `--static-plugin` | 兼容已有的 `bridge.source` 配置 | 单独验证旧版动态库的热替换 |
 | `--combined` | [同一条连接](combined.py)上的两份正式宿主 | 双向服务、同名本地服务、六种事件方式、按批准清单启动插件、撤销后重连、拒绝旧实例 ID |
 | `--events` | 三份正式宿主，只声明事件权限 | 六种事件调用、撤销、受限槽位更换对端和避免回送 |
 | `--activation` | 两份正式宿主，按具名连接启动本地批准的插件 | 进程被终止、正常退出、拒绝未批准别名、重连换代 |
@@ -47,7 +48,7 @@ python3 -B verification/distributed-profile.py --partitions --guests --fanout --
 
 ## 使用本机 Kubernetes 控制面
 
-准备独立的临时目录与兼容版本的 `etcd`、`kube-apiserver`、`kube-controller-manager` 和 `kubectl`。把工具所在目录填入 `KUBE_BIN`，选择测试机上的一个非回环 IPv4 地址填入 `HOST_IP`。脚本在本机启动临时控制面，按命名空间授予读取 EndpointSlice 的权限。插件从标准 SDK 构建。无需连接现有集群。
+准备独立的临时目录与兼容版本的 `etcd`、`kube-apiserver`、`kube-controller-manager` 和 `kubectl`。把工具所在目录填入 `KUBE_BIN`，选择测试机上的一个非回环 IPv4 地址填入 `HOST_IP`。脚本在本机启动临时控制面，按命名空间授予读取 EndpointSlice 的权限。Bridge 直接读取清单。测试通过实际装载的动态库与宿主状态确认没有额外装载节点发现组件。无需连接现有集群。
 
 ~~~sh
 python3 -B verification/distributed-profile/kubernetes.py \
@@ -56,7 +57,7 @@ python3 -B verification/distributed-profile/kubernetes.py \
   --bin-dir "$KUBE_BIN" --address "$HOST_IP" --mesh --report target/kube-mesh.json
 ~~~
 
-第一组实验把控制器和 Agent 放在不同进程。第二组把一个控制器和一个 Agent 放在同一份底座上。每个表格单元表示该份底座上运行的业务插件，另外有一份底座运行目录插件。
+第一组实验把控制器和 Agent 放在不同进程。第二组把一个控制器和一个 Agent 放在同一份底座上。每个表格单元表示该份底座上运行的业务插件，另有一份独立底座 `p1` 以 `bridge.directory.kind = "serve"` 运行目录插件 `store`。两组实验扩容后分别有六份和五份底座。
 
 | 阶段 | w1 | c1 | w2 | w3 | 业务底座间的 TCP 连接 |
 | --- | --- | --- | --- | --- | --- |

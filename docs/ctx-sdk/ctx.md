@@ -531,7 +531,7 @@ fn watch_instances(&self, pool: &'static str, previous: Snapshot)
     -> impl Future<Output = Result<Snapshot>> + Send
 ~~~
 
-等待同一服务池的实例增减、排空或探测确认状态变化。发现插件可用统一的 ctx 事件总线通知本机 Bridge 更新节点清单。业务插件等待的是本次授权范围内的服务快照变化，无需订阅原始节点事件。每次返回一份完整视图。连续变化可能合并，单纯的负载变化不唤醒等待者。重新读取负载时使用 [ctx.instances](#ctx.instances)。
+等待同一服务池的实例增减、排空或探测确认状态变化。Bridge 跟踪节点清单和对端公布的服务。业务插件等待的是本次授权范围内的服务快照变化，无需订阅原始节点事件。每次返回一份完整视图。连续变化可能合并，单纯的负载变化不唤醒等待者。重新读取负载时使用 [ctx.instances](#ctx.instances)。
 
 **参数**　`previous` 是之前观察到的完整快照。游标由 `observation` 中的不透明来源和 `revision` 组成，只适用于同一个服务池、发现代理和激活。在新入口、本池重新装配或旧游标落后时，首次读取立即返回最新完整快照，并设置 `observation.resynced`，即使成员看起来相同。监视时使用返回的快照继续等待。没有 `observation` 的旧格式快照仍按成员变化等待。跨节点比较业务实例时使用实例 ID。
 

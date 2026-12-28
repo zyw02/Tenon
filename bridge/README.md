@@ -2,11 +2,13 @@
 
 `bridge` 是宿主按需引入的节点模块。每个节点管理一个产品作用域。宿主决定哪些服务能被对端使用、哪些插件可由对端启停。插件仍在本地通过 `ctx` 声明依赖和调用服务。服务上线、换版、撤回或连接中断时，内核重新装配受影响的依赖分支。
 
-在标准动态库宿主中，Profile 决定是否启用 Bridge。单机运行可以省去 `bridge` 配置。跨节点运行时，安装 SDK 随附的 `discovery-static` 或 `discovery-kubernetes`，在 `bridge.source` 中指定插件。Bridge 通过 `ctx` 读取节点清单，按本机批准的身份、服务和事件建立连接。插件开发者无需编写发现逻辑。
+在标准动态库宿主中，Profile 决定是否启用 Bridge。单机运行可以省去 `bridge` 配置。跨节点运行时，在 `bridge.discovery` 中选择固定清单或 Kubernetes。Bridge 通过 `ctx` 读取节点清单，按本机批准的身份、服务和事件建立连接。插件开发者无需编写发现逻辑。
+
+需要跨节点保持绑定时，可在独立底座上装载目录插件并配置 `bridge.directory.kind = "serve"`。其他底座使用 `connect` 访问它。业务请求在两份业务底座之间直接传输。
 
 插件通过 `ctx.instances` 查看可用实例，用 `ctx.at` 调用选定的实例。需要跟踪增减时使用 `ctx.watch_instances`。新实例不会接管已有绑定。选择哪一个实例、哪些工作需要绑定、何时可以交接，由插件决定。
 
-[Profile 与节点发现](../docs/ctx-sdk/distributed-routing.md#节点发现插件的工作原理) · [Rust 示例](examples/node.rs) · [Cordis 与 DSH](verification/cordis-peer.mjs) · [节点协议](../docs/ctx-sdk/node-link.md) · [Rutis 能力对照](../docs/bridge-baseline.md)
+[Profile 与节点发现](../docs/ctx-sdk/distributed-routing.md#bridge-如何发现节点和服务实例) · [Rust 示例](examples/node.rs) · [Cordis 与 DSH](verification/cordis-peer.mjs) · [节点协议](../docs/ctx-sdk/node-link.md) · [Rutis 能力对照](../docs/bridge-baseline.md)
 
 本版的 Rust 包名为 `bridge`，可执行文件为 `bridge-node` 和 `bridge-worker`。配置使用 `bridge/spawn`、`bridge/listen`、`bridge/dial`。子进程接收 `BRIDGE_ID`、`BRIDGE_SCOPE`、`BRIDGE_PEER`。Python 入口为 `bridge.py`，Swift 类型为 `Bridge`，Go 模块为 `git.xiling.dev/Tenon/kernel/bridge/go`。节点 Hello 与 TLS ALPN 使用 `bridge/1`。从带项目前缀的版本迁移时，应同步更新通信两端、启动脚本、配置和各语言适配器。握手标识不匹配会拒绝连接。SDK 的 [S3 服务调用信封](../sdk/src/envelope.rs)仍使用 `protocolVersion = "0.1"`，原生动态库入口符号保持原样。
 
@@ -300,4 +302,4 @@ const topics = {
 
 [能力对照与分布式扩展](../docs/bridge-baseline.md)列出了参考的公开设计、Kernel 对应的接口和验证方法。两份底座通过自己的 `bridge/1` 协议交换服务、事件和装配请求。开发、构建和运行都不需要 Rutis。
 
-Profile 可以指定固定节点，也可以装配随底座交付的发现插件。节点清单只给出连接位置，服务能否跨节点使用还取决于双方的配置。跨节点事务、离线消息持久化、插件包下发和证书自动轮换由部署环境或插件处理。
+Bridge 从 Profile 读取固定清单，或按配置查询 Kubernetes 的 EndpointSlice。节点清单只给出连接位置，服务能否跨节点使用还取决于双方的配置。跨节点事务、离线消息持久化、插件包下发和证书自动轮换由部署环境或插件处理。

@@ -2,7 +2,7 @@
 
 在多个进程中部署插件时，每个节点独立管理插件实例。`bridge` 交换已授权的服务和监听目录，将远端服务绑定为本地代理。插件继续通过 `ctx` 解析依赖和发起调用。
 
-使用标准动态库宿主时，可[直接按 Profile 选择节点发现插件和传输](distributed-routing.md#用标准宿主按-profile-启动)。下文同时介绍嵌入式宿主和独立 Bridge 工具。
+使用标准动态库宿主时，可[直接按 Profile 配置 Bridge 的节点发现和传输](distributed-routing.md#用标准宿主按-profile-启动)。下文同时介绍嵌入式宿主和独立 Bridge 工具。
 
 ## 1. 选择连接方式
 

@@ -78,9 +78,9 @@
 
 [独立扩缩实验](../verification/distributed-profile/asymmetric.py)在同一台机器运行五轮，每轮 11 个阶段。中间五个阶段保持十个宿主进程和发现插件不变，只装卸业务插件。调用方和提供方数量依次为 5∶3、1∶3、4∶3、4∶1、4∶3。核对实际映射、连接代次、服务通告、实例 ID、绑定及提供方计数。混合流量共 930 次成功写入、930 次跨租户拒绝。另有 40 次旧绑定拒绝。控制器和有状态文档服务都是测试插件，未涵盖完整应用。
 
-### 可选 Bridge 与随底座交付的节点发现插件
+### 可选 Bridge 与内置节点发现
 
-在单机上可以只加载业务插件。在 Profile 里启用 Bridge 后，部署人员按环境选择 `discovery-static` 或 `discovery-kubernetes`。两者都通过 `kernel build <名称> --standard` 构建。插件开发者仍通过 `ctx` 查询或调用服务。参见[使用方式](ctx-sdk/distributed-routing.md)与[能力对照](bridge-baseline.md)。
+在单机上可以只加载业务插件。在 Profile 里启用 Bridge 后，通过 `bridge.discovery.kind` 选择 `static` 或 `kubernetes`，无需另装动态库。宿主拒绝同时配置 `bridge.source` 和 `bridge.discovery`。插件开发者仍通过 `ctx` 查询或调用服务。参见[使用方式](ctx-sdk/distributed-routing.md)与[能力对照](bridge-baseline.md)。
 
 | 对应准则 | 在什么情况下检查 | 核对什么 |
 | --- | --- | --- |

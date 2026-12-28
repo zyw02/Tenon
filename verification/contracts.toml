@@ -147,6 +147,10 @@ proofs = ["bridge: accept a handshake begun before suspension", "bridge: allow o
           "bridge: reuse withdrawn export"]
 
 [contract.distributed]
+# Peer-enabled Profiles choose one approved source. Built-in discovery is
+# resident for the Bridge lifetime. Kubernetes requires a blocking pool.
+# network::discovery_tests rejects conflicting configuration and verifies
+# revocation. The static and Kubernetes scenarios fail on extra image loads.
 requirements = [1, 3, 4, 5, 7, 8, 9, 10, 11]
 paths = ["bridge/src/routing/*", "bridge/plugins/*", "bridge/tests/routing*",
          "host/src/runtime/network*", "host/src/runtime/profile.rs", "host/src/runtime/rules.rs", "sdk/src/routing*",

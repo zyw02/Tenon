@@ -151,7 +151,7 @@ FMEA 条目按功能记录失效、影响、处理与证据。严重程度取决
 | K134 | 目录依赖已被撤销，旧装配仍列出该依赖，入口或执行端把未派发的请求误报为结果未知 | 在解析目录依赖时将失效绑定归为不可用。已发出的写入失去回执仍为结果未知。分别核对断链瞬间与服务撤下后的执行计数 | [目录解析](../bridge/src/routing/affinity.rs)、[固定撤销窗口](../bridge/tests/routing/affinity.rs)、[断链实验](../verification/distributed-profile/partitions.py) |
 | K135 | 忽略提示导致冷查唤醒无关节点，或信任提示导致跨池误投与旧授权复用 | 只在获准名称中匹配提示。探测后仍比对完整实例 ID、连接代次和导出授权，接收时复核实际激活 | [定位提示](../bridge/src/routing/locator.rs)、[冷查模型](../verification/DirectedInspect.tla)、[跨池回归](../bridge/tests/routing.rs)、[按需 TLS](../bridge/tests/routing/cluster.rs) |
 | K136 | 同池慢目标阻塞其他首次调用，列表与定向查找各自占满额度，或迟到的列表抹掉刚确认的连接 | 每个获准对端独立合并冷查，整池扫描独立等待。探测共用并发名额，合并结果时保留其他仍有效的新连接。实际发送前复核目标 | [探测实现](../bridge/src/routing/consumer/inspect.rs)、[并发模型](../verification/ConcurrentInspect.tla)、[并发上限和重连](../bridge/tests/routing/fanout.rs)、[跨进程双键写入](../verification/distributed-profile/fanout.py) |
-| K137 | 发现插件自行决定信任、重载后复用旧权限，或对端公布不同服务形状 | 受信 Profile 选择本地根、独立叶证书、方向、池和方法。双方从本机批准声明校验契约，签发权随激活撤回 | [宿主权限](../host/src/runtime/network/grants.rs)、[准入模型](../verification/StandardProfile.tla)、[错误配置和越权用例](../verification/distributed-profile/standard.py) |
+| K137 | 节点清单自行决定信任、重载后复用旧权限，或对端公布不同服务形状 | 受信 Profile 选择本地根、独立叶证书、方向、池和方法。双方从本机批准声明校验契约，签发权随激活撤回 | [宿主权限](../host/src/runtime/network/grants.rs)、[准入模型](../verification/StandardProfile.tla)、[错误配置和越权用例](../verification/distributed-profile/standard.py) |
 | K138 | 新实例复用旧名称、凭据或服务 ID，或清单不变导致信任撤销无法生效 | 工作负载和服务实例分别标识。独立检查信任文件，未变化的批准快照不推进本机成员版本。长轮询独立保留其截止时间 | [本机策略](../host/src/runtime/network.rs)、[重核与撤销](../bridge/src/routing/source.rs)、[阻塞复核的可控时钟回归](../bridge/src/routing/source/tests.rs)、[信任模型](../verification/ProfileTrust.tla) |
 | K139 | 发现或目录在执行器线程上阻塞，或者无限制地启动线程 | 通过可选 `execution` 对接内核任务池。设置在途数、排队数量、字节和时间预算，阻塞工作必须自行设定 I/O 时限 | [Profile 解析](../host/src/runtime/profile.rs)、[动态库作用域](../native/dylib/src/services/task.rs)、[受管目录](../verification/distributed-profile/fixtures/store.rs) |
 | K140 | 在线节点撤下最后一个服务插件时，查询误报协议不支持，或新插件接收旧绑定 | 分开处理服务通告缺失、通告不兼容和有效租约。动态池允许空视图，定向调用必须重新匹配实例。 | [服务通告模型](../verification/OfferLifecycle.tla)、[动态成员测试](../bridge/tests/routing/fanout.rs)、[独立扩缩](../verification/distributed-profile/asymmetric.py) |
@@ -277,9 +277,9 @@ Verus 对 [probe_width 与 growth_room](../src/rules.rs) 核验增幅不超过�
 
 [正式宿主的反例](../verification/distributed-profile/standard.py)直接执行 `kernel serve`，检查 Profile 的插件角色、审批和具名隔离，动态装入、撤销以及作用域下真实的阻塞任务。源码证明只覆盖共享判定函数。插件发布和持久化语义仍需用各自实现和故障实验检验。
 
-[NodeSource](../verification/NodeSource.tla)模拟两个修订空间独立的合法来源、中间的空档和未授权提供者，允许结果迟到和撤销延后。模型检查只有当前授权绑定才可发布成员和准入。假设装配最终稳定、旧请求最终完成或取消、失效清单最终撤销、当前健康来源有机会持续返回最新全量视图，成员表最终收敛。模型把一次修订的内容抽象为单个值。同修订重列的内容比较、超时、传输故障与策略回调由实现测试覆盖。
+[NodeSource](../verification/NodeSource.tla)枚举固定清单、Kubernetes、外部来源和无来源的配置，检查对等网络的来源唯一性、Kubernetes 执行预算和仅运行目录时的配置。模型还模拟两个修订空间独立的合法来源、中间的空档和未授权提供者，允许结果迟到和撤销延后。模型检查只有当前授权绑定才可发布成员和准入。假设装配最终稳定、旧请求最终完成或取消、失效清单最终撤销、当前健康来源有机会持续返回最新全量视图，成员表最终收敛。模型把一次修订的内容抽象为单个值。同修订重列的内容比较、超时、传输故障与策略回调由实现测试覆盖。
 
-[发现插件](../sdk/src/routing.rs)负责选择平台、合并分片、检测上游缺口并在无法确认时返回错误。只有完整视图才能更新清单。信任配置须独立鉴别允许的地址、证书、角色和权限。插件自身的错误心跳、伪造的平台数据和发放错误的凭证超出了模型的保证。同步审查要及时返回，调度器必须能推进超时和取消。发现中断会以可用性为代价撤回受影响的动态表，已启动的业务仍服从自身的取消与执行语义。
+[Bridge](../bridge/src/routing/discovery.rs) 按 Profile 读取固定清单或 Kubernetes EndpointSlice。对等组只能配置一个来源。宿主拒绝将内置发现与旧版 `bridge.source` 混用，Kubernetes 读取还要求执行预算。内置组件与 Bridge 一同装配和撤销。[清单接口](../sdk/src/routing.rs)要求来源合并分片、检测上游缺口并在无法确认时返回错误。只有完整视图才能更新清单。信任配置须独立鉴别允许的地址、证书、角色和权限。插件自身的错误心跳、伪造的平台数据和发放错误的凭证超出了模型的保证。同步审查要及时返回，调度器必须能推进超时和取消。发现中断会以可用性为代价撤回受影响的动态表，已启动的业务仍服从自身的取消与执行语义。
 
 [InstanceDiscovery](../verification/InstanceDiscovery.tla)以一个服务地址、两个实例 ID 和七个有序环境状态模拟重连、授权变化、换版和排空。模型允许选择旧 ID、滞后观察和跳过清单修订，检查旧授权、错误目标与排空中的新调用不会被接收。假设环境最终稳定且观察最终能完成，成员视图收敛。该性质不保证在持续故障、资源耗尽或无限扩缩时取得新快照。
 

@@ -14,10 +14,10 @@
 "bridge/go/cmd/events-worker" = ["main.go"]
 "bridge/go/cmd/worker" = ["main.go"]
 "bridge/plugins" = ["sources.txt"]
-"bridge/plugins/discovery-static/src" = ["lib.rs"]
+"bridge/plugins/discovery-static/src" = ["lib.rs", "source.rs"]
 "bridge/plugins/discovery-kubernetes" = [".gitignore", "Cargo.toml", "Cargo.lock"]
 "bridge/plugins/discovery-kubernetes/.sdk" = ["Cargo.toml", "build.rs", "lib.rs"]
-"bridge/plugins/discovery-kubernetes/src" = ["lib.rs", "client.rs", "selection.rs", "tests.rs"]
+"bridge/plugins/discovery-kubernetes/src" = ["lib.rs", "client.rs", "selection.rs", "source.rs", "tests.rs"]
 "bridge/python" = ["bridge.py", "references.py", "README.md"]
 "bridge/src" = ["assembly.rs", "catalog.rs", "channel.rs", "events.rs", "lib.rs", "link.rs",
     "policy.rs", "product.rs", "protocol.rs", "references.rs", "relay.rs", "rules.rs", "sessions.rs", "transport.rs"]
@@ -28,7 +28,7 @@
 "bridge/src/protocol" = ["tests.rs"]
 "bridge/src/references" = ["deferred.rs"]
 "bridge/src/relay" = ["grants.rs"]
-"bridge/src/routing" = ["affinity.rs", "consumer.rs", "handoff.rs", "idle.rs", "locator.rs", "members.rs",
+"bridge/src/routing" = ["affinity.rs", "consumer.rs", "discovery.rs", "handoff.rs", "idle.rs", "locator.rs", "members.rs",
     "mod.rs", "network.rs", "provider.rs", "source.rs"]
 "bridge/src/routing/consumer" = ["inspect.rs"]
 "bridge/src/routing/source" = ["tests.rs"]

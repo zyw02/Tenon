@@ -258,7 +258,7 @@ echo-v1/
 
 同一对象还可选配 `bridge`，按本地授权接入远端服务。见[标准宿主配置](distributed-routing.md#用标准宿主按-profile-启动)。切换到此版本时先比较两端的 `kernel sdk-id`，使用新的工具包重编并重新批准动态库。旧运行目录中的批准摘要不能替代重新校验。
 
-SDK 随附两种节点发现插件。部署到固定节点时运行 `kernel build discovery-static --standard`，部署到 Kubernetes 时运行 `kernel build discovery-kubernetes --standard`。用相同的校验、安装命令处理生成的制品。在 `bridge.source` 中填写本地发现插件的 ID。Kubernetes 模式还需上述共享阻塞任务池和指定命名空间的 EndpointSlice 读取授权。普通插件仍通过 `ctx` 使用服务。参见[两份底座的 Profile 示例](distributed-routing.md#从-sdk-选择节点发现插件)。
+Bridge 内置节点发现。固定部署在 `bridge.discovery` 中配置 `kind: "static"` 和节点清单。Kubernetes 部署配置 `kind: "kubernetes"`，另需上述共享阻塞任务池和指定命名空间的 EndpointSlice 读取授权。两种方式都无需额外安装动态库。参见[两份底座的 Profile 示例](distributed-routing.md#在-bridge-中配置节点发现)。
 
 ### 校验并安装插件
 

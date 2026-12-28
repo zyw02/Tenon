@@ -44,7 +44,7 @@ async fn wait_ready(ctx: &Ctx<'_, Call>, pool: &'static str) -> Result<Snapshot>
 
 上例使用 Tokio 的单调时钟，最多在本机等五秒。调用方传来的时限和取消信号继续生效。使用其他异步运行时时可以选择相应的本地计时器。`ctx.with_timeout` 适用于需要把更短时限传给下游的场景。[跨节点截止时间](#跨节点截止时间)说明了接收方如何限制预算。
 
-从零扩容时，可能先观察到已获准的端点正在连接，随后才收到部分实例。每次检查自己的就绪条件，再用刚收到的视图继续等待。`view.complete()` 检查本次获准采样的覆盖情况，即使候选为空也能区分已确认的空池和部分结果。状态来自 Profile 已批准的导入和实际探测。发现插件提供的未授权节点不进入计数。任何一份快照都无法证明全局不存在某个实例。
+从零扩容时，可能先观察到已获准的端点正在连接，随后才收到部分实例。每次检查自己的就绪条件，再用刚收到的视图继续等待。`view.complete()` 检查本次获准采样的覆盖情况，即使候选为空也能区分已确认的空池和部分结果。状态来自 Profile 已批准的导入和实际探测。清单中未经授权的节点不进入计数。任何一份快照都无法证明全局不存在某个实例。
 
 例如，原有甲、乙两个实例。采样时甲已应答，乙暂时没响应。发布时对每个端点复核授权，会出现三种情况。
 
@@ -100,16 +100,16 @@ let drain = pool.provide(&mut backend, "inbound", &[])?;
 
 自定义适配器属于受信宿主的一部分。底座检查两个依赖是否配对。适配器负责鉴别调用者和对端、校验授权与实例代次、执行撤销，并在调用结束后释放资源。
 
-## 节点发现插件的工作原理
+## Bridge 如何发现节点和服务实例
 
 节点发现和业务实例发现分两步完成。
 
-1. 发现插件通过 `ctx.provide_named::<NodeSourceService>` 登记本机服务。它决定从何处列出节点、怎样等待变化、怎样补齐遗漏。可以读取 Kubernetes EndpointSlice、服务目录或静态配置，也可以通过 `ctx.get_named` 组合其他插件的结果。平台客户端、访问凭据和筛选规则留在对应插件及部署配置里。
+1. Bridge 先读取完整节点清单。固定清单由 Profile 指定。Kubernetes 环境中，Bridge 定期读取 EndpointSlice，按 Pod 就绪状态更新地址和端口。节点发现与 Bridge 同时启动和停止。
 2. 本机按独立的信任配置审查候选节点，连接经过认证的对端，并按作用域、导入导出池、服务及方法检查真实提供者。业务插件通过 `ctx.instances`、`ctx.watch_instances` 获取自己能用的实例，选择后用 `ctx.at` 调用。只有 Pod 地址时还没有可调用的业务实例。
 
 ### 需要接入其他发现系统时如何扩展
 
-下面是一个只依赖 SDK 的固定清单插件。把 `next` 换成外部查询就能接入动态来源。宿主将 `settings` 加入本机 `Target`，也可以先启动空池，稍后再激活它。
+只有接入其他系统时才需要扩展。旧版 Profile 可继续通过 `bridge.source` 指定本地根插件。下面是一个只依赖 SDK 的固定清单插件。把 `next` 换成外部查询就能接入动态来源。宿主将 `settings` 加入本机 `Target`，也可以先启动空池，稍后再激活它。
 
 ```rust
 use plugin_sdk::{host, prelude::*};
@@ -320,6 +320,8 @@ route.bound(&current)?.edit(patch).await?;
 
 ### 目录插件的约定
 
+节点清单记录底座的地址，绑定目录记录键与服务实例的对应关系。两者独立。独立部署目录时，选择一份底座，在它的 `plugins` 中加载目录插件，例如 `store`，并将 `bridge.directory` 的 `kind` 设为 `serve`、`plugin` 设为 `store`。其他底座使用 `connect` 访问该底座。业务请求由 Bridge 直接发往目标底座。没有绑定需求的服务无需目录。
+
 交接默认关闭。嵌入式装配在 `Pool::affinity(...)` 后选择 `allow_handoff()?`。Profile 在受权的调用池及提供池分别设置 `"handoff": true`，仅能给已启用身份与绑定的池使用。调用池中获准的插件都能发起交接，应把调用权限限制到需要的插件，应用另做业务鉴权。独立目录的 `serve.clients` 只给执行交接的提供方身份添加 `"handoff": true`。入口侧通过路由发送交接请求，不需要目录的交接权限。挂载式目录使用 `local`。同一目录插件须实现 `BindingStoreService` 和 `BindingHandoffService`。 动态库在入口的 `#[plugin(provide(...))]` 中显式声明受选的目录或节点源契约，使构建产物保留对应的服务描述。
 
 目录的 `lookup`、`claim`、`close`、`advance` 和 `seal` 要共享一致的原子边界。`seal` 先永久封存完整激活 ID，再按同一快照返回仍归它的 `active`、`draining`、`ready` 数量。首次分配与接管都必须检查封存记录，覆盖封存前发出、封存后才到达的写入。目录在事务内读取当前状态，使用 `BindingState::advance(&expected, &step, destination_sealed)` 判断能否变更并持久化结果。原激活负责 `Freeze` 和 `Quiesce`，目标负责 `Activate`。不得向普通业务插件开放这些目录接口。目录信任得到此授权的宿主，部署方须防止把它授予无关节点。
@@ -360,19 +362,11 @@ let current = route.recover(&old, &destination, &evidence_ref).classified().awai
 
 默认构建的 `plugin-host` 提供 `kernel` 命令。每份 `kernel serve` 进程只启动一份内核。普通数组配置沿用本机路径。对象配置中的 `plugins` 使用相同的插件行，`bridge` 选择跨进程装配，`execution` 可独立启用受管阻塞任务。只需要本机宿主时可用 `cargo run --locked -p plugin-host --no-default-features --bin kernel -- prepare` 构建，遇到含 `bridge` 的配置会报错。
 
-### 从 SDK 选择节点发现插件
+### 在 Bridge 中配置节点发现
 
-通常直接使用 SDK 随附的发现插件。部署人员选择一种，构建、校验并安装到启用 Bridge 的每份底座上。业务插件只声明自己要用的服务。`bridge.source` 填本地插件的 ID。
+在 Profile 的 `bridge.discovery` 中选择 `static` 或 `kubernetes`。两种方式都无需另外构建、安装或加载动态库。旧配置的 `bridge.source` 与 `bridge.discovery` 互斥。
 
-~~~sh
-kernel build discovery-static --standard --dist dist
-# Kubernetes 环境改用下面的插件
-kernel build discovery-kubernetes --standard --dist dist
-~~~
-
-`--standard` 只查找当前 SDK 中包含的源码。它与 `--src` 互斥，不会自动安装插件。Kubernetes 插件是独立的 Cargo 工程，首次构建需要准备其锁定依赖。它的依赖不会进入本地模式的内核。
-
-以下两份 Profile 使用固定清单。第一份底座装入 `reader`，第二份装入 `site-provider`。`reader` 以 `inject_named(SiteLabelService, "labels")` 声明依赖。服务仍由原插件开放，不需要实现网络协议。增减节点时更新清单，重新导入 Profile 后加载发现插件。
+以下两份 Profile 使用固定清单。第一份底座装入 `reader`，第二份装入 `site-provider`。`reader` 以 `inject_named(SiteLabelService, "labels")` 声明依赖。修改固定清单后，重新导入 Profile 并重启相应的宿主。需要自动跟踪就绪状态时可使用 Kubernetes。
 
 <!-- repository-only -->
 示例见[查询插件](../../verification/distributed-profile/fixtures/reader.rs)和[标签插件](../../sdk/interop/tests/site_provider.rs)。另有[单机测试](../../verification/distributed-profile/standard.py)用独立的注册进程模拟租约到期。
@@ -381,11 +375,12 @@ kernel build discovery-kubernetes --standard --dist dist
 ~~~json
 {
   "plugins": [
-    {"id":"discovery-static","name":"discovery-static","config":{"nodes":[{"id":"worker1","incarnation":"w1","address":"127.0.0.1:7701"}]}},
     {"id":"reader","name":"reader"}
   ],
   "bridge": {
-    "id":"reader1","scope":"lab","source":"discovery-static","timeout_ms":5000,
+    "id":"reader1","scope":"lab",
+    "discovery":{"kind":"static","nodes":[{"id":"worker1","incarnation":"w1","address":"127.0.0.1:7701"}]},
+    "timeout_ms":5000,
     "tls":{"ca":"ca.der","certificate":"self.der","key":"self.key.der"},
     "peer_group":{"pins":"pins","capacity":16,"server_suffix":"test","imports":["labels"]},
     "pools":[{"name":"labels","namespace":"site","service":"site.labels","methods":["lookup"],"callers":["reader"]}]
@@ -396,11 +391,12 @@ kernel build discovery-kubernetes --standard --dist dist
 ~~~json
 {
   "plugins": [
-    {"id":"discovery-static","name":"discovery-static","config":{"nodes":[{"id":"reader1","incarnation":"r1"}]}},
     {"id":"site-provider","name":"site-provider","config":"north"}
   ],
   "bridge": {
-    "id":"worker1","scope":"lab","source":"discovery-static","listen":"127.0.0.1:7701",
+    "id":"worker1","scope":"lab",
+    "discovery":{"kind":"static","nodes":[{"id":"reader1","incarnation":"r1"}]},
+    "listen":"127.0.0.1:7701",
     "tls":{"ca":"ca.der","certificate":"self.der","key":"self.key.der"},
     "peer_group":{"pins":"pins","capacity":16,"exports":["labels"]},
     "pools":[{"name":"labels","namespace":"site","service":"site.labels","methods":["lookup"],"provider":"site-provider"}]
@@ -412,32 +408,29 @@ kernel build discovery-kubernetes --standard --dist dist
 
 ### 在 Kubernetes 上自动跟随扩缩容
 
-将前例的发现插件换成以下条目，把 `bridge.source` 改为 `discovery-kubernetes`。下例中的 `local` 使用本 Pod 的名称。`port` 使用 Service 的端口名。每个 Pod 都要有自己的证书，`peer_group` 仍按本地授权确认对端的 Pod 名称和 UID。
+将上例 `bridge.discovery` 的值替换为以下对象。`bridge.id` 使用本 Pod 的名称，`port` 使用 Service 的端口名。每个 Pod 都要有自己的证书，`peer_group` 仍按本地授权确认对端的 Pod 名称和 UID。
 
 ~~~json
 {
-  "id":"discovery-kubernetes",
-  "name":"discovery-kubernetes",
-  "config":{
-    "local":"reader1", "namespace":"lab", "service":"workers", "port":"bridge",
-    "family":"ipv4", "poll_ms":500, "request_timeout_ms":1000,
-    "cluster":{"kind":"in-cluster"}
-  }
+  "kind":"kubernetes",
+  "namespace":"lab", "service":"workers", "port":"bridge",
+  "family":"ipv4", "poll_ms":500, "request_timeout_ms":1000,
+  "cluster":{"kind":"in-cluster"}
 }
 ~~~
 
-在 Profile 顶层开启共享阻塞任务池，例如 `"execution":{"blockingWorkers":2,"queueCapacity":12,"queueBytes":262144,"timeoutMs":3000}`。将 Bridge 的查询时限设得比轮询间隔和请求时限之和更长。插件用受管任务读取 API，不创建私有线程。Pod 的 ServiceAccount 只需目标命名空间下 `discovery.k8s.io` 的 `endpointslices` 资源的 `list` 权限。插件每轮读取挂载的令牌和 CA。集群外的测试可用 `{"kind":"explicit","server":"https://127.0.0.1:6443","server_name":"kubernetes","ca_file":"/run/kube/ca.crt","token_file":"/run/kube/token"}` 指定 API。
+在 Profile 顶层开启共享阻塞任务池，例如 `"execution":{"blockingWorkers":2,"queueCapacity":12,"queueBytes":262144,"timeoutMs":3000}`。将 Bridge 的查询时限设得比轮询间隔和请求时限之和更长。Bridge 用受管任务读取 API，不创建私有线程。Pod 的 ServiceAccount 只需目标命名空间下 `discovery.k8s.io` 的 `endpointslices` 资源的 `list` 权限。Bridge 每轮读取挂载的令牌和 CA。集群外的测试可用 `{"kind":"explicit","server":"https://127.0.0.1:6443","server_name":"kubernetes","ca_file":"/run/kube/ca.crt","token_file":"/run/kube/token"}` 指定 API。
 
-插件按 Service 选择 EndpointSlice，只接受所选地址族和命名端口。Pod 名称标识节点，UID 区分同名 Pod 的不同运行周期。未就绪的节点退出候选，仍能服务的终止中节点进入排空。一次读取的所有分页必须具有相同的资源版本。超时、页码重复、清单不完整时不发布部分结果。Bridge 根据来源的有效期决定何时撤回路由。证书的签发、分发和轮换仍由部署环境负责。
+Bridge 按 Service 选择 EndpointSlice，只接受所选地址族和命名端口。Pod 名称标识节点，UID 区分同名 Pod 的不同运行周期。未就绪的节点退出候选，仍能服务的终止中节点进入排空。一次读取的所有分页必须具有相同的资源版本。超时、页码重复、清单不完整时不发布部分结果。Bridge 根据来源的有效期决定何时撤回路由。证书的签发、分发和轮换仍由部署环境负责。
 
 ### 从地址到可调用实例
 
-1. `source` 指向本机一个已启用的根插件。插件用 `ctx.provide::<NodeSourceService>` 提供未命名服务。Bridge 在确认归属和激活版本后调用 `next(0)` 取全量。来源实现可以先 `ctx.subscribe` 再读取全量，用 `ctx.publish` 唤醒等待者，或者直接等待外部变化。`NodeSourceService` 本身不发布事件。空返回确认旧清单仍有效，首次读取须返回全量。重列、变化、失效和来源换代的规则与常驻插件相同。
-2. 本地配置决定信任。`peer_group` 的 `capacity` 限制一份清单中的节点数，范围为 1 到 4096。`pins` 目录由独立的部署方管理。示例中查询端需要 `pins/worker1.w1.der`，提供端需要 `pins/reader1.r1.der`，内容为对端 DER 叶证书。文件名两段均为 1 到 63 字节的单个小写 DNS 标签。相对路径以插件目录为基准。缺失的凭据跳过该节点，非法清单撤下整个来源视图。工作负载代号在发现插件重载期间应保持稳定。重建工作负载时换代，并为新代号签发独立证书。
-3. 默认由配置了 `server_suffix` 的节点发起连接，另一端用 `listen` 监听。如果每份底座都需要发起和接受连接，在组内各份 Profile 上设置 `peer_group.mesh: true`，并同时配置 `bridge.listen` 和 `bridge.peer_group.server_suffix`。每对节点按 ID 的字典序确定由谁连接，较小的一端主动连接较大的一端。例如 `a`、`b`、`c` 三个节点相互授权时，连接为 `a → b`、`a → c`、`b → c`。一条连接可双向调用，权限仍由各自的配置决定。发起连接时校验服务名 `<节点名>.<后缀>`。发现插件提供当前可连接的 `IP:端口`，应先按本地策略过滤地址。双方检查信任链、确切证书、作用域与池权限。`peer_group` 在新快照和等待期间重新检查信任目录，正常间隔一秒。长轮询期间的复核共用该请求的截止时间。复核超时会撤回旧清单并重新请求全量。单个订阅最多保留一个在途的文件读取任务，挂载本身仍需设置 I/O 超时。信任文件变更到本地撤回之间有检测和处理延迟。撤权按本地生效点判断，已准入的调用可继续完成。应将凭据以原子替换方式发布。
-4. 固定成员可用 `peers` 数组替代 `peer_group`。每项写 `id`、`certificate` 和允许的 `imports` 或 `exports`。拨号端改用完整的 `server` 名称。节点地址仍由发现插件提供。固定成员的凭据随宿主启动读取。两种成员配置互斥。
+1. Bridge 通过内部的 `NodeSourceService` 调用 `next(0)` 获取全量清单，随后按版本跟踪变化。首次读取或恢复时必须返回完整清单。新节点无需等待其他节点重新发布上线通知。
+2. 本地配置决定信任。`peer_group` 的 `capacity` 限制一份清单中的节点数，范围为 1 到 4096。`pins` 目录由独立的部署方管理。示例中查询端需要 `pins/worker1.w1.der`，提供端需要 `pins/reader1.r1.der`，内容为对端 DER 叶证书。文件名两段均为 1 到 63 字节的单个小写 DNS 标签。相对路径以插件目录为基准。缺失的凭据跳过该节点，非法清单撤下整个来源视图。工作负载代号在清单刷新期间应保持稳定。重建工作负载时换代，并为新代号签发独立证书。
+3. 默认由配置了 `server_suffix` 的节点发起连接，另一端用 `listen` 监听。如果每份底座都需要发起和接受连接，在组内各份 Profile 上设置 `peer_group.mesh: true`，并同时配置 `bridge.listen` 和 `bridge.peer_group.server_suffix`。每对节点按 ID 的字典序确定由谁连接，较小的一端主动连接较大的一端。例如 `a`、`b`、`c` 三个节点相互授权时，连接为 `a → b`、`a → c`、`b → c`。一条连接可双向调用，权限仍由各自的配置决定。发起连接时校验服务名 `<节点名>.<后缀>`。节点清单给出当前可连接的 `IP:端口`，应先按本地策略过滤地址。双方检查信任链、确切证书、作用域与池权限。`peer_group` 在新快照和等待期间重新检查信任目录，正常间隔一秒。长轮询期间的复核共用该请求的截止时间。复核超时会撤回旧清单并重新请求全量。单个订阅最多保留一个在途的文件读取任务，挂载本身仍需设置 I/O 超时。信任文件变更到本地撤回之间有检测和处理延迟。撤权按本地生效点判断，已准入的调用可继续完成。应将凭据以原子替换方式发布。
+4. 固定成员可用 `peers` 数组替代 `peer_group`。每项写 `id`、`certificate` 和允许的 `imports` 或 `exports`。拨号端改用完整的 `server` 名称。节点地址仍取自清单。固定成员的凭据随宿主启动读取。两种成员配置互斥。
 5. 每个池绑定一个异步 `wire` 服务。`callers` 列出本地可以使用这个池的插件，`provider` 指定哪个本地插件开放服务。两者至少指定一个。两者都填时，同一次查询可以看到本地和远端实例。配置了 `callers` 的池可选填 `watch_interval_ms`，取值为 100 至 1000 的整数，默认上限 1000。该参数只影响本机静默复查，不改变网络契约。宿主从本地已批准的镜像声明提取契约，核对方法、版本、签名及亲和要求。服务池名只在本地授权给声明了同名依赖的调用插件。即使 `discover` 配置允许同一命名空间，也不能绕过具名池、身份要求或内部目录。
-6. 对端完成握手并公布服务后，插件通过 `ctx.instances` 查询本次调用可见的实例。节点名、连接代次、服务实例 ID 和键的绑定各有独立的生命周期。`kernel status` 中的 `bridge.source` 表示源状态，`revision` 表示本机成员表版本，`links` 列出连接与服务，`directory` 表示目录服务已装配。目录后端能否读写仍需按请求检查。不要用一次就绪观察替代每次调用的准入检查。
+6. 对端完成握手并公布服务后，插件通过 `ctx.instances` 查询本次调用可见的实例。节点名、连接代次、服务实例 ID 和键的绑定各有独立的生命周期。`kernel status` 中的 `bridge.source` 表示来源状态，内置方式下的 `plugin` 字段为内部组件名 `bridge.discovery`，`revision` 表示本机成员表版本，`links` 列出连接与服务，`directory` 表示目录服务已装配。目录后端能否读写仍需按请求检查。不要用一次就绪观察替代每次调用的准入检查。
 
 滚动替换同名节点时，单看本机的连接就绪或目录可查，仍可能碰到另一端撤销旧连接。可以在部署侧读取两端的 `kernel status`。动态成员的 `bridge.links[节点名].incarnation` 是本机已接受的工作负载代号，`draining` 是该成员的排空标志，`epoch` 标识本机的一次连接。检查目标成员的代号与预期一致，再检查连接和所需通告。其他成员变化也会推进整表修订。排空可以保留原连接，仅重连也可以保留原节点代号。宿主可用 `node.routing_links()` 读取同一份成员表中各自对应的连接状态，不复制证书。状态采样不保证请求到达时仍可用。写入遇到 `OutcomeUnknown` 时，按业务键核对结果，避免盲目补发。
 

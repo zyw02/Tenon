@@ -44,6 +44,7 @@ distributed() (
     python3 -B verification/distributed-profile.py --standard
     python3 -B verification/distributed-profile.py --asymmetric
     python3 -B verification/distributed-profile.py --static
+    python3 -B verification/distributed-profile.py --static-plugin
     python3 -B verification/distributed-profile.py --static --transport wss
     python3 -B verification/distributed-profile.py --events
     python3 -B verification/distributed-profile.py --activation

@@ -220,7 +220,7 @@ host::register(&mut builder, manifest, browser::apply)?;
 
 ### 给插件提供实例发现能力
 
-采用标准宿主时，直接在本地 [Profile](distributed-routing.md#用标准宿主按-profile-启动) 中声明发现插件、允许的对端和服务池。`kernel serve` 在同一个内核登记动态库和路由适配器。每个进程独立启动，管理套接字限本地使用。只导入一个无状态服务池时，可以省略身份签发和归属目录。
+采用标准宿主时，直接在本地 [Profile](distributed-routing.md#用标准宿主按-profile-启动) 中配置 Bridge 的节点发现方式、允许的对端和服务池。`kernel serve` 在同一个内核登记动态库和路由适配器。每个进程独立启动，管理套接字限本地使用。只导入一个无状态服务池时，可以省略身份签发和归属目录。
 
 应用自己组装常驻插件时可使用下面的宿主库接口。
 

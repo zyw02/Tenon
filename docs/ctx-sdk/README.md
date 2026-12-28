@@ -1,6 +1,6 @@
 # AIOS 插件开发规范 · ctx 与插件 SDK
 
-常驻与动态库 Rust 插件通过 `ctx.instances` 和 `ctx.at` [发现并调用实例](distributed-routing.md)，需要等待时使用 `ctx.watch_instances`。插件决定选路策略，需要续接同一任务时可通过 [`ctx.affinity`](ctx.md#ctx.affinity) 查询归属。发现节点的实现也可以写成[普通插件](distributed-routing.md#用普通插件发现节点)，通过 `ctx.provide_named::<NodeSourceService>` 发布完整视图。
+常驻与动态库 Rust 插件通过 `ctx.instances` 和 `ctx.at` [发现并调用实例](distributed-routing.md)，需要等待时使用 `ctx.watch_instances`。插件决定选路策略，需要续接同一任务时可通过 [`ctx.affinity`](ctx.md#ctx.affinity) 查询归属。[Bridge 内置节点发现](distributed-routing.md#用标准宿主按-profile-启动)，在 Profile 中选择固定清单或 Kubernetes。
 
 **ctx 是插件使用内核能力的统一入口。** 插件通过 ctx 获取依赖、登记服务、收发事件和管理资源。SDK 向开发者提供插件入口、服务与事件类型、调用接口和打包工具。宿主负责选择服务实现、校验权限，并在插件停用时撤回登记。
 

@@ -207,9 +207,10 @@ python3 -B verification/check_git_consumer.py "$uri" "$(git rev-parse HEAD)"
 python3 -B verification/distributed-profile.py --standard --repeat 3 --report target/profile-tests
 python3 -B verification/distributed-profile.py --combined --report target/profile-combined
 python3 -B verification/distributed-profile.py --static --transport wss --report target/profile-wss
+python3 -B verification/distributed-profile.py --static-plugin --report target/profile-legacy
 ~~~
 
-Kubernetes 实验另需本机控制面二进制文件。`kubernetes.py` 按角色分开部署，加 `--mesh` 后同时部署混合节点和单一角色节点。两种实验都通过随 SDK 交付的发现插件读取 EndpointSlice。测试进程仍运行在本机。环境、拓扑和断言见[实验说明](distributed-profile/README.md)。`--standard-guests` 使用六个独立的 Linux 内核。
+Kubernetes 实验另需本机控制面二进制文件。`kubernetes.py` 按角色分开部署，加 `--mesh` 后同时部署混合节点和单一角色节点。两种实验都由 Bridge 读取 EndpointSlice。另有一份独立底座运行目录插件。测试进程仍运行在本机。环境、拓扑和断言见[实验说明](distributed-profile/README.md)。`--standard-guests` 使用六个独立的 Linux 内核。
 
 [Profile 模型](StandardProfile.tla)检查首次定向、授权、替换和完成。[本地信任模型](ProfileTrust.tla)检查撤权与恢复。[连接预算](DialBudget.tla)、[重试](DialRetry.tla)和[连接暂停](LinkSuspend.tla)检查并发开销、失败重连和旧握手失效。[实例混部](MixedPool.tla)检查本地和远端看到同一实例时的身份与退出状态。
 

@@ -1,11 +1,27 @@
 ----------------------------- MODULE NodeSource ----------------------------
 EXTENDS Naturals
+\* Check the discovery part of an otherwise valid Profile. "peers" denotes
+\* a business network. A directory-only host does not need a peer inventory.
+\* External sources are assumed locally approved; trust is checked separately.
+Admit(mode, external, workers, peers) ==
+    /\ ~(mode # "off" /\ external)
+    /\ (mode # "kubernetes" \/ workers)
+    /\ ((mode # "off" \/ external) = peers)
+ValidConfigurations ==
+    \A m \in {"off","static","kubernetes"}, img \in BOOLEAN,
+       pool \in BOOLEAN, net \in BOOLEAN:
+        Admit(m,img,pool,net) =
+            (IF net THEN (IF img THEN m = "off"
+                          ELSE (m = "static" \/ (m = "kubernetes" /\ pool)))
+             ELSE m = "off" /\ ~img)
+
 \* Two authorized activations (1 and 4) with different local cursors.
 \* Between them no plugin is present (2), then an untrusted one (3).
 \* A delayed result and a retired table may outlive the old activation.
 VARIABLES phase, pending, owner, seen, bad
 v == <<phase,pending,owner,seen,bad>>
 Allowed == {1,4}
+EachProfileHasOneSource == phase \in Allowed => ValidConfigurations
 Head(p) == IF p = 1 THEN 2 ELSE 1
 Init == /\ phase = 1 /\ pending = <<0,0>> /\ owner = 0 /\ seen = 0 /\ bad = FALSE
 Change ==
