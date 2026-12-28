@@ -135,6 +135,7 @@ export function createValueCodec(endpoint, {
   requestTimeoutMs = 30_000,
   cleanupSignals = false,
   continuationReleaseTimeoutMs = 5_000,
+  operationHandles = false,
 } = {}) {
   if (!endpoint?.identity || typeof endpoint.request !== "function"
     || typeof endpoint.requestSync !== "function") {
@@ -149,6 +150,12 @@ export function createValueCodec(endpoint, {
   if (!Number.isSafeInteger(continuationReleaseTimeoutMs) || continuationReleaseTimeoutMs <= 0) {
     throw new TypeError("continuationReleaseTimeoutMs must be a positive safe integer");
   }
+  if (typeof operationHandles !== "boolean") {
+    throw new TypeError("operationHandles must be a boolean");
+  }
+  const handleContinuationMethods = operationHandles
+    ? new Set(["done.then", "done.catch", "done.finally"])
+    : new Set();
   const { worker, epoch } = endpoint.identity;
   const prefix = randomUUID();
   const syncFor = typeof isSync === "function" ? isSync : () => isSync;
@@ -161,6 +168,7 @@ export function createValueCodec(endpoint, {
   const failedContinuationReleases = new Map();
   const inFlightReleases = new Set();
   const continuationInvocations = new Set();
+  const handleDonePromises = new Map();
   let disposed = false;
 
   function notifyAbort(tag) {
@@ -404,11 +412,20 @@ export function createValueCodec(endpoint, {
     const unique = new Map(tags.map(tag => [referenceKey(tag), tag]));
     if (unique.size === 0) return Promise.resolve(true);
     for (const [key, tag] of unique) pendingReleaseTags.set(key, tag);
+    // Group batches by exact owner epoch so one release frame never mixes tags
+    // belonging to different owners (host release routes a frame per owner).
+    const groups = new Map();
+    for (const [key, tag] of unique) {
+      const ownerKey = `${tag.owner}\0${tag.ownerEpoch}`;
+      const list = groups.get(ownerKey) ?? [];
+      list.push([key, tag]);
+      groups.set(ownerKey, list);
+    }
     let task;
-    task = (async () => {
+    task = Promise.all([...groups.values()].map(async entries => {
       try {
         await endpoint.request(REFERENCE_SERVICE, "release", {
-          references: [...unique.values()],
+          references: entries.map(([, tag]) => tag),
         }, {
           timeoutMs: continuationReleaseTimeoutMs,
           parentRequestId: null,
@@ -417,22 +434,24 @@ export function createValueCodec(endpoint, {
         if (error?.code === "binding_retired") {
           // Owner restart or revoke already withdrew the binding: drop local
           // bookkeeping instead of keeping a permanently unretriable record.
-          for (const [key, tag] of unique) {
+          for (const [key, tag] of entries) {
             releaseLocal({ reference: tag });
             remotes.delete(key);
+            handleDonePromises.delete(key);
             failedContinuationReleases.delete(key);
           }
           return true;
         }
-        for (const [key, tag] of unique) failedContinuationReleases.set(key, { tag, error });
+        for (const [key, tag] of entries) failedContinuationReleases.set(key, { tag, error });
         return false;
       }
-      for (const key of unique.keys()) {
+      for (const [key] of entries) {
         failedContinuationReleases.delete(key);
         remotes.delete(key);
+        handleDonePromises.delete(key);
       }
       return true;
-    })().finally(() => {
+    })).then(results => results.every(Boolean)).finally(() => {
       for (const key of unique.keys()) pendingReleaseTags.delete(key);
       inFlightReleases.delete(task);
     });
@@ -467,7 +486,8 @@ export function createValueCodec(endpoint, {
         started: false,
       });
     }
-    const promiseContinuation = tag.kind === "promise" && isPromiseMethod(method);
+    const continuationMethod = (tag.kind === "promise" && isPromiseMethod(method))
+      || (tag.kind === "handle" && handleContinuationMethods.has(method));
     const asynchronous = tag.kind === "promise" || isPromiseMethod(method);
     const cleanup = cleanupSignals && tag.kind === "callback" && method === null && !tag.sync;
     const scope = { references: new Map(), controllers: new Set() };
@@ -476,8 +496,8 @@ export function createValueCodec(endpoint, {
       : { args, signals: [], controllers: [] };
     const invocation = { settled: false, callbacksFired: false };
     const continuationTags = [];
-    const encodeArgs = () => promiseContinuation
-      ? args.map((item, index) => {
+    const encodeArgs = () => continuationMethod
+      ? derived.args.map((item, index) => {
         if (typeof item !== "function") return encode(item, ["args", index], true);
         const wrapped = (...callArgs) => {
           invocation.callbacksFired = true;
@@ -508,7 +528,7 @@ export function createValueCodec(endpoint, {
     const pending = (cleanup
       ? settleCallback(request, scope)
       : request).then(result => decode(result));
-    if (promiseContinuation && continuationTags.length > 0) {
+    if (continuationMethod && continuationTags.length > 0) {
       // `pending` settles only after the owner's native continuation (returned
       // by then/catch/finally) settles, not when `then` merely returns. Track
       // the whole release chain so drainReleases() also waits for continuations
@@ -539,6 +559,24 @@ export function createValueCodec(endpoint, {
       get(_target, property) {
         if ((property === "then" && path.length === 0)
           || property === "toJSON" || property === "valueOf") return undefined;
+        if (operationHandles && path.length === 0 && property === "done") {
+          const key = referenceKey(tag);
+          let donePromise = handleDonePromises.get(key);
+          if (!donePromise) {
+            donePromise = new Promise((resolve, reject) => {
+              try {
+                invokeRemote(tag, "done.then", [resolve, reject]).then(undefined, reject);
+              } catch (error) {
+                reject(error);
+              }
+            });
+            // Mirror lifetime watchers also attach a rejection handler, so an
+            // unobserved operation failure never becomes an unhandled rejection.
+            donePromise.catch(() => {});
+            handleDonePromises.set(key, donePromise);
+          }
+          return donePromise;
+        }
         if (property === "toString") return () => "[object RemoteHandle]";
         if (property === Symbol.toStringTag) return "RemoteHandle";
         if (property === Symbol.for("nodejs.util.inspect.custom")) return () => `[RemoteHandle ${tag.owner}:${tag.token}]`;
@@ -731,7 +769,8 @@ export function createValueCodec(endpoint, {
     // Once the native continuation settles, its callback proxies are dead and
     // their consumer-side WeakRef cache entries can be dropped before replying.
     const tag = validateTag(payload.reference);
-    const continuationKeys = tag.kind === "promise" && isPromiseMethod(payload.method)
+    const continuationKeys = ((tag.kind === "promise" && isPromiseMethod(payload.method))
+      || (tag.kind === "handle" && handleContinuationMethods.has(payload.method)))
       ? payload.args
         .map(item => (item && typeof item === "object" ? item.$aiosRef : undefined))
         .filter(tag => tag?.kind === "callback")
@@ -798,6 +837,33 @@ export function createValueCodec(endpoint, {
       remotes.clear();
     }
     localTags = new WeakMap();
+    handleDonePromises.clear();
+  }
+
+  function releaseReference(value) {
+    if (value === null || (typeof value !== "object" && typeof value !== "function")) {
+      return Promise.resolve(true);
+    }
+    let tag = remoteTags.get(value);
+    if (!tag) {
+      const candidate = hasOwn(value, REF_KEY) ? value[REF_KEY] : value;
+      try {
+        tag = validateTag(candidate);
+      } catch {
+        return Promise.resolve(true);
+      }
+    }
+    const key = referenceKey(tag);
+    if (disposed) {
+      remotes.delete(key);
+      return Promise.resolve(true);
+    }
+    // Idempotent local success once no consumer cache or release bookkeeping
+    // still holds the tag (e.g. already released by codec.drainReleases()).
+    if (!remotes.has(key) && !pendingReleaseTags.has(key) && !failedContinuationReleases.has(key)) {
+      return Promise.resolve(true);
+    }
+    return runContinuationRelease([tag]);
   }
 
   function referenceStats() {
@@ -823,6 +889,7 @@ export function createValueCodec(endpoint, {
     ownsReference,
     referenceStats,
     drainReleases,
+    releaseReference,
     decodeLocalReference: tag => localReference(tag).value,
     dispose,
   };

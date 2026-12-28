@@ -20,6 +20,9 @@ export class TestHost {
     this.abortedSignals = new Set();
     this.releaseFailures = 0;
     this.releaseFailureCode = "dependency_unavailable";
+    this.invokeFailures = 0;
+    this.invokeFailureCode = "dependency_unavailable";
+    this.invokeFailureMethod = "done.then";
     this.servers = [];
     this.sockets = new Set();
     this.received = [];
@@ -131,6 +134,17 @@ export class TestHost {
     this.releaseFailureCode = code;
   }
 
+  clearReleaseFailures() {
+    this.releaseFailures = 0;
+    this.releaseFailureCode = "dependency_unavailable";
+  }
+
+  failNextInvokes(count = 1, code = "dependency_unavailable", method = "done.then") {
+    this.invokeFailures += count;
+    this.invokeFailureCode = code;
+    this.invokeFailureMethod = method;
+  }
+
   #upgradeAbortedTags(value) {
     if (!value || typeof value !== "object") return value;
     if (Array.isArray(value)) return value.map(item => this.#upgradeAbortedTags(item));
@@ -178,6 +192,24 @@ export class TestHost {
       return;
     }
     if (frame.kind !== "request") return;
+    if (this.invokeFailures > 0 && frame.service === "interop.reference"
+      && frame.method === "invoke" && frame.payload?.method === this.invokeFailureMethod) {
+      this.invokeFailures -= 1;
+      const code = this.invokeFailureCode;
+      if (this.invokeFailures === 0) this.invokeFailureCode = "dependency_unavailable";
+      this.#send(source, channel, {
+        kind: "response",
+        requestId: frame.requestId,
+        status: "error",
+        error: {
+          code,
+          message: `Injected test invoke failure (${code})`,
+          stage: "transport",
+          started: false,
+        },
+      });
+      return;
+    }
     if (frame.service === "interop.reference" && frame.method === "release") {
       if (this.releaseFailures > 0) {
         this.releaseFailures -= 1;

@@ -177,6 +177,8 @@ export async function createServiceMirror({
   }
 
   const remoteProxies = new Map();
+  const operationHandles = new Set();
+  const settledOperationReleases = new Set();
   const nativeRegistrations = new Set();
   const callerRegistrations = new Map();
   const allCallerRegistrations = new Set();
@@ -243,6 +245,7 @@ export async function createServiceMirror({
         requestTimeoutMs: address === 'dsh.tools.register'
           || address.startsWith('dsh.terminals.') ? 305_000 : 30_000,
         cleanupSignals: true,
+        operationHandles: address === 'dsh.terminals.startSend',
       });
       codecs.set(address, codec);
     }
@@ -285,6 +288,92 @@ export async function createServiceMirror({
     return outcome;
   }
 
+  function trackStartSendOperation(operation, tag, codec) {
+    const record = { operation, tag, doneSettled: false, releasePromise: undefined };
+    const release = () => {
+      if (record.releasePromise) return record.releasePromise;
+      const attempt = (async () => {
+        try {
+          // Callers resuming from `await operation.done` may synchronously call
+          // readOutput(); defer handle release past their microtask turn.
+          await new Promise(resolve => setTimeout(resolve, 0));
+          const released = await codec.releaseReference(record.tag ?? record.operation);
+          if (released) operationHandles.delete(record);
+          return released;
+        } catch {
+          return false;
+        }
+      })();
+      const tracked = attempt.then(
+        released => {
+          if (!released) record.releasePromise = undefined;
+          return released;
+        },
+        () => {
+          record.releasePromise = undefined;
+          return false;
+        },
+      );
+      record.releasePromise = tracked;
+      settledOperationReleases.add(tracked);
+      tracked.then(() => settledOperationReleases.delete(tracked));
+      return tracked;
+    };
+    record.release = release;
+    operationHandles.add(record);
+    let done;
+    try {
+      done = operation.done;
+    } catch {
+      record.doneSettled = true;
+      void release();
+      return;
+    }
+    Promise.resolve(done).then(
+      () => {
+        record.doneSettled = true;
+        return release();
+      },
+      () => {
+        record.doneSettled = true;
+        return release();
+      },
+    ).catch(() => {});
+  }
+
+  async function drainReleases() {
+    await Promise.resolve();
+    for (;;) {
+      const active = [...settledOperationReleases];
+      if (active.length === 0) break;
+      await Promise.allSettled(active);
+    }
+    // Codec drains release failed tags in batches first; settled record
+    // reconciliation below then resolves locally without duplicate release
+    // frames for tags codec drain already released.
+    for (const codec of codecs.values()) await codec.drainReleases();
+    const settledRetries = [...operationHandles]
+      .filter(record => record.doneSettled)
+      .map(record => record.release());
+    if (settledRetries.length > 0) await Promise.allSettled(settledRetries);
+    let pendingContinuationReleases = 0;
+    let failedContinuationReleases = 0;
+    for (const codec of codecs.values()) {
+      const stats = codec.referenceStats();
+      pendingContinuationReleases += stats.pendingContinuationReleases;
+      failedContinuationReleases += stats.failedContinuationReleases;
+    }
+    return { pendingContinuationReleases, failedContinuationReleases };
+  }
+
+  async function withdrawProxy(property, current) {
+    await current.disposer();
+    if (ctx.reflect._getImpl(property, false)?.value === current.proxy) {
+      throw unavailable(`mirrored service ${property} is still provided after disposal`);
+    }
+    if (remoteProxies.get(property) === current) remoteProxies.delete(property);
+  }
+
   function dropEmptyCallerRegistration(registrations) {
     if (registrations.size > 0) return;
     for (const [key, value] of callerRegistrations) {
@@ -315,6 +404,10 @@ export async function createServiceMirror({
             const payload = { args: args.map((value, index) => codec.encode(value, ['args', index])) };
             const result = endpoint.requestSync(service, method, payload, { timeoutMs: 30_000 }, VERSION);
             const decoded = codec.decode(result);
+            if (address === 'dsh.terminals.startSend' && decoded !== null && typeof decoded === 'object') {
+              trackStartSendOperation(decoded, result?.$aiosRef, codec);
+              return decoded;
+            }
             if (!['dsh.tools.register', 'dsh.tools.root.setRoot', 'dsh.systemPrompt.section'].includes(address)
               || typeof decoded !== 'function') {
               return decoded;
@@ -326,7 +419,8 @@ export async function createServiceMirror({
               registrations = new Set();
               callerRegistrations.set(fiberKey, registrations);
             }
-            const record = { active: true, inflight: undefined, error: undefined };
+            const tag = result?.$aiosRef;
+            const record = { active: true, nativeDisposed: false, inflight: undefined, error: undefined };
             const complete = () => {
               record.active = false;
               registrations.delete(record);
@@ -335,24 +429,36 @@ export async function createServiceMirror({
             };
             record.dispose = () => {
               if (!record.active) return;
-              if (record.error) throw record.error;
               if (record.inflight) return record.inflight;
+              record.error = undefined;
               record.inflight = (async () => {
                 try {
-                  await decoded();
+                  if (!record.nativeDisposed) {
+                    try {
+                      await decoded();
+                    } catch (error) {
+                      // A revoked owner epoch has already withdrawn the native
+                      // binding; other failures leave native disposal retryable.
+                      if (error?.code !== 'binding_retired') throw error;
+                    }
+                    record.nativeDisposed = true;
+                  }
+                  const released = await codec.releaseReference(tag ?? decoded);
+                  if (!released) {
+                    throw Object.assign(
+                      new Error(`failed to release remote disposer reference for ${address}`),
+                      { code: 'dependency_unavailable' },
+                    );
+                  }
                   complete();
                 } catch (error) {
-                  if (error?.code !== 'binding_retired') {
-                    record.error = error;
-                    throw error;
-                  }
-                  // The host has already revoked this exact owner epoch. This
-                  // is not an outcome-unknown transport failure.
-                  complete();
+                  record.error = error;
+                  throw error;
                 } finally {
                   record.inflight = undefined;
                 }
               })();
+              record.inflight.catch(() => {});
               return record.inflight;
             };
             registrations.add(record);
@@ -440,21 +546,30 @@ export async function createServiceMirror({
       desired.set(property, group);
     }
 
+    const failures = [];
     for (const [property, current] of [...remoteProxies]) {
       if (desired.has(property)) continue;
-      remoteProxies.delete(property);
-      await current.disposer();
+      try {
+        await withdrawProxy(property, current);
+      } catch (error) {
+        failures.push(error);
+      }
     }
 
     const added = [];
-    try {
-      for (const [property, next] of desired) {
-        const current = remoteProxies.get(property);
-        if (current && JSON.stringify(current.descriptors) === JSON.stringify(next)) continue;
-        if (current) {
-          remoteProxies.delete(property);
-          await current.disposer();
+    for (const [property, next] of desired) {
+      const current = remoteProxies.get(property);
+      if (current && JSON.stringify(current.descriptors) === JSON.stringify(next)) continue;
+      if (current) {
+        try {
+          await withdrawProxy(property, current);
+        } catch (error) {
+          failures.push(error);
+          // Keep the still-provided old proxy tracked; do not provide over it.
+          continue;
         }
+      }
+      try {
         const stored = ctx.reflect.get(property, false);
         if (stored !== undefined) {
           throw unavailable(`cannot mirror ${property} over an existing native service`);
@@ -463,19 +578,25 @@ export async function createServiceMirror({
         const disposer = ctx.provide(property, proxy);
         remoteProxies.set(property, { proxy, disposer, descriptors: next });
         added.push(property);
+      } catch (error) {
+        failures.push(error);
       }
-    } catch (error) {
-      const failures = [error];
+    }
+
+    if (failures.length > 0) {
       for (const property of added.reverse()) {
         const current = remoteProxies.get(property);
-        remoteProxies.delete(property);
+        if (!current) continue;
         try {
-          await current.disposer();
+          await withdrawProxy(property, current);
         } catch (cleanupError) {
           failures.push(cleanupError);
         }
       }
-      throw new AggregateError(failures, 'failed to replace mirrored services');
+      throw new AggregateError(
+        failures,
+        `failed to replace mirrored services: ${failures.map(error => error?.message ?? error).join('; ')}`,
+      );
     }
     return describe();
   }
@@ -502,8 +623,6 @@ export async function createServiceMirror({
     }
     dropEmptyCallerRegistration(registrations);
     if (failures.length) {
-      if (failures.length) {
-      }
       throw new AggregateError(failures, `caller registration cleanup failed: ${failures.map(error => error?.message ?? error).join('; ')}`);
     }
   }
@@ -523,6 +642,7 @@ export async function createServiceMirror({
       },
       callerRegistrations: allCallerRegistrations.size,
       callerRegistrationOwners: callerRegistrations.size,
+      trackedOperations: operationHandles.size,
       nativeRegistrations: nativeRegistrations.size,
       flushed,
       dirty,
@@ -633,16 +753,27 @@ export async function createServiceMirror({
             let active = true;
             const tracked = (...callbackArgs) => {
               if (!active) return;
-              const value = outcome(...callbackArgs);
+              const retire = () => {
+                active = false;
+                nativeRegistrations.delete(tracked);
+              };
+              let value;
+              try {
+                value = outcome(...callbackArgs);
+              } catch (error) {
+                if (error?.code === 'binding_retired') retire();
+                throw error;
+              }
               if (value && typeof value.then === 'function') {
                 return Promise.resolve(value).then(result => {
-                  active = false;
-                  nativeRegistrations.delete(tracked);
+                  retire();
                   return result;
+                }, error => {
+                  if (error?.code === 'binding_retired') retire();
+                  throw error;
                 });
               }
-              active = false;
-              nativeRegistrations.delete(tracked);
+              retire();
               return value;
             };
             nativeRegistrations.add(tracked);
@@ -708,9 +839,9 @@ export async function createServiceMirror({
       } catch (error) {
         failures.push(error);
       }
-      for (const current of [...remoteProxies.values()].reverse()) {
+      for (const [property, current] of [...remoteProxies].reverse()) {
         try {
-          await current.disposer();
+          await withdrawProxy(property, current);
         } catch (error) {
           failures.push(error);
         }
@@ -738,10 +869,28 @@ export async function createServiceMirror({
           failures.push(error);
         }
       }
+      try {
+        const operationResults = await Promise.allSettled(
+          [...operationHandles].map(record => record.release()),
+        );
+        const drainStats = await drainReleases();
+        if (operationResults.some(entry => entry.status !== 'fulfilled')
+          || operationHandles.size > 0
+          || drainStats.pendingContinuationReleases > 0
+          || drainStats.failedContinuationReleases > 0) {
+          failures.push(new Error(
+            `failed to release operation handles during mirror close `
+            + `(remaining handles: ${operationHandles.size}, `
+            + `pending releases: ${drainStats.pendingContinuationReleases}, `
+            + `failed releases: ${drainStats.failedContinuationReleases})`,
+          ));
+        }
+      } catch (error) {
+        failures.push(error);
+      }
       if (failures.length) {
         throw new AggregateError(failures, `failed to close service mirror: ${failures.map(error => error?.stack ?? error).join('\n')}`);
       }
-      remoteProxies.clear();
       callerRegistrations.clear();
       await endpoint.close();
     })();
@@ -756,5 +905,5 @@ export async function createServiceMirror({
     }
   }
 
-  return { endpoint, flush, replace, describe, nativeSnapshot, disposeCaller, close };
+  return { endpoint, flush, replace, describe, nativeSnapshot, disposeCaller, drainReleases, close };
 }

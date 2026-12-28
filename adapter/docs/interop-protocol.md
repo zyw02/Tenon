@@ -235,7 +235,9 @@ bounded timeout (`continuationReleaseTimeoutMs`, default 5000 ms). On success
 the host route removes owner locals (`releaseLocal` on the tag owner) and the
 consumer removes the matching remote-map cache entries; the owner's consumer
 side also drops the settled callback WeakRef entries once its continuation
-settles. Release batches are NOT atomic: the host processes `{ references: [...] }`
+settles. Release batches are grouped by `(owner, ownerEpoch)` so one release
+frame never mixes owners, and each batch is NOT atomic: the host processes
+`{ references: [...] }`
 sequentially, so a retryable failure on a later tag can leave an already-released
 prefix already destroyed on its owner and stripped of its grant. Retryable failure
 records are retained for unresolved tags in observable
@@ -248,13 +250,54 @@ carry `pendingContinuationReleases` and `failedContinuationReleases` counters.
 Ordinary callback invocations (`method: null`), non-function or nested arguments
 of continuations, and non-promise handle methods (such as registration methods)
 keep their explicit lifetime. Method-name matching (`isPromiseMethod`) still
-selects asynchronous transport for handle methods such as `done.then`, but
-those handle tags never auto-release callbacks even when named `then` or
-`finally`. If release fails with `binding_retired` (owner epoch retired, restart,
+selects asynchronous transport for handle methods such as `done.then`; by
+default those handle tags never auto-release callbacks even when named `then`
+or `finally`. The explicit opt-in `operationHandles: true` codec option is used
+only for the DSH `dsh.terminals.startSend` codec: root `done` access on the
+decoded handle returns one memoized local Promise per handle tag (settling with
+the native `done` value/reason, or rejecting with the bridge failure code if the
+`done.then` invocation itself fails before reaching the native callback),
+`done.then`/`done.catch`/`done.finally`
+callback arguments auto-release like promise continuations, and `readOutput`
+stays synchronous on the unchanged handle proxy. Generic handle methods and
+`createServiceProxy` remain on explicit callback lifetime. If release fails
+with `binding_retired` (owner epoch retired, restart,
 or revoke), the tag is treated as already withdrawn: local entries and consumer
 remote-cache entries are dropped instead of keeping an unretriable failure
-record. This covers the native terminal operation shape; it is not arbitrary
-Future or async-iterable support.
+record. `codec.releaseReference(valueOrTag)` uses this exact bounded,
+independent release path for explicit reference disposal and resolves `true`
+for both released and `binding_retired` (already withdrawn) outcomes, and
+`false` only for retryable failures retained for `drainReleases()`. A tag
+absent from `remotes`, `pendingReleaseTags`, and `failedContinuationReleases`
+resolves `true` locally without a network release frame (idempotent repeat).
+
+The DSH service mirror uses `releaseReference` for returned sync registration
+disposers: after native disposal succeeds (or reports `binding_retired`), the
+caller releases the actual disposer tag before dropping the caller record. If
+only the release fails, the record stays retryable and a retry releases again
+without invoking the native disposer a second time; if native disposal itself
+fails, a retry invokes it again. Caller-fiber ownership (`callerCtx.effect`)
+is unchanged. `dsh.terminals.startSend` handles are strongly tracked by the
+mirror until `done` settles (success or rejection) and then released past the
+caller's immediate post-await microtask turn, so `await operation.done` followed
+by synchronous `operation.readOutput()` remains valid. The mirror's aggregate
+`drainReleases()` awaits in-flight handle releases, runs codec drains to retry
+failed continuation/handle release records first, then reconciles settled
+handle records (already-released tags resolve locally without another release
+frame), and returns remaining pending/failed counts. One `drainReleases()`
+restores settled tracking and baselines; mirror `close()` checks remaining
+handles and pending/failed release counts and throws an honest error (keeping
+real retry via a later `close()`) when releases remain unfinished.
+
+Mirrored service replacement (`replace`) and mirror `close()` never remove a
+`remoteProxies` entry before its Cordis disposer resolves and `reflect._getImpl`
+confirms the exact proxy is withdrawn. Per-property cleanup and rollback
+failures are collected into an `AggregateError` without stopping other
+properties: failed withdrawals and failed rollbacks keep their still-provided
+proxies tracked for a later `replace`/`close` retry, successful cleanups remove
+only their own records, and a rollback survivor still present in `desired` is
+reused rather than double-provided. Native-service conflict checks remain in
+force.
 
 Codec and service-proxy reference calls default to a 30-second timeout. A
 component adapter can explicitly raise that bound when the native contract is

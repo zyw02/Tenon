@@ -170,6 +170,19 @@ do not auto-release their callbacks.
 the reserved handler context they also implement release and signal-abort
 operations.
 
+`codec.releaseReference(valueOrTag)` explicitly releases a decoded remote proxy
+(or tag) through the same bounded `parentRequestId: null` continuation-release
+bookkeeping. It resolves `true` when released or when release fails with
+`binding_retired` (already withdrawn, no retry record), and `false` on a
+retryable failure retained in `failedContinuationReleases` for `drainReleases()`.
+With `operationHandles: true` (used by the service mirror's
+`dsh.terminals.startSend` codec), root handle `done` access is memoized as one
+local Promise per handle tag with exact settlement value/reason (or the bridge
+failure code if the `done.then` invocation itself fails), and
+`done.then`/`done.catch`/`done.finally` continuation callbacks use the
+per-invocation auto-release lifecycle; `done` stays asynchronous and
+`readOutput` stays synchronous on the unchanged proxy object.
+
 `createValueCodec` and `createServiceProxy` accept `requestTimeoutMs` (default
 30000) for components whose native operation deadline is explicitly longer.
 

@@ -42,7 +42,14 @@ Rust DshHost + Kernel + interop supervisor
   Cleanup aborts/releases only those derived signals, leaving the parent tool
   execution and its final result intact. Long-lived terminal operations keep
   their native operation-scoped cancellation rather than being cancelled at
-  method return.
+  method return. Mirrored sync registration disposers release their remote
+  reference after successful native disposal (`binding_retired` counts as
+  already withdrawn) without re-running native disposal on a release-only
+  retry; `terminals.startSend` handles stay strongly tracked until `done`
+  settles and are released afterwards. Mirrored service `replace`/`close`
+  keep any still-provided proxy tracked on cleanup or rollback failure for a
+  real retry, removing only records whose disposal and withdrawal are both
+  confirmed.
 - B stdin/stdout remains native SDK JSON-RPC. Interop frames never use it.
 
 The adapter leaf protocol is not the kernel bridge protocol, S3, or Rutis
