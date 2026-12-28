@@ -142,6 +142,10 @@ class Service:
                 and all(offer["methods"].get(m) == n for m, n in self.methods.items()))
 
 
+REFERENCE_GRANT = Service("bridge.references", dict(invoke=2, reserve=1, claim=1, release=1))
+_REFERENCE_OFFER = Service(REFERENCE_GRANT.key, dict(REFERENCE_GRANT.methods, retain=1, reap_reservation=1))
+
+
 @dataclass(frozen=True)
 class Plugin:
     provide: Service | None
@@ -149,6 +153,16 @@ class Plugin:
     inject: tuple[Service, ...] = ()
     send_events: tuple[Event, ...] = ()
     receive_events: dict[Event, str] = field(default_factory=dict)
+    reference_capacity: int = 0  # opt in to the extra service on this activation
+
+    def __post_init__(self):
+        check(type(self.reference_capacity) is int and 0 <= self.reference_capacity <= 65536)
+
+    def exports(self):
+        if self.provide is not None:
+            yield self.provide
+        if self.reference_capacity:
+            yield _REFERENCE_OFFER
 
 
 @dataclass
@@ -156,10 +170,17 @@ class _Instance:
     identity: tuple
     plugin: Plugin
     target: object
-    offer: dict | None
+    offers: dict[int, tuple[Service, dict]]
+    publisher: object | None = None
     refs: int = 0
     retired: bool = False
     disposed: bool = False
+
+    def retire(self):
+        self.retired = True
+        if self.publisher is not None:
+            self.publisher.close()
+        self.close_if_idle()
 
     def close_if_idle(self):
         if self.retired and not self.refs and not self.disposed:
@@ -175,6 +196,12 @@ class Ctx:
         self._instance = instance
         self._request = request
         self._open = True
+
+    @property
+    def publisher(self):
+        if not self._open or self._instance.publisher is None:
+            raise PermissionError("reference publication not available")
+        return self._instance.publisher
 
     async def call(self, key, method, *args, name=None):
         if not self._open:
@@ -390,7 +417,7 @@ class _Runtime:
     def __init__(self, plugins, node, peer, scope):
         check(identifier(node) and identifier(peer) and node != peer and identifier(scope))
         check(all(identifier(name) for name in plugins))
-        services = [p.provide.address for p in plugins.values() if p.provide is not None]
+        services = [s.address for p in plugins.values() for s in p.exports()]
         check(len(set(services)) == len(services))
         self.plugins, self.node, self.peer, self.scope = plugins, node, peer, scope
         self.local = dict(protocolVersion="0.1", source=node, scopeId=scope, revision=1)
@@ -426,11 +453,9 @@ class _Runtime:
         self.catalog += 1
         self.send(CATALOG, self.catalog, data=dict(
             plugins=sorted(self.plugins), topics=self.events.advertised(),
-            services=[i.offer for i in self.active.values() if i.offer is not None]))
+            services=[o for i in self.active.values() for _, o in i.offers.values()]))
 
     def offer(self, spec):
-        if spec is None:
-            return None
         key, name, major = spec.address
         self.lease += 1
         check(self.lease < INBOX)
@@ -454,9 +479,15 @@ class _Runtime:
                     updated[alias] = old
                     continue
                 spec = plugin.provide
-                offer = self.offer(spec)
-                instance = _Instance(identity, plugin, plugin.activate(json.loads(identity[0])), offer)
+                exports = {}
+                for service in plugin.exports():
+                    offer = self.offer(service)
+                    exports[offer["lease"]] = service, offer
+                instance = _Instance(identity, plugin, plugin.activate(json.loads(identity[0])), exports)
                 staged.append(instance)
+                if plugin.reference_capacity:
+                    from references import Publisher
+                    instance.publisher = Publisher(plugin.reference_capacity, self.limit)
                 required = set(plugin.receive_events.values())
                 if spec is not None:
                     required.update(spec.methods)
@@ -464,8 +495,7 @@ class _Runtime:
                 updated[alias] = instance
         except Exception:
             for i in staged:
-                i.retired = True
-                i.close_if_idle()
+                i.retire()
             raise
         previous = self.active
         self.rows, self.waiting, self.active = rows, waiting, updated
@@ -473,8 +503,7 @@ class _Runtime:
             self.advertise()
         for alias, i in previous.items():
             if updated.get(alias) is not i:
-                i.retired = True
-                i.close_if_idle()
+                i.retire()
 
     def control(self, tag, seq, data):
         if tag == CATALOG:
@@ -619,20 +648,21 @@ class _Runtime:
         self.issued = seq
         if lease == INBOX:
             return self.inbox(group, seq, msg, size)
-        target = next((i for i in self.active.values() if i.offer and i.offer["lease"] == lease), None)
+        target = next((i for i in self.active.values() if lease in i.offers), None)
         if not target:
             return self.respond(seq, lease, msg, error="revoked")
-        spec = target.plugin.provide
+        spec, offer = target.offers[lease]
+        service = target.publisher if spec is _REFERENCE_OFFER else target.target
         arity = spec.methods.get(msg["method"])
         major, minor = map(int, version.split("."))
         if ((msg["key"], msg.get("name"), major) != spec.address or arity is None
-                or minor > target.offer["minor"]):
+                or minor > offer["minor"]):
             return self.respond(seq, lease, msg, error="revoked")
         payload = msg["payload"]
         args = [] if arity == 0 else [payload] if arity == 1 else payload
         if not isinstance(args, list) or len(args) != arity or (not arity and payload is not None):
             return self.respond(seq, lease, msg, error="invalid_arguments")
-        self.admit(group, seq, lease, msg, size, target, getattr(target.target, msg["method"]), args)
+        self.admit(group, seq, lease, msg, size, target, getattr(service, msg["method"]), args)
 
     def inbox(self, group, seq, msg, size):
         if msg["key"] != EVENT_SERVICE or msg.get("name") != self.peer or msg["version"] != "1.0":
@@ -726,8 +756,7 @@ class _Runtime:
         finally:
             self.closed = True
             for i in self.active.values():
-                i.retired = True
-                i.close_if_idle()
+                i.retire()
 
 
 async def serve(reader, writer, plugins, *, node, peer, scope):
