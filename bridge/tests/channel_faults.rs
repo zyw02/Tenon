@@ -1,5 +1,7 @@
 //! Acceptance for authenticated channel failures and owned process reclamation.
 
+#![recursion_limit = "256"]
+
 #[cfg(all(unix, feature = "frame-codec"))]
 mod channel {
     use bridge::{
