@@ -850,7 +850,8 @@ impl InteropInner {
             &call.provider,
             &|owner| self.current_epoch(owner),
         )?;
-        let result = match (force_remote, binding.binding.invoker) {
+        self.references.upgrade_aborted_signals(&mut call.payload);
+        let mut result = match (force_remote, binding.binding.invoker) {
             (false, Some(invoker)) => self.invoke_rust(invoker, call.clone(), deadline).await,
             _ => {
                 self.invoke_remote(
@@ -869,6 +870,7 @@ impl InteropInner {
                 self.current_epoch(owner)
             })
             .map_err(|error| error.with_started(true))?;
+        self.references.upgrade_aborted_signals(&mut result);
         Ok(result)
     }
 
@@ -1109,6 +1111,9 @@ impl InteropInner {
             }
         }
         if call.method == "signalAbort" {
+            if call.consumer == reference.owner {
+                self.references.record_owner_signal_abort(&reference);
+            }
             let recipients = if call.consumer == reference.owner {
                 self.references
                     .grantees(&reference)
@@ -1202,7 +1207,8 @@ impl InteropInner {
             &call.provider,
             &|owner| self.current_epoch(owner),
         )?;
-        let result = self
+        self.references.upgrade_aborted_signals(&mut call.payload);
+        let mut result = self
             .invoke_remote(
                 &request_id,
                 &call,
@@ -1217,6 +1223,7 @@ impl InteropInner {
                 self.current_epoch(owner)
             })
             .map_err(|error| error.with_started(true))?;
+        self.references.upgrade_aborted_signals(&mut result);
         Ok(result)
     }
 }

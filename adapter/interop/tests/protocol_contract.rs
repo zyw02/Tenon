@@ -1125,3 +1125,441 @@ async fn dedicated_bindings_reject_arbitrary_forwarding() -> Result<()> {
     assert_eq!(error.code(), "permission_denied");
     interop.shutdown().await
 }
+
+#[tokio::test]
+async fn owner_abort_before_first_grant_upgrades_old_signal_payloads() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let interop = Interop::new(root.path())?;
+    let owner = interop.spawn(spec(None)).await?;
+    let grantee = interop.spawn(spec(None)).await?;
+    interop.bind_remote(owner.id(), grantee.id(), contract(&[("echo", false)]))?;
+    let baseline_grants = interop.reference_stats().grants;
+
+    let signal_tag = |token: &str| {
+        json!({
+            "kind": "signal",
+            "owner": owner.id(),
+            "ownerEpoch": owner.epoch(),
+            "token": token,
+            "sync": false,
+        })
+    };
+
+    // Encode the business payload while the signal is still un-aborted.
+    let old_tag = signal_tag("sig-before-grant");
+    let old_payload = json!({ "options": { "signal": { "$aiosRef": old_tag } } });
+    assert_eq!(
+        old_payload["options"]["signal"]["$aiosRef"].get("aborted"),
+        None
+    );
+
+    // Explicit owner abort notification reaches the host with zero grantees,
+    // strictly before the first business request carrying that signal.
+    let outcome = interop
+        .call_provider(reference_call_for(
+            owner.id(),
+            &owner,
+            "signalAbort",
+            json!({ "reference": signal_tag("sig-before-grant") }),
+        ))
+        .await?;
+    assert_eq!(outcome["handled"], "ignored");
+    assert_eq!(interop.reference_stats().grants, baseline_grants);
+
+    // The unchanged old payload is authorized (granting B) and upgraded before
+    // provider decode.
+    let echoed = interop
+        .call_provider(RoutedCall {
+            consumer: owner.id().into(),
+            provider: grantee.id().into(),
+            contract: contract(&[("echo", false)]),
+            method: "echo".into(),
+            payload: old_payload.clone(),
+            parent: None,
+            deadline: None,
+        })
+        .await?;
+    assert_eq!(
+        echoed["options"]["signal"]["$aiosRef"]["aborted"],
+        json!(true)
+    );
+    assert_eq!(
+        echoed["options"]["signal"]["$aiosRef"]["token"],
+        "sig-before-grant"
+    );
+    assert_eq!(interop.reference_stats().grants, baseline_grants + 1);
+
+    // Later owner exports carrying an explicit stale false stay monotonic.
+    let mut stale_false_tag = signal_tag("sig-before-grant");
+    stale_false_tag["aborted"] = json!(false);
+    let mut stale_false_payload = json!({ "signal": { "$aiosRef": stale_false_tag } });
+    let echoed_again = interop
+        .call_provider(RoutedCall {
+            consumer: owner.id().into(),
+            provider: grantee.id().into(),
+            contract: contract(&[("echo", false)]),
+            method: "echo".into(),
+            payload: stale_false_payload.clone(),
+            parent: None,
+            deadline: None,
+        })
+        .await?;
+    assert_eq!(echoed_again["signal"]["$aiosRef"]["aborted"], json!(true));
+    stale_false_payload["signal"]["$aiosRef"]["aborted"] = json!("bad");
+    let bad_type = interop
+        .call_provider(RoutedCall {
+            consumer: owner.id().into(),
+            provider: grantee.id().into(),
+            contract: contract(&[("echo", false)]),
+            method: "echo".into(),
+            payload: stale_false_payload,
+            parent: None,
+            deadline: None,
+        })
+        .await
+        .expect_err("non-boolean aborted metadata fails closed");
+    assert_eq!(bad_type.code(), "permission_denied");
+
+    for kind in ["callback", "handle", "promise"] {
+        for value in [json!(true), json!(false)] {
+            let mut tag = signal_tag("non-signal-aborted");
+            tag["kind"] = json!(kind);
+            tag["aborted"] = value;
+            let error = interop
+                .call_provider(RoutedCall {
+                    consumer: owner.id().into(),
+                    provider: grantee.id().into(),
+                    contract: contract(&[("echo", false)]),
+                    method: "echo".into(),
+                    payload: json!({ "arg": { "$aiosRef": tag } }),
+                    parent: None,
+                    deadline: None,
+                })
+                .await
+                .expect_err("aborted metadata on a non-signal must fail closed");
+            assert_eq!(error.code(), "permission_denied");
+        }
+    }
+
+    // A grantee-initiated signalAbort notifies the owner but does not mark
+    // authoritative owner-aborted state on the host.
+    let grantee_signal = signal_tag("sig-grantee-abort");
+    interop
+        .call_provider(RoutedCall {
+            consumer: owner.id().into(),
+            provider: grantee.id().into(),
+            contract: contract(&[("echo", false)]),
+            method: "echo".into(),
+            payload: json!({ "signal": { "$aiosRef": grantee_signal } }),
+            parent: None,
+            deadline: None,
+        })
+        .await?;
+    let mut forged_owner_abort = grantee_signal.clone();
+    forged_owner_abort["aborted"] = json!(true);
+    interop
+        .call_provider(reference_call_for(
+            grantee.id(),
+            &owner,
+            "signalAbort",
+            json!({ "reference": forged_owner_abort }),
+        ))
+        .await?;
+    let after_grantee_abort = interop
+        .call_provider(RoutedCall {
+            consumer: owner.id().into(),
+            provider: grantee.id().into(),
+            contract: contract(&[("echo", false)]),
+            method: "echo".into(),
+            payload: json!({ "signal": { "$aiosRef": signal_tag("sig-grantee-abort") } }),
+            parent: None,
+            deadline: None,
+        })
+        .await?;
+    assert_eq!(
+        after_grantee_abort["signal"]["$aiosRef"].get("aborted"),
+        None,
+        "non-owner signalAbort must not mark owner signal state"
+    );
+
+    // Release retires the first tag and restores the grant baseline.
+    interop
+        .call_provider(reference_call_for(
+            owner.id(),
+            &owner,
+            "release",
+            json!({ "references": [signal_tag("sig-before-grant")] }),
+        ))
+        .await?;
+    interop
+        .call_provider(reference_call_for(
+            owner.id(),
+            &owner,
+            "release",
+            json!({ "references": [grantee_signal] }),
+        ))
+        .await?;
+    assert_eq!(interop.reference_stats().grants, baseline_grants);
+    // Retired tags reject re-granting even when an old payload is re-sent.
+    let reexport = interop
+        .call_provider(RoutedCall {
+            consumer: owner.id().into(),
+            provider: grantee.id().into(),
+            contract: contract(&[("echo", false)]),
+            method: "echo".into(),
+            payload: old_payload,
+            parent: None,
+            deadline: None,
+        })
+        .await
+        .expect_err("retired tag cannot be granted again");
+    assert_eq!(reexport.code(), "permission_denied");
+    interop.shutdown().await
+}
+
+fn codec_spec() -> WorkerSpec {
+    WorkerSpec {
+        program: std::env::var_os("AIOS_NODE")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("node")),
+        args: vec![
+            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/codec-worker.mjs")
+                .display()
+                .to_string(),
+        ],
+        cwd: None,
+        env: HashMap::new(),
+        startup_timeout: Duration::from_secs(10),
+        pipe_stdio: false,
+    }
+}
+
+fn codec_contract(methods: &[&str]) -> Contract {
+    Contract {
+        service: "fixture.codec".into(),
+        version: "1".into(),
+        methods: methods
+            .iter()
+            .map(|name| Method {
+                name: (*name).into(),
+                sync: false,
+            })
+            .collect(),
+    }
+}
+
+async fn call_codec(
+    interop: &Interop,
+    consumer: &str,
+    provider: &str,
+    method: &str,
+    payload: Value,
+) -> Result<Value> {
+    interop
+        .call_provider(RoutedCall {
+            consumer: consumer.into(),
+            provider: provider.into(),
+            contract: codec_contract(&[method]),
+            method: method.into(),
+            payload,
+            parent: None,
+            deadline: None,
+        })
+        .await
+}
+
+#[tokio::test]
+async fn real_codec_host_signal_abort_before_grant_decodes_aborted() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let interop = Interop::new(root.path())?;
+    let owner = interop.spawn(codec_spec()).await?;
+    let grantee = interop.spawn(codec_spec()).await?;
+    interop.bind_remote(
+        grantee.id(),
+        owner.id(),
+        codec_contract(&[
+            "exportSignal",
+            "abortSignal",
+            "sendOldSignal",
+            "release",
+            "stats",
+        ]),
+    )?;
+    interop.bind_remote(owner.id(), grantee.id(), codec_contract(&["observeSignal"]))?;
+    let baseline_grants = interop.reference_stats().grants;
+
+    // Initially aborted signal decodes synchronously aborted on first delivery.
+    let initial_exported = call_codec(
+        &interop,
+        grantee.id(),
+        owner.id(),
+        "exportSignal",
+        json!({ "slot": "initial", "aborted": true }),
+    )
+    .await?;
+    let initial_token = initial_exported["token"].as_str().unwrap().to_owned();
+    assert_eq!(interop.reference_stats().grants, baseline_grants);
+    let initial_observed = call_codec(
+        &interop,
+        grantee.id(),
+        owner.id(),
+        "sendOldSignal",
+        json!({ "slot": "initial" }),
+    )
+    .await?;
+    assert_eq!(initial_observed["aborted"], true);
+    assert_eq!(initial_observed["nestedAborted"], true);
+
+    // Pre-encoded tag exported un-aborted, then explicitly aborted with zero grants.
+    let exported = call_codec(
+        &interop,
+        grantee.id(),
+        owner.id(),
+        "exportSignal",
+        json!({ "slot": "old" }),
+    )
+    .await?;
+    let token = exported["token"].as_str().unwrap().to_owned();
+    assert_eq!(interop.reference_stats().grants, baseline_grants + 1);
+
+    let aborted = call_codec(
+        &interop,
+        grantee.id(),
+        owner.id(),
+        "abortSignal",
+        json!({ "slot": "old" }),
+    )
+    .await?;
+    assert_eq!(aborted["outcome"]["handled"], "ignored");
+    assert_eq!(aborted["tagHadAborted"], false);
+    assert_eq!(aborted["laterAborted"], true);
+    assert_eq!(aborted["token"], json!(token));
+    assert_eq!(aborted["laterToken"], json!(token));
+    assert_eq!(
+        interop.reference_stats().grants,
+        baseline_grants + 1,
+        "owner abort with zero grants for this signal must not grant anyone"
+    );
+
+    // A sends the exact pre-abort encoded payload through its real endpoint; the
+    // host grants and upgrades it and B's real createValueCodec decodes it.
+    let observed = call_codec(
+        &interop,
+        grantee.id(),
+        owner.id(),
+        "sendOldSignal",
+        json!({ "slot": "old" }),
+    )
+    .await?;
+    assert_eq!(observed["aborted"], true);
+    assert_eq!(observed["nestedAborted"], true);
+    assert_eq!(observed["token"], json!(token));
+
+    let tag_for = |t: &str| {
+        json!({
+            "kind": "signal",
+            "owner": owner.id(),
+            "ownerEpoch": owner.epoch(),
+            "token": t,
+            "sync": false,
+        })
+    };
+    call_codec(
+        &interop,
+        grantee.id(),
+        owner.id(),
+        "release",
+        json!({ "references": [tag_for(&token), tag_for(&initial_token)] }),
+    )
+    .await?;
+    assert_eq!(interop.reference_stats().grants, baseline_grants);
+    let owner_stats = call_codec(&interop, grantee.id(), owner.id(), "stats", Value::Null).await?;
+    assert_eq!(owner_stats["codec"]["localReferences"], 0);
+    assert_eq!(owner_stats["codec"]["localSignals"], 0);
+    interop.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn real_codec_host_promise_continuations_restore_grants_and_locals() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let interop = Interop::new(root.path())?;
+    let owner = interop.spawn(codec_spec()).await?;
+    let consumer = interop.spawn(codec_spec()).await?;
+    interop.bind_remote(
+        consumer.id(),
+        owner.id(),
+        codec_contract(&["getPromise", "stats"]),
+    )?;
+    interop.bind_remote(
+        owner.id(),
+        consumer.id(),
+        codec_contract(&["consumePromise", "release"]),
+    )?;
+    let baseline_grants = interop.reference_stats().grants;
+    assert_eq!(baseline_grants, 0);
+
+    for _ in 0..4 {
+        let result = call_codec(
+            &interop,
+            owner.id(),
+            consumer.id(),
+            "consumePromise",
+            json!({ "reject": false }),
+        )
+        .await?;
+        assert_eq!(result["awaited"], 21);
+        assert_eq!(result["mapped"], 42);
+        assert_eq!(result["finallyValue"], 21);
+        assert_eq!(result["drain"]["pendingContinuationReleases"], 0);
+        assert_eq!(result["drain"]["failedContinuationReleases"], 0);
+        assert_eq!(result["statsAfterDrain"]["localReferences"], 0);
+        assert_eq!(result["statsAfterDrain"]["failedContinuationReleases"], 0);
+
+        // Only the original promise remains granted and owned on A.
+        assert_eq!(interop.reference_stats().grants, baseline_grants + 1);
+        let promise_tag = result["promiseTag"].clone();
+        assert_eq!(promise_tag["owner"], json!(owner.id()));
+
+        // Explicitly release the original promise via the real host route.
+        call_codec(
+            &interop,
+            owner.id(),
+            consumer.id(),
+            "release",
+            json!({ "references": [promise_tag] }),
+        )
+        .await?;
+        assert_eq!(interop.reference_stats().grants, baseline_grants);
+        let owner_stats =
+            call_codec(&interop, consumer.id(), owner.id(), "stats", Value::Null).await?;
+        assert_eq!(owner_stats["codec"]["localReferences"], 0);
+    }
+
+    // Rejected continuation and finally on a rejecting native promise also clean up.
+    let rejected = call_codec(
+        &interop,
+        owner.id(),
+        consumer.id(),
+        "consumePromise",
+        json!({ "reject": true }),
+    )
+    .await?;
+    assert_eq!(rejected["caught"], "caught");
+    assert_eq!(rejected["finallyReason"], "promise-boom");
+    assert_eq!(rejected["statsAfterDrain"]["localReferences"], 0);
+    assert_eq!(rejected["drain"]["failedContinuationReleases"], 0);
+    assert_eq!(interop.reference_stats().grants, baseline_grants + 1);
+    call_codec(
+        &interop,
+        owner.id(),
+        consumer.id(),
+        "release",
+        json!({ "references": [rejected["promiseTag"].clone()] }),
+    )
+    .await?;
+    assert_eq!(interop.reference_stats().grants, baseline_grants);
+    interop.shutdown().await?;
+    Ok(())
+}

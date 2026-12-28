@@ -173,9 +173,13 @@ async function execute(request, channel) {
         : cancellable.size > 0;
     case 'startChild': {
       const requestId = crypto.randomUUID();
-      childRequests.set(requestId, requestOn(
+      const child = requestOn(
         'control', 'fixture.rpc', 'cancel', null, null, null, requestId,
-      ));
+      );
+      // Cancellation may reject before finishChild awaits the stored promise.
+      // Observe it now without changing the rejection that finishChild reads.
+      child.catch(() => {});
+      childRequests.set(requestId, child);
       return { requestId };
     }
     case 'sendCancel': {

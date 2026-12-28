@@ -24,6 +24,9 @@ pub struct Reference {
     pub token: String,
     #[serde(default)]
     pub sync: bool,
+    /// Monotonic owner signal state. Omitted unless a signal is aborted.
+    #[serde(default)]
+    pub aborted: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -79,6 +82,50 @@ struct ReferenceState {
     grants: HashMap<ReferenceKey, GrantRecord>,
     retired: HashSet<ReferenceKey>,
     retired_ranges: HashMap<RetiredRangeKey, Vec<(u64, u64)>>,
+    aborted_signals: HashSet<ReferenceKey>,
+}
+
+fn parse_reference_tag(tag: &Value) -> std::result::Result<Reference, ()> {
+    let reference: Reference = serde_json::from_value(tag.clone()).map_err(|_| ())?;
+    if reference.kind != ReferenceKind::Signal && tag.get("aborted").is_some() {
+        return Err(());
+    }
+    Ok(reference)
+}
+
+fn upgrade_signal_tags(value: &mut Value, state: &ReferenceState) {
+    match value {
+        Value::Array(values) => {
+            for value in values {
+                upgrade_signal_tags(value, state);
+            }
+        }
+        Value::Object(fields) => {
+            if let Some(Value::Object(tag)) = fields.get_mut("$aiosRef")
+                && tag.get("kind").and_then(Value::as_str) == Some("signal")
+            {
+                let key = (
+                    tag.get("owner").and_then(Value::as_str),
+                    tag.get("ownerEpoch").and_then(Value::as_u64),
+                    tag.get("token").and_then(Value::as_str),
+                );
+                if let (Some(owner), Some(owner_epoch), Some(token)) = key {
+                    let reference_key = ReferenceKey {
+                        owner: owner.to_owned(),
+                        owner_epoch,
+                        token: token.to_owned(),
+                    };
+                    if state.aborted_signals.contains(&reference_key) {
+                        tag.insert("aborted".into(), Value::Bool(true));
+                    }
+                }
+            }
+            for value in fields.values_mut() {
+                upgrade_signal_tags(value, state);
+            }
+        }
+        _ => {}
+    }
 }
 
 impl ReferenceState {
@@ -182,6 +229,9 @@ impl ReferenceGrants {
                 "reference is being released and cannot be exported again",
             ));
         }
+        if reference.aborted {
+            state.aborted_signals.insert(key.clone());
+        }
         state
             .grants
             .entry(key)
@@ -219,10 +269,9 @@ impl ReferenceGrants {
             }
             Value::Object(fields) => {
                 if let Some(tag) = fields.get("$aiosRef") {
-                    let reference: Reference =
-                        serde_json::from_value(tag.clone()).map_err(|_| {
-                            InteropError::permission("malformed or reserved reference tag")
-                        })?;
+                    let reference: Reference = parse_reference_tag(tag).map_err(|_| {
+                        InteropError::permission("malformed or reserved reference tag")
+                    })?;
                     self.authorize_reference(&reference, sender, receiver, current_epoch)?;
                 }
                 for value in fields.values() {
@@ -246,6 +295,9 @@ impl ReferenceGrants {
     {
         if reference.owner_epoch == 0 || reference.token.is_empty() {
             return Err(InteropError::permission("invalid reference identity"));
+        }
+        if reference.kind != ReferenceKind::Signal && reference.aborted {
+            return Err(InteropError::permission("invalid reference metadata"));
         }
         if current_epoch(&reference.owner) != Some(reference.owner_epoch) {
             return Err(InteropError::new(
@@ -273,6 +325,9 @@ impl ReferenceGrants {
     where
         F: Fn(&str) -> Option<u64>,
     {
+        if reference.kind != ReferenceKind::Signal && reference.aborted {
+            return Err(InteropError::permission("invalid reference metadata"));
+        }
         if current_epoch(&reference.owner) != Some(reference.owner_epoch) {
             return Err(InteropError::new(
                 "binding_retired",
@@ -320,8 +375,30 @@ impl ReferenceGrants {
     /// lock, so a concurrent grant cannot pass between them.
     pub fn complete_release(&self, reference: &Reference) {
         let mut state = self.state.lock().expect("reference grants poisoned");
-        state.retire(&reference.key());
-        state.grants.remove(&reference.key());
+        let key = reference.key();
+        state.retire(&key);
+        state.grants.remove(&key);
+        state.aborted_signals.remove(&key);
+    }
+
+    /// Record authoritative owner-side abort state even before the signal has
+    /// any grantee. Callers must only invoke this for the signal owner.
+    pub fn record_owner_signal_abort(&self, reference: &Reference) {
+        if reference.kind != ReferenceKind::Signal {
+            return;
+        }
+        let mut state = self.state.lock().expect("reference grants poisoned");
+        let key = reference.key();
+        if state.is_retired(&key) {
+            return;
+        }
+        state.aborted_signals.insert(key);
+    }
+
+    /// Upgrade authorized signal tags to the monotonic owner-aborted state.
+    pub fn upgrade_aborted_signals(&self, value: &mut Value) {
+        let state = self.state.lock().expect("reference grants poisoned");
+        upgrade_signal_tags(value, &state);
     }
 
     /// Reopen a release only when the owner definitely did not execute it.
@@ -345,6 +422,7 @@ impl ReferenceGrants {
         });
         state.retired.retain(|key| key.owner != worker);
         state.retired_ranges.retain(|key, _| key.owner != worker);
+        state.aborted_signals.retain(|key| key.owner != worker);
     }
 }
 
@@ -352,8 +430,7 @@ pub fn reference_from_value(value: &Value) -> Result<Reference> {
     // `reference` control fields carry the tag directly; values nested in
     // business arguments use the explicit $aiosRef wrapper.
     let tag = value.get("$aiosRef").unwrap_or(value);
-    serde_json::from_value(tag.clone())
-        .map_err(|_| InteropError::invalid("expected a reference tag"))
+    parse_reference_tag(tag).map_err(|_| InteropError::invalid("expected a valid reference tag"))
 }
 
 #[cfg(test)]
@@ -404,6 +481,7 @@ mod tests {
             owner_epoch: 1,
             token: token.into(),
             sync: false,
+            aborted: false,
         };
         let canonical = reference("codec:1");
         let leading_zero = reference("codec:01");
@@ -430,6 +508,7 @@ mod tests {
             owner_epoch: 1,
             token: token.into(),
             sync: false,
+            aborted: false,
         };
         for token in ["codec:1", "codec:2", "codec:4"] {
             let tag = reference(token);
@@ -453,5 +532,101 @@ mod tests {
         grants.revoke_worker("a");
         assert_eq!(grants.stats().grants, 0);
         assert_eq!(grants.stats().retired_ranges, 0);
+    }
+
+    #[test]
+    fn aborted_metadata_is_signal_only_and_boolean() {
+        let base = |kind: &str| {
+            json!({
+                "kind": kind,
+                "owner": "a",
+                "ownerEpoch": 1,
+                "token": "sig-1",
+                "sync": false,
+            })
+        };
+        for kind in ["callback", "handle", "promise"] {
+            for value in [json!(true), json!(false), json!("true"), json!(null)] {
+                let mut tag = base(kind);
+                tag["aborted"] = value;
+                assert!(reference_from_value(&tag).is_err(), "{tag} must fail");
+            }
+        }
+        for value in [json!("yes"), json!(1), json!(null)] {
+            let mut tag = base("signal");
+            tag["aborted"] = value;
+            assert!(reference_from_value(&tag).is_err(), "{tag} must fail");
+        }
+        let plain = reference_from_value(&base("signal")).unwrap();
+        assert!(!plain.aborted);
+        let mut aborted_tag = base("signal");
+        aborted_tag["aborted"] = json!(true);
+        assert!(reference_from_value(&aborted_tag).unwrap().aborted);
+    }
+
+    #[test]
+    fn owner_abort_state_upgrades_old_tags_until_retirement_or_revoke() {
+        let grants = ReferenceGrants::default();
+        let epoch = |_: &str| Some(1);
+        let tag = |token: &str, aborted: Option<bool>| {
+            let mut tag = json!({
+                "kind": "signal",
+                "owner": "a",
+                "ownerEpoch": 1,
+                "token": token,
+                "sync": false,
+            });
+            if let Some(value) = aborted {
+                tag["aborted"] = json!(value);
+            }
+            tag
+        };
+        let reference = reference_from_value(&tag("sig-old", None)).unwrap();
+        // Pre-grant owner abort: no grant record exists yet.
+        grants.record_owner_signal_abort(&reference);
+
+        // Old payload encoded before abort still grants and upgrades on send.
+        let mut old_payload =
+            json!({ "options": { "signal": { "$aiosRef": tag("sig-old", None) } } });
+        grants
+            .authorize_payload(&old_payload, "a", "b", &epoch)
+            .unwrap();
+        grants.upgrade_aborted_signals(&mut old_payload);
+        assert_eq!(
+            old_payload["options"]["signal"]["$aiosRef"]["aborted"],
+            json!(true)
+        );
+        // Subsequent exports carrying aborted=true keep the same identity grant.
+        let mut later = json!({ "$aiosRef": tag("sig-old", Some(true)) });
+        grants.authorize_payload(&later, "a", "b", &epoch).unwrap();
+        grants.upgrade_aborted_signals(&mut later);
+        assert_eq!(later["$aiosRef"]["aborted"], json!(true));
+
+        // A non-owner signalAbort must not mark authoritative state.
+        let other = reference_from_value(&tag("sig-other", None)).unwrap();
+        grants.grant(&other, "b").unwrap();
+        let mut other_payload = json!({ "$aiosRef": tag("sig-other", None) });
+        grants.upgrade_aborted_signals(&mut other_payload);
+        assert_eq!(other_payload["$aiosRef"].get("aborted"), None);
+
+        // complete_release and revoke_worker clean recorded abort state.
+        assert!(!grants.release(&reference, "b"));
+        grants.complete_release(&reference);
+        let mut after_release = json!({ "$aiosRef": tag("sig-old", None) });
+        grants.upgrade_aborted_signals(&mut after_release);
+        assert_eq!(after_release["$aiosRef"].get("aborted"), None);
+
+        // A late owner signalAbort after complete_release cannot resurrect
+        // aborted state for a retired key.
+        grants.record_owner_signal_abort(&reference);
+        let mut after_late_abort = json!({ "$aiosRef": tag("sig-old", None) });
+        grants.upgrade_aborted_signals(&mut after_late_abort);
+        assert_eq!(after_late_abort["$aiosRef"].get("aborted"), None);
+
+        grants.record_owner_signal_abort(&other);
+        grants.revoke_worker("a");
+        let mut after_revoke = json!({ "$aiosRef": tag("sig-other", None) });
+        grants.upgrade_aborted_signals(&mut after_revoke);
+        assert_eq!(after_revoke["$aiosRef"].get("aborted"), None);
     }
 }

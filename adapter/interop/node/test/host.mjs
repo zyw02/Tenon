@@ -17,6 +17,9 @@ export class TestHost {
     this.services = new Map();
     this.pending = new Map();
     this.grants = new Map();
+    this.abortedSignals = new Set();
+    this.releaseFailures = 0;
+    this.releaseFailureCode = "dependency_unavailable";
     this.servers = [];
     this.sockets = new Set();
     this.received = [];
@@ -105,10 +108,41 @@ export class TestHost {
     if (value.$aiosRef && typeof value.$aiosRef === "object") {
       const tag = value.$aiosRef;
       if (tag.owner === source && tag.owner !== target) {
-        this.grants.set(`${tag.owner}\0${tag.ownerEpoch}\0${tag.token}`, target);
+        const key = `${tag.owner}\0${tag.ownerEpoch}\0${tag.token}`;
+        let grantees = this.grants.get(key);
+        if (!grantees) {
+          grantees = new Set();
+          this.grants.set(key, grantees);
+        }
+        grantees.add(target);
       }
     }
     for (const item of Object.values(value)) this.#walkReferences(item, source, target);
+  }
+
+  grantTotal() {
+    let total = 0;
+    for (const grantees of this.grants.values()) total += grantees.size;
+    return total;
+  }
+
+  failNextReleases(count = 1, code = "dependency_unavailable") {
+    this.releaseFailures += count;
+    this.releaseFailureCode = code;
+  }
+
+  #upgradeAbortedTags(value) {
+    if (!value || typeof value !== "object") return value;
+    if (Array.isArray(value)) return value.map(item => this.#upgradeAbortedTags(item));
+    const tag = value.$aiosRef;
+    if (tag && typeof tag === "object" && tag.kind === "signal"
+      && this.abortedSignals.has(`${tag.owner}\0${tag.ownerEpoch}\0${tag.token}`)) {
+      return {
+        ...Object.fromEntries(Object.entries(value).map(([key, item]) => [key, this.#upgradeAbortedTags(item)])),
+        $aiosRef: { ...tag, aborted: true },
+      };
+    }
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, this.#upgradeAbortedTags(item)]));
   }
 
   async injectFrame(worker, frame, channel = "control") {
@@ -132,7 +166,10 @@ export class TestHost {
       if (!route || route.provider !== source) return;
       this.pending.delete(frame.requestId);
       this.#walkReferences(frame.payload, source, route.caller);
-      this.#send(route.caller, route.channel, frame);
+      this.#send(route.caller, route.channel, {
+        ...frame,
+        payload: this.#upgradeAbortedTags(frame.payload),
+      });
       return;
     }
     if (frame.kind === "cancel") {
@@ -141,11 +178,57 @@ export class TestHost {
       return;
     }
     if (frame.kind !== "request") return;
+    if (frame.service === "interop.reference" && frame.method === "release") {
+      if (this.releaseFailures > 0) {
+        this.releaseFailures -= 1;
+        const code = this.releaseFailureCode;
+        if (this.releaseFailures === 0) this.releaseFailureCode = "dependency_unavailable";
+        this.#send(source, channel, {
+          kind: "response",
+          requestId: frame.requestId,
+          status: "error",
+          error: {
+            code,
+            message: `Injected test release failure (${code})`,
+            stage: "transport",
+            started: false,
+          },
+        });
+        return;
+      }
+      const references = Array.isArray(frame.payload?.references)
+        ? frame.payload.references
+        : [frame.payload?.reference];
+      for (const entry of references) {
+        const tag = entry?.$aiosRef ?? entry;
+        if (!tag) continue;
+        const key = `${tag.owner}\0${tag.ownerEpoch}\0${tag.token}`;
+        const grantees = this.grants.get(key);
+        if (!grantees) continue;
+        if (source === tag.owner) grantees.clear();
+        else grantees.delete(source);
+        if (grantees.size === 0) this.grants.delete(key);
+      }
+    }
     let provider;
     if (frame.service === "interop.reference") {
       const tag = frame.payload?.reference ?? frame.payload?.references?.[0];
       const key = tag ? `${tag.owner}\0${tag.ownerEpoch}\0${tag.token}` : "";
-      provider = frame.method === "signalAbort" ? this.grants.get(key) : tag?.owner;
+      if (frame.method === "signalAbort" && source === tag?.owner) {
+        this.abortedSignals.add(key);
+        provider = [...(this.grants.get(key) ?? [])].find(grantee => grantee !== source);
+        if (!provider) {
+          this.#send(source, channel, {
+            kind: "response",
+            requestId: frame.requestId,
+            status: "ok",
+            payload: { handled: "ignored" },
+          });
+          return;
+        }
+      } else {
+        provider = tag?.owner;
+      }
     } else {
       provider = this.services.get(frame.service);
     }
@@ -165,7 +248,10 @@ export class TestHost {
     }
     this.pending.set(frame.requestId, { caller: source, provider, channel });
     this.#walkReferences(frame.payload, source, provider);
-    if (!this.#send(provider, channel, frame)) {
+    const forwarded = frame.service === "interop.reference" && frame.method === "signalAbort"
+      ? frame
+      : { ...frame, payload: this.#upgradeAbortedTags(frame.payload) };
+    if (!this.#send(provider, channel, forwarded)) {
       this.pending.delete(frame.requestId);
       this.#send(source, channel, {
         kind: "response",

@@ -141,9 +141,17 @@ The JS codec represents values outside lossless JSON as:
     "owner": "a",
     "ownerEpoch": 1,
     "token": "owner-random-id",
-    "sync": false
+    "sync": false,
+    "aborted": true
 } }
 ```
+
+`aborted` is optional monotonic metadata for `signal` tags only: it is omitted
+while un-aborted and set to `true` once the owner signal has aborted. Any other
+type (including `null`, numbers, or strings), or the presence of `aborted` on a
+`callback`/`handle`/`promise` tag (even `false`), fails closed during tag
+validation. It never changes the reference identity key
+`(owner, ownerEpoch, token)` or `kind`/`sync` matching.
 
 A remote proxy is registered in a local `WeakMap`; encoding it again returns the
 original tag instead of an empty object or a new local reference. BigInt uses
@@ -168,6 +176,18 @@ For every routed payload the host walks tags:
   error is returned; a grantee-side abort returns to the owner. A disconnected
   recipient does not block the others, and an ignored response cannot hide a
   successful abort;
+- the host also records authoritative owner-abort state under one lock keyed by
+  `(owner, ownerEpoch, token)` even when `signalAbort` arrives with zero
+  grantees. Only a `signalAbort` from the signal owner (or an owner export
+  carrying `aborted: true`) marks that state; a grantee-side `signalAbort` merely
+  notifies the owner and never marks it. Before forwarding a business or
+  reference `invoke` payload (and before returning its result), the host
+  upgrades matching authorized signal tags to `aborted: true`. An old payload
+  encoded before abort therefore decodes as synchronously aborted on its first
+  send, without relying on `queueMicrotask` ordering. Decoded remote signals
+  also abort monotonically in place if a later tag carries `aborted: true`, and
+  repeated owner exports report current monotonic state. Recorded abort state
+  is removed on `complete_release` and worker revoke;
 - disconnect or owner retirement revokes associated grants without allowing
   an old reference to enter a later epoch.
 
@@ -184,8 +204,42 @@ Handle methods may be dotted paths such as `ctx.effect`; empty,
 Promise-valued getter on a synchronous handle is awaited through its dotted
 `done.then` path on the async channel, while `readOutput` and other ordinary
 methods retain the handle's synchronous channel. Promise callbacks are always
-exported asynchronously. This covers the native terminal operation shape; it
-is not arbitrary Future or async-iterable support.
+exported asynchronously.
+
+Only references of `kind: "promise"` auto-release continuation arguments: for
+`then`/`catch`/`finally` methods on a `promise` tag they release their direct
+function arguments after the native continuation returned by
+`then`/`catch`/`finally` settles —
+not when the `then` method merely returns. Each continuation invocation wraps
+each direct function argument in a fresh one-shot wrapper with its own local
+`callback` tag (never reusing the ordinary `localTags` cache), so reusing one
+callback across overlapping continuations cannot release another pending
+invocation's tag; release tags are deduplicated within the batch. Cleanup calls
+the ordinary host `release` route with `parentRequestId: null` and an independent
+bounded timeout (`continuationReleaseTimeoutMs`, default 5000 ms). On success
+the host route removes owner locals (`releaseLocal` on the tag owner) and the
+consumer removes the matching remote-map cache entries; the owner's consumer
+side also drops the settled callback WeakRef entries once its continuation
+settles. Release batches are NOT atomic: the host processes `{ references: [...] }`
+sequentially, so a retryable failure on a later tag can leave an already-released
+prefix already destroyed on its owner and stripped of its grant. Retryable failure
+records are retained for unresolved tags in observable
+`failedContinuationReleases` state and stats, and `drainReleases()` retries them
+(and waits for already-settled/in-flight releases) without silently swallowing
+errors. Retries are safe and idempotent (re-releasing an already-released tag
+owned by the caller resolves without recreating owner locals) and restore the
+final baseline; no atomic batch rollback is claimed. `referenceStats()` and `endpointReferenceStats()`
+carry `pendingContinuationReleases` and `failedContinuationReleases` counters.
+Ordinary callback invocations (`method: null`), non-function or nested arguments
+of continuations, and non-promise handle methods (such as registration methods)
+keep their explicit lifetime. Method-name matching (`isPromiseMethod`) still
+selects asynchronous transport for handle methods such as `done.then`, but
+those handle tags never auto-release callbacks even when named `then` or
+`finally`. If release fails with `binding_retired` (owner epoch retired, restart,
+or revoke), the tag is treated as already withdrawn: local entries and consumer
+remote-cache entries are dropped instead of keeping an unretriable failure
+record. This covers the native terminal operation shape; it is not arbitrary
+Future or async-iterable support.
 
 Codec and service-proxy reference calls default to a 30-second timeout. A
 component adapter can explicitly raise that bound when the native contract is

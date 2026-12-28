@@ -98,8 +98,9 @@ ignored responses do not overwrite a successful abort. `referenceStats()`
 reports one codec's local objects and the endpoint-shared remote tables.
 `endpointReferenceStats(endpoint)` sums local objects across codecs but reads
 those shared remote tables exactly once; adapters must use it for aggregate
-diagnostics instead of summing remote counts per codec. Abort cleanup also removes
-the corresponding remote-map entry. Adapters forwarding a fresh request-scoped
+diagnostics instead of summing remote counts per codec. Both stats objects also
+report `pendingContinuationReleases` and `failedContinuationReleases`. Abort
+cleanup also removes the corresponding remote-map entry. Adapters forwarding a fresh request-scoped
 AbortSignal must notify `signalAbort` after settlement to clear grantee caches
 and then release the owner tag; this prevents per-call leaks. Callback and
 short-call adapters derive a child AbortSignal first, so this cleanup does not
@@ -132,8 +133,38 @@ objects become handles. Native Promises receive a distinct `promise` tag and
 always use asynchronous invocation, including their callbacks. Handle method
 names may be dotted paths such as `ctx.effect`; a Promise-valued getter can
 therefore be awaited through `done.then` while `readOutput` remains synchronous.
-Prototype-related path segments are rejected. Callable thenable Cordis
-disposers remain callable and are not mistaken for Promise objects.
+Prototype-related path segments are rejected. Signal tags optionally carry
+`aborted: true` (boolean `signal` tags only; omitted while un-aborted). Tag
+validation rejects non-boolean `aborted` values or `aborted` metadata on
+non-signal tags. Once a signal is aborted, later owner exports carry `aborted:
+true` with the same canonical `(owner, ownerEpoch, token)` key, and decoding an
+already-aborted tag returns an already-aborted `AbortSignal` synchronously (or
+aborts an existing decoded signal in place) without waiting on `signalAbort`
+delivery or a microtask race. Host routing additionally upgrades matching tags
+from persistent owner-abort state for old pre-encoded payloads.
+Callable thenable Cordis disposers remain callable and are not mistaken for
+Promise objects.
+
+`kind: "promise"` `then`/`catch`/`finally` calls wrap direct function arguments
+with a distinct per-invocation tag and release those tags through the host
+`release` route after the actual native continuation settles, using
+`parentRequestId: null` and a bounded timeout. Handle methods (including names
+such as `done.then` or handle `then`/`finally` registration methods) keep
+explicit callback lifetime. Create codecs with `continuationReleaseTimeoutMs`
+(default `5000`) to bound that cleanup timeout. Host multi-tag release batches
+are sequential and non-atomic: a later-tag retryable failure can leave an
+already-released prefix already gone on its owner. Retryable failure records
+are retained for unresolved tags (and their local entries stay live) and
+increment `failedContinuationReleases`, except `binding_retired`, which means
+the binding was already withdrawn and drops local/remote cache bookkeeping
+without a retry record. Retries are idempotent and restore the final baseline.
+`codec.drainReleases()`
+returns a Promise resolving to
+`{ pendingContinuationReleases, failedContinuationReleases }` after awaiting
+already-settled/in-flight releases and retrying failed ones. Automatic release
+failures do not reject the continuation's own result and never produce
+unhandled rejections. Non-continuation handle methods and callback invocations
+do not auto-release their callbacks.
 `invokeLocal` and `invokeLocalSync` accept `{ reference, method, args }`;
 `method: null` invokes a callback, while a string invokes a handle method. With
 the reserved handler context they also implement release and signal-abort

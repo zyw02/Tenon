@@ -462,12 +462,16 @@ test("AbortSignal references propagate abort and ignore duplicate notification",
     remoteReferences: 0,
     localSignals: 1,
     remoteSignals: 0,
+    pendingContinuationReleases: 0,
+    failedContinuationReleases: 0,
   });
   assert.deepEqual(endpointReferenceStats(b), {
     localReferences: 0,
     remoteReferences: 1,
     localSignals: 0,
     remoteSignals: 1,
+    pendingContinuationReleases: 0,
+    failedContinuationReleases: 0,
   });
   const aborted = once(remoteSignal, "abort");
   controller.abort();
@@ -565,4 +569,424 @@ test("callback signal cleanup is scoped and shares derived clones", TEST_OPTIONS
   assert.equal(bCodec.referenceStats().localSignals, 0);
   assert.equal(aCodec.referenceStats().remoteSignals, 0);
   assert.equal(bCodec.referenceStats().remoteSignals, 0);
+});
+
+
+test("pre-aborted and abort-before-first-grant signals decode synchronously aborted", TEST_OPTIONS, async t => {
+  const { host, a, b, handlersB } = await createEndpointPair(t);
+  const aCodec = createValueCodec(a);
+  const bCodec = createValueCodec(b);
+  host.provide("signals", "b");
+
+  handlersB.set("signals.observe", payload => {
+    const decoded = bCodec.decode(payload);
+    return {
+      pre: decoded.pre.aborted,
+      nested: decoded.nested.signal.aborted,
+      token: bCodec.encode(decoded.pre).$aiosRef.token,
+      owner: bCodec.encode(decoded.pre).$aiosRef.owner,
+    };
+  });
+
+  // Initially aborted signals carry aborted=true in the very first wire tag.
+  const initial = new AbortController();
+  initial.abort(new Error("already stopped"));
+  const initialTag = aCodec.encode(initial.signal).$aiosRef;
+  assert.equal(initialTag.aborted, true);
+  const initialResult = await a.request("signals", "observe", aCodec.encode({
+    pre: initial.signal,
+    nested: { signal: initial.signal },
+  }));
+  assert.deepEqual(initialResult, {
+    pre: true,
+    nested: true,
+    token: initialTag.token,
+    owner: "a",
+  });
+
+  // Export first, abort while the host still has zero grants, and await the
+  // explicit signalAbort response before sending any business request.
+  const controller = new AbortController();
+  const preEncoded = aCodec.encode({ pre: controller.signal, nested: { signal: controller.signal } });
+  const tag = preEncoded.pre.$aiosRef;
+  const key = `${tag.owner}\0${tag.ownerEpoch}\0${tag.token}`;
+  assert.equal(tag.aborted, undefined);
+  assert.equal(host.grants.has(key), false);
+
+  controller.abort(new Error("stopped before grant"));
+  const abortOutcome = await a.request("interop.reference", "signalAbort", { reference: tag }, {
+    parentRequestId: null,
+  });
+  assert.deepEqual(abortOutcome, { handled: "ignored" });
+  assert.equal(host.grants.has(key), false, "abort notification must not create a grant");
+  assert.equal(host.abortedSignals.has(key), true);
+
+  // Re-send the unchanged payload encoded before the abort (no re-encoding).
+  const replayResult = await a.request("signals", "observe", preEncoded);
+  assert.deepEqual(replayResult, { pre: true, nested: true, token: tag.token, owner: "a" });
+  // Later owner exports reflect the monotonic state with canonical identity.
+  const laterTag = aCodec.encode(controller.signal).$aiosRef;
+  assert.equal(laterTag.aborted, true);
+  assert.equal(laterTag.token, tag.token);
+  assert.equal(laterTag.ownerEpoch, tag.ownerEpoch);
+  assert.equal(bCodec.decode({ $aiosRef: laterTag }).aborted, true);
+});
+
+test("derived pre-aborted arguments and subsequent aborted=true tags update signals", TEST_OPTIONS, async t => {
+  const { a, b } = await createEndpointPair(t);
+  const aCodec = createValueCodec(a, { cleanupSignals: true });
+  const bCodec = createValueCodec(b, { cleanupSignals: true });
+
+  // B invokes A's callback; B derives a child signal from a pre-aborted parent.
+  const callbackReference = aCodec.encode(options => options.signal.aborted).$aiosRef;
+  const callback = bCodec.decode({ $aiosRef: callbackReference });
+  const parent = new AbortController();
+  parent.abort();
+  const abortedInA = await callback({ signal: parent.signal });
+  assert.equal(abortedInA, true, "pre-aborted derived argument is synchronously aborted in A");
+  assert.equal(bCodec.referenceStats().localSignals, 0);
+
+  // An already-decoded remote signal aborts when a later tag carries aborted=true.
+  const live = new AbortController();
+  const liveTag = aCodec.encode(live.signal).$aiosRef;
+  const decodedSignal = bCodec.decode({ $aiosRef: liveTag });
+  assert.equal(decodedSignal.aborted, false);
+  const updated = bCodec.decode({ $aiosRef: { ...liveTag, aborted: true } });
+  assert.strictEqual(updated, decodedSignal);
+  assert.equal(decodedSignal.aborted, true);
+  assert.equal(live.signal.aborted, false, "remote metadata update must not abort owner signal");
+
+  // Malformed or misplaced aborted metadata fails closed without weakening
+  // kind, sync, or epoch checks.
+  assert.throws(() => bCodec.decode({ $aiosRef: { ...liveTag, aborted: "true" } }), error => error.code === "invalid_request");
+  assert.throws(() => bCodec.decode({ $aiosRef: { ...liveTag, kind: "callback", aborted: true } }), error => error.code === "invalid_request");
+  assert.throws(() => bCodec.decode({ $aiosRef: { ...liveTag, kind: "callback", aborted: false } }), error => error.code === "invalid_request");
+  assert.throws(() => bCodec.decode({ $aiosRef: { ...liveTag, sync: "false", aborted: true } }), error => error.code === "invalid_request");
+  assert.throws(() => bCodec.decode({ $aiosRef: { ...liveTag, ownerEpoch: 0, aborted: true } }), error => error.code === "invalid_request");
+});
+
+test("remote Promise await, then, catch, and finally restore exact baselines", TEST_OPTIONS, async t => {
+  const { host, a, b, handlersB } = await createEndpointPair(t);
+  const aCodec = createValueCodec(a);
+  const bCodec = createValueCodec(b);
+  host.provide("promises", "b");
+
+  const unhandled = [];
+  const onUnhandled = error => unhandled.push(error);
+  process.on("unhandledRejection", onUnhandled);
+  t.after(() => process.off("unhandledRejection", onUnhandled));
+
+  const rejected = Promise.reject("native boom");
+  rejected.catch(() => {});
+  let remoteFulfilled;
+  let remoteRejected;
+  handlersB.set("promises.capture", payload => {
+    const decoded = bCodec.decode(payload);
+    remoteFulfilled = decoded.fulfilled;
+    remoteRejected = decoded.rejected;
+    return null;
+  });
+  await a.request("promises", "capture", aCodec.encode({
+    fulfilled: Promise.resolve(21),
+    rejected,
+  }));
+  const baselineA = aCodec.referenceStats();
+  const baselineB = bCodec.referenceStats();
+  const baselineGrants = host.grantTotal();
+  assert.equal(baselineA.localReferences, 2);
+  assert.equal(baselineB.remoteReferences, 2);
+  assert.equal(baselineGrants, 2);
+
+  // Repeated native await must not leak callbacks or grants.
+  for (let index = 0; index < 5; index += 1) {
+    assert.equal(await remoteFulfilled, 21);
+    await bCodec.drainReleases();
+    assert.deepEqual(aCodec.referenceStats(), baselineA);
+    assert.deepEqual(bCodec.referenceStats(), baselineB);
+    assert.equal(host.grantTotal(), baselineGrants);
+  }
+
+  // Fulfilled then, rejected catch, rejected then, and finally (both outcomes).
+  assert.equal(await remoteFulfilled.then(value => value * 2), 42);
+  const rejectionReason = promise => promise.then(() => {
+    throw new Error("expected promise to reject");
+  }, reason => reason);
+  assert.equal(await remoteRejected.catch(() => "caught"), "caught");
+  const thrown = await rejectionReason(remoteFulfilled.then(() => { throw new Error("thrown in continuation"); }));
+  assert.equal(thrown.message, "thrown in continuation");
+  assert.equal(await remoteFulfilled.finally(() => "ignored"), 21);
+  assert.equal(await remoteRejected.then(null, () => "onrejected"), "onrejected");
+  assert.equal((await rejectionReason(remoteRejected.finally(() => {}))).message, "native boom");
+  await bCodec.drainReleases();
+  assert.deepEqual(aCodec.referenceStats(), baselineA);
+  assert.deepEqual(bCodec.referenceStats(), baselineB);
+  assert.equal(host.grantTotal(), baselineGrants);
+
+  // Each release batch contains deduplicated tags.
+  const releases = host.received.filter(entry => entry.source === "b"
+    && entry.frame.method === "release" && entry.frame.service === "interop.reference");
+  assert.ok(releases.length > 0);
+  for (const entry of releases) {
+    assert.equal(entry.frame.kind, "request");
+    assert.equal(entry.frame.parentRequestId, undefined, "release uses parentRequestId:null (independent)");
+    assert.equal(typeof entry.frame.deadline, "number", "release has an independent bounded deadline");
+    const tokens = entry.frame.payload.references.map(tag => `${tag.owner}:${tag.token}`);
+    assert.equal(new Set(tokens).size, tokens.length);
+  }
+  await delay(20);
+  assert.deepEqual(unhandled, []);
+});
+
+test("promise continuation callbacks are scoped per invocation while pending", TEST_OPTIONS, async t => {
+  const { host, a, b, handlersB } = await createEndpointPair(t);
+  const aCodec = createValueCodec(a);
+  const bCodec = createValueCodec(b);
+  host.provide("deferred", "b");
+
+  let resolveFirst;
+  let resolveSecond;
+  const first = new Promise(resolve => { resolveFirst = resolve; });
+  const second = new Promise(resolve => { resolveSecond = resolve; });
+  let firstRemote;
+  let secondRemote;
+  handlersB.set("deferred.capture", payload => {
+    const decoded = bCodec.decode(payload);
+    firstRemote = decoded.first;
+    secondRemote = decoded.second;
+    return null;
+  });
+  await a.request("deferred", "capture", aCodec.encode({ first, second }));
+  const baselineA = aCodec.referenceStats();
+  const baselineB = bCodec.referenceStats();
+  const baselineGrants = host.grantTotal();
+
+  let sharedCalls = 0;
+  const shared = value => {
+    sharedCalls += 1;
+    return value;
+  };
+  const callOne = firstRemote.then(shared);
+  const callTwo = secondRemote.then(shared);
+  // Merely returning from then() must not release the callbacks.
+  await delay(30);
+  assert.equal(sharedCalls, 0);
+  assert.equal(bCodec.referenceStats().localReferences, baselineB.localReferences + 2);
+  assert.equal(bCodec.referenceStats().failedContinuationReleases, 0);
+
+  // Settle only the first continuation; the overlapping second invocation must
+  // keep its own callback tag alive.
+  resolveFirst("one");
+  assert.equal(await callOne, "one");
+  await bCodec.drainReleases();
+  assert.equal(sharedCalls, 1);
+  assert.equal(bCodec.referenceStats().localReferences, baselineB.localReferences + 1);
+  // The still-pending second continuation retains its own remote cache entry.
+  assert.equal(aCodec.referenceStats().remoteReferences, baselineA.remoteReferences + 1);
+  assert.equal(aCodec.referenceStats().localReferences, baselineA.localReferences);
+
+  resolveSecond("two");
+  assert.equal(await callTwo, "two");
+  await bCodec.drainReleases();
+  assert.equal(sharedCalls, 2);
+  assert.deepEqual(aCodec.referenceStats(), baselineA);
+  assert.deepEqual(bCodec.referenceStats(), baselineB);
+  assert.equal(host.grantTotal(), baselineGrants);
+});
+
+test("ordinary registration callbacks keep explicit lifetime until released", TEST_OPTIONS, async t => {
+  const { host, a, b, handlersB } = await createEndpointPair(t);
+  const aCodec = createValueCodec(a);
+  const bCodec = createValueCodec(b);
+  host.provide("handles", "b");
+
+  let ownerProxy;
+  const handle = {
+    register(callback) {
+      ownerProxy = callback;
+      return "registered";
+    },
+  };
+  let remoteHandle;
+  handlersB.set("handles.bind", payload => {
+    remoteHandle = bCodec.decode(payload).handle;
+    return null;
+  });
+  await a.request("handles", "bind", aCodec.encode({ handle }));
+  const baselineB = bCodec.referenceStats();
+  const baselineGrants = host.grantTotal();
+
+  const registration = value => `handled:${value}`;
+  assert.equal(await remoteHandle.register(registration), "registered");
+  await bCodec.drainReleases();
+  assert.equal(bCodec.referenceStats().localReferences, baselineB.localReferences + 1);
+  assert.ok(ownerProxy);
+  assert.equal(await ownerProxy("fromA"), "handled:fromA", "registration callback remains live");
+
+  // Explicit release restores the local baseline and host grants.
+  await b.request("interop.reference", "release", { references: [bCodec.encode(registration).$aiosRef] }, {
+    parentRequestId: null,
+  });
+  assert.equal(bCodec.referenceStats().localReferences, baselineB.localReferences);
+  assert.equal(host.grantTotal(), baselineGrants);
+});
+
+test("failed continuation release retains records and drainReleases retries", TEST_OPTIONS, async t => {
+  const { host, a, b, handlersB } = await createEndpointPair(t);
+  const aCodec = createValueCodec(a);
+  const bCodec = createValueCodec(b);
+  host.provide("promises", "b");
+
+  const unhandled = [];
+  const onUnhandled = error => unhandled.push(error);
+  process.on("unhandledRejection", onUnhandled);
+  t.after(() => process.off("unhandledRejection", onUnhandled));
+
+  let remotePromise;
+  handlersB.set("promises.capture", payload => {
+    remotePromise = bCodec.decode(payload).p;
+    return null;
+  });
+  await a.request("promises", "capture", aCodec.encode({ p: Promise.resolve(10) }));
+  const baselineA = aCodec.referenceStats();
+  const baselineB = bCodec.referenceStats();
+  const baselineGrants = host.grantTotal();
+
+  host.failNextReleases(1);
+  assert.equal(await remotePromise.then(value => value + 5), 15);
+  await waitFor(() => {
+    const stats = bCodec.referenceStats();
+    return stats.failedContinuationReleases === 1 && stats.pendingContinuationReleases === 0;
+  });
+  assert.equal(bCodec.referenceStats().localReferences, baselineB.localReferences + 1);
+  assert.equal(host.grantTotal(), baselineGrants + 1);
+  assert.equal(endpointReferenceStats(b).failedContinuationReleases, 1);
+  assert.equal(endpointReferenceStats(b).pendingContinuationReleases, 0);
+  assert.deepEqual(aCodec.referenceStats(), baselineA);
+
+  // A failing drain retry also retains the observable failure records.
+  host.failNextReleases(1);
+  assert.deepEqual(await bCodec.drainReleases(), {
+    pendingContinuationReleases: 0,
+    failedContinuationReleases: 1,
+  });
+  assert.equal(bCodec.referenceStats().localReferences, baselineB.localReferences + 1);
+  assert.equal(host.grantTotal(), baselineGrants + 1);
+
+  // A subsequent drain retry restores every baseline.
+  assert.deepEqual(await bCodec.drainReleases(), {
+    pendingContinuationReleases: 0,
+    failedContinuationReleases: 0,
+  });
+  assert.deepEqual(aCodec.referenceStats(), baselineA);
+  assert.deepEqual(bCodec.referenceStats(), baselineB);
+  assert.equal(host.grantTotal(), baselineGrants);
+
+  // Rejected continuation and finally also clean up and survive failed release.
+  host.failNextReleases(1);
+  await assert.rejects(remotePromise.then(() => { throw new Error("reject callback"); }), /reject callback/);
+  await bCodec.drainReleases();
+  assert.equal(await remotePromise.finally(() => {}), 10);
+  await bCodec.drainReleases();
+  assert.deepEqual(aCodec.referenceStats(), baselineA);
+  assert.deepEqual(bCodec.referenceStats(), baselineB);
+  assert.equal(host.grantTotal(), baselineGrants);
+  await delay(20);
+  assert.deepEqual(unhandled, []);
+});
+
+test("handle then/catch/finally registration methods keep explicit callback lifetime", TEST_OPTIONS, async t => {
+  const { host, a, b, handlersB } = await createEndpointPair(t);
+  const aCodec = createValueCodec(a);
+  const bCodec = createValueCodec(b);
+  host.provide("handles", "b");
+
+  const stored = {};
+  const handle = {
+    hooks: {
+      then(callback) {
+        stored.then = callback;
+        return "then-registered";
+      },
+      catch(callback) {
+        stored.catch = callback;
+        return "catch-registered";
+      },
+      finally(callback) {
+        stored.finally = callback;
+        return "finally-registered";
+      },
+    },
+  };
+  let remoteHandle;
+  handlersB.set("handles.bind", payload => {
+    remoteHandle = bCodec.decode(payload).handle;
+    return null;
+  });
+  await a.request("handles", "bind", aCodec.encode({ handle }));
+  const baselineB = bCodec.referenceStats();
+  const baselineGrants = host.grantTotal();
+
+  const makeCallback = label => value => `${label}:${value}`;
+  const callbacks = {
+    then: makeCallback("then-cb"),
+    catch: makeCallback("catch-cb"),
+    finally: makeCallback("finally-cb"),
+  };
+  // Method names match isPromiseMethod (dotted ...then/...finally), but the tag
+  // kind is handle, so callbacks must not be auto-released.
+  assert.equal(await remoteHandle.hooks.then(callbacks.then), "then-registered");
+  assert.equal(await remoteHandle.hooks.catch(callbacks.catch), "catch-registered");
+  assert.equal(await remoteHandle.hooks.finally(callbacks.finally), "finally-registered");
+  await bCodec.drainReleases();
+  await delay(20);
+  await bCodec.drainReleases();
+
+  assert.equal(bCodec.referenceStats().localReferences, baselineB.localReferences + 3);
+  assert.equal(bCodec.referenceStats().failedContinuationReleases, 0);
+  assert.equal(bCodec.referenceStats().pendingContinuationReleases, 0);
+  assert.equal(host.grantTotal(), baselineGrants + 3);
+  assert.equal(await stored.then("1"), "then-cb:1");
+  assert.equal(await stored.catch("2"), "catch-cb:2");
+  assert.equal(await stored.finally("3"), "finally-cb:3");
+
+  // Explicit release still works and restores baselines.
+  const tags = Object.values(callbacks).map(fn => bCodec.encode(fn).$aiosRef);
+  await b.request("interop.reference", "release", { references: tags }, { parentRequestId: null });
+  assert.equal(bCodec.referenceStats().localReferences, baselineB.localReferences);
+  assert.equal(host.grantTotal(), baselineGrants);
+});
+
+test("binding_retired during continuation release is treated as already withdrawn", TEST_OPTIONS, async t => {
+  const { host, a, b, handlersB } = await createEndpointPair(t);
+  const aCodec = createValueCodec(a);
+  const bCodec = createValueCodec(b);
+  host.provide("promises", "b");
+
+  let remotePromise;
+  handlersB.set("promises.capture", payload => {
+    remotePromise = bCodec.decode(payload).p;
+    return null;
+  });
+  await a.request("promises", "capture", aCodec.encode({ p: Promise.resolve(7) }));
+  const baselineA = aCodec.referenceStats();
+  const baselineB = bCodec.referenceStats();
+
+  host.failNextReleases(1, "binding_retired");
+  assert.equal(await remotePromise.then(value => value + 1), 8);
+  await bCodec.drainReleases();
+
+  // binding_retired must not leave a failed retry record or local leak, and
+  // drainReleases must not keep retrying a withdrawn tag.
+  assert.deepEqual(await bCodec.drainReleases(), {
+    pendingContinuationReleases: 0,
+    failedContinuationReleases: 0,
+  });
+  assert.deepEqual(aCodec.referenceStats(), baselineA);
+  assert.deepEqual(bCodec.referenceStats(), baselineB);
+  assert.equal(endpointReferenceStats(b).failedContinuationReleases, 0);
+
+  host.failNextReleases(1, "binding_retired");
+  await assert.rejects(remotePromise.then(() => { throw new Error("after retire"); }), /after retire/);
+  await bCodec.drainReleases();
+  assert.deepEqual(bCodec.referenceStats(), baselineB);
 });
