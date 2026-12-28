@@ -14,12 +14,12 @@ SDK 使用 plugin.json 0.2、并发声明 0.1 和 ctx 信封 0.1。含异步入�
 
 提供方通过 `ctx.provide::<MemoryService>(Store)?` 登记服务。调用方使用 `ctx.memory()` 直接调用，或通过 `ctx.get(MemoryService)?` 查询可选依赖。服务名来自配置或请求时，使用 `ctx.get("memory")?`。内置模式使用可移植契约、清单、消息信封、Hook 声明或按名查询时启用 `wire` 特性。
 
-解压后在根目录运行下列命令。准备 Rust 1.98.1 和本机链接器，离线包已附带 Cargo 依赖。
+解压后在根目录运行下列命令。准备 Rust 1.97.1 和本机链接器，离线包已附带 Cargo 依赖。
 
 ~~~bash
-cargo +1.98.1 run --offline --locked --manifest-path sdk/consumer/Cargo.toml
-cargo +1.98.1 run --offline --locked --manifest-path sdk/consumer/Cargo.toml -- --manifest
-cargo +1.98.1 test --offline --locked -p plugin-sdk --all-features
+cargo +1.97.1 run --offline --locked --manifest-path sdk/consumer/Cargo.toml
+cargo +1.97.1 run --offline --locked --manifest-path sdk/consumer/Cargo.toml -- --manifest
+cargo +1.97.1 test --offline --locked -p plugin-sdk --all-features
 ~~~
 
 第一条命令启动两个插件，输出编号为 r-1、结果为 1.0 的应答。第二条命令仅导出消费方清单。外部项目将下列路径改为相对自身 Cargo.toml 的路径。
@@ -36,7 +36,7 @@ Cargo 从命令执行位置读取配置。外部项目离线构建时，可从�
 运行下列测试可验证三个插件占满各自的执行名额后相互调用时，底座能检测循环等待，并继续受理后续请求。
 
 ~~~bash
-cargo +1.98.1 test --offline --locked --manifest-path sdk/Cargo.toml --test peer_cycle
+cargo +1.97.1 test --offline --locked --manifest-path sdk/Cargo.toml --test peer_cycle
 ~~~
 
 ## DSH 插件与适配层
@@ -47,7 +47,7 @@ cargo +1.98.1 test --offline --locked --manifest-path sdk/Cargo.toml --test peer
 
 ~~~bash
 node --test sdk/cordis/tests/*.test.mjs
-cargo +1.98.1 build --offline --locked --manifest-path sdk/Cargo.toml --all-features --examples
+cargo +1.97.1 build --offline --locked --manifest-path sdk/Cargo.toml --all-features --examples
 node sdk/cordis/examples/roundtrip.mjs "${CARGO_TARGET_DIR:-target}/debug/examples/cordis_bridge"
 node sdk/cordis/examples/burst.mjs "${CARGO_TARGET_DIR:-target}/debug/examples/cordis_load"
 ~~~

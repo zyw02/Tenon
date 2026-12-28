@@ -125,19 +125,19 @@ def stage(destination: Path, *, bridge: bool = False, compat5: bool = False,
 此包仅含底座与插件 SDK 源码、文档、配置示例、验证脚本与依赖锁文件。首次构建需联网获取锁定的依赖或使用已有缓存。
 
 ~~~sh
-cargo +1.98.1 fetch --locked --manifest-path sdk/Cargo.toml
-cargo +1.98.1 test --locked -p plugin-sdk --all-features
+cargo +1.97.1 fetch --locked --manifest-path sdk/Cargo.toml
+cargo +1.97.1 test --locked -p plugin-sdk --all-features
 ~~~
 """
         if bridge:
             intro += """
 ## 启动独立节点
 
-Linux 上需要 Rust 1.98.1 和 /usr/bin/python3（3.11 以上）。在本目录执行后，输入 status 查看两个工作进程，输入 stop 退出。此示例不需要 Node.js 或外部宿主。
+Linux 上需要 Rust 1.97.1 和 /usr/bin/python3（3.11 以上）。在本目录执行后，输入 status 查看两个工作进程，输入 stop 退出。此示例不需要 Node.js 或外部宿主。
 
 ~~~sh
-cargo +1.98.1 fetch --locked --manifest-path bridge/Cargo.toml
-cargo +1.98.1 run --locked --manifest-path bridge/Cargo.toml --no-default-features --features cli --bin aios-node -- run bridge/examples/assembly.json --stdio
+cargo +1.97.1 fetch --locked --manifest-path bridge/Cargo.toml
+cargo +1.97.1 run --locked --manifest-path bridge/Cargo.toml --no-default-features --features cli --bin aios-node -- run bridge/examples/assembly.json --stdio
 ~~~
 
 包含离线依赖的版本另行打包。下列各文档中的离线命令需要提前拉取相应依赖。完整语言端点验证见节点接入说明。
@@ -160,7 +160,7 @@ cargo +1.98.1 run --locked --manifest-path bridge/Cargo.toml --no-default-featur
 
 ## 准备运行目录
 
-在 64 位 GNU/Linux 上安装 Rust 1.98.1 和系统链接器。在源码根目录执行一次以下命令。
+在 64 位 GNU/Linux 上安装 Rust 1.97.1 和系统链接器。在源码根目录执行一次以下命令。
 
 ~~~sh
 cargo fetch --locked

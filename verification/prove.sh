@@ -7,7 +7,7 @@ case "${1:-}" in
     *) echo 'usage: sh verification/prove.sh [--mutations]' >&2; exit 2 ;;
 esac
 version=0.2026.10.04.426d8b0
-export RUSTUP_TOOLCHAIN=1.98.1
+export RUSTUP_TOOLCHAIN=1.97.1
 verus=${AIOS_VERUS:-"$PWD/target/proof-verus/verus-x86-linux/verus"}
 if [ ! -x "$verus" ]; then
     echo "Set AIOS_VERUS to the Verus $version executable. See verification/README.md" >&2

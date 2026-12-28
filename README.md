@@ -27,7 +27,7 @@ kernel call greeting greet '"Ada"' --dev
 
 ## 准备运行目录
 
-在 64 位 GNU/Linux 上安装 Rustup 和系统链接器。仓库使用 [Rust 1.98.1](rust-toolchain.toml)。在源码根目录执行一次以下命令。
+在 64 位 GNU/Linux 上安装 Rustup 和系统链接器。仓库使用 [Rust 1.97.1](rust-toolchain.toml)。在源码根目录执行一次以下命令。
 
 ```sh
 cargo fetch --locked

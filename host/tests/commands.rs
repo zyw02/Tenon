@@ -101,6 +101,16 @@ fn new_creates_a_portable_plugin_without_overwriting_existing_work() {
     let plugin = work.0.join("plugins/my-plugin");
     let manifest = fs::read_to_string(plugin.join("Cargo.toml")).unwrap();
     assert!(manifest.contains(r#"path = ".sdk""#));
+    let version = env!("CARGO_PKG_RUST_VERSION");
+    let channel = format!(r#"channel = "{version}""#);
+    assert!(
+        include_str!("../../rust-toolchain.toml")
+            .lines()
+            .any(|line| line == channel)
+    );
+    let toolchain = fs::read_to_string(plugin.join("rust-toolchain.toml")).unwrap();
+    assert!(toolchain.lines().any(|line| line == channel));
+    assert!(manifest.contains(&format!(r#"rust-version = "{version}""#)));
     let entry = plugin.join("src/lib.rs");
     assert!(
         fs::read_to_string(&entry)

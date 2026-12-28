@@ -39,7 +39,7 @@ esac
 export PYTHONDONTWRITEBYTECODE=1
 unset PYTHONOPTIMIZE
 # Preserve the version pin when a check enters a temporary consumer workspace.
-export RUSTUP_TOOLCHAIN=1.98.1
+export RUSTUP_TOOLCHAIN=1.97.1
 # Check the bootstrap files before executing either interpreter on them.
 if [[ ! -d verification || -L verification ]]; then
     echo 'Expected a local verification directory' >&2; exit 1

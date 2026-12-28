@@ -53,7 +53,7 @@ kernel stop --dev
 
 ### Cargo 项目与单文件入口
 
-`kernel new` 生成的项目可直接用 Rust 1.98.1 的 Cargo 检查代码和运行单元测试。把生成的 `.sdk/` 随项目一起提交。它会从 `PLUGIN_SDK_HOME` 或 `PATH` 中的 `kernel` 找到本机 SDK，项目中不会记录开发者机器上的安装路径。若设置 `PLUGIN_SDK_HOME`，请使用绝对路径。
+`kernel new` 生成的项目会在 `rust-toolchain.toml` 中指定 Rust 1.97.1。进入插件目录后，可直接用 Cargo 检查代码和运行单元测试。把生成的 `.sdk/` 随项目一起提交。它会从 `PLUGIN_SDK_HOME` 或 `PATH` 中的 `kernel` 找到本机 SDK，项目中不会记录开发者机器上的安装路径。若设置 `PLUGIN_SDK_HOME`，请使用绝对路径。
 
 ```sh
 cargo check --manifest-path plugins/greeting/Cargo.toml
@@ -118,7 +118,7 @@ kernel dev greeter --src sdk/interop/basic/dev.rs --config '{"prefix":"Hello"}'
 
 ### 准备构建环境
 
-插件和底座可以在不同机器上从源码独立构建。双方使用同一版 SDK 源码、依赖锁文件、Rust 1.98.1 和相同的目标平台，系统链接器及运行库须兼容。各自选择源码目录、Cargo 缓存和输出目录，无需容器或共享文件系统。
+插件和底座可以在不同机器上从源码独立构建。双方使用同一版 SDK 源码、依赖锁文件、Rust 1.97.1 和相同的目标平台，系统链接器及运行库须兼容。各自选择源码目录、Cargo 缓存和输出目录，无需容器或共享文件系统。
 
 首次构建只需 Rust 工具链和系统链接器。编译插件时优先使用 `rust-objcopy`，缺少时使用 `llvm-objcopy` 或 GNU `objcopy`。GNU/Linux 底座需能读取 `/proc` 并从 `memfd` 加载动态库。以下命令为第 5 至 7 节的 `basic` 示例准备独立目录。开发自有插件时省去 `--examples`。
 
@@ -131,6 +131,8 @@ kernel sdk-id
 ~~~
 
 首次构建或切换到新版 SDK 源码时，用上面的 `cargo run` 命令编译当前版本的入口，再由它准备配套的 `kernel`、ABI 库、标准库、SDK 和配置文件。旧版 `kernel` 可能缺少新版编译参数。平时开发插件直接使用已准备好的 `kernel` 即可。
+
+切换到 Rust 1.97.1 时，建议保留原运行目录及其插件，在新目录准备整套运行环境。用新目录的 `kernel sdk-id` 核对目标版本，再用配套的 `kernel build` 重编插件，重新校验和安装。需要回滚时，切回原运行目录和原插件。
 
 若保留多个运行目录，请将目标目录放在 PATH 最前面，并使 `PLUGIN_SDK_HOME` 与该目录一致，或直接取消这个变量。
 

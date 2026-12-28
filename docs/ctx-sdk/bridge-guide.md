@@ -17,7 +17,7 @@
 以下示例需要带 `bridge` 模块的源码包和 Python 3.11 或更高版本。在源码根目录执行，确认 `bridge/examples/assembly.json` 中的 `driver.program` 指向部署环境的 Python 解释器。
 
 ```sh
-cargo +1.98.1 run --locked --manifest-path bridge/Cargo.toml \
+cargo +1.97.1 run --locked --manifest-path bridge/Cargo.toml \
   --no-default-features --features cli --bin aios-node -- \
   run bridge/examples/assembly.json --stdio
 ```

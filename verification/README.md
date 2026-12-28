@@ -69,7 +69,7 @@
 
 ### 环境
 
-- 运行底座使用 64 位 GNU/Linux、Bash、Rustup、[Rust 1.98.1](../rust-toolchain.toml) 和系统链接器。加载动态库需要可用的 procfs 和支持可执行密封 memfd 的内核。构建原生插件不需要 Node.js 或 Python。
+- 运行底座使用 64 位 GNU/Linux、Bash、Rustup、[Rust 1.97.1](../rust-toolchain.toml) 和系统链接器。加载动态库需要可用的 procfs 和支持可执行密封 memfd 的内核。构建原生插件不需要 Node.js 或 Python。
 - 测试驱动使用 Python 3.11+，各项检查还会用到 rustfmt、Clippy、GNU coreutils、tar、cmp 和 unzip。check 和 interop 使用 Node.js 24 和 npm，Bridge 测试还需要 OpenSSL 命令行工具。可用 `PLUGIN_SDK_NODE` 指定 Node 的绝对路径。开发目录已有的 node_modules 不会被清空。
 - 快速验证只需 Rust 测试环境、下述 Verus 和配套 Z3。按改动验证根据计划追加工具。完整复验使用 Linux x86_64 版 Verus `0.2026.10.04.426d8b0`（含配套 Z3）、Java 17 和 TLC 1.7.4。设置 `AIOS_VERUS` 指向 verus 可执行文件，`AIOS_TLA_JAR` 指向 tla2tools.jar。也可放在 `target/proof-verus/verus-x86-linux/verus` 和 `target/tla2tools.jar`。工具缺失会报错，单项通过不能替代完整验收。
 
@@ -148,7 +148,7 @@ cargo test --locked --manifest-path verification/native-composition/Cargo.toml -
 
 [动态库检查](../tools/check_dylib.py)使用临时运行目录。[本机控制测试](../sdk/interop/tests/commands.py)在目标端清空 PATH，验证 `kernel` 可独立导入配置、校验和安装插件。在线调用、换版和撤下均由同一个常驻进程处理。动态库检查还会运行公开示例，验证独立编译、增量契约、服务与监听器替换、加载失败回退、依赖恢复、宿主单独更新和实际卸载。还会启用[嵌入式动态库测试](../host/tests/embedding.rs)，该测试在普通 Cargo 运行中因需要配套制品而跳过。
 
-**核对动态库入口宏。** 根工作区仍有五个成员。`plugin-entry` 是 `plugin-sdk` 的路径依赖，由根 `Cargo.lock` 锁定。Cargo 1.98.1 的 `--package` 可以按包 ID 选中已解析的依赖。`kernel prepare` 同时选中宿主与入口宏，这样可以直接复制这次构建的 `release/libplugin_entry.so`。在新目录验证，可排除旧产物的影响。
+**核对动态库入口宏。** 根工作区仍有五个成员。`plugin-entry` 是 `plugin-sdk` 的路径依赖，由根 `Cargo.lock` 锁定。Cargo 1.97.1 的 `--package` 可以按包 ID 选中已解析的依赖。`kernel prepare` 同时选中宿主与入口宏，这样可以直接复制这次构建的 `release/libplugin_entry.so`。在新目录验证，可排除旧产物的影响。
 
 ```sh
 (
