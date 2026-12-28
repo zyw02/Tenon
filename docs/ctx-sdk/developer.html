@@ -9409,7 +9409,7 @@ route.bound(&amp;current)?.edit(patch).await?;
 <p><code>lookup</code> 和 <code>bind_if_absent</code> 对两种过渡状态均返回 <code>InTransition</code>。<code>Stale</code> 表示条件与当前记录不一致，<code>Retired</code> 表示目录已封存目标，<code>Exhausted</code> 表示无法再增加代次，<code>Unavailable</code> 表示当前无法确认。未拿到有效回执的写请求按 <code>OutcomeUnknown</code> 处理。禁止通过缩短超时、重用已关闭的键或把目录读失败解释成空记录来接管。</p>
 <p>业务请求超时后，调用方还要单独对账。以文档编辑为例，入口先保存操作 ID。业务服务把编辑结果和回执写入同一个事务，并按租户、服务、逻辑目标、文档键和操作 ID 查重。查到回执时核对调用者和完整的操作内容。相同操作返回原结果，内容或身份不符则拒绝。换实例后仍沿用原操作 ID。若暂时查不到回执，旧请求可能还在路上，只有业务存储能原子查重时才可用相同 ID 重发。内核不会自动重放写请求。</p>
 <h4 id="distributed-routing--绑定管理与计划交接">绑定管理与计划交接</h4>
-<p>节点清单记录底座的地址，绑定记录保存键与服务实例的对应关系。Bridge 根据 <a href="#distributed-routing--bridge-内置绑定管理">Profile</a> 装配绑定接口。共享文件支持计划交接。需要在故障后强制接管时，选用能够验证业务恢复证据的存储实现。</p>
+<p>节点清单记录底座的地址，绑定记录保存键与服务实例的对应关系。Bridge 根据 <a href="#distributed-routing--bridge-内置绑定管理">Profile</a> 装配绑定接口。内置绑定存储支持计划交接。需要在故障后强制接管时，选用能够验证业务恢复证据的存储实现。</p>
 <p>交接默认关闭。嵌入式装配在 <code>Pool::affinity(...)</code> 后选择 <code>allow_handoff()?</code>。Profile 在受权的调用池及提供池分别设置 <code>"handoff": true</code>，仅能给已启用身份与绑定的池使用。调用池中获准的插件都能发起交接，应把调用权限限制到需要的插件，应用另做业务鉴权。独立目录的 <code>serve.clients</code> 只给执行交接的提供方身份添加 <code>"handoff": true</code>。入口侧通过路由发送交接请求，不需要目录的交接权限。挂载式目录使用 <code>local</code>。同一目录插件须实现 <code>BindingStoreService</code> 和 <code>BindingHandoffService</code>。 动态库在入口的 <code>#[plugin(provide(...))]</code> 中显式声明受选的目录或节点源契约，使构建产物保留对应的服务描述。</p>
 <p>目录的 <code>lookup</code>、<code>claim</code>、<code>close</code>、<code>advance</code> 和 <code>seal</code> 要共享一致的原子边界。<code>seal</code> 先永久封存完整激活 ID，再按同一快照返回仍归它的 <code>active</code>、<code>draining</code>、<code>ready</code> 数量。首次分配与接管都必须检查封存记录，覆盖封存前发出、封存后才到达的写入。目录在事务内读取当前状态，使用 <code>BindingState::advance(&amp;expected, &amp;step, destination_sealed)</code> 判断能否变更并持久化结果。原激活负责 <code>Freeze</code> 和 <code>Quiesce</code>，目标负责 <code>Activate</code>。不得向普通业务插件开放这些目录接口。目录信任得到此授权的宿主，部署方须防止把它授予无关节点。</p>
 <p>退役余量按激活汇总，包含仍在等待提交的 <code>Ready</code>。<code>bound_calls</code> 是随后采样的本机调用数量，含正在核验的请求。两者不构成全宿主的原子快照，也不含业务键清单、普通调用或外部任务。封存失败时本机不会重新开放。对同一激活重跑退役命令查证。目录故障恢复需要保留绑定、关闭记录及封存记录。这里只约定一致性语义，存储引擎由插件决定。</p>
@@ -9521,21 +9521,30 @@ let current = route.recover(&amp;old, &amp;destination, &amp;evidence_ref).class
 <p>例如，隔离一条静默链路后，<code>ctx.watch_instances</code> 可能先返回 <code>unconfirmed</code> 增加，此时 <code>links</code> 里仍可暂时看到 <code>ready</code>。等连接过期后，同一端点可能从视图中撤下。按新视图和原有身份继续核对即可。两次观察都不能授权把旧绑定指向另一个实例。</p>
 <h4 id="distributed-routing--bridge-内置绑定管理">Bridge 内置绑定管理</h4>
 <p>入口插件在获准的服务里验证用户，调用 <code>ctx.with_principal</code> 生成仅本次调用有效的上下文。<code>issuers</code> 中的每一项声明 <code>plugin</code>、该插件自己的 <code>service</code> 和允许的 <code>issuer</code>。双方的 <code>pools</code> 需约定相同的 <code>namespace</code>、<code>issuer</code> 和逻辑 <code>target</code>。<code>target</code> 是长期稳定的业务对象类别。每次请求的对象键由插件给出。</p>
-<p>在参与绑定的底座上启用 <code>execution</code>，将下列字段合并到各自的 <code>bridge</code> 配置中。每份底座仍使用自己的身份、证书和服务池。没有绑定需求的服务池省略 <code>target</code>，不读写绑定记录。</p>
+<p>跨机器部署时，在需要亲和性的底座上启用 <code>execution</code>，例如在 Profile 顶层设置 <code>"execution":{"blockingWorkers":2,"queueCapacity":12,"queueBytes":262144,"timeoutMs":3000}</code>。按下面的示例配置各份底座的 <code>bridge</code>。每份底座使用自己的证书和密钥。普通服务池省略 <code>target</code>，不访问绑定存储。</p>
 <div class="snippet"><div class="code-head">JSON<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-json">{
   "bindings": {
-    "kind": "shared-file",
-    "path": "/srv/app/binding-volume"
+    "kind": "etcd",
+    "endpoint": "https://10.20.0.12:2379",
+    "server_name": "bindings.internal",
+    "ca_file": "/etc/bridge/binding-ca.pem",
+    "certificate_file": "/etc/bridge/client.pem",
+    "key_file": "/etc/bridge/client.key",
+    "prefix": "/product/production",
+    "cluster_id": "1234567890123456789",
+    "timeout_ms": 1500
   }
 }
 </code></pre></div>
 <ol>
-<li>为同一部署上的底座挂载同一个受信任的专用目录。<code>path</code> 是绝对目录路径。首次部署时，由部署人员在空目录内一次性创建名为 <code>bindings</code> 的文件，初始内容为 <code>[]</code>。已有数据时不得重复初始化。不同部署使用不同的目录。</li>
-<li>存储必须支持各进程在同一目录上使用共享锁和排他锁、同目录原子替换、文件与目录同步落盘。每台机器上各建一个同名目录会产生不同的绑定。不能确认跨机器锁和写入顺序时，请接入已有的事务存储。</li>
-<li>Bridge 通过内部的具名服务读写同一份记录。读取使用共享锁。更新先取得排他锁，读取当前记录并核对条件，再将新快照写入临时文件，完成同步后原子替换并同步目录。锁保护目录本身，替换文件不会改变锁的对象。操作使用受管阻塞任务，等待锁的预算为 500 毫秒，底层文件系统仍需配置 I/O 超时。</li>
-<li>文件丢失、内容损坏或锁不可用时，依赖绑定的请求返回错误。Bridge 不会创建空文件或把请求转给其他实例。普通调用仍可按实例 ID 执行。通过 <code>kernel status</code> 中的 <code>bridge.bindings</code> 核对存储类型，状态中不暴露目录路径。</li>
-<li>共享文件模式每次读取完整快照，更新时串行写入。快照上限为 16 MiB，包含关闭记录和已退役实例。适合小规模部署和集成验证。需保证文件不会回退至旧版本。计划交接可使用 <code>handoff</code>，不能配置 <code>recovery</code>。共享存储不复制业务状态，也不保证故障时自动接管。</li>
+<li>准备独立的 etcd v3 服务，开启 HTTPS JSON 网关和双向 TLS。使用支持 <code>/v3/kv/txn</code> 的端点，证书需满足网关自身的连接要求。不要使用 Kubernetes 控制面的 etcd。业务底座通过网络访问绑定记录，不挂载共享盘，也不加入 etcd 的成员组。业务请求由两份底座直接传输。</li>
+<li><code>endpoint</code> 使用明确的 IP 和端口。多节点部署宜使用只指向同一集群健康成员的稳定虚拟 IP。Bridge 每次请求连接这个地址，不维护备用地址列表。<code>server_name</code> 用于校验证书，省略时按 IP 校验。三份凭据均使用本机 PEM 文件的绝对路径。这组证书独立于底座之间的身份凭据。</li>
+<li>从可信端点的 <code>etcdctl endpoint status -w json</code> 中读取 <code>Status.header.cluster_id</code>，按完整的十进制数字填写字符串。避免经过浮点数转换。使用独立的 <code>prefix</code>，所有参与同一组绑定的底座必须使用相同的集群与前缀。仅在首次部署、已确认前缀全新且为空时，由管理员用部署凭据写入标记。例如将环境变量 <code>CID</code> 设为真实集群编号后执行 <code>etcdctl put /product/production/authority "bridge-bindings-v1:$CID"</code>。不要给记录设置租期。标记丢失时先核查数据完整性，禁止清空重建。</li>
+<li>只允许受信任的 Bridge 读取标记和读写该前缀下的 <code>keys/</code>、<code>instances/</code>。当前客户端仅使用双向 TLS，不发送登录令牌。若网关无法按客户端证书限制路径权限，应在受信任的接入层实施访问控制。Bridge 在每次事务中核对标记，并校验响应中的集群编号。写入同时比较绑定和涉及的实例记录版本，一起更新绑定、计数与退役状态。仅在确认比较冲突后重新读取，最多尝试 16 轮，整个操作共用 <code>timeout_ms</code> 的预算。</li>
+<li>若标记不符、存储失联或无法确认事务结果，依赖绑定的操作返回错误。插件可用 <code>state()</code> 核对结果。Bridge 不会改用内存或自行重放结果未知的写入。<code>kernel status</code> 的 <code>bridge.bindings</code> 显示存储类型。部署必须保证数据不回退，不得单独删除或恢复部分键。标记无法检测同一集群内的数据回滚。切换后端前应排空已有绑定，配置切换不会迁移数据。</li>
 </ol>
+<p>单进程开发可以只配置 <code>"bindings":{"kind":"memory"}</code>，每个池同时指定本地 <code>provider</code> 和 <code>callers</code>，不配置 TLS、监听、对端和发现。重启底座后内存记录清空。单机多进程回归保留 <code>{"kind":"shared-file","path":"/srv/test-volume"}</code>，仅限固定清单和回环网络。测试夹具预先在专用目录中建立内容为 <code>[]</code> 的 <code>bindings</code> 文件，依赖目录锁、原子替换和同步落盘，快照上限 16 MiB。</p>
+<p>内置实现支持计划交接，不能指定 <code>recovery</code>。插件负责业务数据及其恢复。与内核分开构建 Bridge 时，网络存储需要启用 <code>etcd</code> 特性。标准宿主启用 Bridge 时已包含此特性。</p>
 <h4 id="distributed-routing--接入已有的绑定存储">接入已有的绑定存储</h4>
 <p>原有的 <code>bridge.directory</code> 配置继续兼容，不能与 <code>bridge.bindings</code> 同时使用。采用外部实现时，必须保证同一键的读取与条件更新按同一顺序生效。所有底座使用同一份存储，业务插件继续使用 <code>ctx.affinity</code>。</p>
 <div class="table-wrap" tabindex="0"><table>

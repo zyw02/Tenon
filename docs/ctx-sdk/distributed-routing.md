@@ -320,7 +320,7 @@ route.bound(&current)?.edit(patch).await?;
 
 ### 绑定管理与计划交接
 
-节点清单记录底座的地址，绑定记录保存键与服务实例的对应关系。Bridge 根据 [Profile](#bridge-内置绑定管理) 装配绑定接口。共享文件支持计划交接。需要在故障后强制接管时，选用能够验证业务恢复证据的存储实现。
+节点清单记录底座的地址，绑定记录保存键与服务实例的对应关系。Bridge 根据 [Profile](#bridge-内置绑定管理) 装配绑定接口。内置绑定存储支持计划交接。需要在故障后强制接管时，选用能够验证业务恢复证据的存储实现。
 
 交接默认关闭。嵌入式装配在 `Pool::affinity(...)` 后选择 `allow_handoff()?`。Profile 在受权的调用池及提供池分别设置 `"handoff": true`，仅能给已启用身份与绑定的池使用。调用池中获准的插件都能发起交接，应把调用权限限制到需要的插件，应用另做业务鉴权。独立目录的 `serve.clients` 只给执行交接的提供方身份添加 `"handoff": true`。入口侧通过路由发送交接请求，不需要目录的交接权限。挂载式目录使用 `local`。同一目录插件须实现 `BindingStoreService` 和 `BindingHandoffService`。 动态库在入口的 `#[plugin(provide(...))]` 中显式声明受选的目录或节点源契约，使构建产物保留对应的服务描述。
 
@@ -490,22 +490,33 @@ Bridge 按 Service 选择 EndpointSlice，只接受所选地址族和命名端�
 
 入口插件在获准的服务里验证用户，调用 `ctx.with_principal` 生成仅本次调用有效的上下文。`issuers` 中的每一项声明 `plugin`、该插件自己的 `service` 和允许的 `issuer`。双方的 `pools` 需约定相同的 `namespace`、`issuer` 和逻辑 `target`。`target` 是长期稳定的业务对象类别。每次请求的对象键由插件给出。
 
-在参与绑定的底座上启用 `execution`，将下列字段合并到各自的 `bridge` 配置中。每份底座仍使用自己的身份、证书和服务池。没有绑定需求的服务池省略 `target`，不读写绑定记录。
+跨机器部署时，在需要亲和性的底座上启用 `execution`，例如在 Profile 顶层设置 `"execution":{"blockingWorkers":2,"queueCapacity":12,"queueBytes":262144,"timeoutMs":3000}`。按下面的示例配置各份底座的 `bridge`。每份底座使用自己的证书和密钥。普通服务池省略 `target`，不访问绑定存储。
 
 ~~~json
 {
   "bindings": {
-    "kind": "shared-file",
-    "path": "/srv/app/binding-volume"
+    "kind": "etcd",
+    "endpoint": "https://10.20.0.12:2379",
+    "server_name": "bindings.internal",
+    "ca_file": "/etc/bridge/binding-ca.pem",
+    "certificate_file": "/etc/bridge/client.pem",
+    "key_file": "/etc/bridge/client.key",
+    "prefix": "/product/production",
+    "cluster_id": "1234567890123456789",
+    "timeout_ms": 1500
   }
 }
 ~~~
 
-1. 为同一部署上的底座挂载同一个受信任的专用目录。`path` 是绝对目录路径。首次部署时，由部署人员在空目录内一次性创建名为 `bindings` 的文件，初始内容为 `[]`。已有数据时不得重复初始化。不同部署使用不同的目录。
-2. 存储必须支持各进程在同一目录上使用共享锁和排他锁、同目录原子替换、文件与目录同步落盘。每台机器上各建一个同名目录会产生不同的绑定。不能确认跨机器锁和写入顺序时，请接入已有的事务存储。
-3. Bridge 通过内部的具名服务读写同一份记录。读取使用共享锁。更新先取得排他锁，读取当前记录并核对条件，再将新快照写入临时文件，完成同步后原子替换并同步目录。锁保护目录本身，替换文件不会改变锁的对象。操作使用受管阻塞任务，等待锁的预算为 500 毫秒，底层文件系统仍需配置 I/O 超时。
-4. 文件丢失、内容损坏或锁不可用时，依赖绑定的请求返回错误。Bridge 不会创建空文件或把请求转给其他实例。普通调用仍可按实例 ID 执行。通过 `kernel status` 中的 `bridge.bindings` 核对存储类型，状态中不暴露目录路径。
-5. 共享文件模式每次读取完整快照，更新时串行写入。快照上限为 16 MiB，包含关闭记录和已退役实例。适合小规模部署和集成验证。需保证文件不会回退至旧版本。计划交接可使用 `handoff`，不能配置 `recovery`。共享存储不复制业务状态，也不保证故障时自动接管。
+1. 准备独立的 etcd v3 服务，开启 HTTPS JSON 网关和双向 TLS。使用支持 `/v3/kv/txn` 的端点，证书需满足网关自身的连接要求。不要使用 Kubernetes 控制面的 etcd。业务底座通过网络访问绑定记录，不挂载共享盘，也不加入 etcd 的成员组。业务请求由两份底座直接传输。
+2. `endpoint` 使用明确的 IP 和端口。多节点部署宜使用只指向同一集群健康成员的稳定虚拟 IP。Bridge 每次请求连接这个地址，不维护备用地址列表。`server_name` 用于校验证书，省略时按 IP 校验。三份凭据均使用本机 PEM 文件的绝对路径。这组证书独立于底座之间的身份凭据。
+3. 从可信端点的 `etcdctl endpoint status -w json` 中读取 `Status.header.cluster_id`，按完整的十进制数字填写字符串。避免经过浮点数转换。使用独立的 `prefix`，所有参与同一组绑定的底座必须使用相同的集群与前缀。仅在首次部署、已确认前缀全新且为空时，由管理员用部署凭据写入标记。例如将环境变量 `CID` 设为真实集群编号后执行 `etcdctl put /product/production/authority "bridge-bindings-v1:$CID"`。不要给记录设置租期。标记丢失时先核查数据完整性，禁止清空重建。
+4. 只允许受信任的 Bridge 读取标记和读写该前缀下的 `keys/`、`instances/`。当前客户端仅使用双向 TLS，不发送登录令牌。若网关无法按客户端证书限制路径权限，应在受信任的接入层实施访问控制。Bridge 在每次事务中核对标记，并校验响应中的集群编号。写入同时比较绑定和涉及的实例记录版本，一起更新绑定、计数与退役状态。仅在确认比较冲突后重新读取，最多尝试 16 轮，整个操作共用 `timeout_ms` 的预算。
+5. 若标记不符、存储失联或无法确认事务结果，依赖绑定的操作返回错误。插件可用 `state()` 核对结果。Bridge 不会改用内存或自行重放结果未知的写入。`kernel status` 的 `bridge.bindings` 显示存储类型。部署必须保证数据不回退，不得单独删除或恢复部分键。标记无法检测同一集群内的数据回滚。切换后端前应排空已有绑定，配置切换不会迁移数据。
+
+单进程开发可以只配置 `"bindings":{"kind":"memory"}`，每个池同时指定本地 `provider` 和 `callers`，不配置 TLS、监听、对端和发现。重启底座后内存记录清空。单机多进程回归保留 `{"kind":"shared-file","path":"/srv/test-volume"}`，仅限固定清单和回环网络。测试夹具预先在专用目录中建立内容为 `[]` 的 `bindings` 文件，依赖目录锁、原子替换和同步落盘，快照上限 16 MiB。
+
+内置实现支持计划交接，不能指定 `recovery`。插件负责业务数据及其恢复。与内核分开构建 Bridge 时，网络存储需要启用 `etcd` 特性。标准宿主启用 Bridge 时已包含此特性。
 
 ### 接入已有的绑定存储
 

@@ -4,7 +4,7 @@
 
 在标准动态库宿主中，Profile 决定是否启用 Bridge。单机运行可以省去 `bridge` 配置。跨节点运行时，在 `bridge.discovery` 中选择固定清单或 Kubernetes。Bridge 通过 `ctx` 读取节点清单，按本机批准的身份、服务和事件建立连接。插件开发者无需编写发现逻辑。
 
-Bridge 可按需管理实例绑定。各底座在 `bridge.bindings` 中选择同一份共享存储，无需为绑定单独运行底座或装载动态库。首次分配按键原子写入，后续请求在目标底座核对实例和版本。普通服务调用不访问绑定存储。部署要求见[绑定管理](../docs/ctx-sdk/distributed-routing.md#bridge-内置绑定管理)。
+Bridge 可按需管理实例绑定。跨机器部署在 `bridge.bindings` 中配置独立的 etcd v3 服务，单机开发可用内存模式。业务底座不参与存储集群投票，无需为绑定单独运行底座或装载动态库。首次分配按键原子写入，后续请求在目标底座核对实例和版本。普通服务调用不访问绑定存储。部署要求见[绑定管理](../docs/ctx-sdk/distributed-routing.md#bridge-内置绑定管理)。
 
 插件通过 `ctx.instances` 查看可用实例，用 `ctx.at` 调用选定的实例。需要跟踪增减时使用 `ctx.watch_instances`。新实例不会接管已有绑定。选择哪一个实例、哪些工作需要绑定、何时可以交接，由插件决定。
 

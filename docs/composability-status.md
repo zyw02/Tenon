@@ -80,7 +80,7 @@
 
 ### Bridge 内置绑定管理
 
-[标准宿主](../host/src/runtime/network/config.rs)通过 `bridge.bindings` 启用[共享文件](../bridge/src/routing/bindings.rs)，不新增业务插件接口。只有声明绑定目标并核对身份的池可以使用。普通池不依赖绑定存储。内置实现与外部目录互斥，不接受故障恢复授权。适用准则与反例见[分布式契约](../verification/contracts.toml)和[共享绑定模型](../verification/SharedBindings.tla)。[静态清单实验](../verification/distributed-profile/static_source.py)验证并发、关闭和存储中断。[交接实验](../verification/distributed-profile/handoff.py)核对在途调用、退役和重启。
+[标准宿主](../host/src/runtime/network/config.rs)通过 `bridge.bindings` 选择[单机内存、回环测试文件或远程事务存储](../bridge/src/routing/bindings.rs)，不新增业务插件接口。只有声明绑定目标并核对身份的池可以使用。普通池不依赖绑定存储。内置实现与外部目录互斥，不接受故障恢复授权。适用准则与反例见[分布式契约](../verification/contracts.toml)、[远程绑定模型](../verification/RemoteBindings.tla)和[共享绑定模型](../verification/SharedBindings.tla)。[静态清单实验](../verification/distributed-profile/static_source.py)验证并发、关闭和存储中断。[交接实验](../verification/distributed-profile/handoff.py)核对在途调用、退役和重启。
 
 ### 可选 Bridge 与内置节点发现
 

@@ -301,7 +301,9 @@ Verus 检查 `join_search` 只允许同一组授权下的重叠冷查共享一�
 
 ### 调用身份与强绑定
 
-[SharedBindings](../verification/SharedBindings.tla)检查两份 Bridge 同时为一个键申请不同实例时的互斥、首次分配唯一性、关闭后禁止重用和回执一致性。允许进程在取得目录锁、写临时文件、替换文件后退出，也允许存储临时失联。模型假定同一份持久存储、进程退出释放锁、原子替换及记录不回退，不证明文件系统实现、跨机锁兼容性、断电持久性或等待公平性。[实现](../bridge/src/routing/bindings.rs)采用目录锁、文件与目录同步及有界快照。把已提交记录恢复到历史版本超出该实现的能力，故共享文件模式不启用故障接管。五项反例分别放开互斥、覆盖已有归属、重用关闭的键、错报获胜实例，以及在存储失联时确认请求。
+[RemoteBindings](../verification/RemoteBindings.tla)检查两份底座争用一个键时的[事务条件](../bridge/src/routing/bindings/etcd.rs)。在读取与提交之间允许实例退役、标记丢失或另一份底座先写入，也允许写入成功后丢失回执。模型检查首次绑定唯一、计数一致、退役实例不能接收新绑定、标记失效后不得写入以及回执真实。它假设存储按顺序原子提交、没有外部写入和回滚，未证明网络活性、etcd 实现或 Rust 源码。关闭与交接分别由 InvocationAffinity、AffinityHandoff 覆盖。正式宿主的[存储故障实验](../verification/distributed-profile/static_source.py)检查中断期间的拒绝行为与恢复后的原记录。
+
+单机回环测试的 [SharedBindings](../verification/SharedBindings.tla)检查两份 Bridge 同时为一个键申请不同实例时的互斥、首次分配唯一性、关闭后禁止重用和回执一致性。允许进程在取得目录锁、写临时文件、替换文件后退出，也允许存储临时失联。模型假定同一份持久存储、进程退出释放锁、原子替换及记录不回退，不证明文件系统实现、跨机锁兼容性、断电持久性或等待公平性。[实现](../bridge/src/routing/bindings.rs)采用目录锁、文件与目录同步及有界快照。把已提交记录恢复到历史版本超出该实现的能力，故共享文件模式不启用故障接管。五项反例分别放开互斥、覆盖已有归属、重用关闭的键、错报获胜实例，以及在存储失联时确认请求。
 
 [InvocationAffinity](../verification/InvocationAffinity.tla)检查两个隔离域共享同一个业务键、目录中断、实例变化和代次不匹配时的唯一归属与准入条件。另检查已关闭的键能否被同一个实例重新占用，以及错误代次能否释放当前绑定。模型以每键线性化、关闭记录保留、经历重启的实例获新 ID 为假设。源码级验证覆盖 `bridge/src/rules.rs` 的键、实例与代次判定。`python3 bridge/verification/mutations.py --affinity` 检查接收端实际拒绝过期代次。目录协议和凭证校验由装配的插件提供。
 
