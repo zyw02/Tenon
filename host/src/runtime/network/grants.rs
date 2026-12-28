@@ -452,3 +452,128 @@ impl Grants {
         Ok(roots)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn binding_document() -> Value {
+        json!({
+            "id":"worker", "scope":"lab", "listen":"127.0.0.1:7801",
+            "tls":{"ca":"ca","certificate":"cert","key":"key"},
+            "discovery":{"kind":"static","nodes":[{"id":"reader","incarnation":"r1"}]},
+            "peers":[{"id":"reader","certificate":"peer","exports":["items"]}],
+            "pools":[{"name":"items","namespace":"tenant","service":"sample.item",
+                "methods":["edit"],"provider":"worker","issuer":"accounts",
+                "target":"documents","handoff":true}],
+            "directory":null, "bindings":{"kind":"shared-file","path":"/mounted/bindings"}
+        })
+    }
+
+    fn binding_profile() -> Result<Profile> {
+        Ok(Profile {
+            rows: BTreeMap::from([("worker".into(), profile::Row::default())]),
+            execution: Some(serde_json::from_value(json!({
+                "blockingWorkers":1,"queueCapacity":8,"queueBytes":8192
+            }))?),
+            bridge: None,
+        })
+    }
+
+    #[test]
+    fn builtin_storage_is_exclusive_and_cannot_attest_to_recovery() -> Result<()> {
+        let mut profile = binding_profile()?;
+        let doc = binding_document();
+        let spec: Spec = serde_json::from_value(doc.clone())?;
+        spec.validate(&profile)?;
+        for (pointer, value) in [
+            ("/pools/0/recovery", json!("authority")),
+            ("/pools/0/issuer", Value::Null),
+            ("/bindings", Value::Null),
+            ("/bindings/path", json!("relative")),
+            ("/directory", json!({"kind":"local","plugin":"worker"})),
+        ] {
+            let mut invalid = doc.clone();
+            *invalid.pointer_mut(pointer).unwrap() = value;
+            assert!(
+                serde_json::from_value::<Spec>(invalid)?
+                    .validate(&profile)
+                    .is_err(),
+                "{pointer}"
+            );
+        }
+        let mut plain = doc;
+        plain["pools"][0]["target"] = Value::Null;
+        plain["pools"][0]["handoff"] = false.into();
+        assert!(
+            serde_json::from_value::<Spec>(plain.clone())?
+                .validate(&profile)
+                .is_err()
+        );
+        profile.execution = None;
+        assert!(spec.validate(&profile).is_err());
+        plain["bindings"] = Value::Null;
+        serde_json::from_value::<Spec>(plain)?.validate(&profile)
+    }
+
+    #[tokio::test]
+    async fn private_bindings_survive_image_reassembly_but_not_bridge_shutdown() -> Result<()> {
+        let spec: Spec = serde_json::from_value(binding_document())?;
+        spec.validate(&binding_profile()?)?;
+        let mut worker = Description::new("worker");
+        worker.provide.push(serde_json::from_value(json!({
+            "key":"sample.item","version":"1.0","methods":{"edit":1},"signatures":{"edit":"edit"}
+        }))?);
+        let grants = Grants {
+            spec,
+            declarations: BTreeMap::from([("worker".into(), worker)]),
+            kernel: Arc::new(OnceLock::new()),
+        };
+        let mut builder = NodeBuilder::new("worker", "lab");
+        let roots = grants.register(&mut builder, &mut Contracts::new())?;
+        let target = || roots.target(&BTreeMap::new());
+        let node = builder.start(target()?).await?;
+        let named = node
+            .kernel()
+            .service_named::<BindingStoreService>(node.scope(), STORE)
+            .ok_or("missing built-in storage")?;
+        assert!(
+            node.kernel()
+                .service::<BindingStoreService>(node.scope())
+                .is_none()
+        );
+        assert!(
+            node.kernel()
+                .service_named::<BindingHandoffService>(node.scope(), STORE)
+                .is_some()
+        );
+        assert!(
+            node.kernel()
+                .service_named::<BindingRecoveryService>(node.scope(), STORE)
+                .is_none()
+        );
+
+        for key in [BindingStoreService::ID.name, BindingHandoffService::ID.name] {
+            let mut image = Description::new("other");
+            let mut shape: Shape = serde_json::from_value(json!({
+                "key":key, "version":"1.0","methods":{},"signatures":{}
+            }))?;
+            let rejected = |img: &Description| {
+                grants
+                    .check("other", &profile::Row::default(), img)
+                    .is_err()
+            };
+            image.provide.push(shape.clone());
+            assert!(rejected(&image));
+            image.provide.clear();
+            shape.key = format!("{key}#{STORE}");
+            image.optional.push(shape);
+            assert!(rejected(&image));
+        }
+        node.set_target(target()?).await?;
+        assert!(named.is_current());
+        node.set_target(Target::default()).await?;
+        assert!(!named.is_current());
+        Ok(())
+    }
+}
