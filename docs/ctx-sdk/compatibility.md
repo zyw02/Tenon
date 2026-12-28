@@ -15,6 +15,7 @@ AIOS 通过适配层接入 Cordis 插件。Rust 和 JS/TS 插件共享服务与�
 | 资源清理 | `ctx.effect` 登记资源与清理函数。 | `ctx.effect(install)?` 登记同步资源。闭包直接返回异步块时用 `ctx.effect(\|\| async { … }).await?`。 |
 | 按名获取服务 | `ctx.get("memory")`，不可见时返回 `undefined`。 | `ctx.get("memory")?`，不可见时返回 `None`。启动时只查已装配的绑定，调用时可按授权发现新服务。内置模式还需启用 `wire` 并生成相应编解码器。 |
 | 按契约访问服务 | `ctx.memory.search(query)` | 按需查询用 `ctx.get(MemoryService)?`。声明启动依赖后可直接调用 `ctx.memory().search(query).await?`。 |
+| 提供服务 | `ctx.provide("greeting", value)` | 动态库可在 `impl` 上写 `#[service("greeting")]`，再将结构体实例传给 `ctx.provide`。已有共享接口仍用 `ctx.provide(GreetingService, value)?`。 |
 | 生命周期 | 插件挂载后失效时，由 Cordis 撤销 Fiber 和资源。 | 宿主在插件撤回后停止提供服务、撤销监听并回收登记。 |
 | 事件与 Hook | 使用 `ctx.on`、`ctx.emit`、`ctx.waterfall` 等方法。 | 通过契约声明派发方式后，写 `ctx.on(Ping, handler)?`、`ctx.emit(Ping, value)?` 或 `ctx.waterfall(Wrap, value, next)?`。 |
 | 异步服务并发 | 同一服务的多个异步调用可以交错进行。 | 含异步入口的 SDK 插件默认自适应，服务和监听器共享额度。宿主控制在途数，`Scheduling::SINGLE` 保证单实例互斥。详见[并发控制](channels.md)。 |

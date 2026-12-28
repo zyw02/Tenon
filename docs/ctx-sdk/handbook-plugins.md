@@ -107,6 +107,32 @@ plugin-sdk.workspace = true
 
 登记契约与注册服务实现是两个不同的步骤。前者用于检查接口是否一致，后者决定由哪个对象处理请求。若先加载声明了必需依赖的调用方，宿主会先登记该契约，等 provider 注册服务后再启动调用方。
 
+### 从实现直接生成服务接口
+
+在动态库中，如果接口和实现由同一方维护，可以把 `#[service]` 写在 `impl` 上。例如，下面的插件把 `greet` 提供给已依赖 `greeting` 的调用方。
+
+```rust
+use plugin_sdk::prelude::*;
+
+struct Greeting {
+    prefix: &'static str,
+}
+
+#[service("greeting")]
+impl Greeting {
+    pub async fn greet(&self, name: &str) -> String {
+        format!("{}，{name}！", self.prefix)
+    }
+}
+
+#[plugin(name = "greeting")]
+fn apply(ctx: _) {
+    ctx.provide(Greeting { prefix: "你好" })?;
+}
+```
+
+宏只导出这个 `impl` 块里的 `pub` 实例方法。构造函数、私有方法和 `pub(crate)` 方法留在插件内。要让某个公开方法只供本地使用，给它加上 `#[method(skip)]`。服务键仍由作者指定，版本默认是 `1.0`。调用方沿用 `ctx.greeting().greet(name).await?`，也可以继续使用自己的共享 `trait`。宿主在装配时核对契约。
+
 ## 2. 实现并注册服务
 
 在 `api.rs` 所在目录创建 `echo.rs`，通过 `mod api;` 引入接口定义。以下代码是 provider 的完整实现。

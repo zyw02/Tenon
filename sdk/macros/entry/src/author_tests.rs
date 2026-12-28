@@ -67,6 +67,66 @@ fn contract_arguments_use_the_existing_sdk_and_manifest() {
 }
 
 #[test]
+fn provided_values_share_their_contract_with_the_manifest() {
+    let (code, manifest) = lowered(parse_quote!({
+        use crate::store::Catalog as Store;
+        type Alias = Store;
+        ctx.provide(Store { id: next_id() })?;
+        let item = Store { id: next_id() };
+        ctx.provide(item)?;
+        let value: Alias = build()?;
+        ctx.isolate(Private).provide(value)?;
+        let slot = ctx.provide(api::Slot)?;
+    }));
+    assert_eq!(code.matches("__Provided").count(), 3);
+    assert_eq!(code.matches("next_id").count(), 2);
+    assert_eq!(code.matches("build").count(), 1);
+    assert!(code.contains("reserve_service :: < api :: Slot >"));
+    assert_eq!(manifest.matches("infer_provider").count(), 4);
+    assert!(manifest.contains("use crate :: store :: Catalog as Store"));
+    assert!(manifest.contains("type Alias = Store"));
+    assert_eq!(
+        manifest
+            .matches("Store as :: plugin_sdk :: __Provided")
+            .count(),
+        2
+    );
+    assert_eq!(
+        manifest
+            .matches("Alias as :: plugin_sdk :: __Provided")
+            .count(),
+        2
+    );
+    assert_eq!(manifest.matches("KEY").count(), 2);
+    assert!(!manifest.contains("build") && !manifest.contains("next_id"));
+}
+
+#[test]
+fn unknown_or_shadowed_values_are_never_treated_as_contracts() {
+    let (code, manifest) = lowered(parse_quote!({
+        let value: Store = build();
+        {
+            let value = choose();
+            ctx.provide(value)?;
+        }
+        {
+            use other::Store;
+            ctx.provide(value)?;
+        }
+        ctx.provide(make())?;
+        ctx.provide::<Known>(value)?;
+        ctx.provide(value)?;
+    }));
+    assert_eq!(code.matches("provide (value)").count(), 2);
+    assert!(code.contains("provide (make ())"));
+    assert!(code.contains("provide :: < Known > (value)"));
+    assert!(!code.contains("reserve_service"));
+    assert_eq!(code.matches("__Provided").count(), 1);
+    assert_eq!(manifest.matches("infer_provider").count(), 2);
+    assert!(!manifest.contains("other"));
+}
+
+#[test]
 fn named_handlers_stay_in_the_author_facade() {
     let module: Item = parse_quote! {
         mod demo {

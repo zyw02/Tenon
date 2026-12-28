@@ -73,6 +73,8 @@ proofs = ["redirect an old call", "cross isolation", "admit revoked", "revoke an
 suites = ["ctx", "inline_events", "extension_contract"]
 
 [contract.scheduling]
+# AsyncAdmission abstracts clock eligibility and memory. Scope and window tests
+# check live finite waits, cancellation, and reject handoffs as clock progress.
 requirements = [1, 4, 5, 6, 9, 11]
 paths = ["src/scheduling*", "src/task.rs", "src/quota.rs", "src/channel.rs", "src/service*",
          "tests/scheduling.rs", "tests/replica_routing.rs", "tests/task_scope.rs",
