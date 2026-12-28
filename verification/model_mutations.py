@@ -20,6 +20,7 @@ CASES = [
     ("AsyncAdmission", "Reset(prior)", "Reset(width)", "Retreated is violated"),
     ("AsyncAdmission", r"(~timerOnly \/ timerWait)", "TRUE", "TimerCredit is violated"),
     ("AsyncAdmission", "THEN 64 ELSE Growth", "THEN 65 ELSE Growth", "TimerBound is violated"),
+    ("AsyncAdmission", r"Min(timerGrants, width \div 2)", "timerGrants", "TimerRetreated is violated"),
     ("SenderBackpressure", "Cardinality(buffered) < capacity", "Cardinality(buffered) <= capacity", "Bound is violated"),
     ("SenderBackpressure", "IF busy THEN active \\ {i} ELSE active", "active", "Conservation is violated"),
     ("SenderBackpressure", "IF busy THEN @ ELSE @+1", "@+1", "ExactlyOnce is violated"),

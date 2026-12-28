@@ -73,6 +73,7 @@ struct Ramp {
     stage: Stage,
     key: Option<ServiceKey>,
     target: usize,
+    staged: usize,
     peak: usize,
     matched: usize,
     missed: usize,
@@ -86,6 +87,7 @@ impl Ramp {
             key,
             stage,
             target,
+            staged: 0,
             peak: 0,
             matched: 0,
             missed: 0,
@@ -288,9 +290,16 @@ impl Feedback {
             self.clock_samples = 0;
             self.stage = Stage::Stopped;
             self.faster_veto = true;
-            self.ramp = None;
+            // A first refusal can arrive after many other handlers reached
+            // the clock. Keep at most half the window, and never count the
+            // speculative starting slots as evidence of progress.
+            let keep = self
+                .ramp
+                .take()
+                .filter(|r| r.stage == Stage::Clock && r.matched == 0 && r.missed == 1)
+                .map_or(0, |r| r.staged.min(current / 2));
             self.back_off(&probe);
-            return Some(probe.width);
+            return Some(probe.width.max(keep));
         }
         self.completed += 1;
         if self.completed == 1 {
@@ -363,7 +372,9 @@ impl Feedback {
                 && ramp.stage == Stage::Clock
                 && (probe.width..current).contains(&ramp.matched)
                 && !consistent
-                && mean.saturating_sub(probe.mean) > probe.mean / 4
+                && (mean.saturating_sub(probe.mean) > probe.mean / 4
+                    || (ramp.missed >= current.div_ceil(10)
+                        && self.longest.saturating_sub(probe.mean) > probe.mean / 2))
             {
                 self.back_off(&probe);
                 return Some(ramp.matched);
@@ -593,7 +604,7 @@ impl ServicePool {
             }));
             control.ramp = Some(Ramp::new(target, history.mean, end, key, history.stage));
         }
-        let Some(ramp) = state.feedback.as_ref().and_then(|f| f.ramp.as_ref()) else {
+        let Some(ramp) = state.feedback.as_mut().and_then(|f| f.ramp.as_mut()) else {
             return;
         };
         let next = width.saturating_add(1).min(ramp.target);
@@ -601,6 +612,7 @@ impl ServicePool {
             self.ramping.store(Stage::Stopped as u8, Relaxed);
         }
         if next > width {
+            ramp.staged += 1;
             state.adjust_window(next);
             state.distribute(&self.policy, &mut wakes);
         }
@@ -752,24 +764,46 @@ mod tests {
     }
 
     #[test]
-    fn a_silent_queue_reuses_only_the_part_that_kept_up() {
-        let mut c = Feedback::default();
+    fn first_refusal_never_keeps_more_than_half_or_the_observed_clock_progress() {
         let now = Instant::now();
-        for _ in 0..4 {
-            c.sample(4, 4, 10_000_000, 5000, now, PollProfile::Clock);
+        for (width, staged, expected) in [(9, 1, 4), (14, 6, 6), (24, 16, 12)] {
+            let mut c = Feedback::default();
+            for _ in 0..4 {
+                c.sample(4, 4, 10_000_000, 5000, now, PollProfile::Clock);
+            }
+            let mut ramp = Ramp::new(256, 10_000_000, now, Some(KEY), Stage::Clock);
+            ramp.staged = staged;
+            ramp.record(width, 1000, 100, now, PollProfile::Light);
+            c.ramp = Some(ramp);
+            assert_eq!(
+                c.sample(width, 4, 1000, 100, now, PollProfile::Light),
+                Some(expected)
+            );
+            assert!(c.faster_veto && c.cooldown > 0);
         }
-        c.ramp = Some(Ramp::new(256, 10_000_000, now, Some(KEY), Stage::Clock));
-        for i in 0..12 {
-            let elapsed = if i < 8 { 10_000_000 } else { 20_000_000 };
-            c.ramp
-                .as_mut()
-                .unwrap()
-                .record(12, elapsed, 5000, now, PollProfile::Clock);
-            let proposal = c.sample(12, 4, elapsed, 5000, now, PollProfile::Clock);
-            assert_eq!(proposal, (i == 11).then_some(8));
+    }
+
+    #[test]
+    fn a_silent_queue_reuses_only_the_part_that_kept_up() {
+        for width in [9, 12] {
+            let mut c = Feedback::default();
+            let now = Instant::now();
+            for _ in 0..4 {
+                c.sample(4, 4, 10_000_000, 5000, now, PollProfile::Clock);
+            }
+            c.ramp = Some(Ramp::new(256, 10_000_000, now, Some(KEY), Stage::Clock));
+            for i in 0..width {
+                let elapsed = if i < 8 { 10_000_000 } else { 20_000_000 };
+                c.ramp
+                    .as_mut()
+                    .unwrap()
+                    .record(width, elapsed, 5000, now, PollProfile::Clock);
+                let proposal = c.sample(width, 4, elapsed, 5000, now, PollProfile::Clock);
+                assert_eq!(proposal, (i + 1 == width).then_some(8));
+            }
+            assert!(c.cooldown > 0);
+            assert!(c.ramp.is_none());
         }
-        assert!(c.cooldown > 0);
-        assert!(c.ramp.is_none());
     }
 
     #[test]

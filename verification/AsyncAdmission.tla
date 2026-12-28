@@ -7,10 +7,11 @@ EXTENDS Naturals
 \* evidence are nondeterministic. Include a longer cold burst for a second
 \* successful expansion. A smaller window never evicts running handlers.
 VARIABLES kind, cpu, cap, history, width, goal, prior, staging, samples, waiting, running, completed,
-          timerOnly, timerWait
+          timerOnly, timerWait, timerGrants
 v == <<kind,cpu,cap,history,width,goal,prior,staging,samples,waiting,running,completed,
-       timerOnly,timerWait>>
+       timerOnly,timerWait,timerGrants>>
 Min(a,b) == IF a < b THEN a ELSE b
+Max(a,b) == IF a > b THEN a ELSE b
 Requests == IF kind = "async" /\ cpu = 1 /\ cap = 0 /\ history = 0 THEN 24 ELSE 6
 \* A provider can allow more calls than are offered. Exercise the 64x target
 \* at width one without expanding the entire request population to 65.
@@ -28,7 +29,7 @@ Init ==
     /\ goal = IF history = 0 THEN Initial ELSE Min(2 * history, Safe(kind))
     /\ staging = (history > 0)
     /\ timerOnly \in (IF staging THEN BOOLEAN ELSE {FALSE})
-    /\ timerWait = FALSE
+    /\ timerWait = FALSE /\ timerGrants = 0
     /\ waiting = Requests /\ running = 0 /\ completed = 0
 
 Admit ==
@@ -36,7 +37,7 @@ Admit ==
     /\ waiting' = waiting - 1 /\ running' = running + 1
     \* Distinguish a finite wait observed by the host from an opaque Pending.
     /\ timerWait' \in (IF timerOnly /\ running' = width THEN BOOLEAN ELSE {FALSE})
-    /\ UNCHANGED <<kind,cpu,cap,history,width,goal,prior,staging,samples,completed,timerOnly>>
+    /\ UNCHANGED <<kind,cpu,cap,history,width,goal,prior,staging,samples,completed,timerOnly,timerGrants>>
 
 \* A short first Pending releases one slot at saturation. Another admission
 \* is necessary to reach saturation again. No queued waiter is needed.
@@ -44,6 +45,7 @@ Stage ==
     /\ staging /\ width < goal /\ running = width
     /\ (~timerOnly \/ timerWait)
     /\ timerWait' = FALSE
+    /\ timerGrants' = IF timerOnly THEN timerGrants + 1 ELSE timerGrants
     /\ width' = width + 1
     /\ staging' = (width' < goal)
     /\ UNCHANGED <<kind,cpu,cap,history,goal,prior,samples,waiting,running,completed,timerOnly>>
@@ -60,22 +62,28 @@ Probe ==
     /\ width' = Min(2 * width, goal')
     /\ staging' = (width' < goal')
     /\ timerOnly' => staging'
+    /\ timerGrants' = 0
     /\ prior' = Min(width, goal') /\ samples' = 0
 
 Reset(w) ==
     /\ width' = w /\ goal' = w /\ prior' = w /\ samples' = 0 /\ staging' = FALSE
-    /\ timerOnly' = FALSE
+    /\ timerOnly' = FALSE /\ timerGrants' = 0
 Rollback ==
     /\ goal > prior
     /\ Reset(prior)
+\* Only a quick first refusal can retain credits granted by Stage.
+\* Neither the initial doubling nor the goal counts as a timer grant.
+TimerRollback ==
+    /\ timerOnly /\ goal > prior /\ timerGrants > 1
+    /\ Reset(Max(prior, Min(timerGrants, width \div 2)))
 Hold ==
     /\ staging' = FALSE
-    /\ timerOnly' = FALSE
+    /\ timerOnly' = FALSE /\ timerGrants' = 0
     /\ UNCHANGED <<width,goal,prior,samples>>
 Sample ==
     /\ samples + 1 < width
     /\ samples' = samples + 1 /\ staging' = FALSE
-    /\ timerOnly' = FALSE
+    /\ timerOnly' = FALSE /\ timerGrants' = 0
     /\ UNCHANGED <<width,goal,prior>>
 
 Finish ==
@@ -85,8 +93,8 @@ Finish ==
     /\ IF running = 1 /\ waiting = 0
           THEN Reset(Initial)
           ELSE IF cap = 0 /\ running = width /\ waiting > 0
-               THEN Hold \/ Sample \/ Probe \/ Rollback
-               ELSE Hold \/ Rollback
+               THEN Hold \/ Sample \/ Probe \/ Rollback \/ TimerRollback
+               ELSE Hold \/ Rollback \/ TimerRollback
     /\ UNCHANGED <<kind,cpu,cap,history,waiting>>
 Next == Admit \/ Stage \/ Finish
 Spec == Init /\ [][Next]_v /\ WF_v(Admit) /\ WF_v(Finish)
@@ -107,5 +115,8 @@ TimerBound == [][(completed' > completed /\ width' > width /\ goal' > Growth * w
 Stopped == [][(staging /\ completed' > completed /\ staging') =>
               (samples + 1 = width /\ prior' = width /\ width' > width)]_v
 Retreated == [][(Finish /\ Rollback) => (width' = prior /\ goal' = prior)]_v
+TimerRetreated == [][(Finish /\ TimerRollback) =>
+                    (timerOnly /\ prior <= width' /\ width' <= width /\ goal' = width' /\ prior' = width'
+                     /\ (width' = prior \/ (width' <= timerGrants /\ 2 * width' <= width)))]_v
 Drained == <>(completed = Requests /\ width = Initial /\ goal = Initial)
 ===========================================================================
