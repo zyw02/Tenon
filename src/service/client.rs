@@ -64,7 +64,7 @@ impl<'ctx> CallContext<'ctx> {
             member.bindings,
             member.access,
             member.target,
-            Some((member.consumer, key)),
+            Some(member.consumer),
         )?;
         Ok(Some((member, binding)))
     }

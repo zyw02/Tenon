@@ -546,7 +546,7 @@ impl Feedback {
 impl Permit<'_> {
     pub(crate) fn run<T>(
         permit: Option<&Self>,
-        key: Option<ServiceKey>,
+        key: Option<&ServiceKey>,
         mut work: impl std::future::Future<Output = T> + Unpin,
     ) -> impl std::future::Future<Output = T> {
         let mut started = None;
@@ -561,6 +561,7 @@ impl Permit<'_> {
             let Some(permit) = permit.filter(|p| p.pool.policy.automatic) else {
                 return std::pin::Pin::new(&mut work).poll(cx);
             };
+            let key = key.copied();
             let begin = Instant::now();
             let start = *started.get_or_insert(begin);
             let answer = std::pin::Pin::new(&mut work).poll(cx);
@@ -1014,7 +1015,7 @@ mod tests {
         a.inline.clock_micros.store(10_000, Relaxed);
         let mut task = std::pin::pin!(Permit::run(
             Some(&a),
-            Some(KEY),
+            Some(&KEY),
             std::future::poll_fn(|_| Poll::<()>::Pending)
         ));
         let mut cx = Context::from_waker(Waker::noop());

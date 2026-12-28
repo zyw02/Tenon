@@ -88,6 +88,9 @@ suites = ["ctx", "inline_events", "extension_contract"]
 # Sparse owner tickets must preserve withdrawal order and free empty blocks.
 # Long call deadlines interleaved with finite waits must retain exact ordering
 # and allow both increasing sequences to append without tree insertions.
+# The matched immutable export supplies the service ID. Routed calls must
+# preserve the original import name and caller policies across parent scopes.
+# A finite first poll registers once. A repoll can migrate to another task.
 # Named delivery reuses the selected binding only within one request. The
 # final admission check must still reject withdrawal during a queued call.
 requirements = [1, 4, 5, 6, 9, 11]

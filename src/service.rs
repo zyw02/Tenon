@@ -228,7 +228,7 @@ impl Binding {
         bindings: &'call Bindings,
         access: ServiceAccess<'call>,
         key: ServiceKey,
-        caller: Option<(&crate::Context, ServiceKey)>,
+        caller: Option<&crate::Context>,
     ) -> Result<(&'call Bindings, ServiceAccess<'call>), CallError> {
         #[cfg(feature = "ctx")]
         if self.branch.as_ref().is_some_and(scoped::Fiber::revoked) {
@@ -250,7 +250,7 @@ impl Binding {
         }
         // Preserve the provider's fault as the primary cause. A withdrawn
         // consumer also loses the right to enter still-healthy dependencies.
-        if let (ServiceAccess::Committed(view), Some((consumer, _))) = (caller_view, caller) {
+        if let (ServiceAccess::Committed(view), Some(consumer)) = (caller_view, caller) {
             view.provider_available(consumer.component())?;
         }
         Ok((bindings, access))
@@ -266,15 +266,18 @@ impl Binding {
     ) -> Result<(ApiRef<'call, S::Api>, CallContext<'call>), CallError> {
         // All dependency paths carry the requested key and its labels together.
         // Only host entry has no member. Capture before crossing into a parent.
-        let caller = member.map(|m| (m.consumer, m.requested()));
+        let policies = bindings.policies.as_deref();
+        let (bindings, access) =
+            self.checked_view::<S>(bindings, access, key, member.map(|m| m.consumer))?;
+        // checked_view matched this exact export against S and the target.
+        // The pinned binding keeps the immutable declaration alive.
         let invocation = crate::interception::Invocation {
-            caller,
-            key,
-            policies: bindings.policies.as_deref(),
+            caller: member.map(|m| (m.consumer, m.requested_name)),
+            export: &self.owner.exports[self.export],
+            policies,
             #[cfg(feature = "ctx")]
             derived: member.map(|m| &m.layers),
         };
-        let (bindings, access) = self.checked_view::<S>(bindings, access, key, caller)?;
         let api = self
             .service
             .downcast_ref::<Box<S::Api>>()
@@ -1282,13 +1285,6 @@ impl Drop for ScopedLoan<'_> {
 }
 
 impl<S: Service> DependencyMember<'_, S> {
-    fn requested(&self) -> ServiceKey {
-        ServiceKey {
-            service: S::ID,
-            name: self.requested_name,
-        }
-    }
-
     /// Enter a synchronous around-hook with normal admission. The continuation
     /// stays in the driver, never in a plugin, wire envelope, or task.
     #[doc(hidden)]
@@ -1466,21 +1462,21 @@ impl<S: Service> DependencyMember<'_, S> {
                 .options
                 .bounded(pool.and_then(|p| p.policy.timeout))
                 .deadline;
-            let scope = self.channel_scope();
-            let check = || {
-                if self.request.signal.is_some_and(|s| s.cancelled()) {
-                    return Err(ScheduleError::Cancelled.into());
-                }
-                if let ServiceAccess::Committed(caller) = self.access {
-                    caller.provider_available(self.consumer.component())?;
-                }
-                let (_, access) = self.bindings.origin(self.target, &binding, self.access);
-                if let ServiceAccess::Committed(generation) = access {
-                    generation.provider_available(binding.component())?;
-                }
-                Ok(())
-            };
             let work = std::pin::pin!(async {
+                let scope = self.channel_scope();
+                let check = || {
+                    if self.request.signal.is_some_and(|s| s.cancelled()) {
+                        return Err(ScheduleError::Cancelled.into());
+                    }
+                    if let ServiceAccess::Committed(caller) = self.access {
+                        caller.provider_available(self.consumer.component())?;
+                    }
+                    let (_, access) = self.bindings.origin(self.target, &binding, self.access);
+                    if let ServiceAccess::Committed(generation) = access {
+                        generation.provider_available(binding.component())?;
+                    }
+                    Ok(())
+                };
                 let request = || {
                     let mut hop = self.request.through(&caller);
                     hop.options.deadline = deadline;
@@ -1520,7 +1516,7 @@ impl<S: Service> DependencyMember<'_, S> {
                 )?;
                 let result = crate::scheduling::Permit::run(
                     permit.as_ref(),
-                    Some(self.target),
+                    Some(&self.target),
                     run.invoke(api.as_ref(), context),
                 )
                 .await;
@@ -1816,7 +1812,7 @@ impl<S: Service> ServiceHandle<S> {
         )?;
         let task = run(api.as_ref(), context);
         #[cfg(feature = "scheduling")]
-        return Ok(crate::scheduling::Permit::run(permit, Some(self.key), task).await);
+        return Ok(crate::scheduling::Permit::run(permit, Some(&self.key), task).await);
         #[cfg(not(feature = "scheduling"))]
         Ok(task.await)
     }

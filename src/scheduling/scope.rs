@@ -1154,7 +1154,12 @@ impl<'a> Waiting<'a> {
         }
         // Cancellation and the clock share a single cached identity.
         // Register both again only when the executor changes the waker.
-        let moved = !self.waker.will_wake(waker);
+        // A finite wait without an alarm is on its first poll. Its owner
+        // just registered this exact task, even if cloning the borrowed
+        // waker produced a different vtable. Untimed waits have no alarm
+        // on any poll, so they must always check for a change of task.
+        let moved =
+            (self.alarm.is_some() || self.deadline.is_none()) && !self.waker.will_wake(waker);
         if moved {
             watch(waker)?;
             self.waker.clone_from(waker);
