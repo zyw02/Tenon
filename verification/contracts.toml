@@ -79,6 +79,8 @@ suites = ["ctx", "inline_events", "extension_contract"]
 # backpressure fixture checks short waits, eligible waits and explicit budgets.
 # An unusable clock history can re-enter the existing cold state after drain.
 # Window tests require a complete wave, bounded timer delays and no veto.
+# Delayed polls can count only toward a fresh cold start. Their frequency
+# is capped by peak / 32 and every call still obeys the active time limit.
 # A completed isolated clock wait can also establish the kind of suspension
 # when reply latency is noisy. The next burst still starts in the cold state.
 # Direct call waits share the task owner's withdrawal registry. Scope tests

@@ -121,6 +121,7 @@ struct Ramp {
     matched: usize,
     missed: usize,
     completed_clocks: usize,
+    delayed_polls: usize,
     unsuitable_reply: bool,
     mean: u128,
     end: Instant,
@@ -138,6 +139,7 @@ impl Ramp {
             matched: 0,
             missed: 0,
             completed_clocks: 0,
+            delayed_polls: 0,
             unsuitable_reply: false,
             mean,
             end,
@@ -165,10 +167,13 @@ impl Ramp {
             self.unsuitable_reply |=
                 !matches || elapsed < self.mean || elapsed >= self.mean.saturating_mul(2);
         }
-        if let PollProfile::SingleClock(micros) = poll {
+        if let PollProfile::SingleClock(micros) | PollProfile::DelayedClock(micros) = poll {
             let expected = u128::from(micros) * 1_000;
             if expected.abs_diff(self.mean) <= self.mean / 4 && active <= expected / 32 {
                 self.completed_clocks = self.completed_clocks.saturating_add(1);
+                if matches!(poll, PollProfile::DelayedClock(_)) {
+                    self.delayed_polls = self.delayed_polls.saturating_add(1);
+                }
             }
         }
     }
@@ -185,7 +190,12 @@ impl Ramp {
                 && !self.unsuitable_reply)
                 // Every handler completed a single matching clock wait.
                 // Late polling can still discard the recorded width.
-                || (self.peak > base && self.completed_clocks == replies))
+                // Allow at most one delayed poll per 32 simultaneous
+                // handlers. These replies never seed a history or promote
+                // a sample. Re-probe from CPU width with fresh memory checks.
+                || (self.peak > base
+                    && self.completed_clocks == replies
+                    && self.delayed_polls <= self.peak / 32))
     }
 
     fn history(self, base: usize) -> Option<History> {
@@ -211,6 +221,7 @@ enum PollProfile {
     Light,
     Clock,
     SingleClock(u32),
+    DelayedClock(u32),
     Other,
 }
 
@@ -621,15 +632,20 @@ impl Permit<'_> {
                 end,
                 if !suspended {
                     PollProfile::Ready
-                } else if timed && longest_poll <= MAX_CLOCK_POLL {
-                    if single_clock != 0
-                        && permit.inline.clock_micros.load(Relaxed)
-                            == crate::scheduling::DispatchSlot::CLOCK_FINISHED
-                    {
+                } else if timed
+                    && single_clock != 0
+                    && permit.inline.clock_micros.load(Relaxed)
+                        == crate::scheduling::DispatchSlot::CLOCK_FINISHED
+                {
+                    if longest_poll <= MAX_CLOCK_POLL {
                         PollProfile::SingleClock(single_clock)
+                    } else if longest_poll <= Duration::from_millis(1) {
+                        PollProfile::DelayedClock(single_clock)
                     } else {
-                        PollProfile::Clock
+                        PollProfile::Other
                     }
+                } else if timed && longest_poll <= MAX_CLOCK_POLL {
+                    PollProfile::Clock
                 } else if longest_poll <= MAX_LIGHT_POLL {
                     PollProfile::Light
                 } else {
@@ -1433,6 +1449,32 @@ mod tests {
             assert_eq!(pool.ramping.load(Relaxed), expected as u8);
             assert!(feedback.history.is_none());
         }
+    }
+
+    #[test]
+    fn isolated_delayed_clock_polls_can_only_restart_from_cpu_width() {
+        let now = Instant::now();
+        let mean = 10_000_000;
+        for (peak, delayed, active, retry) in [
+            (31, 1, 200_000, false),
+            (32, 1, 200_000, true),
+            (32, 2, 200_000, false),
+            (64, 2, 200_000, true),
+            (32, 1, 312_501, false),
+        ] {
+            let mut ramp = Ramp::new(128, mean, now, Some(KEY), Stage::Clock);
+            for i in 0..peak {
+                let (poll, spent) = if i < delayed {
+                    (PollProfile::DelayedClock(10_000), active)
+                } else {
+                    (PollProfile::SingleClock(10_000), 1000)
+                };
+                ramp.record(peak - i, 3 * mean, spent, now, poll);
+            }
+            assert_eq!(ramp.can_retry_cold(4), retry);
+            assert!(ramp.history(4).is_none());
+        }
+        assert!(!PollProfile::DelayedClock(10_000).uses_clock());
     }
 
     #[test]
