@@ -384,7 +384,7 @@ impl ServicePool {
         let keyed = policy.replication == Replication::Keyed;
         Arc::new(Self {
             policy,
-            ramping: Default::default(),
+            ramping: policy.initial_stage(),
             ready: ready::Ready::new(policy),
             state: Mutex::new(State {
                 destination,
@@ -531,6 +531,8 @@ impl ServicePool {
         key: Option<NonZeroU64>,
         wakes: &mut WakeBatch,
     ) {
+        // A cancelled reservation supplies no sample to observe().
+        self.stop_cold();
         state.release(&self.policy, slot, key, wakes);
         // A handoff is still busy. Only a full drain resets admission.
         if state.load.running == 0

@@ -19,12 +19,13 @@ type Id = u64;
 // Count live waits, including sibling futures. A timer dropped by a losing
 // select branch must not classify a later opaque suspension as clock work.
 #[cfg(feature = "ctx")]
-struct ClockWait<'a>(&'a std::sync::atomic::AtomicUsize);
+struct ClockWait<'a>(&'a super::DispatchSlot);
 
 #[cfg(feature = "ctx")]
 impl Drop for ClockWait<'_> {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::Relaxed);
+        self.0.clock_micros.store(u32::MAX, Ordering::Relaxed);
+        self.0.clock_waits.fetch_sub(1, Ordering::Relaxed);
     }
 }
 
@@ -79,6 +80,56 @@ struct State {
     groups: BTreeMap<Id, Group>,
 }
 
+// A call-scoped timer normally has exactly one member. Avoid allocating
+// a tree node per request. On overlap keep the original ticket ordering.
+#[derive(Default)]
+enum Registrations {
+    #[default]
+    Empty,
+    One(Id, Waker),
+    Many(BTreeMap<Id, Waker>),
+}
+
+impl Registrations {
+    fn insert(&mut self, id: Id, waker: Waker) -> Option<Waker> {
+        match self {
+            Self::Many(map) => return map.insert(id, waker),
+            Self::One(ticket, old) if *ticket == id => return Some(std::mem::replace(old, waker)),
+            _ => {}
+        }
+        *self = match std::mem::take(self) {
+            Self::One(ticket, old) => Self::Many(BTreeMap::from([(ticket, old), (id, waker)])),
+            _ => Self::One(id, waker),
+        };
+        None
+    }
+
+    fn remove(&mut self, id: Id) -> Option<Waker> {
+        match self {
+            Self::Many(map) => map.remove(&id),
+            Self::One(ticket, _) if *ticket == id => {
+                let Self::One(_, waker) = std::mem::take(self) else {
+                    unreachable!()
+                };
+                Some(waker)
+            }
+            _ => None,
+        }
+    }
+
+    fn drain_into(&mut self, wakes: &mut WakeBatch) {
+        match std::mem::take(self) {
+            Self::Empty => {}
+            Self::One(_, waker) => wakes.push(waker),
+            Self::Many(map) => {
+                for waker in map.into_values() {
+                    wakes.push(waker);
+                }
+            }
+        }
+    }
+}
+
 struct Group {
     parent: Option<Id>,
     children: BTreeSet<Id>,
@@ -93,7 +144,7 @@ struct Group {
     peak: usize,
     // A blocking task already has a TaskTicket. Only suspended async
     // operations and joiners need an additional notification target.
-    polls: BTreeMap<Id, Waker>,
+    polls: Registrations,
     joins: BTreeMap<Id, Waker>,
     blocking: usize,
 }
@@ -117,9 +168,10 @@ impl State {
     // Traverse explicitly so a deep tree cannot overflow the caller's stack.
     // An ancestor joins on outstanding work, never on live handle count.
     fn seal(&mut self, id: Id, cancel: bool, wakes: &mut WakeBatch) -> bool {
-        let mut stack = vec![id];
+        let mut stack = Vec::new();
+        let mut root = Some(id);
         let mut notify = false;
-        while let Some(next) = stack.pop() {
+        while let Some(next) = root.take().or_else(|| stack.pop()) {
             let g = self.groups.get_mut(&next).expect("live task scope");
             if g.signal.cancelled() || (!cancel && g.closed) {
                 continue;
@@ -128,9 +180,7 @@ impl State {
             if cancel {
                 g.signal.stop_group();
                 notify |= g.blocking != 0;
-                for (_, w) in std::mem::take(&mut g.polls) {
-                    wakes.push(w);
-                }
+                g.polls.drain_into(wakes);
             }
             stack.extend(g.children.iter().copied());
         }
@@ -160,9 +210,7 @@ impl Tree {
         for group in state.groups.values_mut() {
             group.mark_closed();
             group.signal.stop_group();
-            for (_, w) in std::mem::take(&mut group.polls) {
-                wakes.push(w);
-            }
+            group.polls.drain_into(wakes);
         }
     }
 
@@ -192,7 +240,7 @@ impl Tree {
                 outstanding: 0,
                 peak: 0,
                 signal: Signal::for_group(id),
-                polls: BTreeMap::new(),
+                polls: Registrations::default(),
                 joins: BTreeMap::new(),
                 blocking: 0,
             },
@@ -261,7 +309,7 @@ impl Drop for Member {
         let mut state = self.tree.state.lock().expect("task scopes");
         let g = state.groups.get_mut(&self.id).unwrap();
         let old = if let Some(k) = self.ticket {
-            g.polls.remove(&k)
+            g.polls.remove(k)
         } else {
             g.blocking -= 1;
             None
@@ -801,18 +849,41 @@ impl TaskScope<'_> {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
         };
+        // A sibling's wake can repoll every pending wait in a fan-out.
+        // Only cancellation or member drop removes the registered waker.
+        let mut registered: Option<Waker> = None;
         let waiting = poll_fn(|cx| -> Poll<Result<(), CallError>> {
             if member.signal.cancelled() {
                 return Poll::Ready(Err(ScheduleError::Cancelled.into()));
             }
-            member.watch(cx.waker())?;
+            if registered.as_ref().is_none_or(|w| !w.will_wake(cx.waker())) {
+                member.watch(cx.waker())?;
+                registered = Some(cx.waker().clone());
+            }
             Poll::Pending
         });
         // This guard is visible to the enclosing service poll only while
         // a finite wait is pending. A caller deadline alone does not count.
-        let _clock = self.request.inline.filter(|_| due.is_some()).map(|slot| {
+        let _clock = self.request.inline.zip(due).map(|(slot, due)| {
             slot.clock_waits.fetch_add(1, Ordering::Relaxed);
-            ClockWait(&slot.clock_waits)
+            // Never restore a hint after overlap or a losing select branch.
+            // The count remains available for the ordinary completed-wave policy.
+            let micros = due.saturating_duration_since(Instant::now()).as_micros();
+            if deadline != Some(due)
+                || micros == 0
+                || slot
+                    .clock_micros
+                    .compare_exchange(
+                        0,
+                        u32::try_from(micros).unwrap_or(u32::MAX),
+                        Ordering::Relaxed,
+                        Ordering::Relaxed,
+                    )
+                    .is_err()
+            {
+                slot.clock_micros.store(u32::MAX, Ordering::Relaxed);
+            }
+            ClockWait(slot)
         });
         let result = owner.clock.until(deadline, waiting).await;
         if member.signal.cancelled() {
@@ -826,6 +897,88 @@ impl TaskScope<'_> {
             }
             other => other,
         }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn overlapping_waits_keep_separate_tickets_and_wake_in_order() {
+    use std::task::Wake;
+
+    struct Note(Id, Arc<Mutex<Vec<Id>>>);
+    impl Wake for Note {
+        fn wake(self: Arc<Self>) {
+            self.1.lock().unwrap().push(self.0);
+        }
+    }
+
+    let called = Arc::new(Mutex::new(Vec::new()));
+    let note = |i| Waker::from(Arc::new(Note(i, called.clone())));
+    let mut polls = Registrations::default();
+    let mut wakes = WakeBatch::default();
+    assert!(polls.insert(3, note(30)).is_none());
+    assert!(polls.remove(1).is_none());
+    assert!(polls.insert(1, note(1)).is_none());
+    assert!(polls.insert(2, note(2)).is_none());
+    assert!(polls.insert(3, note(3)).is_some());
+    assert!(polls.remove(2).is_some());
+    polls.drain_into(&mut wakes);
+    polls.drain_into(&mut wakes);
+    assert!(called.lock().unwrap().is_empty());
+    drop(wakes);
+    assert_eq!(*called.lock().unwrap(), [1, 3]);
+}
+
+#[cfg(all(test, feature = "ctx"))]
+#[test]
+fn a_repolled_wait_moves_cancellation_to_the_latest_waker() {
+    use crate::{KernelBuilder, Manifest};
+    use std::task::{Context, Wake};
+    use std::time::Duration;
+
+    #[derive(Default)]
+    struct Notify(AtomicBool);
+    impl Wake for Notify {
+        fn wake(self: Arc<Self>) {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut builder = KernelBuilder::with_service_channels();
+    builder
+        .register(Manifest::new("p"), move |ctx| {
+            let scope = ctx.task_scope().expect("create test scope");
+            tx.send(scope).expect("test receiver is still live");
+            Ok(())
+        })
+        .unwrap();
+    let kernel = builder.build();
+    kernel
+        .commit(kernel.prepare("app", &["p"]).unwrap())
+        .unwrap();
+    let root = rx.try_recv().unwrap();
+    for due in [None, Some(Instant::now() + Duration::from_secs(60))] {
+        let scope = root.child().unwrap();
+        let old = Arc::<Notify>::default();
+        let new = Arc::<Notify>::default();
+        let first = Waker::from(old.clone());
+        let last = Waker::from(new.clone());
+        let mut wait = std::pin::pin!(scope.wait_until(due));
+        for waker in [&first, &first, &last, &last] {
+            assert!(
+                wait.as_mut()
+                    .poll(&mut Context::from_waker(waker))
+                    .is_pending()
+            );
+        }
+        scope.cancel();
+        assert!(!old.0.load(Ordering::Relaxed));
+        assert!(new.0.load(Ordering::Relaxed));
+        assert_eq!(
+            wait.as_mut().poll(&mut Context::from_waker(&last)),
+            Poll::Ready(Err(CallError::Scheduling(ScheduleError::Cancelled)))
+        );
+        assert_eq!(scope.status().outstanding, 0);
     }
 }
 
@@ -868,21 +1021,33 @@ fn only_live_finite_waits_count_toward_the_current_call() {
                     .clock_waits
                     .load(Ordering::Relaxed)
             };
+            let hint = || {
+                scope
+                    .request
+                    .inline
+                    .unwrap()
+                    .clock_micros
+                    .load(Ordering::Relaxed)
+            };
             let mut cx = Context::from_waker(Waker::noop());
             let mut watch = Box::pin(scope.wait_until(None));
             assert!(watch.as_mut().poll(&mut cx).is_pending());
             assert_eq!(count(), 0);
+            assert_eq!(hint(), 0);
             let due = Some(Instant::now() + Duration::from_secs(30));
             let mut a = Box::pin(scope.wait_until(due));
             let mut b = Box::pin(scope.wait_until(due));
             assert!(a.as_mut().poll(&mut cx).is_pending());
             assert!(a.as_mut().poll(&mut cx).is_pending());
+            assert!((1..u32::MAX).contains(&hint()));
             assert!(b.as_mut().poll(&mut cx).is_pending());
+            assert_eq!(hint(), u32::MAX);
             assert_eq!(count(), 2);
             drop(a);
             assert_eq!(count(), 1);
             drop(b);
             assert_eq!(count(), 0);
+            assert_eq!(hint(), u32::MAX);
         })
         .unwrap();
 }

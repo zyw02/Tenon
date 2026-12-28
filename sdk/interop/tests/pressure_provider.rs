@@ -6,6 +6,7 @@ use std::time::Duration;
 
 #[derive(Default)]
 struct Provider {
+    delay: Duration,
     active: AtomicUsize,
     first: AtomicUsize,
     peak: AtomicUsize,
@@ -27,7 +28,7 @@ impl Probe for Provider {
             self.first.fetch_max(active, SeqCst);
         }
         self.peak.fetch_max(active, SeqCst);
-        ctx.sleep(Duration::from_millis(10)).await?;
+        ctx.sleep(self.delay).await?;
         self.done.fetch_add(1, SeqCst);
         Ok(id)
     }
@@ -40,5 +41,9 @@ impl Probe for Provider {
 
 #[plugin(name = "provider", provide(ProbeService))]
 pub fn apply(ctx: &mut Ctx<'_, Setup>) -> StartResult {
-    ctx.provide::<ProbeService>(Provider::default())
+    let config = ctx.config_as::<plugin_sdk::Value>()?;
+    ctx.provide::<ProbeService>(Provider {
+        delay: Duration::from_millis(config["delay_ms"].as_u64().unwrap_or(10)),
+        ..Default::default()
+    })
 }
