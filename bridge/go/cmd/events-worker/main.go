@@ -8,7 +8,7 @@ import (
 	"reflect"
 	"sync"
 
-	bridge "git.xiling.dev/Tenon/kernel/bridge/go"
+	bridge "bridge.local/bridge"
 )
 
 var (

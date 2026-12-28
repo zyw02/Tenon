@@ -10,7 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	bridge "git.xiling.dev/Tenon/kernel/bridge/go"
+	bridge "bridge.local/bridge"
 )
 
 const handles = "test.handles"

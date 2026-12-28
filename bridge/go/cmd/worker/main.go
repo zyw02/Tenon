@@ -6,7 +6,7 @@ import (
 	"log"
 	"os"
 
-	"git.xiling.dev/Tenon/kernel/bridge/go"
+	"bridge.local/bridge"
 )
 
 type render string

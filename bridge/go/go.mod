@@ -1,3 +1,3 @@
-module git.xiling.dev/Tenon/kernel/bridge/go
+module bridge.local/bridge
 
 go 1.22
