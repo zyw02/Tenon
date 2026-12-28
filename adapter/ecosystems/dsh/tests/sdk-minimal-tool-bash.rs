@@ -363,6 +363,180 @@ async fn scripted_bash_native_and_split_preserve_state_and_cleanup() -> TestResu
     Ok(())
 }
 
+/// Shutdown without explicit unmount must dispose the live persistent-bash
+/// fiber through A's original component unmount while B and its mirror
+/// services are still live, so the real PTY receives `terminals.kill` in B.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn shutdown_kills_live_persistent_pty_through_b_before_stopping_b() -> TestResult<()> {
+    let node = node_24();
+    let dsh_root = default_dsh_root();
+    let temp = tempfile::tempdir()?;
+    let work = temp.path().join("work");
+    std::fs::create_dir(&work)?;
+    let split_home = temp.path().join("split-home");
+    std::fs::create_dir(&split_home)?;
+    let interop_root = temp.path().join("interop");
+    let split_requests = temp.path().join("split-requests.jsonl");
+    let overlay = generate_scripted_overlay(temp.path(), true)?;
+    let kill_record = temp.path().join("terminals-kill.jsonl");
+    let commands = serde_json::to_string(&[
+        "export AIOS_BASH_STATE='persistent-ok'; cd /tmp; printf 'AIOS_BASH_FIRST_MARKER\\n'"
+            .to_string(),
+    ])?;
+    let mut provider = provider_worker_spec(ProviderWorkerOptions {
+        node: &node,
+        dsh_root: &dsh_root,
+        overlay: &overlay,
+        dsh_home: &split_home,
+        cwd: &work,
+        read_path: &work,
+        requests_file: &split_requests,
+        final_text: FINAL_TEXT,
+    });
+    provider
+        .env
+        .insert("AIOS_DSH_MOCK_BASH_COMMANDS".into(), commands);
+    provider.env.insert(
+        "AIOS_DSH_TEST_KILL_RECORD_FILE".into(),
+        kill_record.display().to_string(),
+    );
+    let host = DshHost::start_component(
+        &interop_root,
+        plugin_worker_spec(&node, &manifest_path("node/worker.mjs"), &work, &dsh_root),
+        provider,
+        SplitComponent::ToolBashPersistent,
+    )
+    .await?;
+    let plugin = host.plugin_worker();
+    let provider_snapshot = host.provider_worker().await;
+
+    let (stdin, stdout) = host.take_provider_stdio().await?;
+    let mut sdk = SdkClient::new(stdin, stdout);
+    sdk.initialize(&work).await?;
+    let notifications = sdk
+        .run_turn("bash-before-shutdown", "Run the command.")
+        .await?;
+    assert_eq!(tool_events(&notifications, "tool/call").len(), 1);
+    assert!(assistant_text(&notifications).contains(FINAL_TEXT));
+    let before = host.describe_provider().await?;
+    assert!(before["calls"]["dsh.terminals.spawn"].as_u64().unwrap_or(0) >= 1);
+    assert!(
+        before["calls"]["dsh.terminals.kill"].as_u64().unwrap_or(0) == 0,
+        "PTY must still be alive right before shutdown: {before}"
+    );
+
+    // No explicit unmount_plugin() and no stop_provider(): host.shutdown() itself
+    // must run A's native component unmount while B is still serving mirrors.
+    host.shutdown().await?;
+    drop(sdk);
+
+    assert!(!process_alive(plugin.pid));
+    assert!(!process_alive(provider_snapshot.pid));
+    assert!(!interop_root.join(&plugin.id).exists());
+    assert!(!interop_root.join(&provider_snapshot.id).exists());
+
+    let records: Vec<Value> = std::fs::read_to_string(&kill_record)
+        .map_err(|error| format!("missing B terminals.kill record: {error}"))?
+        .lines()
+        .map(serde_json::from_str)
+        .collect::<Result<_, _>>()?;
+    assert!(
+        records.iter().any(|record| {
+            record["service"] == "dsh.terminals"
+                && record["method"] == "kill"
+                && record["pid"] == provider_snapshot.pid
+                && record["epoch"] == provider_snapshot.epoch
+        }),
+        "no live terminals.kill executed on original B before its death: {records:?}"
+    );
+    Ok(())
+}
+
+/// A unhealthy transport while its process is still alive (and its component
+/// never host-unmounted, even if external fire-and-forget close disposal is
+/// slow or failing) must make shutdown return Err while still reaping A and B.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn shutdown_rejects_unhealthy_live_a_without_verified_unmount() -> TestResult<()> {
+    let node = node_24();
+    let dsh_root = default_dsh_root();
+    let temp = tempfile::tempdir()?;
+    let work = temp.path().join("work");
+    std::fs::create_dir(&work)?;
+    let split_home = temp.path().join("split-home");
+    std::fs::create_dir(&split_home)?;
+    let interop_root = temp.path().join("interop");
+    let overlay = generate_scripted_overlay(temp.path(), true)?;
+    let close_flag = temp.path().join("close-a-endpoint.flag");
+    let commands = serde_json::to_string(&["printf 'AIOS_BASH_FIRST_MARKER\\n'".to_string()])?;
+    let mut provider = provider_worker_spec(ProviderWorkerOptions {
+        node: &node,
+        dsh_root: &dsh_root,
+        overlay: &overlay,
+        dsh_home: &split_home,
+        cwd: &work,
+        read_path: &work,
+        requests_file: &temp.path().join("split-requests.jsonl"),
+        final_text: FINAL_TEXT,
+    });
+    provider
+        .env
+        .insert("AIOS_DSH_MOCK_BASH_COMMANDS".into(), commands);
+    let mut plugin_spec =
+        plugin_worker_spec(&node, &manifest_path("node/worker.mjs"), &work, &dsh_root);
+    plugin_spec.env.insert(
+        "AIOS_DSH_TEST_CLOSE_ENDPOINT_FLAG".into(),
+        close_flag.display().to_string(),
+    );
+    let host = DshHost::start_component(
+        &interop_root,
+        plugin_spec,
+        provider,
+        SplitComponent::ToolBashPersistent,
+    )
+    .await?;
+    let plugin = host.plugin_worker();
+    let provider_snapshot = host.provider_worker().await;
+
+    let (stdin, stdout) = host.take_provider_stdio().await?;
+    let mut sdk = SdkClient::new(stdin, stdout);
+    sdk.initialize(&work).await?;
+    let notifications = sdk.run_turn("pty-before-close", "Run command.").await?;
+    assert_eq!(tool_events(&notifications, "tool/call").len(), 1);
+    assert!(
+        host.describe_provider().await?["calls"]["dsh.terminals.spawn"]
+            .as_u64()
+            .unwrap_or(0)
+            >= 1
+    );
+
+    std::fs::write(&close_flag, "close")?;
+    let _ = host.describe_plugin().await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while host.plugin_worker().healthy {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .map_err(|_| "A endpoint did not become unhealthy after test close hook")?;
+
+    assert!(process_alive(plugin.pid), "A process must still be alive");
+    assert!(host.describe_plugin().await.is_err());
+    let error = host
+        .shutdown()
+        .await
+        .expect_err("unhealthy A with unverified mount disposal must fail shutdown");
+    assert!(
+        error.to_string().contains("plugin worker is not healthy"),
+        "{error}"
+    );
+    assert!(!process_alive(plugin.pid));
+    assert!(!process_alive(provider_snapshot.pid));
+    assert!(!interop_root.join(&plugin.id).exists());
+    assert!(!interop_root.join(&provider_snapshot.id).exists());
+    drop(sdk);
+    Ok(())
+}
+
 /// Opt-in live API evidence for the second independently split component.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "uses the real DeepSeek API and requires DEEPSEEK_API_KEY"]

@@ -4,11 +4,19 @@
 //! native sdk-minimal application. The Kernel owns registration and withdrawal
 //! of the translated tool in B; no direct A-to-B socket or model loop exists.
 
-use std::{collections::BTreeMap, path::Path, sync::Arc, time::Duration};
+use std::{
+    collections::BTreeMap,
+    path::Path,
+    sync::{
+        Arc, Weak,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 
 use aios_adapter_interop::{
     BoxFuture, CallOptions, Contract, ContractInvoker, Interop, InteropError, Method, RoutedCall,
-    WorkerHandle, WorkerSpec, current_request_id,
+    WorkerHandle, WorkerRevocation, WorkerRevocationListener, WorkerSpec, current_request_id,
 };
 use kernel::{Kernel, Target};
 use plugin_sdk::{ComponentError, host, prelude::*};
@@ -315,6 +323,62 @@ fn register_binding(
 struct ProviderState {
     handle: WorkerHandle,
     mounted: bool,
+    cleanup_failed: bool,
+}
+
+struct ProviderShared {
+    state: Mutex<ProviderState>,
+    shutting_down: AtomicBool,
+    withdrawal_fault: AtomicBool,
+}
+
+struct DirectToolRevocationListener {
+    provider_id: String,
+    shared: Weak<ProviderShared>,
+    kernel: Weak<Kernel>,
+    scope: String,
+}
+
+impl WorkerRevocationListener for DirectToolRevocationListener {
+    fn worker_revoked(&self, revocation: WorkerRevocation) {
+        let Some(shared) = self.shared.upgrade() else {
+            return;
+        };
+        if shared.shutting_down.load(Ordering::Acquire) {
+            return;
+        }
+        let provider_id = self.provider_id.clone();
+        let kernel = self.kernel.clone();
+        let scope = self.scope.clone();
+        tokio::spawn(async move {
+            let mut provider = shared.state.lock().await;
+            if shared.shutting_down.load(Ordering::Acquire) {
+                return;
+            }
+            if revocation.worker_id != provider_id
+                || provider.handle.id() != provider_id
+                || provider.handle.epoch() != revocation.epoch
+                || (!provider.mounted && !provider.cleanup_failed)
+            {
+                return;
+            }
+            provider.mounted = false;
+            let withdrawn = if shared.withdrawal_fault.load(Ordering::Acquire) {
+                false
+            } else {
+                match kernel.upgrade() {
+                    Some(kernel) => {
+                        match kernel.set_target_async(&scope, Target::default()).await {
+                            Ok(report) => ensure_mounted(&report).is_ok(),
+                            Err(_) => false,
+                        }
+                    }
+                    None => false,
+                }
+            };
+            provider.cleanup_failed = !withdrawn;
+        });
+    }
 }
 
 /// Owns one direct-tool plugin process, one full sdk-minimal process, and the
@@ -325,12 +389,13 @@ pub struct DirectToolHost {
     scope: String,
     plugin: WorkerHandle,
     standin: DirectToolStandin,
-    provider: Mutex<ProviderState>,
+    provider: Arc<ProviderShared>,
     registration: &'static ContractDescriptor,
     registration_payload: Value,
     catalog: RegistrationCatalog,
     plugin_mounted: bool,
     timeout: Duration,
+    _revocation_listener: Arc<DirectToolRevocationListener>,
 }
 
 impl DirectToolHost {
@@ -436,21 +501,36 @@ impl DirectToolHost {
         if has_hook_description(&registration_payload) {
             standin.configure(registration_payload.clone()).await?;
         }
+        let provider_id = provider.id().to_owned();
+        let provider_shared = Arc::new(ProviderShared {
+            state: Mutex::new(ProviderState {
+                handle: provider,
+                mounted: true,
+                cleanup_failed: false,
+            }),
+            shutting_down: AtomicBool::new(false),
+            withdrawal_fault: AtomicBool::new(false),
+        });
+        let listener = Arc::new(DirectToolRevocationListener {
+            provider_id,
+            shared: Arc::downgrade(&provider_shared),
+            kernel: Arc::downgrade(&kernel),
+            scope: scope.clone(),
+        });
+        interop.on_worker_revoked(listener.clone());
         Ok(Self {
             interop,
             kernel,
             scope,
             plugin,
             standin,
-            provider: Mutex::new(ProviderState {
-                handle: provider,
-                mounted: true,
-            }),
+            provider: provider_shared,
             registration,
             registration_payload,
             catalog,
             plugin_mounted: true,
             timeout,
+            _revocation_listener: listener,
         })
     }
 
@@ -458,8 +538,46 @@ impl DirectToolHost {
         WorkerSnapshot::from(&self.plugin)
     }
 
+    pub fn kernel(&self) -> &Kernel {
+        &self.kernel
+    }
+
+    pub fn scope(&self) -> &str {
+        &self.scope
+    }
+
     pub async fn provider_worker(&self) -> WorkerSnapshot {
-        WorkerSnapshot::from(&self.provider.lock().await.handle)
+        WorkerSnapshot::from(&self.provider.state.lock().await.handle)
+    }
+
+    pub async fn provider_mounted(&self) -> bool {
+        self.provider.state.lock().await.mounted
+    }
+
+    pub async fn provider_cleanup_failed(&self) -> bool {
+        self.provider.state.lock().await.cleanup_failed
+    }
+
+    /// Test-only fault switch for Kernel target withdrawal.
+    #[doc(hidden)]
+    pub fn set_provider_withdrawal_fault_for_test(&self, enabled: bool) {
+        self.provider
+            .withdrawal_fault
+            .store(enabled, Ordering::Release);
+    }
+
+    /// Test-only hook that delivers a revocation notice through the real
+    /// listener path so late/duplicate epoch handling can be exercised.
+    #[doc(hidden)]
+    pub fn deliver_revocation_for_test(&self, worker_id: &str, epoch: u64) {
+        self._revocation_listener.worker_revoked(WorkerRevocation {
+            worker_id: worker_id.to_owned(),
+            epoch,
+        });
+    }
+
+    pub async fn provider_handle(&self) -> WorkerHandle {
+        self.provider.state.lock().await.handle.clone()
     }
 
     pub fn plugin_handle(&self) -> WorkerHandle {
@@ -483,7 +601,7 @@ impl DirectToolHost {
     }
 
     pub async fn describe_provider(&self) -> DshResult<Value> {
-        let provider = self.provider.lock().await;
+        let provider = self.provider.state.lock().await;
         Ok(provider
             .handle
             .call(
@@ -500,7 +618,7 @@ impl DirectToolHost {
     }
 
     pub async fn take_provider_stdio(&self) -> DshResult<(ChildStdin, ChildStdout)> {
-        let provider = self.provider.lock().await;
+        let provider = self.provider.state.lock().await;
         let stdin = provider
             .handle
             .take_stdin()
@@ -565,14 +683,14 @@ impl DirectToolHost {
         Ok(())
     }
 
-    /// Stop B without disposing A. A's callbacks remain valid for a later epoch.
-    pub async fn stop_provider(&self) -> DshResult<()> {
-        let mut provider = self.provider.lock().await;
-        if !provider.mounted {
-            return Ok(());
+    /// Withdraw the Kernel target that owns B's translated registration.
+    async fn withdraw_provider_target(&self) -> DshResult<()> {
+        if self.provider.withdrawal_fault.load(Ordering::Acquire) {
+            return Err(Box::new(InteropError::new(
+                "internal",
+                "injected provider target withdrawal failure",
+            )));
         }
-        self.interop.stop(provider.handle.id()).await?;
-        provider.mounted = false;
         let report = self
             .kernel
             .set_target_async(&self.scope, Target::default())
@@ -581,13 +699,41 @@ impl DirectToolHost {
         Ok(())
     }
 
+    /// Stop B without disposing A. A's callbacks remain valid for a later epoch.
+    pub async fn stop_provider(&self) -> DshResult<()> {
+        let mut provider = self.provider.state.lock().await;
+        if !provider.mounted && !provider.cleanup_failed {
+            return Ok(());
+        }
+        if provider.mounted {
+            self.interop.stop(provider.handle.id()).await?;
+            provider.mounted = false;
+        }
+        match self.withdraw_provider_target().await {
+            Ok(()) => {
+                provider.cleanup_failed = false;
+                Ok(())
+            }
+            Err(error) => {
+                provider.cleanup_failed = true;
+                Err(error)
+            }
+        }
+    }
+
     pub async fn restart_provider(&self) -> DshResult<WorkerSnapshot> {
-        let mut provider = self.provider.lock().await;
+        let mut provider = self.provider.state.lock().await;
         if provider.mounted {
             return Err("provider is already mounted".into());
         }
         if !self.plugin_mounted {
             return Err("cannot restart the provider after the plugin was unmounted".into());
+        }
+        // Never restart over a failed crash/stop withdrawal; retry it first
+        // while holding the same provider lock that serializes callbacks.
+        if provider.cleanup_failed {
+            self.withdraw_provider_target().await?;
+            provider.cleanup_failed = false;
         }
         let next = self.interop.restart(provider.handle.id()).await?;
         let snapshot = WorkerSnapshot::from(&next);
@@ -622,6 +768,8 @@ impl DirectToolHost {
     }
 
     pub async fn shutdown(mut self) -> DshResult<()> {
+        self.provider.shutting_down.store(true, Ordering::Release);
+        let _provider_guard = self.provider.state.lock().await;
         let mut failure: Option<ComponentError> = match self
             .kernel
             .set_target_async(&self.scope, Target::default())

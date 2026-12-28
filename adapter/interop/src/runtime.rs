@@ -57,6 +57,13 @@ struct InteropInner {
     call_slots: Arc<Semaphore>,
     lifecycle: tokio::sync::Mutex<()>,
     shutting_down: AtomicBool,
+    revocations: Mutex<RevocationRegistry>,
+}
+
+#[derive(Default)]
+struct RevocationRegistry {
+    listeners: Vec<Weak<dyn WorkerRevocationListener>>,
+    revoked: Vec<WorkerRevocation>,
 }
 
 impl Drop for InteropInner {
@@ -154,6 +161,24 @@ struct CancelTarget {
     channel: Channel,
 }
 
+/// One revoked worker epoch. The worker id is stable across restarts; `epoch`
+/// identifies the exact process generation that was revoked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkerRevocation {
+    pub worker_id: String,
+    pub epoch: u64,
+}
+
+/// Receives unexpected worker revocation notifications.
+///
+/// Callbacks run on the revoking task after transport locks are released and
+/// must return promptly (spawn an async task for follow-up work). Delivery is
+/// at-least-once per registration: late registrants receive previously recorded
+/// revocations and must ignore ids/epochs they have already retired.
+pub trait WorkerRevocationListener: Send + Sync + 'static {
+    fn worker_revoked(&self, revocation: WorkerRevocation);
+}
+
 /// A stable handle to one process epoch. Restart returns a replacement handle.
 #[derive(Clone)]
 pub struct WorkerHandle {
@@ -179,6 +204,7 @@ impl Interop {
                 call_slots: Arc::new(Semaphore::new(MAX_ACTIVE_CALLS)),
                 lifecycle: tokio::sync::Mutex::new(()),
                 shutting_down: AtomicBool::new(false),
+                revocations: Mutex::new(RevocationRegistry::default()),
             }),
         })
     }
@@ -228,6 +254,33 @@ impl Interop {
                 worker: worker.clone(),
                 interop: Arc::downgrade(&self.inner),
             })
+    }
+
+    /// Register a listener for unexpected worker revocations. Interop holds
+    /// only a weak reference so listener lifetimes stay with their owner.
+    /// Previously recorded revocations are replayed outside locks so a worker
+    /// that exited before registration is still observed; listeners must fence
+    /// stale epochs and tolerate repeated delivery. Deliberate stops/restarts
+    /// and interop shutdown do not emit notifications.
+    pub fn on_worker_revoked(&self, listener: Arc<dyn WorkerRevocationListener>) {
+        let replay = {
+            let mut registry = self
+                .inner
+                .revocations
+                .lock()
+                .expect("revocation registry poisoned");
+            if self.inner.shutting_down.load(Ordering::Acquire) {
+                return;
+            }
+            registry
+                .listeners
+                .retain(|listener| listener.upgrade().is_some());
+            registry.listeners.push(Arc::downgrade(&listener));
+            registry.revoked.clone()
+        };
+        for revocation in replay {
+            listener.worker_revoked(revocation);
+        }
     }
 
     pub fn reference_stats(&self) -> crate::reference::ReferenceStats {
@@ -698,6 +751,41 @@ impl InteropInner {
         }
         drop(waits);
         cleanup_worker_directory(&worker.directory);
+
+        if !worker.stopping.load(Ordering::Acquire) && !self.shutting_down.load(Ordering::Acquire) {
+            self.notify_worker_revoked(worker);
+        }
+    }
+
+    fn notify_worker_revoked(&self, worker: &Arc<WorkerControl>) {
+        let notice = WorkerRevocation {
+            worker_id: worker.id.clone(),
+            epoch: worker.epoch,
+        };
+        let listeners = {
+            let mut registry = self
+                .revocations
+                .lock()
+                .expect("revocation registry poisoned");
+            if !registry.revoked.iter().any(|recorded| {
+                recorded.worker_id == notice.worker_id && recorded.epoch == notice.epoch
+            }) {
+                registry.revoked.push(notice.clone());
+            }
+            let mut live = Vec::new();
+            registry.listeners.retain(|weak| {
+                if let Some(listener) = weak.upgrade() {
+                    live.push(listener);
+                    true
+                } else {
+                    false
+                }
+            });
+            live
+        };
+        for listener in listeners {
+            listener.worker_revoked(notice.clone());
+        }
     }
 
     fn install_binding(

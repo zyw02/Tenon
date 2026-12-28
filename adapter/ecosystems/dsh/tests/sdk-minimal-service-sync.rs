@@ -196,3 +196,72 @@ async fn native_service_sync_gates_tool_fs_without_fake_providers() -> TestResul
     assert!(!interop.join(&provider_snapshot.id).exists());
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn shutdown_tracks_manual_mount_and_skips_never_mounted_component() -> TestResult<()> {
+    let node = node_24();
+    let dsh_root = default_dsh_root();
+    let temp = tempfile::tempdir()?;
+    let work = temp.path().join("work");
+    let home = temp.path().join("home");
+    std::fs::create_dir(&work)?;
+    std::fs::create_dir(&home)?;
+
+    // Never-mounted host: shutdown must not issue an unknown unmount call.
+    let unmounted_interop = temp.path().join("interop-unmounted");
+    let unmounted = DshHost::start_component_unmounted(
+        &unmounted_interop,
+        plugin_worker_spec(&node, &manifest_path("node/worker.mjs"), &work, &dsh_root),
+        provider_worker_spec(ProviderWorkerOptions {
+            node: &node,
+            dsh_root: &dsh_root,
+            overlay: &generate_overlay(temp.path())?,
+            dsh_home: &home,
+            cwd: &work,
+            read_path: &work,
+            requests_file: &temp.path().join("unused-unmounted.jsonl"),
+            final_text: "unused",
+        }),
+        SplitComponent::ToolFs,
+    )
+    .await?;
+    let unmounted_a = unmounted.plugin_worker();
+    let unmounted_b = unmounted.provider_worker().await;
+    unmounted.shutdown().await?;
+    assert!(!unmounted_interop.join(&unmounted_a.id).exists());
+    assert!(!unmounted_interop.join(&unmounted_b.id).exists());
+
+    // A manual mount_plugin() outside start_component is tracked too.
+    let mounted_interop = temp.path().join("interop-manual");
+    let home_manual = temp.path().join("home-manual");
+    std::fs::create_dir(&home_manual)?;
+    let mounted = DshHost::start_component_unmounted(
+        &mounted_interop,
+        plugin_worker_spec(&node, &manifest_path("node/worker.mjs"), &work, &dsh_root),
+        provider_worker_spec(ProviderWorkerOptions {
+            node: &node,
+            dsh_root: &dsh_root,
+            overlay: &generate_overlay(temp.path())?,
+            dsh_home: &home_manual,
+            cwd: &work,
+            read_path: &work,
+            requests_file: &temp.path().join("unused-manual.jsonl"),
+            final_text: "unused",
+        }),
+        SplitComponent::ToolFs,
+    )
+    .await?;
+    let mounted_a = mounted.plugin_worker();
+    let mounted_b = mounted.provider_worker().await;
+    mounted.mount_plugin().await?;
+    assert_eq!(host_mount_count(&mounted).await?, 1);
+    mounted.shutdown().await?;
+    assert!(!mounted_interop.join(&mounted_a.id).exists());
+    assert!(!mounted_interop.join(&mounted_b.id).exists());
+    Ok(())
+}
+
+async fn host_mount_count(host: &DshHost) -> TestResult<usize> {
+    let description = host.describe_plugin().await?;
+    Ok(description["mounts"].as_array().map_or(0, Vec::len))
+}

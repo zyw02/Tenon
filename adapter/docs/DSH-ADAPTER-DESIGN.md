@@ -75,6 +75,8 @@
 - 支持两种部署：共用进程（同组合并）与独立进程（`isolated` 强制独立），服务契约一致，切换部署不改动插件与代理。
 - 依赖进程退出时：在途调用失败，底座撤回其注册的服务，其余进程不受影响。
 - 装配撤下时回收不再被引用的依赖进程；进程退出时清理连接文件。
+- 非主动撤销通知（`WorkerRevocation`）携带稳定 worker id 与 epoch：A/B 意外退出（如外部 SIGKILL）时，宿主在同一 provider 锁下按 epoch 撤回镜像/内核目标并更新 `provider.mounted`（B 掉线不卸载 A），旧 epoch 回调不得清除重启后的新代际；清理失败标记为待重试，`restart_provider` 在重试成功前不推进 epoch。显式停止与回调清理幂等，主动 `shutdown` 设置抑制标志并屏蔽迟到回调。
+- `DshHost::shutdown` 先做有序卸载：在 A 已挂载（含手动 `mount_plugin` 成功）且 A 仍健康在线时，趁 B 与镜像服务仍存活先调用原始组件 `unmount`，让原生 Cordis disposer（如持久 Bash 的 `terminals.kill`）真实执行，再清理 ToA/ToB 内核目标并关闭 interop。从未挂载或已显式卸载成功的宿主不发送多余 unmount；卸载/处置失败或 A 处于非健康状态（无论进程是否仍存活，只要未经宿主成功 unmount）均视为未经确认的远端处置并返回首个错误，但仍继续执行后续目标清理与进程回收。
 
 ## 7. 主权边界
 

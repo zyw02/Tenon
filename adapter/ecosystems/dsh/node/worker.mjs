@@ -1,3 +1,4 @@
+import { existsSync, unlinkSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -234,6 +235,13 @@ export async function startWorker(options = {}) {
   }
 
   function describe() {
+    const closeFlag = process.env.AIOS_DSH_TEST_CLOSE_ENDPOINT_FLAG;
+    if (closeFlag && endpoint && existsSync(closeFlag)) {
+      unlinkSync(closeFlag);
+      // Test-only abrupt endpoint close: leaves the process and mounts alive
+      // without host-verified unmount (any close disposal is fire-and-forget).
+      void endpoint.close().catch(() => {});
+    }
     return {
       pid: process.pid,
       mounts: [...mounts].map(([instance, mounted]) => mountDescription(instance, mounted)),

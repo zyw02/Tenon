@@ -1,8 +1,18 @@
 //! Real kernel assembly and independent process supervision for DSH splits.
 
-use std::{path::Path, sync::Arc, time::Duration};
+use std::{
+    path::Path,
+    sync::{
+        Arc, Weak,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 
-use aios_adapter_interop::{CallOptions, Contract, Interop, Method, WorkerHandle, WorkerSpec};
+use aios_adapter_interop::{
+    CallOptions, Contract, Interop, InteropError, Method, WorkerHandle, WorkerRevocation,
+    WorkerRevocationListener, WorkerSpec,
+};
 use kernel::{Kernel, Target, TargetReport};
 use plugin_sdk::host;
 use serde_json::{Value, json};
@@ -107,6 +117,63 @@ impl From<&WorkerHandle> for WorkerSnapshot {
 struct ProviderState {
     handle: WorkerHandle,
     mounted: bool,
+    cleanup_failed: bool,
+    plugin_cleanup_failed: bool,
+}
+
+struct ProviderShared {
+    state: Mutex<ProviderState>,
+    shutting_down: AtomicBool,
+}
+
+struct DshRevocationListener {
+    plugin_id: String,
+    plugin_epoch: u64,
+    provider_id: String,
+    shared: Weak<ProviderShared>,
+    mirror: Weak<ServiceMirror>,
+}
+
+impl WorkerRevocationListener for DshRevocationListener {
+    fn worker_revoked(&self, revocation: WorkerRevocation) {
+        let Some(shared) = self.shared.upgrade() else {
+            return;
+        };
+        if shared.shutting_down.load(Ordering::Acquire) {
+            return;
+        }
+        let Some(mirror) = self.mirror.upgrade() else {
+            return;
+        };
+        let plugin_id = self.plugin_id.clone();
+        let plugin_epoch = self.plugin_epoch;
+        let provider_id = self.provider_id.clone();
+        tokio::spawn(async move {
+            let mut provider = shared.state.lock().await;
+            if shared.shutting_down.load(Ordering::Acquire) {
+                return;
+            }
+            if revocation.worker_id == plugin_id && revocation.epoch == plugin_epoch {
+                provider.plugin_cleanup_failed = mirror
+                    .worker_stopped_for_epoch(&plugin_id, revocation.epoch)
+                    .await
+                    .is_err();
+                return;
+            }
+            if revocation.worker_id != provider_id
+                || provider.handle.id() != provider_id
+                || provider.handle.epoch() != revocation.epoch
+                || (!provider.mounted && !provider.cleanup_failed)
+            {
+                return;
+            }
+            provider.mounted = false;
+            provider.cleanup_failed = mirror
+                .worker_stopped_for_epoch(&provider_id, revocation.epoch)
+                .await
+                .is_err();
+        });
+    }
 }
 
 /// Owns two native Cordis runtimes and one Rust Kernel. Service availability is
@@ -117,9 +184,11 @@ pub struct DshHost {
     scope: String,
     plugin: WorkerHandle,
     component: SplitComponent,
-    provider: Mutex<ProviderState>,
+    provider: Arc<ProviderShared>,
     mirror: Arc<ServiceMirror>,
     timeout: Duration,
+    plugin_mounted: AtomicBool,
+    _revocation_listener: Arc<DshRevocationListener>,
 }
 
 impl DshHost {
@@ -289,18 +358,34 @@ impl DshHost {
         mirror.flush(&provider).await?;
         mirror.flush(&plugin).await?;
 
+        let provider_shared = Arc::new(ProviderShared {
+            state: Mutex::new(ProviderState {
+                handle: provider,
+                mounted: true,
+                cleanup_failed: false,
+                plugin_cleanup_failed: false,
+            }),
+            shutting_down: AtomicBool::new(false),
+        });
+        let listener = Arc::new(DshRevocationListener {
+            plugin_id: plugin_id.clone(),
+            plugin_epoch: plugin.epoch(),
+            provider_id: provider_id.clone(),
+            shared: Arc::downgrade(&provider_shared),
+            mirror: Arc::downgrade(&mirror),
+        });
+        interop.on_worker_revoked(listener.clone());
         Ok(Self {
             interop,
             kernel,
             scope,
             plugin,
             component,
-            provider: Mutex::new(ProviderState {
-                handle: provider,
-                mounted: true,
-            }),
+            provider: provider_shared,
             mirror,
             timeout,
+            plugin_mounted: AtomicBool::new(false),
+            _revocation_listener: listener,
         })
     }
 
@@ -321,7 +406,25 @@ impl DshHost {
     }
 
     pub async fn provider_worker(&self) -> WorkerSnapshot {
-        WorkerSnapshot::from(&self.provider.lock().await.handle)
+        WorkerSnapshot::from(&self.provider.state.lock().await.handle)
+    }
+
+    pub async fn provider_mounted(&self) -> bool {
+        self.provider.state.lock().await.mounted
+    }
+
+    pub async fn provider_cleanup_failed(&self) -> bool {
+        self.provider.state.lock().await.cleanup_failed
+    }
+
+    /// Test-only hook that delivers a revocation notice through the real
+    /// listener path so late/duplicate epoch handling can be exercised.
+    #[doc(hidden)]
+    pub fn deliver_revocation_for_test(&self, worker_id: &str, epoch: u64) {
+        self._revocation_listener.worker_revoked(WorkerRevocation {
+            worker_id: worker_id.to_owned(),
+            epoch,
+        });
     }
 
     pub fn plugin_handle(&self) -> WorkerHandle {
@@ -329,11 +432,13 @@ impl DshHost {
     }
 
     pub async fn provider_handle(&self) -> WorkerHandle {
-        self.provider.lock().await.handle.clone()
+        self.provider.state.lock().await.handle.clone()
     }
 
     pub async fn mount_plugin(&self) -> DshResult<Value> {
-        Ok(self.component.mount(&self.plugin, self.timeout).await?)
+        let description = self.component.mount(&self.plugin, self.timeout).await?;
+        self.plugin_mounted.store(true, Ordering::Release);
+        Ok(description)
     }
 
     async fn wait_plugin_active(&self) -> DshResult<()> {
@@ -352,7 +457,7 @@ impl DshHost {
     }
 
     pub async fn describe_provider(&self) -> DshResult<Value> {
-        let provider = self.provider.lock().await;
+        let provider = self.provider.state.lock().await;
         Ok(provider
             .handle
             .call(
@@ -369,7 +474,7 @@ impl DshHost {
     }
 
     pub async fn take_provider_stdio(&self) -> DshResult<(ChildStdin, ChildStdout)> {
-        let provider = self.provider.lock().await;
+        let provider = self.provider.state.lock().await;
         let stdin = provider
             .handle
             .take_stdin()
@@ -399,28 +504,58 @@ impl DshHost {
 
     pub async fn unmount_plugin(&self) -> DshResult<()> {
         self.component.unmount(&self.plugin, self.timeout).await?;
+        self.plugin_mounted.store(false, Ordering::Release);
         Ok(())
     }
 
     /// Stop B and clear only the services that its real process supplied. A's
     /// native Cordis decides how dependent fibers unload and wait.
     pub async fn stop_provider(&self) -> DshResult<()> {
-        let mut provider = self.provider.lock().await;
-        if !provider.mounted {
+        let mut provider = self.provider.state.lock().await;
+        if !provider.mounted && !provider.cleanup_failed {
             return Ok(());
         }
-        self.interop.stop(provider.handle.id()).await?;
-        provider.mounted = false;
-        self.mirror.worker_stopped(provider.handle.id()).await?;
-        Ok(())
+        let epoch = provider.handle.epoch();
+        if provider.mounted {
+            self.interop.stop(provider.handle.id()).await?;
+            provider.mounted = false;
+        }
+        match self
+            .mirror
+            .worker_stopped_for_epoch(provider.handle.id(), epoch)
+            .await
+        {
+            Ok(()) => {
+                provider.cleanup_failed = false;
+                Ok(())
+            }
+            Err(error) => {
+                provider.cleanup_failed = true;
+                Err(Box::new(error))
+            }
+        }
     }
 
     /// Advance B's epoch and synchronize its fresh native snapshot. A keeps
     /// its existing pending fiber and Cordis performs any native reactivation.
     pub async fn restart_provider(&self) -> DshResult<WorkerSnapshot> {
-        let mut provider = self.provider.lock().await;
+        let mut provider = self.provider.state.lock().await;
         if provider.mounted {
             return Err("provider is already mounted".into());
+        }
+        // A failed withdrawal from a crash or explicit stop must succeed
+        // before B advances to a new epoch.
+        if provider.plugin_cleanup_failed {
+            self.mirror
+                .worker_stopped_for_epoch(self.plugin.id(), self.plugin.epoch())
+                .await?;
+            provider.plugin_cleanup_failed = false;
+        }
+        if provider.cleanup_failed {
+            self.mirror
+                .worker_stopped_for_epoch(provider.handle.id(), provider.handle.epoch())
+                .await?;
+            provider.cleanup_failed = false;
         }
         let next = self.interop.restart(provider.handle.id()).await?;
         let snapshot = WorkerSnapshot::from(&next);
@@ -438,8 +573,31 @@ impl DshHost {
         Ok(snapshot)
     }
 
+    /// Dispose A's mounted component while B and mirror proxies are still
+    /// live, then withdraw mirror targets and stop both workers. Every later
+    /// cleanup step still runs if an earlier one fails; the first failure is
+    /// returned rather than reported as successful remote cleanup.
     pub async fn shutdown(self) -> DshResult<()> {
+        self.provider.shutting_down.store(true, Ordering::Release);
+        let _provider_guard = self.provider.state.lock().await;
         let mut failure: Option<plugin_sdk::ComponentError> = None;
+        if self.plugin_mounted.load(Ordering::Acquire) {
+            if self.plugin.healthy() {
+                match self.component.unmount(&self.plugin, self.timeout).await {
+                    Ok(()) => self.plugin_mounted.store(false, Ordering::Release),
+                    Err(error) => failure = Some(Box::new(error)),
+                }
+            } else {
+                // Any unhealthy A with an unconfirmed mount (alive or exited)
+                // cannot have completed host-verified disposal. External
+                // endpoint/mirror close disposal is fire-and-forget, so record
+                // a real failure and still run all later cleanup.
+                failure = Some(Box::new(InteropError::new(
+                    "dependency_unavailable",
+                    "cannot unmount A during shutdown: plugin worker is not healthy",
+                )));
+            }
+        }
         for direction in [MirrorDirection::ToA, MirrorDirection::ToB] {
             match self
                 .kernel

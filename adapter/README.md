@@ -118,9 +118,21 @@ exact ToolDefinition identity through its native registrations view; tests
 cover real model enumeration/execution, restart, forged references, and cleanup.
 
 `AIOS_DSH_TEST_STOP_BEFORE_READ`,
-`AIOS_DSH_TEST_STOP_BEFORE_TERMINAL_SEND`, and
+`AIOS_DSH_TEST_STOP_BEFORE_TERMINAL_SEND`,
+`AIOS_DSH_TEST_CLOSE_ENDPOINT_FLAG`, and
 `AIOS_DSH_TEST_DISPOSE_ERROR` are opt-in fault-injection file paths used only
-by these scenarios. They are inert when their exact files are absent.
+by these scenarios. `AIOS_DSH_TEST_KILL_RECORD_FILE` is an opt-in test-only
+JSONL path where B's mirror handler appends a record after a real
+`terminals.kill` succeeds, letting tests verify PTY disposal after B has
+stopped. All are inert when unset (or when their fault files are absent).
+
+Additional lifecycle cases verify external `SIGKILL` of B without
+`stop_provider` for both `DshHost` and `DirectToolHost` (automatic
+`ServiceMirror` / Kernel target withdrawal, A pid/epoch preservation, DSH
+native fiber PENDING, then restart and real tool recovery) and ordered
+`DshHost::shutdown` (unmounts a live persistent Bash PTY through B before
+stopping B, skips unmount when never mounted, and reports disposal failures
+or an unhealthy or exited A instead of returning false success).
 
 ### Live DeepSeek and slow opt-in tests
 

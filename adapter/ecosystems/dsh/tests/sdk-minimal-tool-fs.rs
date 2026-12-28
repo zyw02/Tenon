@@ -9,7 +9,8 @@ use std::{
 };
 
 use aios_adapter_dsh::{
-    DshHost, ProviderWorkerOptions, default_dsh_root, plugin_worker_spec, provider_worker_spec,
+    DshFsService, DshHost, ProviderWorkerOptions, default_dsh_root, mirror::MirrorDirection,
+    plugin_worker_spec, provider_worker_spec,
 };
 use aios_adapter_interop::CallOptions;
 use common::{SdkClient, TestResult, assistant_text, tool_events};
@@ -618,13 +619,383 @@ async fn caller_close_failure_is_retryable() -> TestResult<()> {
     }
     assert_eq!(host.describe_provider().await?["nativeRegistrations"], 0);
 
-    host.shutdown()
-        .await
-        .map_err(|error| format!("final host shutdown after mirror close failed: {error}"))?;
+    // Mirror close disposed registrations but never ran host component
+    // unmount, and A's endpoint is now unhealthy while its process is alive.
+    // Shutdown must report unverified remote disposal while reaping both.
+    assert!(host.shutdown().await.is_err());
     assert!(!process_alive(plugin.pid));
     assert!(!process_alive(provider_snapshot.pid));
     assert!(!interop_root.join(&plugin.id).exists());
     assert!(!interop_root.join(&provider_snapshot.id).exists());
+    Ok(())
+}
+
+fn sigkill(pid: u32) -> TestResult<()> {
+    assert!(
+        Command::new("kill")
+            .args(["-KILL", &pid.to_string()])
+            .status()?
+            .success(),
+        "SIGKILL {pid} failed"
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn spontaneous_provider_sigkill_withdraws_mirror_and_recovers_pending_fiber() -> TestResult<()>
+{
+    let node = node_24();
+    let dsh_root = default_dsh_root();
+    let temp = tempfile::tempdir()?;
+    let work = temp.path().join("work");
+    let home = temp.path().join("home");
+    std::fs::create_dir(&work)?;
+    std::fs::create_dir(&home)?;
+    let marker = work.join("marker.txt");
+    std::fs::write(&marker, format!("{MARKER}\n"))?;
+    let interop_root = temp.path().join("interop");
+    let overlay = generate_overlay(temp.path())?;
+    let provider = provider_worker_spec(ProviderWorkerOptions {
+        node: &node,
+        dsh_root: &dsh_root,
+        overlay: &overlay,
+        dsh_home: &home,
+        cwd: &work,
+        read_path: &marker,
+        requests_file: &temp.path().join("requests.jsonl"),
+        final_text: FINAL_TEXT,
+    });
+    let host = DshHost::start(
+        &interop_root,
+        plugin_worker_spec(&node, &manifest_path("node/worker.mjs"), &work, &dsh_root),
+        provider,
+    )
+    .await?;
+    let plugin = host.plugin_worker();
+    let first_provider = host.provider_worker().await;
+    let mirror = host.service_mirror();
+    assert!(
+        host.kernel()
+            .service::<DshFsService>(&mirror.scope(MirrorDirection::ToA))
+            .is_some(),
+        "mirror proxy target must be mounted before crash"
+    );
+
+    {
+        let (stdin, stdout) = host.take_provider_stdio().await?;
+        let mut sdk = SdkClient::new(stdin, stdout);
+        sdk.initialize(&work).await?;
+        let notifications = sdk
+            .run_turn("read-before-crash", "Read the marker file once.")
+            .await?;
+        assert!(assistant_text(&notifications).contains(FINAL_TEXT));
+    }
+
+    sigkill(first_provider.pid)?;
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let described = mirror.describe().await;
+            let native_b_empty = described["nativeB"]["services"]
+                .as_array()
+                .is_some_and(Vec::is_empty);
+            let mirrored_a_empty = described["mirroredA"]["services"]
+                .as_array()
+                .is_some_and(Vec::is_empty);
+            let no_to_a_selected = described["selected"].as_array().is_some_and(|selected| {
+                selected
+                    .iter()
+                    .all(|id| !id.as_str().unwrap_or_default().contains(".to-a."))
+            });
+            let to_a_fs_absent = host
+                .kernel()
+                .service::<DshFsService>(&mirror.scope(MirrorDirection::ToA))
+                .is_none();
+            if !host.provider_mounted().await
+                && native_b_empty
+                && mirrored_a_empty
+                && no_to_a_selected
+                && to_a_fs_absent
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .map_err(|_| "B mirror/target withdrawal was not observed after SIGKILL")?;
+
+    assert!(!host.provider_worker().await.healthy);
+    assert!(host.provider_handle().await.process_exited().await?);
+    assert!(!process_alive(first_provider.pid));
+    let a_after_crash = host.plugin_worker();
+    assert!(a_after_crash.healthy);
+    assert_eq!(a_after_crash.pid, plugin.pid);
+    assert_eq!(a_after_crash.epoch, plugin.epoch);
+    assert_eq!(a_after_crash.id, plugin.id);
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let description = host.describe_plugin().await?;
+            if description["mounts"][0]["fiberState"] == 0 {
+                return Ok::<(), Box<dyn std::error::Error + Send + Sync>>(());
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .map_err(|_| "A native fiber did not return to PENDING after B SIGKILL")??;
+
+    assert!(!host.provider_mounted().await);
+
+    let restarted = host.restart_provider().await?;
+    assert_eq!(restarted.id, first_provider.id);
+    assert_eq!(restarted.epoch, first_provider.epoch + 1);
+    assert_ne!(restarted.pid, first_provider.pid);
+    assert!(restarted.healthy);
+    assert_eq!(host.plugin_worker().pid, plugin.pid);
+    assert_eq!(host.plugin_worker().epoch, plugin.epoch);
+
+    let (stdin, stdout) = host.take_provider_stdio().await?;
+    let mut sdk = SdkClient::new(stdin, stdout);
+    sdk.initialize(&work).await?;
+    let notifications = sdk
+        .run_turn("read-after-crash-restart", "Read the marker file again.")
+        .await?;
+    assert!(assistant_text(&notifications).contains(FINAL_TEXT));
+    let results = tool_events(&notifications, "tool/result");
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0]["data"]["error"], Value::Null);
+    assert!(
+        results[0]["data"]["message"].to_string().contains(MARKER),
+        "recovered B did not execute a real read: {}",
+        results[0]
+    );
+
+    sdk.request("shutdown", json!({})).await?;
+    drop(sdk);
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while process_alive(restarted.pid) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .map_err(|_| "restarted B did not exit after SDK shutdown")?;
+    host.unmount_plugin().await?;
+    host.shutdown().await?;
+    assert!(!process_alive(plugin.pid));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn spontaneous_sigkill_retries_failed_withdrawal_and_fences_late_epoch() -> TestResult<()> {
+    let node = node_24();
+    let dsh_root = default_dsh_root();
+    let temp = tempfile::tempdir()?;
+    let work = temp.path().join("work");
+    let home = temp.path().join("home");
+    std::fs::create_dir(&work)?;
+    std::fs::create_dir(&home)?;
+    let marker = work.join("marker.txt");
+    std::fs::write(&marker, format!("{MARKER}\n"))?;
+    let overlay = generate_overlay(temp.path())?;
+    let provider = provider_worker_spec(ProviderWorkerOptions {
+        node: &node,
+        dsh_root: &dsh_root,
+        overlay: &overlay,
+        dsh_home: &home,
+        cwd: &work,
+        read_path: &marker,
+        requests_file: &temp.path().join("requests.jsonl"),
+        final_text: FINAL_TEXT,
+    });
+    let interop_root = temp.path().join("interop");
+    let host = DshHost::start(
+        &interop_root,
+        plugin_worker_spec(&node, &manifest_path("node/worker.mjs"), &work, &dsh_root),
+        provider,
+    )
+    .await?;
+    let plugin = host.plugin_worker();
+    let first_provider = host.provider_worker().await;
+    let mirror = host.service_mirror();
+    let to_a_scope = mirror.scope(MirrorDirection::ToA);
+
+    // Force the crash callback's mirror withdrawal to fail persistently until
+    // the test removes the fault.
+    mirror.set_withdrawal_fault_for_test(true);
+    sigkill(first_provider.pid)?;
+    tokio::time::timeout(Duration::from_secs(15), async {
+        while host.provider_mounted().await || !host.provider_cleanup_failed().await {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .map_err(|_| "crash callback did not record failed withdrawal")?;
+    assert!(host.provider_handle().await.process_exited().await?);
+    assert_eq!(host.provider_worker().await.epoch, first_provider.epoch);
+    assert_eq!(host.plugin_worker().pid, plugin.pid);
+    assert_eq!(host.plugin_worker().epoch, plugin.epoch);
+    // Failed withdrawal left A's proxy still selected (not withdrawn).
+    assert!(host.kernel().service::<DshFsService>(&to_a_scope).is_some());
+
+    // Restart must retry withdrawal and fail without advancing B's epoch.
+    let blocked = host
+        .restart_provider()
+        .await
+        .expect_err("restart must not proceed over a failed withdrawal");
+    assert!(
+        blocked
+            .to_string()
+            .contains("injected mirror withdrawal failure"),
+        "{blocked}"
+    );
+    assert!(!host.provider_mounted().await);
+    assert_eq!(host.provider_worker().await.epoch, first_provider.epoch);
+    assert_eq!(host.plugin_worker().pid, plugin.pid);
+
+    // Remove the fault: retry inside restart now succeeds and advances epoch.
+    mirror.set_withdrawal_fault_for_test(false);
+    let restarted = host.restart_provider().await?;
+    assert_eq!(restarted.epoch, first_provider.epoch + 1);
+    assert_ne!(restarted.pid, first_provider.pid);
+    assert_eq!(host.plugin_worker().pid, plugin.pid);
+    assert_eq!(host.plugin_worker().epoch, plugin.epoch);
+    assert!(host.kernel().service::<DshFsService>(&to_a_scope).is_some());
+
+    // A late duplicate notice for epoch 1 must not clear epoch-2 state.
+    host.deliver_revocation_for_test(&first_provider.id, first_provider.epoch);
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert!(host.provider_mounted().await);
+    assert_eq!(host.provider_worker().await.epoch, restarted.epoch);
+    assert!(host.provider_worker().await.healthy);
+    assert!(host.kernel().service::<DshFsService>(&to_a_scope).is_some());
+    let native_b = mirror.describe().await;
+    assert!(
+        !native_b["nativeB"]["services"]
+            .as_array()
+            .is_none_or(Vec::is_empty),
+        "late old-epoch notice must not clear nativeB: {native_b}"
+    );
+
+    // Real tool recovery still works on epoch 2 after the duplicate notice.
+    let (stdin, stdout) = host.take_provider_stdio().await?;
+    let mut sdk = SdkClient::new(stdin, stdout);
+    sdk.initialize(&work).await?;
+    let notifications = sdk
+        .run_turn(
+            "after-late-duplicate",
+            "Read the marker after duplicate notice.",
+        )
+        .await?;
+    assert!(assistant_text(&notifications).contains(FINAL_TEXT));
+    let results = tool_events(&notifications, "tool/result");
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0]["data"]["error"], Value::Null);
+    assert!(results[0]["data"]["message"].to_string().contains(MARKER));
+
+    drop(sdk);
+    host.unmount_plugin().await?;
+    host.shutdown().await?;
+    assert!(!process_alive(restarted.pid));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn shutdown_reports_disposal_failure_and_dead_plugin_instead_of_fake_success()
+-> TestResult<()> {
+    let node = node_24();
+    let dsh_root = default_dsh_root();
+    let temp = tempfile::tempdir()?;
+
+    // Disposal failure on A's unmount must be surfaced while still reaping A/B.
+    {
+        let work = temp.path().join("work-dispose");
+        let home = temp.path().join("home-dispose");
+        std::fs::create_dir(&work)?;
+        std::fs::create_dir(&home)?;
+        let marker = work.join("marker.txt");
+        std::fs::write(&marker, MARKER)?;
+        let overlay = generate_overlay(temp.path())?;
+        let dispose_error = temp.path().join("shutdown-dispose-error.flag");
+        let mut provider = provider_worker_spec(ProviderWorkerOptions {
+            node: &node,
+            dsh_root: &dsh_root,
+            overlay: &overlay,
+            dsh_home: &home,
+            cwd: &work,
+            read_path: &marker,
+            requests_file: &temp.path().join("requests-dispose.jsonl"),
+            final_text: FINAL_TEXT,
+        });
+        provider.env.insert(
+            "AIOS_DSH_TEST_DISPOSE_ERROR".into(),
+            dispose_error.display().to_string(),
+        );
+        let interop_root = temp.path().join("interop-dispose");
+        let host = DshHost::start(
+            &interop_root,
+            plugin_worker_spec(&node, &manifest_path("node/worker.mjs"), &work, &dsh_root),
+            provider,
+        )
+        .await?;
+        let a_pid = host.plugin_worker().pid;
+        let b_pid = host.provider_worker().await.pid;
+        std::fs::write(&dispose_error, "fail")?;
+        let error = host
+            .shutdown()
+            .await
+            .expect_err("shutdown must not suppress an unmount disposal failure");
+        assert!(!error.to_string().is_empty(), "{error}");
+        assert!(!process_alive(a_pid));
+        assert!(!process_alive(b_pid));
+    }
+
+    // A dead A cannot claim remote unmount success, yet B is still cleaned up.
+    {
+        let work = temp.path().join("work-dead-a");
+        let home = temp.path().join("home-dead-a");
+        std::fs::create_dir(&work)?;
+        std::fs::create_dir(&home)?;
+        let marker = work.join("marker.txt");
+        std::fs::write(&marker, MARKER)?;
+        let overlay = generate_overlay(temp.path())?;
+        let provider = provider_worker_spec(ProviderWorkerOptions {
+            node: &node,
+            dsh_root: &dsh_root,
+            overlay: &overlay,
+            dsh_home: &home,
+            cwd: &work,
+            read_path: &marker,
+            requests_file: &temp.path().join("requests-dead-a.jsonl"),
+            final_text: FINAL_TEXT,
+        });
+        let interop_root = temp.path().join("interop-dead-a");
+        let host = DshHost::start(
+            &interop_root,
+            plugin_worker_spec(&node, &manifest_path("node/worker.mjs"), &work, &dsh_root),
+            provider,
+        )
+        .await?;
+        let a = host.plugin_worker();
+        let b = host.provider_worker().await;
+        sigkill(a.pid)?;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while host.plugin_worker().healthy {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .map_err(|_| "A revocation was not observed after SIGKILL")?;
+        let error = host
+            .shutdown()
+            .await
+            .expect_err("shutdown with already-dead A must fail");
+        assert!(
+            error.to_string().contains("plugin worker is not healthy"),
+            "{error}"
+        );
+        assert!(!process_alive(b.pid));
+        assert!(!interop_root.join(&b.id).exists());
+    }
     Ok(())
 }
 

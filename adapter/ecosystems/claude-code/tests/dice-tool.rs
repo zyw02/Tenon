@@ -13,7 +13,9 @@ use std::{
 use aios_adapter_claude_code::{
     DICE_TOOL, mount_payload, plugin_worker_spec, start, worker_script,
 };
-use aios_adapter_dsh::{ProviderWorkerOptions, default_dsh_root, provider_worker_spec};
+use aios_adapter_dsh::{
+    DirectToolRegistrationService, ProviderWorkerOptions, default_dsh_root, provider_worker_spec,
+};
 use aios_adapter_interop::CallOptions;
 use common::{SdkClient, TestResult, assistant_text, tool_events};
 use regex::Regex;
@@ -484,6 +486,242 @@ async fn catch_replays_next_once_and_preserves_native_results() -> TestResult<()
     assert!(!process_alive(provider_snapshot.pid));
     assert!(!interop_root.join(&plugin_snapshot.id).exists());
     assert!(!interop_root.join(&provider_snapshot.id).exists());
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn spontaneous_provider_sigkill_withdraws_target_and_recovers_preserving_a() -> TestResult<()>
+{
+    let node = node_24();
+    let dsh_root = default_dsh_root();
+    let temp = tempfile::tempdir()?;
+    let work = temp.path().join("work");
+    let home = temp.path().join("home");
+    std::fs::create_dir(&work)?;
+    std::fs::create_dir(&home)?;
+    let requests = temp.path().join("requests.jsonl");
+    let overlay = generate_overlay(temp.path())?;
+    let plugin = manifest_path("tests/fixtures/dice-tool/hooks/register.ts");
+    let mut provider_spec = provider_worker_spec(ProviderWorkerOptions {
+        node: &node,
+        dsh_root: &dsh_root,
+        overlay: &overlay,
+        dsh_home: &home,
+        cwd: &work,
+        read_path: &work,
+        requests_file: &requests,
+        final_text: FINAL_TEXT,
+    });
+    provider_spec.env.insert(
+        "AIOS_DIRECT_TOOL_CALLS".into(),
+        serde_json::to_string(&[
+            json!({ "name": DICE_TOOL, "arguments": {"sides": 6} }),
+            json!({ "name": DICE_TOOL, "arguments": {"sides": 1} }),
+        ])?,
+    );
+    let plugin_spec = plugin_worker_spec(&node, &worker_script(), &work, &plugin);
+    let interop_root = temp.path().join("interop");
+    let host = start(&interop_root, plugin_spec, provider_spec, mount_payload()).await?;
+    let plugin_snapshot = host.plugin_worker();
+    let first_provider = host.provider_worker().await;
+
+    {
+        let (stdin, stdout) = host.take_provider_stdio().await?;
+        let mut sdk = SdkClient::new(stdin, stdout);
+        sdk.initialize(&work).await?;
+        let notifications = sdk
+            .run_turn("claude-before-sigkill", "Roll d6 and then reject d1.")
+            .await?;
+        assert_roll_turn(&notifications);
+        assert!(assistant_text(&notifications).contains(FINAL_TEXT));
+    }
+    assert!(
+        host.kernel()
+            .service::<DirectToolRegistrationService>(host.scope())
+            .is_some(),
+        "direct-tool kernel target must be mounted before crash"
+    );
+
+    assert!(
+        Command::new("kill")
+            .args(["-KILL", &first_provider.pid.to_string()])
+            .status()?
+            .success()
+    );
+
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            if !host.provider_mounted().await
+                && !host.provider_worker().await.healthy
+                && host
+                    .kernel()
+                    .service::<DirectToolRegistrationService>(host.scope())
+                    .is_none()
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .map_err(|_| "Kernel target withdrawal was not observed after B SIGKILL")?;
+
+    assert!(host.provider_handle().await.process_exited().await?);
+    assert!(!process_alive(first_provider.pid));
+    // B's crash must never unmount A; A stays live with its original hooks.
+    let a_after = host.plugin_worker();
+    assert!(a_after.healthy);
+    assert_eq!(a_after.pid, plugin_snapshot.pid);
+    assert_eq!(a_after.epoch, plugin_snapshot.epoch);
+    let a_description = host.describe_plugin().await?;
+    assert_eq!(a_description["cleanup"], "active");
+    assert_eq!(a_description["hooks"].as_array().map(Vec::len), Some(2));
+
+    let restarted = host.restart_provider().await?;
+    assert_eq!(restarted.id, first_provider.id);
+    assert_eq!(restarted.epoch, first_provider.epoch + 1);
+    assert_ne!(restarted.pid, first_provider.pid);
+    assert!(restarted.healthy);
+    assert_eq!(host.plugin_worker().pid, plugin_snapshot.pid);
+    assert_eq!(host.plugin_worker().epoch, plugin_snapshot.epoch);
+    assert!(host.provider_mounted().await);
+    assert!(
+        host.kernel()
+            .service::<DirectToolRegistrationService>(host.scope())
+            .is_some()
+    );
+
+    let (stdin, stdout) = host.take_provider_stdio().await?;
+    let mut sdk = SdkClient::new(stdin, stdout);
+    sdk.initialize(&work).await?;
+    let notifications = sdk
+        .run_turn("claude-after-crash-restart", "Roll d6 and then reject d1.")
+        .await?;
+    assert_roll_turn(&notifications);
+    assert!(assistant_text(&notifications).contains(FINAL_TEXT));
+    let provider_description = host.describe_provider().await?;
+    assert_eq!(provider_description["toolCallDispatches"], 2);
+    assert_eq!(provider_description["sessionStarts"], 1);
+    assert_eq!(provider_description["tools"][0]["name"], DICE_TOOL);
+
+    drop(sdk);
+    host.shutdown().await?;
+    assert!(!process_alive(plugin_snapshot.pid));
+    assert!(!process_alive(restarted.pid));
+    assert!(!interop_root.join(&plugin_snapshot.id).exists());
+    assert!(!interop_root.join(&restarted.id).exists());
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn direct_tool_sigkill_retries_failed_withdrawal_and_fences_late_epoch() -> TestResult<()> {
+    let node = node_24();
+    let dsh_root = default_dsh_root();
+    let temp = tempfile::tempdir()?;
+    let work = temp.path().join("work");
+    let home = temp.path().join("home");
+    std::fs::create_dir(&work)?;
+    std::fs::create_dir(&home)?;
+    let overlay = generate_overlay(temp.path())?;
+    let plugin = manifest_path("tests/fixtures/dice-tool/hooks/register.ts");
+    let mut provider_spec = provider_worker_spec(ProviderWorkerOptions {
+        node: &node,
+        dsh_root: &dsh_root,
+        overlay: &overlay,
+        dsh_home: &home,
+        cwd: &work,
+        read_path: &work,
+        requests_file: &temp.path().join("requests.jsonl"),
+        final_text: FINAL_TEXT,
+    });
+    provider_spec.env.insert(
+        "AIOS_DIRECT_TOOL_CALLS".into(),
+        serde_json::to_string(&[
+            json!({ "name": DICE_TOOL, "arguments": {"sides": 6} }),
+            json!({ "name": DICE_TOOL, "arguments": {"sides": 1} }),
+        ])?,
+    );
+    let interop_root = temp.path().join("interop");
+    let host = start(
+        &interop_root,
+        plugin_worker_spec(&node, &worker_script(), &work, &plugin),
+        provider_spec,
+        mount_payload(),
+    )
+    .await?;
+    let plugin_snapshot = host.plugin_worker();
+    let first_provider = host.provider_worker().await;
+
+    host.set_provider_withdrawal_fault_for_test(true);
+    assert!(
+        Command::new("kill")
+            .args(["-KILL", &first_provider.pid.to_string()])
+            .status()?
+            .success()
+    );
+    tokio::time::timeout(Duration::from_secs(15), async {
+        while host.provider_mounted().await || !host.provider_cleanup_failed().await {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .map_err(|_| "crash callback did not record failed target withdrawal")?;
+    assert!(host.provider_handle().await.process_exited().await?);
+    assert_eq!(host.provider_worker().await.epoch, first_provider.epoch);
+    assert_eq!(host.plugin_worker().pid, plugin_snapshot.pid);
+    assert_eq!(host.plugin_worker().epoch, plugin_snapshot.epoch);
+
+    let blocked = host
+        .restart_provider()
+        .await
+        .expect_err("restart must fail while target withdrawal fault remains");
+    assert!(
+        blocked
+            .to_string()
+            .contains("injected provider target withdrawal failure"),
+        "{blocked}"
+    );
+    assert!(!host.provider_mounted().await);
+    assert_eq!(host.provider_worker().await.epoch, first_provider.epoch);
+    assert_eq!(host.plugin_worker().pid, plugin_snapshot.pid);
+
+    host.set_provider_withdrawal_fault_for_test(false);
+    let restarted = host.restart_provider().await?;
+    assert_eq!(restarted.epoch, first_provider.epoch + 1);
+    assert_ne!(restarted.pid, first_provider.pid);
+    assert_eq!(host.plugin_worker().pid, plugin_snapshot.pid);
+    assert_eq!(host.plugin_worker().epoch, plugin_snapshot.epoch);
+    assert!(
+        host.kernel()
+            .service::<DirectToolRegistrationService>(host.scope())
+            .is_some()
+    );
+
+    // Late duplicate epoch-1 notice after restart cannot clear epoch 2 target.
+    host.deliver_revocation_for_test(&first_provider.id, first_provider.epoch);
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert!(host.provider_mounted().await);
+    assert_eq!(host.provider_worker().await.epoch, restarted.epoch);
+    assert!(host.provider_worker().await.healthy);
+    assert!(
+        host.kernel()
+            .service::<DirectToolRegistrationService>(host.scope())
+            .is_some()
+    );
+
+    let (stdin, stdout) = host.take_provider_stdio().await?;
+    let mut sdk = SdkClient::new(stdin, stdout);
+    sdk.initialize(&work).await?;
+    let notifications = sdk
+        .run_turn("after-duplicate-notice", "Roll d6 and then reject d1.")
+        .await?;
+    assert_roll_turn(&notifications);
+    assert!(assistant_text(&notifications).contains(FINAL_TEXT));
+
+    drop(sdk);
+    host.shutdown().await?;
+    assert!(!process_alive(plugin_snapshot.pid));
+    assert!(!process_alive(restarted.pid));
     Ok(())
 }
 

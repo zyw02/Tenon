@@ -6,7 +6,10 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use aios_adapter_interop::{
@@ -354,6 +357,7 @@ pub struct ServiceMirror {
     current_provider: Arc<Mutex<WorkerHandle>>,
     state: Arc<Mutex<MirrorState>>,
     reconcile: Arc<AsyncMutex<()>>,
+    withdrawal_fault: Arc<AtomicBool>,
 }
 
 impl ServiceMirror {
@@ -373,6 +377,7 @@ impl ServiceMirror {
             current_provider: Arc::new(Mutex::new(provider)),
             state: Arc::new(Mutex::new(MirrorState::default())),
             reconcile: Arc::new(AsyncMutex::new(())),
+            withdrawal_fault: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -526,10 +531,11 @@ impl ServiceMirror {
     async fn replace_from(
         &self,
         origin: MirrorOrigin,
+        epoch: u64,
         snapshot: BTreeMap<MirrorService, ContractDescriptor>,
     ) -> InteropResult<()> {
         let _guard = self.reconcile.lock().await;
-        let stopped_epoch = match origin {
+        let current_epoch = match origin {
             MirrorOrigin::A => self.plugin.epoch(),
             MirrorOrigin::B => self
                 .current_provider
@@ -537,11 +543,17 @@ impl ServiceMirror {
                 .expect("current provider poisoned")
                 .epoch(),
         };
+        if epoch != current_epoch {
+            return Ok(());
+        }
+        if self.withdrawal_fault.load(Ordering::Acquire) {
+            return Err(assembly_error("injected mirror withdrawal failure"));
+        }
         self.state
             .lock()
             .expect("mirror state poisoned")
             .stopped_epochs
-            .insert(origin, stopped_epoch);
+            .insert(origin, epoch);
         self.state
             .lock()
             .expect("mirror state poisoned")
@@ -608,7 +620,32 @@ impl ServiceMirror {
         let origin = self
             .origin(worker_id)
             .ok_or_else(|| permission("cannot clear services for an unrelated worker"))?;
-        self.replace_from(origin, BTreeMap::new()).await
+        let epoch = match origin {
+            MirrorOrigin::A => self.plugin.epoch(),
+            MirrorOrigin::B => self
+                .current_provider
+                .lock()
+                .expect("current provider poisoned")
+                .epoch(),
+        };
+        self.worker_stopped_for_epoch(worker_id, epoch).await
+    }
+
+    /// Clear native services and reconcile mirrors for one exact stopped epoch.
+    /// A stale epoch that is no longer current is a no-op so a late revocation
+    /// callback cannot clear a restarted worker's services or proxies.
+    pub async fn worker_stopped_for_epoch(&self, worker_id: &str, epoch: u64) -> InteropResult<()> {
+        let origin = self
+            .origin(worker_id)
+            .ok_or_else(|| permission("cannot clear services for an unrelated worker"))?;
+        self.replace_from(origin, epoch, BTreeMap::new()).await
+    }
+
+    /// Test-only fault switch: while enabled, withdrawal for a current epoch
+    /// fails before mutating mirror state so cleanup retry can be verified.
+    #[doc(hidden)]
+    pub fn set_withdrawal_fault_for_test(&self, enabled: bool) {
+        self.withdrawal_fault.store(enabled, Ordering::Release);
     }
 
     /// Install B's fresh epoch handle without discarding A's native/mirrored
@@ -830,6 +867,72 @@ mod tests {
             mirror.describe().await["nativeB"]["services"]
                 .as_array()
                 .unwrap()
+                .is_empty()
+        );
+        interop.shutdown().await.unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn stale_worker_stopped_epoch_cannot_clear_restarted_provider_state() {
+        let temp = tempfile::tempdir().unwrap();
+        let interop = Arc::new(Interop::new(temp.path()).unwrap());
+        let node = std::env::var_os("AIOS_NODE").map_or_else(
+            || PathBuf::from("/home/10361094/.config/nvm/versions/node/v24.22.3/bin/node"),
+            Into::into,
+        );
+        let worker =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../interop/tests/fixtures/worker.mjs");
+        let spec = |cwd: &Path| aios_adapter_interop::WorkerSpec {
+            program: node.clone(),
+            args: vec![worker.display().to_string()],
+            cwd: Some(cwd.to_path_buf()),
+            ..Default::default()
+        };
+        let plugin = interop.spawn(spec(temp.path())).await.unwrap();
+        let provider = interop.spawn(spec(temp.path())).await.unwrap();
+        let mirror = ServiceMirror::new(
+            interop.clone(),
+            Arc::new(host::builder().build()),
+            "mirror-test",
+            plugin.clone(),
+            provider.clone(),
+        );
+        let next = interop.restart(provider.id()).await.unwrap();
+        mirror.provider_restarted(next.clone()).await.unwrap();
+        mirror
+            .state
+            .lock()
+            .expect("mirror state poisoned")
+            .native_b
+            .insert(MirrorService::Fs, FS_CONTRACT);
+
+        // Late epoch-1 callback arrives after B already advanced to epoch 2.
+        mirror
+            .worker_stopped_for_epoch(provider.id(), provider.epoch())
+            .await
+            .unwrap();
+        assert!(
+            mirror
+                .state
+                .lock()
+                .expect("mirror state poisoned")
+                .native_b
+                .contains_key(&MirrorService::Fs),
+            "stale epoch must not clear epoch-2 native state"
+        );
+
+        interop.stop(plugin.id()).await.unwrap();
+        interop.stop(next.id()).await.unwrap();
+        mirror
+            .worker_stopped_for_epoch(provider.id(), next.epoch())
+            .await
+            .unwrap();
+        assert!(
+            mirror
+                .state
+                .lock()
+                .expect("mirror state poisoned")
+                .native_b
                 .is_empty()
         );
         interop.shutdown().await.unwrap();

@@ -1,4 +1,4 @@
-import { existsSync, unlinkSync } from 'node:fs';
+import { appendFileSync, existsSync, unlinkSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -650,7 +650,20 @@ export async function createServiceMirror({
           }
           return codec.encode(outcome);
         }
-        return Promise.resolve(result).then(value => codec.encode(value));
+        return Promise.resolve(result).then(value => {
+          if (address === 'dsh.terminals.kill' && process.env.AIOS_DSH_TEST_KILL_RECORD_FILE) {
+            appendFileSync(
+              process.env.AIOS_DSH_TEST_KILL_RECORD_FILE,
+              `${JSON.stringify({
+                service: 'dsh.terminals',
+                method: 'kill',
+                pid: process.pid,
+                epoch: endpoint.identity.epoch,
+              })}\n`,
+            );
+          }
+          return codec.encode(value);
+        });
       });
     }
   }

@@ -18,6 +18,20 @@ Writers are bounded. EOF, oversize input, malformed frames, or a bad hello close
 that connection and revoke its epoch. A late response or cancel for an unknown
 request is ignored; it does not close a healthy replacement connection.
 
+Hosts can register for unexpected worker revocations with
+`Interop::on_worker_revoked`. A `WorkerRevocationListener` receives
+`WorkerRevocation { worker_id, epoch }` carrying the stable worker id and exact
+revoked epoch; deliberate `stop`/`restart` and interop shutdown do not emit
+notifications. The transport holds no socket, pending-call, or child lock while
+invoking listeners and `Interop` retains only `Weak` references to them.
+Callbacks run on the revoking task and must return promptly (spawn async work
+for host cleanup). Delivery is at-least-once per registration: a listener
+registered after a worker already revoked receives replayed revocations,
+including revocations of older epochs while a newer epoch is live. Listeners
+must fence stale `(worker_id, epoch)` pairs and tolerate repeats. Host
+implementations additionally suppress callbacks once their own shutdown flag
+is set.
+
 ## Frames
 
 Common fields:
