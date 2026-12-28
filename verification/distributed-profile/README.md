@@ -6,10 +6,10 @@
 
 使用 `./verify distributed` 一次执行正式宿主的故障测试、独立扩缩容、固定清单下的 TLS 与 WSS、跨节点事件、按连接启动插件、组合调用、计划内交接和带屏障的故障恢复。已有依赖缓存时可设置 `VERIFY_OFFLINE=1`。需要指定重复次数、保留逐步报告或使用虚拟机时，按下面的命令分别运行。
 
-在仓库根目录使用 Linux x86_64、Rust 1.98.1、Python 3.11 或更高版本、OpenSSL 和已缓存的 Cargo 依赖。请选择新的工具包目录。宿主将加载本机受信任的原生代码。
+在仓库根目录使用 Linux x86_64、Rust 1.97.1、Python 3.11 或更高版本、OpenSSL 和已缓存的 Cargo 依赖。请选择新的工具包目录。宿主将加载本机受信任的原生代码。
 
 ~~~sh
-export RUSTUP_TOOLCHAIN=1.98.1
+export RUSTUP_TOOLCHAIN=1.97.1
 export PLUGIN_SDK_HOME="$PWD/target/profile-kit"
 cargo run --locked --offline -p plugin-host --bin kernel -- prepare
 python3 -B verification/distributed-profile.py --standard --repeat 3 --report target/profile-1

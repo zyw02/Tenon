@@ -18,7 +18,7 @@
 
 服务查找对照同时覆盖直接访问和 ctx.get。依次验证服务缺失、首次登记、原位更新、撤回、重新登记。必需依赖只在服务就绪时收到事件，事件回调中两种访问方式均须读取当时的服务值。用新的隔离标签查询时，原有服务不可见。两端分别运行各自的插件，比较调用结果和清理记录。原生 ctx.get 可查询未声明的服务，Rust 的访问边界见[兼容范围](ctx-sdk/compatibility.md)。
 
-使用 Node.js 24.16 和 Rust 1.98.1 在仓库根目录复跑。
+使用 Node.js 24.16 和 Rust 1.97.1 在仓库根目录复跑。
 
 ~~~bash
 export AIOS_DSH_ROOT="$PWD/verification/concurrency/cordis-sdk"
@@ -28,9 +28,9 @@ npm ci --prefix sdk/cordis --ignore-scripts --no-audit --no-fund
 node --test sdk/cordis/tests/*.test.mjs verification/concurrency/cordis-sdk/*.test.mjs \
   verification/concurrency/dsh-contract.test.mjs verification/concurrency/manifest.test.mjs \
   verification/concurrency/envelope.test.mjs
-cargo +1.98.1 test --locked -p plugin-sdk --all-features
-cargo +1.98.1 test --locked --all-features --test ctx --test extension_contract
-cargo +1.98.1 build --locked --manifest-path sdk/Cargo.toml --all-features --examples
+cargo +1.97.1 test --locked -p plugin-sdk --all-features
+cargo +1.97.1 test --locked --all-features --test ctx --test extension_contract
+cargo +1.97.1 build --locked --manifest-path sdk/Cargo.toml --all-features --examples
 node sdk/cordis/examples/roundtrip.mjs "${CARGO_TARGET_DIR:-target}/debug/examples/cordis_bridge"
 node sdk/cordis/examples/burst.mjs "${CARGO_TARGET_DIR:-target}/debug/examples/cordis_load" "$AIOS_DSH_ROOT"
 ~~~
@@ -111,7 +111,7 @@ AIOS 按插件所用的执行环境确定更新范围。可信 Rust 动态库可
 在底座源码根目录执行 Rust 测试。
 
 ```sh
-cargo +1.98.1 test --locked --offline --test behavior_compare --test composability --test extension_contract --test inline_events
+cargo +1.97.1 test --locked --offline --test behavior_compare --test composability --test extension_contract --test inline_events
 ```
 
 已有上述版本的 Cordis 时，将 `DSH_CORDIS_ENTRY` 设为其 `lib/index.js` 的绝对路径，运行 `node --test tests/behavior_compare/cordis.test.mjs`。也可按以下方式校验官方制品后在 Linux 的 Bubblewrap 环境中运行。

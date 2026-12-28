@@ -16,7 +16,7 @@ SDK 0.4.0 离线包包含 Rust 源码、锁定依赖、可安装的 JS/TS 宿主
 
 ### 离线安装
 
-解压后在根目录校验 SHA256SUMS。使用 Rust 1.98.1 运行 sdk/consumer 的独立示例，使用 Node.js 24.16 运行 sdk/cordis 下的示例。包外 JS 工程先安装匹配的 @deepseek-ai/cordis 4.2.1，再安装压缩包内的 plugin-sdk-cordis-0.4.0.tgz。详见[Rust 接入](quickstart.md)与 [JS/TS 宿主接入](../../sdk/cordis/README.md)。
+解压后在根目录校验 SHA256SUMS。使用 Rust 1.97.1 运行 sdk/consumer 的独立示例，使用 Node.js 24.16 运行 sdk/cordis 下的示例。包外 JS 工程先安装匹配的 @deepseek-ai/cordis 4.2.1，再安装压缩包内的 plugin-sdk-cordis-0.4.0.tgz。详见[Rust 接入](quickstart.md)与 [JS/TS 宿主接入](../../sdk/cordis/README.md)。
 
 ## 2. 插件包内容
 

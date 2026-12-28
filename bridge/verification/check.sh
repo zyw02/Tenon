@@ -3,7 +3,7 @@
 set -eu
 cd "$(dirname "$0")/../.."
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/bridge/target}"
-export RUSTUP_TOOLCHAIN="${RUSTUP_TOOLCHAIN:-1.98.1}"
+export RUSTUP_TOOLCHAIN="${RUSTUP_TOOLCHAIN:-1.97.1}"
 export BRIDGE_BURST=1
 node="${PLUGIN_SDK_NODE:-node}"
 cordis=false

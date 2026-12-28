@@ -12,7 +12,7 @@ LAB = ROOT / "sdk/interop"
 
 
 def verify(tmp: Path, repeat: int, cordis: bool) -> None:
-    env = dict(os.environ, RUSTUP_TOOLCHAIN="1.98.1", PYTHONDONTWRITEBYTECODE="1",
+    env = dict(os.environ, RUSTUP_TOOLCHAIN="1.97.1", PYTHONDONTWRITEBYTECODE="1",
                PLUGIN_SDK_HOME=str(tmp / "full"))
     node = env.get("PLUGIN_SDK_NODE", "node")
 

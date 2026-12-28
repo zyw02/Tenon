@@ -56,7 +56,7 @@ plugin-sdk.workspace = true
 
 ## 运行随附示例
 
-在 64 位 GNU/Linux 上安装 Rust 1.98.1 和系统链接器。在源码根目录运行 `cargo test --locked -p greeting-plugin`，验证[服务插件](../../examples/greeting-plugin/README.md)的注册、调用和撤回。插件入口为 `apply`。
+在 64 位 GNU/Linux 上安装 Rust 1.97.1 和系统链接器。在源码根目录运行 `cargo test --locked -p greeting-plugin`，验证[服务插件](../../examples/greeting-plugin/README.md)的注册、调用和撤回。插件入口为 `apply`。
 
 [动态装配示例](../../examples/dynamic-assembly/README.md)用同一份源码构建动态库。按示例依次执行 `kernel profile`、`kernel build` 和 `kernel install`，随后在 `kernel console --profile demo` 中输入下列命令。先装入调用方 `welcome`，再加载 `greeting-v1`，调用返回 `Hello, Ada!`。换为 `greeting-v2` 后返回 `你好，Ada！`，调用方实例保持不变。
 
@@ -172,7 +172,7 @@ fn apply(ctx: _) {
 **本地调试。** 在源码根目录执行以下命令，内置示例将调用 `send` 并输出 `hello`。
 
 ```sh
-cargo +1.98.1 run --locked --manifest-path sdk/interop/basic/Cargo.toml --example builtin
+cargo +1.97.1 run --locked --manifest-path sdk/interop/basic/Cargo.toml --example builtin
 ```
 
 示例的 Cargo 配置只为插件引入 `plugin-sdk`，`tokio` 供本地测试宿主使用。移到自己的工程时，调整 `plugin-sdk` 路径即可。

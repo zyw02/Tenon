@@ -13,6 +13,11 @@ pub(super) fn create(name: &str) -> Result<()> {
     let dir = plugins.join(name);
     let stage = files::Stage::new(plugins)?;
     let root = &stage.0;
+    let toolchain = super::compiler::TOOLCHAIN;
+    fs::write(
+        root.join("rust-toolchain.toml"),
+        format!("[toolchain]\nchannel = \"{toolchain}\"\nprofile = \"minimal\"\n"),
+    )?;
     fs::create_dir(root.join("src"))?;
     fs::create_dir(root.join(".sdk"))?;
     fs::write(root.join(".gitignore"), "/target/\n")?;
@@ -23,6 +28,7 @@ pub(super) fn create(name: &str) -> Result<()> {
 name = "{name}"
 version = "0.1.0"
 edition = "2024"
+rust-version = "{toolchain}"
 publish = false
 
 [dependencies]

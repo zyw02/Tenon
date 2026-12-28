@@ -53,7 +53,7 @@ cargo run --offline --locked --manifest-path bridge/Cargo.toml --no-default-feat
 
 ## 快速复测
 
-在仓库或扩展版离线包的根目录执行。验证环境为 Linux x86_64、Rust 1.98.1（含 rustfmt、Clippy）、Python 3.12、OpenSSL 3 和 Node.js 24。仅运行 Rust 示例可省去 Node.js。离线包已包含锁定的 Cargo 和 npm 依赖，无需另行下载。
+在仓库或扩展版离线包的根目录执行。验证环境为 Linux x86_64、Rust 1.97.1（含 rustfmt、Clippy）、Python 3.12、OpenSSL 3 和 Node.js 24。仅运行 Rust 示例可省去 Node.js。离线包已包含锁定的 Cargo 和 npm 依赖，无需另行下载。
 
 ```sh
 # 纯 Rust，两个进程通过 Unix Domain Socket 通信

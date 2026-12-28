@@ -2,7 +2,7 @@
 # Private container networks. No host port, storage service or credentials.
 set -eu
 cd "$(dirname "$0")/../.."
-export RUSTUP_TOOLCHAIN="${RUSTUP_TOOLCHAIN:-1.98.1}"
+export RUSTUP_TOOLCHAIN="${RUSTUP_TOOLCHAIN:-1.97.1}"
 build=bridge/Cargo.toml
 case "${1:-}" in
     --docker)

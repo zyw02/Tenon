@@ -1,5 +1,5 @@
 #!/usr/bin/env sh
-# The official Verus release below targets the same Rust compiler as this crate.
+# Verus bundles a rustc driver tied to its own compiler, independent of the SDK.
 set -eu
 cd "$(dirname "$0")/.."
 case "${1:-}" in

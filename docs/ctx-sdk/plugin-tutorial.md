@@ -15,7 +15,7 @@ Rust 插件统一使用 `plugin-sdk`。本例将目录服务和报告插件以�
 
 ## 1. 准备宿主和 SDK
 
-使用 GNU/Linux、Rust 1.98.1 和系统链接器。运行时须能读取 procfs 并允许从封存的 memfd 加载动态库。以下命令在 SDK 源码根目录执行。
+使用 GNU/Linux、Rust 1.97.1 和系统链接器。运行时须能读取 procfs 并允许从封存的 memfd 加载动态库。以下命令在 SDK 源码根目录执行。
 
 ~~~sh
 export PLUGIN_SDK_HOME="$PWD/target/kernel-tutorial"

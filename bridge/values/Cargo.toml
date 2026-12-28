@@ -3,7 +3,7 @@ name = "bridge-values"
 description = "Portable, checked service values for plugins and optional Bridge adapters"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.98"
+rust-version = "1.97.1"
 publish = false
 
 [workspace]
