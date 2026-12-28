@@ -45,6 +45,9 @@ impl Render for Consumer {
             }
             "edit" => {
                 let before = ctx.counter().get_async().await?;
+                // Constructing and dropping an unpolled call must not edit the provider.
+                drop(ctx.counter().set_async(0));
+                assert_eq!(ctx.current().get_async().await?, before);
                 ctx.counter().set_async(before + 1).await?;
                 Ok(format!("{before}/{}", ctx.current().get_async().await?))
             }
@@ -53,9 +56,19 @@ impl Render for Consumer {
             "expired" => {
                 let late = inner.with_timeout(Duration::ZERO);
                 assert!(late.say().await.is_err());
+                assert!(late.sleep(Duration::ZERO).await.is_err());
                 Ok("expired".into())
             }
             "wait" => {
+                // Drop a pending wait, then use the same call for another timer.
+                {
+                    let mut wait = std::pin::pin!(ctx.sleep(Duration::from_secs(60)));
+                    std::future::poll_fn(|cx| {
+                        assert!(wait.as_mut().poll(cx).is_pending());
+                        std::task::Poll::Ready(())
+                    })
+                    .await;
+                }
                 let mut ticks = inner.interval(Duration::from_millis(1))?;
                 ticks.next().await?;
                 inner.sleep(Duration::from_millis(1)).await?;

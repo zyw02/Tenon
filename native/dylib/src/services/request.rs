@@ -60,17 +60,11 @@ pub(super) fn derive<'c>(
     Ok(view)
 }
 
-pub(super) async fn wait(
+pub(super) fn wait(
     ctx: &Ctx<'_, Call>,
     until: Instant,
     deadline: Option<Instant>,
-) -> plugin_abi::StartResult {
-    let limited = deadline.map(|d| ctx.with_timeout(d.saturating_duration_since(Instant::now())));
-    wait_on(limited.as_ref().unwrap_or(ctx), until).await
-}
-
-pub(super) async fn wait_on(ctx: &Ctx<'_, Call>, until: Instant) -> plugin_abi::StartResult {
-    ctx.timeout(until.saturating_duration_since(Instant::now()))
-        .await
-        .map_err(|e| e.to_string())
+) -> impl Future<Output = plugin_abi::StartResult> {
+    use futures_util::TryFutureExt;
+    Ctx::wait_until(ctx, until, deadline).map_err(|e| e.to_string())
 }

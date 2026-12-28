@@ -46,6 +46,10 @@ pub(crate) struct DispatchSlot {
 }
 
 impl DispatchSlot {
+    // A single finite wait reached its deadline. Subsequent waits
+    // invalidate the observation.
+    const CLOCK_FINISHED: u32 = u32::MAX - 1;
+
     fn new(waitable: bool) -> Self {
         Self {
             waitable,

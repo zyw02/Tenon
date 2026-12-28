@@ -625,6 +625,22 @@ impl<'a> Client<'a> {
     #[doc(hidden)]
     #[inline(never)]
     pub fn request(&self, method: &'static str, payload: Value) -> ClassifiedPending<'_> {
+        // Generated typed clients call this inside their async method. The
+        // portal only constructs a future. Admission and image entry remain
+        // lazy. Return that future directly for a plain borrowed call.
+        if let Source::Call(ctx) = &self.0
+            && self.2.is_none()
+            && self.3.is_none()
+            && ctx.2.is_empty()
+            && let View::Borrowed(portal) = &ctx.0
+        {
+            return portal.service(
+                &self.1,
+                Operation::Typed(method),
+                payload,
+                Default::default(),
+            );
+        }
         self.request_alias(method, payload, None)
     }
     #[doc(hidden)]

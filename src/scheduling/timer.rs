@@ -1,24 +1,146 @@
 //! One lazy timer per kernel. The timer never owns the provider or a callback.
 use super::{BTreeMap, ScheduleError};
 use crate::message::WakeBatch;
+use std::collections::VecDeque;
 use std::future::{Future, poll_fn};
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex};
 use std::task::{Poll, Waker};
 use std::time::{Duration, Instant};
 
 type Key = (Instant, u64);
 
+// A call can arm both a short sleep and its own longer deadline. Keep
+// those two increasing sequences separate so the long tail cannot force
+// every following sleep into the tree. Merge by the full key to break ties.
+#[derive(Default)]
+struct Queue {
+    runs: [Run; 2],
+    other: BTreeMap<Key, Waker>,
+}
+
+#[derive(Default)]
+struct Run {
+    ordered: VecDeque<(Key, Option<Waker>)>,
+    holes: usize,
+}
+
+impl Queue {
+    fn is_empty(&self) -> bool {
+        self.other.is_empty() && self.runs.iter().all(|run| run.ordered.is_empty())
+    }
+
+    fn first(&self) -> Option<Key> {
+        self.runs
+            .iter()
+            .filter_map(|run| run.ordered.front().map(|entry| entry.0))
+            .chain(self.other.first_key_value().map(|(&key, _)| key))
+            .min()
+    }
+
+    // Prefer the latest compatible tail. This leaves the other run free
+    // for short waits even across bursts or several consecutive long calls.
+    fn insert(&mut self, key: Key, waker: Waker) -> bool {
+        let run = self
+            .runs
+            .iter_mut()
+            .filter(|run| run.tail().is_none_or(|last| last < key))
+            .max_by_key(|run| run.tail());
+        if let Some(run) = run {
+            run.ordered.push_back((key, Some(waker)));
+            if run.ordered.len() > 1 {
+                return false; // The previous tail is already earlier.
+            }
+        } else {
+            self.other.insert(key, waker);
+        }
+        self.first() == Some(key)
+    }
+
+    fn remove(&mut self, key: &Key) -> Option<Waker> {
+        self.runs
+            .iter_mut()
+            .find_map(|run| run.remove(key))
+            .or_else(|| self.other.remove(key))
+    }
+}
+
+impl Run {
+    fn tail(&self) -> Option<Key> {
+        self.ordered.back().map(|entry| entry.0)
+    }
+
+    // A middle cancellation releases the waker immediately. Compact only
+    // after enough cancellations to pay for a scan, even if the first alarm
+    // remains live indefinitely. Keep a small buffer for the next burst.
+    fn trim(&mut self) {
+        if self.holes != 0 {
+            while matches!(self.ordered.front(), Some((_, None))) {
+                self.ordered.pop_front();
+                self.holes -= 1;
+            }
+            while matches!(self.ordered.back(), Some((_, None))) {
+                self.ordered.pop_back();
+                self.holes -= 1;
+            }
+            if self.holes > self.ordered.len() - self.holes + 32 {
+                self.ordered.retain(|(_, w)| w.is_some());
+                self.holes = 0;
+            }
+        }
+        let len = self.ordered.len();
+        if self.ordered.capacity() > (4 * len).max(1024) {
+            self.ordered.shrink_to((2 * len).max(1024));
+        }
+    }
+
+    fn remove(&mut self, key: &Key) -> Option<Waker> {
+        // Expiry drains at the front. Other removals are exact ticket
+        // cancellations, including a late cancellation after a driver claim.
+        let (front, _) = self.ordered.front()?;
+        if key < front {
+            return None;
+        }
+        if key == front {
+            let (_, waker) = self.ordered.pop_front()?;
+            self.trim();
+            return waker;
+        }
+        if let Ok(index) = self.ordered.binary_search_by_key(key, |entry| entry.0) {
+            let waker = self.ordered[index].1.take()?;
+            self.holes += 1;
+            self.trim();
+            return Some(waker);
+        }
+        None
+    }
+}
+
 #[derive(Default)]
 struct State {
     next: u64,
     active: bool,
-    timers: BTreeMap<Key, Waker>,
+    timers: Queue,
 }
 
-#[derive(Default)]
 struct Timers {
     changed: Condvar,
     state: Mutex<State>,
+    epoch: Instant,
+    // No live timer has a deadline strictly before this tick. Only the
+    // driver and arm() write this hint, both under the timer lock.
+    drained_before: AtomicU64,
+}
+
+impl Default for Timers {
+    fn default() -> Self {
+        Self {
+            changed: Condvar::new(),
+            state: Mutex::default(),
+            epoch: Instant::now(),
+            drained_before: AtomicU64::new(0),
+        }
+    }
 }
 
 #[derive(Clone, Default)]
@@ -45,8 +167,14 @@ impl Clock {
             s.active = true;
         }
         let key = (deadline, s.next);
-        s.timers.insert(key, waker);
-        if s.timers.first_key_value().unwrap().0 == &key {
+        // Even an already expired timer must be cancellable until the
+        // driver has claimed it. Publish the rollback before returning
+        // this alarm, so its own Drop cannot observe the previous hint.
+        let tick = self.0.tick(deadline);
+        if tick < self.0.drained_before.load(Relaxed) {
+            self.0.drained_before.store(tick, Relaxed);
+        }
+        if s.timers.insert(key, waker) {
             self.0.changed.notify_one();
         }
         Ok(Alarm {
@@ -93,9 +221,12 @@ impl Clock {
 impl Drop for Alarm {
     fn drop(&mut self) {
         let timers = &self.clock.0;
+        if timers.tick(self.key.0) < timers.drained_before.load(Relaxed) {
+            return;
+        }
         let mut state = timers.state.lock().expect("deadline clock");
         let waker = state.timers.remove(&self.key);
-        if state.timers.is_empty() {
+        if waker.is_some() && state.timers.is_empty() {
             timers.changed.notify_one();
         }
         drop(state);
@@ -104,25 +235,31 @@ impl Drop for Alarm {
 }
 
 impl Timers {
+    // Equal ticks, including times before the epoch and saturation, always
+    // fall back to the exact (Instant, ticket) lookup when cancelling.
+    fn tick(&self, at: Instant) -> u64 {
+        u64::try_from(at.saturating_duration_since(self.epoch).as_nanos()).unwrap_or(u64::MAX)
+    }
+
     fn drive(&self) {
         let mut state = self.state.lock().expect("deadline clock");
         loop {
             let now = Instant::now();
-            match state.timers.first_key_value() {
-                Some((&(due, _), _)) if due <= now => {
+            match state.timers.first() {
+                Some((due, _)) if due <= now => {
                     let mut wakes = WakeBatch::default();
-                    while state
-                        .timers
-                        .first_key_value()
-                        .is_some_and(|(&(at, _), _)| at <= now)
-                    {
-                        wakes.push(state.timers.pop_first().unwrap().1);
+                    while let Some(key) = state.timers.first() {
+                        if key.0 > now {
+                            break;
+                        }
+                        wakes.push(state.timers.remove(&key).expect("live deadline"));
                     }
+                    self.drained_before.store(self.tick(now), Relaxed);
                     drop(state);
                     drop(wakes);
                     state = self.state.lock().expect("deadline clock");
                 }
-                Some((&(due, _), _)) => {
+                Some((due, _)) => {
                     state = self
                         .changed
                         .wait_timeout(state, due - now)
@@ -136,6 +273,7 @@ impl Timers {
                         .expect("deadline clock");
                     state = next;
                     if result.timed_out() && state.timers.is_empty() {
+                        state.timers = Queue::default();
                         state.active = false;
                         return;
                     }
@@ -143,4 +281,139 @@ impl Timers {
             }
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn mixed_deadlines_follow_exact_ticket_order_after_cancellation() {
+    let mut queue = Queue::default();
+    let mut live = std::collections::BTreeSet::new();
+    let now = Instant::now();
+    // Clearing a run lets another ticket with the same deadline as a
+    // surviving tree entry land on the other side of the merge.
+    let key = |ns, id| (now + Duration::from_nanos(ns), id);
+    for (id, ns) in [2, 8, 5, 1, 1, 1, 5, 9, 8, 3].into_iter().enumerate() {
+        let ticket = key(ns, id as u64);
+        live.insert(ticket);
+        assert_eq!(
+            queue.insert(ticket, Waker::noop().clone()),
+            live.first() == Some(&ticket)
+        );
+        if id == 4 {
+            for cancelled in [key(8, 1), key(1, 3), key(2, 0)] {
+                assert!(live.remove(&cancelled));
+                assert!(queue.remove(&cancelled).is_some());
+                assert!(queue.remove(&cancelled).is_none());
+            }
+        }
+    }
+    for ticket in live {
+        assert_eq!(queue.first(), Some(ticket));
+        assert!(queue.remove(&ticket).is_some());
+    }
+    assert!(queue.is_empty());
+}
+
+#[cfg(test)]
+#[test]
+fn long_deadlines_leave_room_for_ordered_sleeps_across_bursts() {
+    let mut queue = Queue::default();
+    let now = Instant::now();
+    let long = |id| (now + Duration::from_secs(60), id);
+    let short = |id| (now + Duration::from_micros(id), id);
+    let arm = |queue: &mut Queue, key| queue.insert(key, Waker::noop().clone());
+    assert!(arm(&mut queue, long(1)));
+    assert!(!arm(&mut queue, long(2)));
+    assert!(!arm(&mut queue, long(3)));
+    assert!(queue.remove(&long(2)).is_some());
+    for start in [4, 2005] {
+        // A new long timer arrives when all the short waits have drained.
+        assert!(!arm(&mut queue, long(start)));
+        for id in (start + 1..start + 2000).step_by(2) {
+            assert_eq!(arm(&mut queue, short(id)), id == start + 1);
+            assert!(!arm(&mut queue, long(id + 1)));
+        }
+        assert!(queue.other.is_empty());
+        assert!(queue.remove(&short(start + 3)).is_some());
+        for id in (start + 1..start + 2000).step_by(2) {
+            if id != start + 3 {
+                assert_eq!(queue.first(), Some(short(id)));
+                assert!(queue.remove(&short(id)).is_some());
+            }
+            assert!(queue.remove(&long(id + 1)).is_some());
+        }
+        assert_eq!(queue.first(), Some(long(1)));
+        assert!(queue.remove(&long(start)).is_some());
+    }
+    assert!(queue.remove(&long(1)).is_some());
+    assert_eq!(queue.first(), Some(long(3)));
+    assert!(queue.remove(&long(3)).is_some());
+    assert!(queue.is_empty());
+}
+
+#[cfg(test)]
+#[test]
+fn cancellations_between_live_timers_release_wakers_and_bound_storage() {
+    use std::task::Wake;
+    struct Note(AtomicU64);
+    impl Wake for Note {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Relaxed);
+        }
+    }
+    let note = Arc::new(Note(AtomicU64::new(0)));
+    let mut queue = Queue::default();
+    let now = Instant::now();
+    let key = |id| (now, id);
+    for id in 0..4096 {
+        assert_eq!(queue.insert(key(id), Waker::from(note.clone())), id == 0);
+    }
+    for id in 1..4095 {
+        drop(queue.remove(&key(id)).unwrap());
+        assert_eq!(Arc::strong_count(&note), 4097 - id as usize);
+        for run in &queue.runs {
+            assert!(run.holes <= run.ordered.len() - run.holes + 32);
+        }
+    }
+    assert!(queue.runs.iter().all(|run| run.ordered.capacity() <= 1024));
+    assert_eq!(queue.first(), Some(key(0)));
+    assert!(queue.remove(&key(0)).is_some());
+    assert_eq!(queue.first(), Some(key(4095)));
+    assert!(queue.remove(&key(4095)).is_some());
+    assert!(queue.is_empty());
+    assert_eq!(Arc::strong_count(&note), 1);
+    assert_eq!(note.0.load(Relaxed), 0, "cancellation woke a timer");
+}
+
+#[cfg(test)]
+#[test]
+fn an_alarm_armed_after_its_deadline_can_still_be_cancelled() {
+    // Pause the driver between two batches. Cancel individual tickets
+    // after a late insertion, including another for the same deadline.
+    let clock = Clock::default();
+    clock.0.state.lock().unwrap().active = true;
+    clock.0.drained_before.store(100, Relaxed);
+    let late = clock.0.epoch + Duration::from_nanos(50);
+    let arm = |at| clock.arm(at, Waker::noop().clone()).unwrap();
+    let future = arm(clock.0.epoch + Duration::from_nanos(101));
+    let first = arm(late);
+    let second = arm(late);
+    let earlier = arm(clock.0.epoch);
+    drop(earlier);
+    std::thread::spawn(move || drop(first)).join().unwrap();
+    {
+        let state = clock.0.state.lock().unwrap();
+        assert_eq!(state.timers.first(), Some(second.key));
+        assert!(state.timers.other.is_empty());
+        assert!(state.timers.runs.iter().all(|run| run.ordered.len() == 1));
+        assert!(
+            state
+                .timers
+                .runs
+                .iter()
+                .any(|run| run.tail() == Some(future.key))
+        );
+    }
+    drop((second, future));
+    assert!(clock.0.state.lock().unwrap().timers.is_empty());
 }
