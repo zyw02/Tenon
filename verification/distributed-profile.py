@@ -98,7 +98,7 @@ def run(work, options):
             if not options.static:
                 exercise(folder, dist, images, options.report, i+1)
                 continue
-            with etcd.provision(folder / "storage", options.etcd_bin) as store:
+            with etcd.provision(folder / "storage", options.etcd_bin, quorum=options.etcd_quorum) as store:
                 exercise(folder, dist, images, options.report, i+1, store=store)
             if options.transport == "tls":
                 from handoff import mounted
@@ -161,6 +161,8 @@ if __name__ == "__main__":
     mode.add_argument("--standard-guests", action="store_true",
                       help="launch kernel serve in six isolated Linux QEMU guests")
     mode.add_argument("--embedded", action="store_true", help="run the embedded typed host instead")
+    parser.add_argument("--etcd-quorum", action="store_true",
+                        help="test loss and recovery of a three-member majority with --static --etcd-bin")
     parser.add_argument("--etcd-bin", type=Path,
                         help="with --static, use a disposable mTLS etcd for Bridge bindings")
     parser.add_argument("--transport", choices=("tls", "wss"), default="tls",
@@ -176,6 +178,8 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="distributed-profile-") as directory:
         args = parser.parse_args()
         embedded = args.embedded or args.partitions or args.guests or args.fanout
+        if args.etcd_quorum and args.etcd_bin is None:
+            parser.error("--etcd-quorum requires --static --etcd-bin")
         if args.etcd_bin is not None and (
                 not args.static or not args.etcd_bin.is_file() or not os.access(args.etcd_bin, os.X_OK)):
             parser.error("--etcd-bin requires --static and the path to an executable etcd")

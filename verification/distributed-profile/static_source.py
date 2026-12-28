@@ -111,6 +111,15 @@ def shared_bindings(a, b, volume, current, original, store):
     result = dict(winner=winner, outage=outage, outage_writes=0)
     if store:
         result["missing_authority"] = check_fault(store.missing_authority(), "missing-authority")
+    if store and store.quorum:
+        with store.lose_peer(2):
+            require(a.request("Lookup", "shared") == {"Owner": original}, original)
+            new = b.request({"Claim": current["w2"]}, "majority")["Binding"]
+            require(new["instance"] == current["w2"] and a.request("Lookup", "majority") == {"Owner": new}, new)
+            failures = check_fault(store.lose_peer(1), "minority")
+            require(b.request("Lookup", "majority") == {"Owner": new}, new)
+        require(a.request("Lookup", "shared") == {"Owner": original}, original)
+        result["quorum"] = dict(majority_claim=new, minority=failures, endpoint_up=True, restored=True)
     return result
 
 
