@@ -9,12 +9,22 @@ use crate::task::{TaskOwner, TaskPool};
 use crate::{CallContext, CallError, StartContext, StartResult, TaskContext};
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::{Future, poll_fn};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::task::{Poll, Waker};
 use std::time::Instant;
 
 type Id = u64;
+
+// Count live waits, including sibling futures. A timer dropped by a losing
+// select branch must not classify a later opaque suspension as clock work.
+struct ClockWait<'a>(&'a AtomicUsize);
+
+impl Drop for ClockWait<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
 
 /// A group of related operations belonging to one particular plugin activation.
 /// Drop requests cancellation. Use join to observe actual completion, or
@@ -796,6 +806,12 @@ impl TaskScope<'_> {
             member.watch(cx.waker())?;
             Poll::Pending
         });
+        // This guard is visible to the enclosing service poll only while
+        // a finite wait is pending. A caller deadline alone does not count.
+        let _clock = self.request.inline.filter(|_| due.is_some()).map(|slot| {
+            slot.clock_waits.fetch_add(1, Ordering::Relaxed);
+            ClockWait(&slot.clock_waits)
+        });
         let result = owner.clock.until(deadline, waiting).await;
         if member.signal.cancelled() {
             return Err(ScheduleError::Cancelled.into());
@@ -809,4 +825,62 @@ impl TaskScope<'_> {
             other => other,
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn only_live_finite_waits_count_toward_the_current_call() {
+    use crate::{KernelBuilder, Manifest, Service, ServiceId};
+    use std::task::{Context, Waker};
+    use std::time::Duration;
+
+    struct Port;
+    impl Service for Port {
+        const ID: ServiceId = ServiceId {
+            name: "test.clock",
+            major: 1,
+        };
+        type Api = ();
+    }
+    let mut builder = KernelBuilder::with_service_channels();
+    builder
+        .register(Manifest::new("p").provides::<Port>(0), |ctx| {
+            ctx.publish::<Port>(Box::new(()))
+        })
+        .unwrap();
+    let kernel = builder.build();
+    kernel
+        .commit(kernel.prepare("app", &["p"]).unwrap())
+        .unwrap();
+    kernel
+        .service::<Port>("app")
+        .unwrap()
+        .call(|_, ctx| {
+            let ctx = ctx.with_timeout(Duration::from_secs(60));
+            let scope = ctx.task_scope().unwrap();
+            let count = || {
+                scope
+                    .request
+                    .inline
+                    .unwrap()
+                    .clock_waits
+                    .load(Ordering::Relaxed)
+            };
+            let mut cx = Context::from_waker(Waker::noop());
+            let mut watch = Box::pin(scope.wait_until(None));
+            assert!(watch.as_mut().poll(&mut cx).is_pending());
+            assert_eq!(count(), 0);
+            let due = Some(Instant::now() + Duration::from_secs(30));
+            let mut a = Box::pin(scope.wait_until(due));
+            let mut b = Box::pin(scope.wait_until(due));
+            assert!(a.as_mut().poll(&mut cx).is_pending());
+            assert!(a.as_mut().poll(&mut cx).is_pending());
+            assert!(b.as_mut().poll(&mut cx).is_pending());
+            assert_eq!(count(), 2);
+            drop(a);
+            assert_eq!(count(), 1);
+            drop(b);
+            assert_eq!(count(), 0);
+        })
+        .unwrap();
 }
