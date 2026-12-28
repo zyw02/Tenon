@@ -9,11 +9,15 @@ import tempfile
 from evidence import Report
 
 CASES = [
-    ("AsyncAdmission", r'k \in {"async","mixed","listener","hook"} THEN 6', r'k \in {"async","mixed","listener","hook","single"} THEN 6', "Serial is violated"),
-    ("AsyncAdmission", r'k \in {"async","mixed","listener","hook"} THEN 6', r'k \in {"async","listener","hook"} THEN 6', "DefaultWidth is violated"),
-    ("AsyncAdmission", r'k \in {"async","mixed","listener","hook"} THEN 6', r'k \in {"async","mixed"} THEN 6', "DefaultWidth is violated"),
+    ("AsyncAdmission", r'k \in {"async","mixed","listener","hook"}', r'k \in {"async","mixed","listener","hook","single"}', "Serial is violated"),
+    ("AsyncAdmission", r'k \in {"async","mixed","listener","hook"}', r'k \in {"async","listener","hook"}', "DefaultWidth is violated"),
+    ("AsyncAdmission", r'k \in {"async","mixed","listener","hook"}', r'k \in {"async","mixed"}', "DefaultWidth is violated"),
     ("AsyncAdmission", 'IF cap = 0 /\\ running = width', 'IF running = width', "Configured is violated"),
-    ("AsyncAdmission", "THEN width' = Initial", "THEN width' = width", "Temporal properties were violated"),
+    ("AsyncAdmission", "THEN Reset(Initial)", "THEN Reset(width)", "Temporal properties were violated"),
+    ("AsyncAdmission", "Min(2 * history, Safe(kind))", "Safe(kind)", "WarmBound is violated"),
+    ("AsyncAdmission", "/\\ width' = width + 1", "/\\ width' = goal", "Staged is violated"),
+    ("AsyncAdmission", "Hold ==\n    /\\ staging' = FALSE", "Hold ==\n    /\\ staging' = staging", "Stopped is violated"),
+    ("AsyncAdmission", "Reset(prior)", "Reset(width)", "Retreated is violated"),
     ("SenderBackpressure", "Cardinality(buffered) < capacity", "Cardinality(buffered) <= capacity", "Bound is violated"),
     ("SenderBackpressure", "IF busy THEN active \\ {i} ELSE active", "active", "Conservation is violated"),
     ("SenderBackpressure", "IF busy THEN @ ELSE @+1", "@+1", "ExactlyOnce is violated"),
