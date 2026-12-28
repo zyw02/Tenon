@@ -64,9 +64,9 @@ def run(work, options):
         elif options.events:
             import events
             images = events.build(dist)
-        elif options.static:
+        elif options.static or options.static_plugin:
             import static_source
-            images = static_source.build(dist)
+            images = static_source.build(dist, plugin=options.static_plugin)
         else:
             images = standard.build(dist)
         if options.standard_guests:
@@ -79,8 +79,8 @@ def run(work, options):
             exercise = activation.exercise
         elif options.events:
             exercise = events.exercise
-        elif options.static:
-            exercise = partial(static_source.exercise, transport=options.transport)
+        elif options.static or options.static_plugin:
+            exercise = partial(static_source.exercise, transport=options.transport, plugin=options.static_plugin)
         elif options.asymmetric:
             from asymmetric import exercise
         elif options.handoff or options.recovery:
@@ -129,7 +129,9 @@ if __name__ == "__main__":
     mode.add_argument("--events", action="store_true",
                       help="test per-peer event grants and replacement in the standard host")
     mode.add_argument("--static", action="store_true",
-                      help="exercise the kit's discovery-static plugin without a registry")
+                      help="exercise Bridge's built-in static inventory without a discovery plugin")
+    mode.add_argument("--static-plugin", action="store_true",
+                      help="check existing discovery-static deployments and hot replacement")
     mode.add_argument("--asymmetric", action="store_true",
                       help="vary controller and worker plugin counts independently of live hosts")
     mode.add_argument("--handoff", action="store_true",
@@ -140,7 +142,7 @@ if __name__ == "__main__":
                       help="launch kernel serve in six isolated Linux QEMU guests")
     mode.add_argument("--embedded", action="store_true", help="run the embedded typed host instead")
     parser.add_argument("--transport", choices=("tls", "wss"), default="tls",
-                        help="peer link transport with --static (default: tls)")
+                        help="peer link transport with --static or --static-plugin (default: tls)")
     parser.add_argument("--repeat", type=int, default=1, help="independent standard host trials")
     parser.add_argument("--partitions", action="store_true",
                         help="interrupt request, response and directory links on loopback")
@@ -152,10 +154,11 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="distributed-profile-") as directory:
         args = parser.parse_args()
         embedded = args.embedded or args.partitions or args.guests or args.fanout
-        if args.transport == "wss" and (not args.static or embedded):
-            parser.error("--transport wss requires the standard host with --static")
+        static = args.static or args.static_plugin
+        if args.transport == "wss" and (not static or embedded):
+            parser.error("--transport wss requires the standard host with --static or --static-plugin")
         if (args.repeat < 1 or ((embedded or args.standard_guests) and args.repeat != 1)
-                or (embedded and (args.standard or args.combined or args.activation or args.events or args.static
+                or (embedded and (args.standard or args.combined or args.activation or args.events or static
                                   or args.asymmetric or args.standard_guests or args.handoff or args.recovery))):
             parser.error("use --repeat N (N > 0) with the standard host and separate embedded tests")
         if args.report:

@@ -15,7 +15,7 @@ import standard as std
 SOURCE = "discovery-static"
 
 
-def build(dist):
+def build_source(dist):
     # Explicit selection ignores same-named files in the working directory.
     lab.cli("build", SOURCE, "--standard", "--dist", dist)
     image, _ = lab.package_files(dist, SOURCE)
@@ -25,9 +25,16 @@ def build(dist):
                "not in this SDK")
     std.reject(lambda: lab.cli("build", SOURCE, "--standard", "--src", "absent"),
                "cannot be combined")
+    return digest
+
+
+def build(dist, *, plugin=False):
     files = {name: std.SOURCES / f"{name}.rs" for name in ("controller", "agent", "ingress", "store", "reader")}
     files["site-provider"] = lab.ROOT / "sdk/interop/tests/site_provider.rs"
-    return {SOURCE: digest, **{name: lab.build(name, path, dist) for name, path in files.items()}}
+    images = {name: lab.build(name, path, dist) for name, path in files.items()}
+    if plugin:
+        images[SOURCE] = build_source(dist)
+    return images
 
 
 def check_wss_listener(work, identities, address):
@@ -56,7 +63,7 @@ def check_wss_listener(work, identities, address):
     raise RuntimeError("WSS listener accepted the direct Bridge TLS ALPN")
 
 
-def exercise(work, dist, images, report, number, *, transport="tls"):
+def exercise(work, dist, images, report, number, *, transport="tls", plugin=False):
     # No registry process. The only stable input is the operator's inventory.
     identities = work / "identities"
     subprocess.run(["sh", lab.ROOT / "bridge/verification/identities.sh", identities,
@@ -67,6 +74,8 @@ def exercise(work, dist, images, report, number, *, transport="tls"):
     addresses = std.ports()
     del addresses["registry"]
     hosts, stages = {}, []
+    expected_source = SOURCE if plugin else "bridge.discovery"
+    require((SOURCE in images) == plugin, images)
 
     def rows(peers):
         return [dict(id=p, incarnation=p + "-1",
@@ -75,9 +84,7 @@ def exercise(work, dist, images, report, number, *, transport="tls"):
     def config(name, peers, *, labels=False):
         p = std.profile(name, dict(addresses, registry="unused"), volume, identities)
         if name != "p1":
-            p["plugins"][0].update(id=SOURCE, name=SOURCE, config=dict(nodes=rows(peers)))
             bridge = p["bridge"]
-            bridge["source"] = SOURCE
             if transport == "wss":
                 bridge["transport"] = "wss"
             if labels:
@@ -92,16 +99,32 @@ def exercise(work, dist, images, report, number, *, transport="tls"):
                 for peer in bridge["peers"]:
                     peer["imports" if front else "exports"] = ["labels"]
                 p["plugins"][1:] = [std.row("reader") if front else std.row("site-provider", config=name)]
+            if plugin:
+                p["plugins"][0].update(id=SOURCE, name=SOURCE, config=dict(nodes=rows(peers)))
+                bridge["source"] = SOURCE
+            else:
+                require(p["plugins"].pop(0)["id"] == bridge.pop("source") == "inventory",
+                        "unexpected discovery fixture")
+                bridge["discovery"] = dict(kind="static", nodes=rows(peers))
         return p
 
     def load_source(h, entries):
         p = deepcopy(h.config)
-        p["plugins"][0]["config"] = dict(nodes=entries)
-        h.import_profile(p)
-        h.command("load", SOURCE)
-        h.config = p
+        if plugin:
+            p["plugins"][0]["config"] = dict(nodes=entries)
+            h.import_profile(p)
+            h.command("load", SOURCE)
+            h.config = p
+        else:
+            # Static inventory is part of the boot Profile. Change one
+            # entry host at a time, retaining the live providers and directory.
+            h.stop()
+            p["bridge"]["discovery"]["nodes"] = entries
+            h.import_profile(p)
+            h.config = p
+            h.start()
         std.until(h.network, lambda n: n["source"]["state"] == "applied" and
-                  n["source"]["plugin"] == SOURCE, "apply fixed inventory")
+                  n["source"]["plugin"] == expected_source, "apply fixed inventory")
 
     def stage(label, controllers, agents):
         require(len(controllers) <= len(agents), label)
@@ -113,8 +136,12 @@ def exercise(work, dist, images, report, number, *, transport="tls"):
             selected = set(status["selected"])
             require(("controller" in selected) == (name in controllers)
                     and ("agent" in selected) == (name in agents)
-                    and (SOURCE in selected) == (name != "p1")
+                    and (SOURCE in selected) == (plugin and name != "p1")
                     and "inventory" not in selected and "registry" not in selected, status)
+            if name == "p1":
+                require(selected == {"store"}, selected)
+            else:
+                require(status["bridge"]["source"]["plugin"] == expected_source, status["bridge"]["source"])
             observed[name] = dict(pid=status["pid"], plugins=sorted(selected))
         require(set(observed) == {*controllers, *agents, "p1"}, observed)
         views = {name: std.instance_map(hosts[name], len(agents)) for name in controllers}
@@ -170,9 +197,13 @@ def exercise(work, dist, images, report, number, *, transport="tls"):
         require(first.items() <= expanded.items(), expanded)
         std.check_edit(b, red, "w1")
         std.check_edit(a, blue, "w2", who="blue-one")
-        # Disable discovery on one live host. It may not retain stale routes.
-        a.command("remove", SOURCE)
-        std.until(a.network, lambda n: n["source"]["state"] == "waiting", "source withdrawn")
+        # With no peers the controller may not retain stale routes.
+        if plugin:
+            a.command("remove", SOURCE)
+            std.until(a.network, lambda n: n["source"]["state"] == "waiting", "source withdrawn")
+        else:
+            load_source(a, [])
+            a.ready()
         std.view(a, 0)
         before = std.count(b, first["w1"])
         std.reject(lambda: a.request({"Edit": False}, "shared"), "routing: Unavailable")
@@ -228,9 +259,10 @@ def exercise(work, dist, images, report, number, *, transport="tls"):
         for h in sites.values():
             h.kill()
     if report:
-        report_name = f"static-{number}.json" if transport == "tls" else f"static-wss-{number}.json"
+        prefix = "static-plugin" if plugin else "static"
+        report_name = f"{prefix}-{number}.json" if transport == "tls" else f"{prefix}-wss-{number}.json"
         lab.write_json(report / report_name, dict(sdk=lab.cli("sdk-id"), images=images,
-                       source=SOURCE, transport=transport, stages=stages, red=red, blue=blue, old=first, reloaded=fresh,
+                       source=expected_source, transport=transport, stages=stages, red=red, blue=blue, old=first, reloaded=fresh,
                        unplanned_writes=0, probes=[initial["probes"], cold["probes"], warm["probes"]],
                        watch=[v["revision"] for v in history], local="local-45", labels=labels))
     print(f"PASS {transport}: fixed inventory, cold affinity, isolation, withdrawal, reload, ordinary service",
