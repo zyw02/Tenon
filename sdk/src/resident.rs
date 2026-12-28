@@ -71,6 +71,11 @@ pub use plugin_macros::accessor;
 #[doc(hidden)]
 pub use plugin_macros::{event as __event, service as __service};
 
+#[doc(hidden)]
+pub trait __Provided {
+    type Service;
+}
+
 /// Application failures and kernel errors retain their original error type.
 pub type Result<T> = std::result::Result<T, ComponentError>;
 

@@ -1,5 +1,6 @@
 //! Normalize only the author's spelling. Keep the shared contract generators
 //! responsible for validation, signatures and all image metadata.
+use crate::binding;
 use proc_macro2::TokenStream;
 use quote::quote;
 use syn::{LitStr, Token, Type, parse::ParseStream, parse::Parser};
@@ -55,7 +56,13 @@ impl Kind {
                 prefix.extend(quote!(payload = (),));
             }
         }
-        Ok(quote!(#[#backend(#prefix #options)] #item))
+        let attribute = quote!(#[#backend(#prefix #options)]);
+        if matches!(self, Self::Service)
+            && let Ok(block) = syn::parse2::<syn::ItemImpl>(item.clone())
+        {
+            return binding::expand(block, attribute);
+        }
+        Ok(quote!(#attribute #item))
     }
 }
 

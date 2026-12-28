@@ -148,13 +148,13 @@
 "sdk/macros" = ["Cargo.toml"]
 "sdk/macros/src" = ["image.rs", "lib.rs"]
 "sdk/macros/entry" = ["Cargo.toml"]
-"sdk/macros/entry/src" = ["author_tests.rs", "calls.rs", "contracts.rs", "lib.rs", "plugin.rs", "tests.rs"]
+"sdk/macros/entry/src" = ["author_tests.rs", "binding.rs", "calls.rs", "contracts.rs", "lib.rs", "plugin.rs", "tests.rs"]
 "sdk/src" = ["accessor.rs", "affinity.rs", "affinity_rules.rs", "affinity_values.rs", "author.rs", "channel.rs", "classify.rs",
     "ctx.rs", "discovery.rs", "envelope.rs", "events.rs", "image.rs", "infrastructure.rs", "lib.rs",
     "logging.rs", "lookup.rs", "manifest.rs", "mixin.rs", "policy.rs", "property.rs",
     "registration.rs", "registry.rs", "resident.rs", "routing.rs", "routing_values.rs", "timer.rs"]
 "sdk/src/channel" = ["codec.rs", "events.rs", "fault.rs", "local.rs"]
-"sdk/tests" = ["accessors.rs", "auto_admission.rs", "channels.rs", "contexts.rs", "dispatch.rs",
+"sdk/tests" = ["accessors.rs", "auto_admission.rs", "bindings.rs", "channels.rs", "contexts.rs", "dispatch.rs",
     "effects.rs", "entry.rs", "envelope.rs", "events.rs", "fiber_control.rs", "groups.rs",
     "lifecycle.rs", "live_registry.rs", "local_channel.rs", "logger.rs", "lookup.rs",
     "peer_cycle.rs", "plugin_assembly.rs", "provisions.rs", "proxy.rs", "public.rs", "receivers.rs",

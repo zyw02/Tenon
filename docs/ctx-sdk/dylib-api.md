@@ -121,6 +121,14 @@ fn apply(ctx: _, config: Config) {
 
 `#[config]` 已使用 SDK 的 Serde 派生反序列化。已有的 `#[derive(plugin_sdk::serde::Deserialize)]` 和 `#[serde(crate = "plugin_sdk::serde")]` 组合仍可使用，两种写法选一种即可。已有文本插件可用 `ctx.config()` 或 `ctx.config_text()` 读取去掉引号的字符串。
 
+### 直接绑定实现
+
+`#[service("greeting")] impl Greeting` 生成 `GreetingService`、`GreetingClient` 和 `GreetingExt`。同一类型选择一个不带泛型的固有 `impl` 块。公开实例方法使用 `&self`，可在其后接收由宿主传入的 `&Ctx<'_, Call>`。方法可以同步或异步，可以返回 `Result<T>`、普通值 `T` 或省略返回值。后两种对应 `Result<T>` 和 `Result<()>`。方法名映射、版本、别名和调用方式沿用原有服务契约。
+
+动态库的 `#[plugin]` 入口可直接写 `ctx.provide(Greeting { prefix: "你好" })?`。局部变量由结构体字面量初始化或有明确的类型标注时，也可写 `ctx.provide(value)?`。工厂函数返回值可先写 `let value: Greeting = make_greeting();`。若宏无法从当前作用域确定类型，使用 `ctx.provide(GreetingService, value)?`。仅传入契约路径 `ctx.provide(GreetingService)?` 仍表示预留服务。
+
+使用 `plugin_sdk::prelude::*` 或显式导入 `plugin_sdk::Result`。动态库接口使用可编解码的数据。异步实现可以写 `&str` 或 `&[T]`，生成的契约和调用端分别使用 `String` 和 `Vec<T>`。异步参数和返回值由调用持有，可包含嵌套的元组、集合和可选值。内置插件的本地方法可以接收 `Arc<dyn Fn(u32) -> u32 + Send + Sync>` 或共享对象。跨动态库时不能通过 JSON 传递闭包或保留对象身份，需把可调用的能力定义为服务或事件。原有共享 `trait` 适用于多方共同维护的接口，装配时仍需保持服务键、版本、方法和签名一致。
+
 ### 常用写法
 
 以下写法用于动态库 `#[plugin]` 标注的入口或内联模块。宏也能识别子插件的上下文和 `isolate`、`extend`、`filter`、`intercept` 返回的视图。`on`、`once`、`plugin`、`inject` 和 `defer` 都可以接收闭包或函数路径。已有的泛型调用和函数指针可以继续使用后文列出的完整接口。
@@ -135,7 +143,7 @@ fn apply(ctx: _, config: Config) {
 | 等待监听器，或取第一个有效结果 | `ctx.parallel(Refresh, data).await?`、`ctx.bail(Before, data)?`、`ctx.serial(Recall, query).await?` |
 | 挂载带配置的子插件 | `ctx.plugin(start, value)?` 或 `ctx.plugin(\|child, cfg\| …, value)?` |
 | 随依赖启停并传配置 | `ctx.inject([A, B], start, value)?` 或 `ctx.inject([A, B], \|mut child, cfg\| async move { … }, value)?` |
-| 服务登记 | `ctx.provide(S, value)?` 直接提供，`ctx.provide(S)?` 预留，`ctx.provide(S, value, check)?` 设置就绪检查。后两种返回 `Provision<S>`。 |
+| 服务登记 | `ctx.provide(value)?` 可从标注的实现推导契约，`ctx.provide(S, value)?` 直接提供，`ctx.provide(S)?` 预留，`ctx.provide(S, value, check)?` 设置就绪检查。后两种返回 `Provision<S>`。 |
 | 隔离或替换服务 | `ctx.isolate(S)` 创建独立范围，`ctx.isolate(S, label)` 复用标签，`ctx.set(S, value)?` 替换自己的实现。 |
 | 注册异步资源与清理 | `ctx.effect(\|\| async { Ok(\|\| async { Ok(()) }) }).await?`，可在回调后传标签。仅登记退出动作可写 `ctx.defer(\|\| async { Ok(()) })`。 |
 | 等待异步 Hook | `ctx.waterfall(Wrap, id, \|\| async { … }).await?`，契约仍需 `asynchronous = true`。 |

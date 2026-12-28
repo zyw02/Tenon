@@ -4,6 +4,7 @@
 use plugin::Target;
 use proc_macro::TokenStream;
 
+mod binding;
 mod calls;
 mod contracts;
 mod plugin;

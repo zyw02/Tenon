@@ -213,6 +213,27 @@ pub trait Echo {
 <h4 id="handbook-plugins--宿主如何加载新接口">宿主如何加载新接口</h4>
 <p>构建工具将服务契约写入插件声明。首次加载 provider 或调用方时，宿主校验声明并登记契约。此后，使用同一服务键的插件必须声明相同的版本、方法和类型签名。</p>
 <p>登记契约与注册服务实现是两个不同的步骤。前者用于检查接口是否一致，后者决定由哪个对象处理请求。若先加载声明了必需依赖的调用方，宿主会先登记该契约，等 provider 注册服务后再启动调用方。</p>
+<h4 id="handbook-plugins--从实现直接生成服务接口">从实现直接生成服务接口</h4>
+<p>在动态库中，如果接口和实现由同一方维护，可以把 <code>#[service]</code> 写在 <code>impl</code> 上。例如，下面的插件把 <code>greet</code> 提供给已依赖 <code>greeting</code> 的调用方。</p>
+<div class="snippet"><div class="code-head">RUST<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-rust">use plugin_sdk::prelude::*;
+
+struct Greeting {
+    prefix: &amp;'static str,
+}
+
+#[service("greeting")]
+impl Greeting {
+    pub async fn greet(&amp;self, name: &amp;str) -&gt; String {
+        format!("{}，{name}！", self.prefix)
+    }
+}
+
+#[plugin(name = "greeting")]
+fn apply(ctx: _) {
+    ctx.provide(Greeting { prefix: "你好" })?;
+}
+</code></pre></div>
+<p>宏只导出这个 <code>impl</code> 块里的 <code>pub</code> 实例方法。构造函数、私有方法和 <code>pub(crate)</code> 方法留在插件内。要让某个公开方法只供本地使用，给它加上 <code>#[method(skip)]</code>。服务键仍由作者指定，版本默认是 <code>1.0</code>。调用方沿用 <code>ctx.greeting().greet(name).await?</code>，也可以继续使用自己的共享 <code>trait</code>。宿主在装配时核对契约。</p>
 <h3 id="handbook-plugins--2-实现并注册服务">2. 实现并注册服务</h3>
 <p>在 <code>api.rs</code> 所在目录创建 <code>echo.rs</code>，通过 <code>mod api;</code> 引入接口定义。以下代码是 provider 的完整实现。</p>
 <p><strong>sdk/interop/basic/echo.rs</strong></p><div class="snippet"><div class="code-head">RUST<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-rust">pub mod api;
@@ -8019,6 +8040,10 @@ fn apply(ctx: _, config: Config) {
 </code></pre></div>
 <p>没有配置且没有旧版默认文本时，入口按 <code>{}</code> 反序列化。显式传入的 <code>null</code>、空字符串、<code>"123"</code> 和数字 <code>123</code> 各自保留原类型。配置与类型不匹配时，本次启动失败。结构体配置直接传 JSON 对象，不要再把对象编码成字符串。</p>
 <p><code>#[config]</code> 已使用 SDK 的 Serde 派生反序列化。已有的 <code>#[derive(plugin_sdk::serde::Deserialize)]</code> 和 <code>#[serde(crate = "plugin_sdk::serde")]</code> 组合仍可使用，两种写法选一种即可。已有文本插件可用 <code>ctx.config()</code> 或 <code>ctx.config_text()</code> 读取去掉引号的字符串。</p>
+<h4 id="dylib-api--直接绑定实现">直接绑定实现</h4>
+<p><code>#[service("greeting")] impl Greeting</code> 生成 <code>GreetingService</code>、<code>GreetingClient</code> 和 <code>GreetingExt</code>。同一类型选择一个不带泛型的固有 <code>impl</code> 块。公开实例方法使用 <code>&amp;self</code>，可在其后接收由宿主传入的 <code>&amp;Ctx&lt;'_, Call&gt;</code>。方法可以同步或异步，可以返回 <code>Result&lt;T&gt;</code>、普通值 <code>T</code> 或省略返回值。后两种对应 <code>Result&lt;T&gt;</code> 和 <code>Result&lt;()&gt;</code>。方法名映射、版本、别名和调用方式沿用原有服务契约。</p>
+<p>动态库的 <code>#[plugin]</code> 入口可直接写 <code>ctx.provide(Greeting { prefix: "你好" })?</code>。局部变量由结构体字面量初始化或有明确的类型标注时，也可写 <code>ctx.provide(value)?</code>。工厂函数返回值可先写 <code>let value: Greeting = make_greeting();</code>。若宏无法从当前作用域确定类型，使用 <code>ctx.provide(GreetingService, value)?</code>。仅传入契约路径 <code>ctx.provide(GreetingService)?</code> 仍表示预留服务。</p>
+<p>使用 <code>plugin_sdk::prelude::*</code> 或显式导入 <code>plugin_sdk::Result</code>。动态库接口使用可编解码的数据。异步实现可以写 <code>&amp;str</code> 或 <code>&amp;[T]</code>，生成的契约和调用端分别使用 <code>String</code> 和 <code>Vec&lt;T&gt;</code>。异步参数和返回值由调用持有，可包含嵌套的元组、集合和可选值。内置插件的本地方法可以接收 <code>Arc&lt;dyn Fn(u32) -&gt; u32 + Send + Sync&gt;</code> 或共享对象。跨动态库时不能通过 JSON 传递闭包或保留对象身份，需把可调用的能力定义为服务或事件。原有共享 <code>trait</code> 适用于多方共同维护的接口，装配时仍需保持服务键、版本、方法和签名一致。</p>
 <h4 id="dylib-api--常用写法">常用写法</h4>
 <p>以下写法用于动态库 <code>#[plugin]</code> 标注的入口或内联模块。宏也能识别子插件的上下文和 <code>isolate</code>、<code>extend</code>、<code>filter</code>、<code>intercept</code> 返回的视图。<code>on</code>、<code>once</code>、<code>plugin</code>、<code>inject</code> 和 <code>defer</code> 都可以接收闭包或函数路径。已有的泛型调用和函数指针可以继续使用后文列出的完整接口。</p>
 <p>首参可以是契约名、导入的别名或路径，例如 <code>Ping</code> 或 <code>events::Ping</code>。<code>inject</code> 用列表表示依赖，列表中的服务全部就绪后才挂载。事件的载荷由 SDK 借用，调用后仍能使用原值。<code>publish</code> 向历史写入一条消息时会取得载荷的所有权。</p>
@@ -8056,7 +8081,7 @@ fn apply(ctx: _, config: Config) {
 </tr>
 <tr>
 <td>服务登记</td>
-<td><code>ctx.provide(S, value)?</code> 直接提供，<code>ctx.provide(S)?</code> 预留，<code>ctx.provide(S, value, check)?</code> 设置就绪检查。后两种返回 <code>Provision&lt;S&gt;</code>。</td>
+<td><code>ctx.provide(value)?</code> 可从标注的实现推导契约，<code>ctx.provide(S, value)?</code> 直接提供，<code>ctx.provide(S)?</code> 预留，<code>ctx.provide(S, value, check)?</code> 设置就绪检查。后两种返回 <code>Provision&lt;S&gt;</code>。</td>
 </tr>
 <tr>
 <td>隔离或替换服务</td>
@@ -9712,6 +9737,11 @@ pub fn apply(ctx: &amp;mut Ctx&lt;'_, Setup&gt;) -&gt; StartResult {
 <td>按契约访问服务</td>
 <td><code>ctx.memory.search(query)</code></td>
 <td>按需查询用 <code>ctx.get(MemoryService)?</code>。声明启动依赖后可直接调用 <code>ctx.memory().search(query).await?</code>。</td>
+</tr>
+<tr>
+<td>提供服务</td>
+<td><code>ctx.provide("greeting", value)</code></td>
+<td>动态库可在 <code>impl</code> 上写 <code>#[service("greeting")]</code>，再将结构体实例传给 <code>ctx.provide</code>。已有共享接口仍用 <code>ctx.provide(GreetingService, value)?</code>。</td>
 </tr>
 <tr>
 <td>生命周期</td>
