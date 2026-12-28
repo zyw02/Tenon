@@ -64,7 +64,8 @@ impl NodeDiscovery {
                 {
                     client::check_endpoint(server)?;
                     if let Some(name) = server_name {
-                        rustls::pki_types::ServerName::try_from(name.as_str())?;
+                        rustls::pki_types::ServerName::try_from(name.as_str())
+                            .map_err(|_| "invalid API name")?;
                     }
                     if !ca_file.is_absolute() || !token_file.is_absolute() {
                         return Err("Kubernetes credential paths must be absolute".into());
@@ -160,6 +161,13 @@ mod tests {
         assert!(source.requires_blocking_pool());
         source.validate("reader")?;
         assert!(source.validate("not a pod name").is_err());
+        let mut bad_name = profile.clone();
+        bad_name["cluster"]["server_name"] = json!("not a host");
+        assert!(
+            serde_json::from_value::<NodeDiscovery>(bad_name)?
+                .validate("reader")
+                .is_err()
+        );
         profile["local"] = json!("other");
         let other: NodeDiscovery = serde_json::from_value(profile)?;
         assert!(other.validate("reader").is_err());
