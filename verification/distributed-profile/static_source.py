@@ -92,18 +92,26 @@ def shared_bindings(a, b, volume, current, original, store):
     # Neither side may recreate it or accept stale writes. Direct reads
     # unrelated to bindings must stay available.
     before = {node: std.count(a, iid) for node, iid in current.items()}
-    with store.outage() if store else file_outage(volume):
-        errors = {
-            "lookup": std.classify(a, "Lookup", "directory-unavailable", "shared"),
-            "replay": std.classify(b, {"Replay": original}, "directory-unavailable", "shared"),
-            "claim": std.classify(a, {"Claim": current["w2"]}, "directory-unavailable", "outage"),
-        }
-        require(std.instance_map(b, len(current)) == current, "unbound service unavailable")
-        require({node: std.count(b, iid) for node, iid in current.items()} == before, "direct read")
-    require(b.request("Lookup", "shared") == {"Owner": original}, original)
-    require(a.request("Lookup", "outage") == {"Owner": None}, "phantom binding")
-    require({node: std.count(b, iid) for node, iid in current.items()} == before, "stale write")
-    return dict(winner=winner, outage=errors, outage_writes=0)
+
+    def check_fault(fault, key):
+        with fault:
+            errors = {
+                "lookup": std.classify(a, "Lookup", "directory-unavailable", "shared"),
+                "replay": std.classify(b, {"Replay": original}, "directory-unavailable", "shared"),
+                "claim": std.classify(a, {"Claim": current["w2"]}, "directory-unavailable", key),
+            }
+            require(std.instance_map(b, len(current)) == current, "unbound service unavailable")
+            require({node: std.count(b, iid) for node, iid in current.items()} == before, "direct read")
+        require(b.request("Lookup", "shared") == {"Owner": original}, original)
+        require(a.request("Lookup", key) == {"Owner": None}, "phantom binding")
+        require({node: std.count(b, iid) for node, iid in current.items()} == before, "stale write")
+        return errors
+
+    outage = check_fault(store.outage() if store else file_outage(volume), "outage")
+    result = dict(winner=winner, outage=outage, outage_writes=0)
+    if store:
+        result["missing_authority"] = check_fault(store.missing_authority(), "missing-authority")
+    return result
 
 
 def exercise(work, dist, images, report, number, *, transport="tls", plugin=False, store=None):

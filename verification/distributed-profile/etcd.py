@@ -128,6 +128,29 @@ class Etcd:
         finally:
             self.start()
 
+    @contextmanager
+    def missing_authority(self):
+        # Keep the endpoint reachable, withholding only the provisioning
+        # marker. Compare data, versions and revisions, including inventories.
+        def snapshot():
+            result = self.request("range", key=b64(self.prefix + "/"), range_end=b64(self.prefix + "0"))
+            if str(result["header"]["cluster_id"]) != self.cid or result.get("more"):
+                raise RuntimeError("incomplete binding snapshot")
+            return {row["key"]: row for row in result["kvs"]}
+
+        before = snapshot()
+        if before.pop(self.authority)["value"] != self.marker or not before:
+            raise RuntimeError("missing binding data before authority fault")
+        deleted = self.request("deleterange", key=self.authority)
+        try:
+            if int(deleted["deleted"]) != 1:
+                raise RuntimeError("expected to remove exactly one authority marker")
+            yield
+            if snapshot() != before:
+                raise RuntimeError("binding data changed or authority recreated without provisioning")
+        finally:
+            self.request("put", key=self.authority, value=self.marker)
+
     def records(self):
         # Both controller commands are blocked in the handoff fixture.
         # Inspect only persisted rows through etcd's read-only range API.
