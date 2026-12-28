@@ -11,7 +11,7 @@ shows Flash as the cheaper tool-calling model, so every case uses
 No live overlay inserts `mock-llm` or another scripted model. The credential is
 read from `DEEPSEEK_API_KEY` and injected only into B's official provider or an
 independent native baseline. Every A worker spec overrides the inherited value
-with `aios-m0-not-a-credential`. Credentials are not written to overlays,
+with `unified-adapter-m0-not-a-credential`. Credentials are not written to overlays,
 fixtures, source control, or this report.
 
 ## Executed live cases

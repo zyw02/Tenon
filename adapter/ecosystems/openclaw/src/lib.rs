@@ -6,12 +6,12 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use aios_adapter_dsh::{
+use serde_json::{Value, json};
+use unified_adapter_dsh::{
     DirectToolHost,
     contracts::{ContractDescriptor, MethodDescriptor},
 };
-use aios_adapter_interop::WorkerSpec;
-use serde_json::{Value, json};
+use unified_adapter_interop::WorkerSpec;
 
 pub const CORRELATION_TOOL: &str = "generate_correlation_id";
 
@@ -60,9 +60,12 @@ pub fn plugin_worker_spec(
                 openclaw_root.display().to_string(),
             ),
             ("AIOS_OPENCLAW_PLUGIN".into(), plugin.display().to_string()),
-            ("DEEPSEEK_API_KEY".into(), "aios-m0-not-a-credential".into()),
+            (
+                "DEEPSEEK_API_KEY".into(),
+                "unified-adapter-m0-not-a-credential".into(),
+            ),
         ]),
-        startup_timeout: aios_adapter_dsh::DEFAULT_STARTUP_TIMEOUT,
+        startup_timeout: unified_adapter_dsh::DEFAULT_STARTUP_TIMEOUT,
         pipe_stdio: false,
     }
 }
@@ -72,7 +75,7 @@ pub async fn start(
     plugin_spec: WorkerSpec,
     provider_spec: WorkerSpec,
     plugin_payload: Value,
-) -> aios_adapter_dsh::DshResult<DirectToolHost> {
+) -> unified_adapter_dsh::DshResult<DirectToolHost> {
     DirectToolHost::start(
         root,
         plugin_spec,
@@ -100,7 +103,10 @@ mod tests {
             Path::new("/openclaw"),
             Path::new("/plugin.ts"),
         );
-        assert_eq!(spec.env["DEEPSEEK_API_KEY"], "aios-m0-not-a-credential");
+        assert_eq!(
+            spec.env["DEEPSEEK_API_KEY"],
+            "unified-adapter-m0-not-a-credential"
+        );
     }
 
     #[test]

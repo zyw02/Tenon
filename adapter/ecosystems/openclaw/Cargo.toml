@@ -1,13 +1,13 @@
 [package]
-name = "aios-adapter-openclaw"
+name = "unified-adapter-openclaw"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
-aios-adapter-dsh = { path = "../dsh" }
-aios-adapter-interop = { path = "../../interop" }
+unified-adapter-dsh = { path = "../dsh" }
+unified-adapter-interop = { path = "../../interop" }
 serde_json.workspace = true
 
 [dev-dependencies]

@@ -6,9 +6,9 @@ mod common;
 
 use std::{path::PathBuf, process::Command};
 
-use aios_adapter_dsh::default_dsh_root;
 use common::{SdkClient, TestResult, assistant_text, tool_events};
 use serde_json::{Value, json};
+use unified_adapter_dsh::default_dsh_root;
 
 fn node_24() -> PathBuf {
     std::env::var_os("AIOS_NODE").map_or_else(

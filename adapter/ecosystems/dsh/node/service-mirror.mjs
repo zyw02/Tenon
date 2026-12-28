@@ -357,7 +357,7 @@ export async function createServiceMirror({
             };
             registrations.add(record);
             allCallerRegistrations.add(record);
-            return callerCtx.effect(() => record.dispose, `aios-dsh.${address}`);
+            return callerCtx.effect(() => record.dispose, `unified-adapter-dsh.${address}`);
           };
         } else {
           proxy[method] = async (...args) => {
@@ -682,7 +682,7 @@ export async function createServiceMirror({
     // fresh strict snapshot instead of trusting the payload.
     scheduleReport();
   }, { global: true });
-  ctx.effect(() => () => close(), 'aios-dsh.service-mirror');
+  ctx.effect(() => () => close(), 'unified-adapter-dsh.service-mirror');
   ready.resolve();
   endpoint = await connectEndpoint({
     ...connection,

@@ -499,7 +499,7 @@ adapter_checks() (
     cargo clippy --manifest-path "$manifest" --locked --workspace --all-targets -- -D warnings
     cargo test --manifest-path "$manifest" --locked --workspace --all-targets --no-fail-fast
     # Run only this slow scripted case. Other ignored cases require a paid model account.
-    cargo test --manifest-path "$manifest" --locked -p aios-adapter-dsh --test sdk-minimal-tool-bash \
+    cargo test --manifest-path "$manifest" --locked -p unified-adapter-dsh --test sdk-minimal-tool-bash \
         -- --ignored --exact scripted_bash_callback_exceeds_thirty_seconds | tee "$scratch/slow-case"
     grep -Fq 'test result: ok. 1 passed;' "$scratch/slow-case"
     "$AIOS_NODE" --test adapter/interop/node/test/*.test.mjs adapter/ecosystems/dsh/tests/fixtures/*.test.mjs

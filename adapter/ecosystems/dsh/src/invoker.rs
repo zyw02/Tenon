@@ -2,10 +2,10 @@
 
 use std::sync::Arc;
 
-use aios_adapter_interop::{BoxFuture, ContractInvoker, InteropError, RoutedCall};
 use kernel::Kernel;
 use plugin_sdk::ComponentError;
 use serde_json::{Value, json};
+use unified_adapter_interop::{BoxFuture, ContractInvoker, InteropError, RoutedCall};
 
 use crate::contracts::{
     ContractDescriptor, DshFsService, DshSystemPromptService, DshTerminalsService,
@@ -45,7 +45,7 @@ fn component(error: ComponentError) -> InteropError {
     }
 }
 
-fn arguments(call: &RoutedCall) -> aios_adapter_interop::Result<Vec<Value>> {
+fn arguments(call: &RoutedCall) -> unified_adapter_interop::Result<Vec<Value>> {
     call.payload
         .get("args")
         .and_then(Value::as_array)
@@ -53,7 +53,7 @@ fn arguments(call: &RoutedCall) -> aios_adapter_interop::Result<Vec<Value>> {
         .ok_or_else(|| failure("invalid_request", "DSH service call requires an args array"))
 }
 
-fn required(arguments: &[Value], index: usize) -> aios_adapter_interop::Result<Value> {
+fn required(arguments: &[Value], index: usize) -> unified_adapter_interop::Result<Value> {
     arguments.get(index).cloned().ok_or_else(|| {
         failure(
             "invalid_request",

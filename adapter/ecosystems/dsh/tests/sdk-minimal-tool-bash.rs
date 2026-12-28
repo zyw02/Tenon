@@ -8,13 +8,13 @@ use std::{
     time::Duration,
 };
 
-use aios_adapter_dsh::{
+use common::{SdkClient, TestResult, assistant_text, tool_events};
+use serde_json::{Value, json};
+use unified_adapter_dsh::{
     DshHost, ProviderWorkerOptions, SplitComponent, default_dsh_root, plugin_worker_spec,
     provider_worker_spec,
 };
-use aios_adapter_interop::CallOptions;
-use common::{SdkClient, TestResult, assistant_text, tool_events};
-use serde_json::{Value, json};
+use unified_adapter_interop::CallOptions;
 
 const FINAL_TEXT: &str = "AIOS_DSH_SCRIPTED_BASH_FINAL_51C2";
 const BASH_CONFIG_YAML: &str = "backendType: shell\n    timeoutMs: 300000\n    maxOutputChars: 16000\n    description: Run commands in a persistent bash shell.";
@@ -165,11 +165,11 @@ fn assert_bash_turn(notifications: &[Value]) {
 }
 
 async fn sdk_call(
-    worker: &aios_adapter_interop::WorkerHandle,
+    worker: &unified_adapter_interop::WorkerHandle,
     service: &str,
     method: &str,
     payload: Value,
-) -> Result<Value, aios_adapter_interop::InteropError> {
+) -> Result<Value, unified_adapter_interop::InteropError> {
     worker
         .call(service, "1", method, payload, CallOptions::default())
         .await
@@ -215,7 +215,7 @@ async fn scripted_bash_native_and_split_preserve_state_and_cleanup() -> TestResu
         .env("DSH_HOME", &native_home)
         .env("AIOS_DSH_ROOT", &dsh_root)
         .env("DSH_SYSTEM_PROMPT", "AIOS DSH M0 fixture")
-        .env("DEEPSEEK_API_KEY", "aios-m0-not-a-credential")
+        .env("DEEPSEEK_API_KEY", "unified-adapter-m0-not-a-credential")
         .env("AIOS_DSH_MOCK_BASH_COMMANDS", &commands)
         .env("AIOS_DSH_MOCK_REQUESTS_FILE", &native_requests)
         .env("AIOS_DSH_MOCK_FINAL_TEXT", FINAL_TEXT)

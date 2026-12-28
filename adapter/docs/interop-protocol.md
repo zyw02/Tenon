@@ -1,9 +1,10 @@
 # Adapter interop protocol 1
 
 Status: M0 implementation contract. This is an adapter-internal transport, not
-`aios-bridge/1`, S3, or Rutis protocol 5. The existing kernel bridge remains the
-node-to-node transport; this small leaf protocol fills its documented JS object
-reference and synchronous-return gap. Do not call the two protocols compatible.
+the kernel bridge protocol, S3, or Rutis protocol 5. The existing kernel bridge
+remains the node-to-node transport; this small leaf protocol fills its documented
+JS object-reference and synchronous-return gap. Do not call the two protocols
+compatible.
 
 ## Topology and channels
 

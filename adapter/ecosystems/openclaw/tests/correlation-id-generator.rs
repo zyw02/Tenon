@@ -10,15 +10,15 @@ use std::{
     time::Duration,
 };
 
-use aios_adapter_dsh::{ProviderWorkerOptions, default_dsh_root, provider_worker_spec};
-use aios_adapter_interop::CallOptions;
-use aios_adapter_openclaw::{
-    CORRELATION_TOOL, default_openclaw_root, mount_payload, plugin_worker_spec, start,
-    worker_script,
-};
 use common::{SdkClient, TestResult, assistant_text, tool_events};
 use regex::Regex;
 use serde_json::{Value, json};
+use unified_adapter_dsh::{ProviderWorkerOptions, default_dsh_root, provider_worker_spec};
+use unified_adapter_interop::CallOptions;
+use unified_adapter_openclaw::{
+    CORRELATION_TOOL, default_openclaw_root, mount_payload, plugin_worker_spec, start,
+    worker_script,
+};
 
 const FINAL_TEXT: &str = "AIOS_OPENCLAW_DIRECT_TOOL_FINAL";
 

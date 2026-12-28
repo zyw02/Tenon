@@ -2,8 +2,8 @@
 
 use std::time::Duration;
 
-use aios_adapter_interop::{CallOptions, Contract, InteropError, Method, WorkerHandle};
 use serde_json::{Value, json};
+use unified_adapter_interop::{CallOptions, Contract, InteropError, Method, WorkerHandle};
 
 use crate::contracts::{TOOL_FS_CONTRACTS, WORKER_MOUNT_CONTRACT};
 

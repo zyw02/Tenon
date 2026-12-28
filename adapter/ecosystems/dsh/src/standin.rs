@@ -2,11 +2,11 @@
 
 use std::sync::Arc;
 
-use aios_adapter_interop::{
-    Contract, Interop, Result as InteropResult, RoutedCall, current_request_id,
-};
 use plugin_sdk::{ComponentError, Result};
 use serde_json::{Value, json};
+use unified_adapter_interop::{
+    Contract, Interop, Result as InteropResult, RoutedCall, current_request_id,
+};
 
 use crate::contracts::{
     ContractDescriptor, DshFs, DshSystemPrompt, DshTerminals, DshToolRoot, DshTools,
@@ -22,7 +22,7 @@ pub fn interop_contract(descriptor: &ContractDescriptor) -> Contract {
         descriptor
             .methods
             .iter()
-            .map(|method| aios_adapter_interop::Method::new(method.name, method.sync))
+            .map(|method| unified_adapter_interop::Method::new(method.name, method.sync))
             .collect(),
     )
 }

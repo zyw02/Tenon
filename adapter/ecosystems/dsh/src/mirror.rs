@@ -12,15 +12,15 @@ use std::{
     },
 };
 
-use aios_adapter_interop::{
-    BoxFuture, Contract, ContractInvoker, Interop, InteropError, Method, Result as InteropResult,
-    RoutedCall, WorkerHandle,
-};
 use kernel::{Kernel, Target, TargetReport};
 use plugin_sdk::{host, prelude::*};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::Mutex as AsyncMutex;
+use unified_adapter_interop::{
+    BoxFuture, Contract, ContractInvoker, Interop, InteropError, Method, Result as InteropResult,
+    RoutedCall, WorkerHandle,
+};
 
 use crate::{
     contracts::{
@@ -791,7 +791,7 @@ mod tests {
         );
         let worker =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../interop/tests/fixtures/worker.mjs");
-        let spec = |cwd: &Path| aios_adapter_interop::WorkerSpec {
+        let spec = |cwd: &Path| unified_adapter_interop::WorkerSpec {
             program: node.clone(),
             args: vec![worker.display().to_string()],
             cwd: Some(cwd.to_path_buf()),
@@ -837,7 +837,7 @@ mod tests {
         );
         let worker =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../interop/tests/fixtures/worker.mjs");
-        let spec = |cwd: &Path| aios_adapter_interop::WorkerSpec {
+        let spec = |cwd: &Path| unified_adapter_interop::WorkerSpec {
             program: node.clone(),
             args: vec![worker.display().to_string()],
             cwd: Some(cwd.to_path_buf()),
@@ -882,7 +882,7 @@ mod tests {
         );
         let worker =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../interop/tests/fixtures/worker.mjs");
-        let spec = |cwd: &Path| aios_adapter_interop::WorkerSpec {
+        let spec = |cwd: &Path| unified_adapter_interop::WorkerSpec {
             program: node.clone(),
             args: vec![worker.display().to_string()],
             cwd: Some(cwd.to_path_buf()),

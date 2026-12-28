@@ -8,13 +8,13 @@ use std::{
     time::Duration,
 };
 
-use aios_adapter_dsh::{
+use common::{SdkClient, TestResult, assistant_text, tool_events};
+use serde_json::{Value, json};
+use unified_adapter_dsh::{
     DshFsService, DshHost, ProviderWorkerOptions, default_dsh_root, mirror::MirrorDirection,
     plugin_worker_spec, provider_worker_spec,
 };
-use aios_adapter_interop::CallOptions;
-use common::{SdkClient, TestResult, assistant_text, tool_events};
-use serde_json::{Value, json};
+use unified_adapter_interop::CallOptions;
 
 const MARKER: &str = "AIOS_DSH_TOOL_FS_MARKER_7F3A9C";
 const FINAL_TEXT: &str = "AIOS_DSH_SCRIPTED_MODEL_FINAL_91D2";
@@ -101,11 +101,11 @@ fn mounts(description: &Value) -> &[Value] {
 }
 
 async fn sdk_call(
-    worker: &aios_adapter_interop::WorkerHandle,
+    worker: &unified_adapter_interop::WorkerHandle,
     service: &str,
     method: &str,
     payload: Value,
-) -> Result<Value, aios_adapter_interop::InteropError> {
+) -> Result<Value, unified_adapter_interop::InteropError> {
     worker
         .call(service, "1", method, payload, CallOptions::default())
         .await
@@ -1046,7 +1046,7 @@ async fn native_sdk_minimal_baseline_uses_the_same_read_contract() -> TestResult
         .env("AIOS_DSH_MOCK_READ_PATH", &marker)
         .env("AIOS_DSH_MOCK_FINAL_TEXT", FINAL_TEXT)
         .env("AIOS_DSH_MOCK_REQUESTS_FILE", &requests_file)
-        .env("DEEPSEEK_API_KEY", "aios-m0-not-a-credential")
+        .env("DEEPSEEK_API_KEY", "unified-adapter-m0-not-a-credential")
         .env("DSH_SYSTEM_PROMPT", "AIOS DSH M0 fixture")
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())

@@ -3,7 +3,7 @@ import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-export const name = 'aios-dsh-mock-llm';
+export const name = 'unified-adapter-dsh-mock-llm';
 export const inject = ['llm'];
 
 function resolveScript(script) {
@@ -66,8 +66,8 @@ function toolCallChunks(script, callIndex = 0) {
   const bash = !custom && script.commands !== undefined;
   const name = custom ? script.calls[callIndex].name : bash ? 'bash' : 'read';
   const id = custom
-    ? `aios-dsh-direct-call-${callIndex}`
-    : bash ? `aios-dsh-bash-call-${callIndex}` : 'aios-dsh-read-call';
+    ? `unified-adapter-dsh-direct-call-${callIndex}`
+    : bash ? `unified-adapter-dsh-bash-call-${callIndex}` : 'unified-adapter-dsh-read-call';
   const args = JSON.stringify(custom
     ? script.calls[callIndex].arguments
     : bash ? { command: script.commands[callIndex] } : {

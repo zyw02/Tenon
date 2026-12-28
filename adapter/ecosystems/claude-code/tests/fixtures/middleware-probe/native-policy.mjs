@@ -1,6 +1,6 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 
-export const name = 'aios-claude-code-native-policy-fixture';
+export const name = 'unified-adapter-claude-code-native-policy-fixture';
 export const inject = ['tools'];
 
 /** Adapter-owned native downstream result used only by the middleware regression. */

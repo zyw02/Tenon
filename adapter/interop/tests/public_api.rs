@@ -8,11 +8,11 @@ use std::{
     time::Duration,
 };
 
-use aios_adapter_interop::{
+use serde_json::json;
+use unified_adapter_interop::{
     BoxFuture, CallOptions, Contract, ContractInvoker, Interop, Method, Result, RoutedCall,
     WorkerRevocation, WorkerRevocationListener, WorkerSpec, current_request_id,
 };
-use serde_json::json;
 
 struct EchoInvoker;
 

@@ -45,10 +45,10 @@ Rust DshHost + Kernel + interop supervisor
   method return.
 - B stdin/stdout remains native SDK JSON-RPC. Interop frames never use it.
 
-The adapter leaf protocol is not `aios-bridge/1`, S3, or Rutis protocol 5. It
-fills the existing Cordis bridge's documented JS object-reference and
-synchronous-return gap. See `docs/interop-protocol.md` for exact semantics and
-scope.
+The adapter leaf protocol is not the kernel bridge protocol, S3, or Rutis
+protocol 5. It fills the existing Cordis bridge's documented JS object-reference
+and synchronous-return gap. See `docs/interop-protocol.md` for exact semantics
+and scope.
 
 ## Verification
 

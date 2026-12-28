@@ -4,11 +4,11 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use aios_adapter_interop::{
-    CallOptions, Contract, Interop, Method, Result, RoutedCall, WorkerHandle, WorkerSpec,
-};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use unified_adapter_interop::{
+    CallOptions, Contract, Interop, Method, Result, RoutedCall, WorkerHandle, WorkerSpec,
+};
 
 fn fixture() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/worker.mjs")
@@ -931,7 +931,7 @@ async fn reexport_is_rejected_while_the_last_release_is_in_flight() -> Result<()
         .expect_err("a releasing reference cannot gain a new grant");
     assert_eq!(reexport.code(), "permission_denied");
     pending.await.map_err(|error| {
-        aios_adapter_interop::InteropError::new("internal", error.to_string())
+        unified_adapter_interop::InteropError::new("internal", error.to_string())
     })??;
     let invoke = interop
         .call_provider(reference_call_for(

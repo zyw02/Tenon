@@ -88,7 +88,7 @@ impl Drop for InteropInner {
                     // and still guarantees a kill after the owner has gone.
                     let worker = worker.clone();
                     let _ = std::thread::Builder::new()
-                        .name("aios-interop-drop-reaper".into())
+                        .name("unified-adapter-interop-drop-reaper".into())
                         .spawn(move || {
                             let mut child = worker.child.blocking_lock();
                             let _ = child.start_kill();

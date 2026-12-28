@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { connectEndpoint } from '../../../interop/node/endpoint.mjs';
 import { createValueCodec } from '../../../interop/node/proxy.mjs';
 
-export const name = 'aios-claude-code-direct-tool';
+export const name = 'unified-adapter-claude-code-direct-tool';
 export const inject = ['tools'];
 
 function invalidRequest(message) {
@@ -74,7 +74,7 @@ export async function apply(ctx, config = {}) {
     if (failure) throw failure;
   }
 
-  ctx.effect(() => () => disposeAll(), 'aios-claude-code-direct-tool.cleanup');
+  ctx.effect(() => () => disposeAll(), 'unified-adapter-claude-code-direct-tool.cleanup');
 
   function failureValue(error) {
     return {

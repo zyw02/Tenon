@@ -6,7 +6,7 @@ use std::{
     time::Duration,
 };
 
-use aios_adapter_interop::WorkerSpec;
+use unified_adapter_interop::WorkerSpec;
 
 pub const DEFAULT_STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -31,7 +31,10 @@ pub fn plugin_worker_spec(node: &Path, worker: &Path, cwd: &Path, dsh_root: &Pat
             ("AIOS_DSH_ROOT".into(), dsh_root.display().to_string()),
             // A never mounts a model provider. Do not inherit a live key when
             // the opt-in real-API test supplies one to the parent test process.
-            ("DEEPSEEK_API_KEY".into(), "aios-m0-not-a-credential".into()),
+            (
+                "DEEPSEEK_API_KEY".into(),
+                "unified-adapter-m0-not-a-credential".into(),
+            ),
         ]),
         startup_timeout: DEFAULT_STARTUP_TIMEOUT,
         pipe_stdio: true,
@@ -78,7 +81,10 @@ pub fn provider_worker_spec(options: ProviderWorkerOptions<'_>) -> WorkerSpec {
         env: HashMap::from([
             ("DSH_HOME".into(), dsh_home.display().to_string()),
             ("AIOS_DSH_ROOT".into(), dsh_root.display().to_string()),
-            ("DEEPSEEK_API_KEY".into(), "aios-m0-not-a-credential".into()),
+            (
+                "DEEPSEEK_API_KEY".into(),
+                "unified-adapter-m0-not-a-credential".into(),
+            ),
             ("DSH_SYSTEM_PROMPT".into(), "AIOS DSH M0 fixture".into()),
             (
                 "AIOS_DSH_MOCK_REQUESTS_FILE".into(),
@@ -129,7 +135,10 @@ mod tests {
         );
         assert_eq!(spec.args, ["/adapter/worker.mjs"]);
         assert!(spec.pipe_stdio);
-        assert_eq!(spec.env["DEEPSEEK_API_KEY"], "aios-m0-not-a-credential");
+        assert_eq!(
+            spec.env["DEEPSEEK_API_KEY"],
+            "unified-adapter-m0-not-a-credential"
+        );
         assert!(!spec.args.iter().any(|arg| arg == "--profile"));
     }
 }

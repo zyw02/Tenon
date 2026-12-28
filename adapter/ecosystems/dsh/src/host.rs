@@ -9,15 +9,15 @@ use std::{
     time::Duration,
 };
 
-use aios_adapter_interop::{
-    CallOptions, Contract, Interop, InteropError, Method, WorkerHandle, WorkerRevocation,
-    WorkerRevocationListener, WorkerSpec,
-};
 use kernel::{Kernel, Target, TargetReport};
 use plugin_sdk::host;
 use serde_json::{Value, json};
 use tokio::process::{ChildStdin, ChildStdout};
 use tokio::sync::Mutex;
+use unified_adapter_interop::{
+    CallOptions, Contract, Interop, InteropError, Method, WorkerHandle, WorkerRevocation,
+    WorkerRevocationListener, WorkerSpec,
+};
 
 use crate::{
     contracts::WORKER_MOUNT_CONTRACT,
@@ -72,7 +72,7 @@ impl SplitComponent {
         self,
         worker: &WorkerHandle,
         timeout: Duration,
-    ) -> Result<Value, aios_adapter_interop::InteropError> {
+    ) -> Result<Value, unified_adapter_interop::InteropError> {
         match self {
             Self::ToolFs => crate::tool_fs::mount(worker, timeout).await,
             Self::ToolBashPersistent => crate::tool_bash::mount(worker, timeout).await,
@@ -85,7 +85,7 @@ impl SplitComponent {
         self,
         worker: &WorkerHandle,
         timeout: Duration,
-    ) -> Result<(), aios_adapter_interop::InteropError> {
+    ) -> Result<(), unified_adapter_interop::InteropError> {
         match self {
             Self::ToolFs => crate::tool_fs::unmount(worker, timeout).await,
             Self::ToolBashPersistent => crate::tool_bash::unmount(worker, timeout).await,

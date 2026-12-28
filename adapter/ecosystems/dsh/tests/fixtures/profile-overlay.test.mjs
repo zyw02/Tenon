@@ -18,7 +18,7 @@ const cli = join(dshRoot, 'node_modules/@deepseek-ai/dsh/lib/bin.js');
 test('sdk-minimal overlay composes native B services and disables B tool-fs', {
   skip: existsSync(cli) ? false : 'DSH release is not installed',
 }, async () => {
-  const home = mkdtempSync(join(tmpdir(), 'aios-dsh-profile-'));
+  const home = mkdtempSync(join(tmpdir(), 'unified-adapter-dsh-profile-'));
   try {
     const overlay = join(fixtureDirectory, 'sdk-minimal.patch.yml');
     const result = spawnSync(process.execPath, [

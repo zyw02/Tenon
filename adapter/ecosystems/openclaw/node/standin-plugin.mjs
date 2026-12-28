@@ -2,7 +2,7 @@ import { existsSync, unlinkSync } from 'node:fs';
 import { connectEndpoint } from '../../../interop/node/endpoint.mjs';
 import { createValueCodec } from '../../../interop/node/proxy.mjs';
 
-export const name = 'aios-openclaw-direct-tool';
+export const name = 'unified-adapter-openclaw-direct-tool';
 export const inject = ['tools'];
 
 function invalidRequest(message) {
@@ -54,7 +54,7 @@ export async function apply(ctx, config = {}) {
     if (failure) throw failure;
   }
 
-  ctx.effect(() => () => disposeAll(), 'aios-openclaw-direct-tool.cleanup');
+  ctx.effect(() => () => disposeAll(), 'unified-adapter-openclaw-direct-tool.cleanup');
 
   const handlers = {
     'adapter.dsh.standin.describe': () => ({

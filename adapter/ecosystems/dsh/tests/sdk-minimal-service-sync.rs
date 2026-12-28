@@ -9,14 +9,14 @@ use std::{
     time::Duration,
 };
 
-use aios_adapter_dsh::{
-    DshHost, ProviderWorkerOptions, SplitComponent, default_dsh_root, plugin_worker_spec,
-    provider_worker_spec,
-};
-use aios_adapter_interop::CallOptions;
 use common::TestResult;
 use serde_json::{Value, json};
 use tokio::time::{sleep, timeout};
+use unified_adapter_dsh::{
+    DshHost, ProviderWorkerOptions, SplitComponent, default_dsh_root, plugin_worker_spec,
+    provider_worker_spec,
+};
+use unified_adapter_interop::CallOptions;
 
 fn manifest_path(relative: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join(relative)

@@ -12,11 +12,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "aios-adapter-claude-code"
+name = "unified-adapter-claude-code"
 version = "0.1.0"
 dependencies = [
- "aios-adapter-dsh",
- "aios-adapter-interop",
+ "unified-adapter-dsh",
+ "unified-adapter-interop",
  "regex",
  "serde_json",
  "tempfile",
@@ -24,10 +24,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "aios-adapter-dsh"
+name = "unified-adapter-dsh"
 version = "0.1.0"
 dependencies = [
- "aios-adapter-interop",
+ "unified-adapter-interop",
  "kernel",
  "plugin-sdk",
  "serde",
@@ -38,7 +38,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "aios-adapter-interop"
+name = "unified-adapter-interop"
 version = "0.1.0"
 dependencies = [
  "serde",
@@ -50,11 +50,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "aios-adapter-openclaw"
+name = "unified-adapter-openclaw"
 version = "0.1.0"
 dependencies = [
- "aios-adapter-dsh",
- "aios-adapter-interop",
+ "unified-adapter-dsh",
+ "unified-adapter-interop",
  "regex",
  "serde_json",
  "tempfile",

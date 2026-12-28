@@ -7,7 +7,7 @@ import { connectEndpoint } from "../endpoint.mjs";
 
 export class TestHost {
   static async create() {
-    const directory = await mkdtemp(join(tmpdir(), "aios-interop-node-"));
+    const directory = await mkdtemp(join(tmpdir(), "unified-adapter-interop-node-"));
     return new TestHost(directory);
   }
 

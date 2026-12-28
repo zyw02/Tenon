@@ -10,13 +10,13 @@ use std::{
     time::Duration,
 };
 
-use aios_adapter_dsh::{
+use common::{SdkClient, TestResult, assistant_text, tool_events};
+use serde_json::{Value, json};
+use unified_adapter_dsh::{
     DshHost, ProviderWorkerOptions, SplitComponent, default_dsh_root, plugin_worker_spec,
     provider_worker_spec,
 };
-use aios_adapter_interop::CallOptions;
-use common::{SdkClient, TestResult, assistant_text, tool_events};
-use serde_json::{Value, json};
+use unified_adapter_interop::CallOptions;
 
 const MARKER: &str = "AIOS_DSH_FS_LOCAL_REVERSE_MARKER_71C4";
 const FINAL_TEXT: &str = "AIOS_REAL_READ_DONE";

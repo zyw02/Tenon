@@ -19,7 +19,7 @@ async function collect(iterable) {
 }
 
 test('mock provider emits one read call and then the configured final text', async () => {
-  const directory = mkdtempSync(join(tmpdir(), 'aios-dsh-mock-'));
+  const directory = mkdtempSync(join(tmpdir(), 'unified-adapter-dsh-mock-'));
   try {
     const requestsFile = join(directory, 'requests.jsonl');
     let registration;
@@ -40,7 +40,7 @@ test('mock provider emits one read call and then the configured final text', asy
         finalText: 'The file was read.',
       },
     });
-    assert.equal(name, 'aios-dsh-mock-llm');
+    assert.equal(name, 'unified-adapter-dsh-mock-llm');
     assert.deepEqual(inject, ['llm']);
     assert.deepEqual(registration.providers, ['mock']);
 

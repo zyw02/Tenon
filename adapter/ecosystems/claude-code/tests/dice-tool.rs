@@ -10,16 +10,16 @@ use std::{
     time::Duration,
 };
 
-use aios_adapter_claude_code::{
-    DICE_TOOL, mount_payload, plugin_worker_spec, start, worker_script,
-};
-use aios_adapter_dsh::{
-    DirectToolRegistrationService, ProviderWorkerOptions, default_dsh_root, provider_worker_spec,
-};
-use aios_adapter_interop::CallOptions;
 use common::{SdkClient, TestResult, assistant_text, tool_events};
 use regex::Regex;
 use serde_json::{Value, json};
+use unified_adapter_claude_code::{
+    DICE_TOOL, mount_payload, plugin_worker_spec, start, worker_script,
+};
+use unified_adapter_dsh::{
+    DirectToolRegistrationService, ProviderWorkerOptions, default_dsh_root, provider_worker_spec,
+};
+use unified_adapter_interop::CallOptions;
 
 const FINAL_TEXT: &str = "AIOS_CLAUDE_MOD_DIRECT_TOOL_FINAL";
 

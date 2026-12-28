@@ -14,15 +14,15 @@ use std::{
     time::Duration,
 };
 
-use aios_adapter_interop::{
-    BoxFuture, CallOptions, Contract, ContractInvoker, Interop, InteropError, Method, RoutedCall,
-    WorkerHandle, WorkerRevocation, WorkerRevocationListener, WorkerSpec, current_request_id,
-};
 use kernel::{Kernel, Target};
 use plugin_sdk::{ComponentError, host, prelude::*};
 use serde_json::{Value, json};
 use tokio::process::{ChildStdin, ChildStdout};
 use tokio::sync::Mutex;
+use unified_adapter_interop::{
+    BoxFuture, CallOptions, Contract, ContractInvoker, Interop, InteropError, Method, RoutedCall,
+    WorkerHandle, WorkerRevocation, WorkerRevocationListener, WorkerSpec, current_request_id,
+};
 
 use crate::{
     contracts::{
@@ -65,7 +65,7 @@ impl DirectToolStandin {
         &self,
         method: &'static str,
         payload: Value,
-    ) -> aios_adapter_interop::Result<Value> {
+    ) -> unified_adapter_interop::Result<Value> {
         self.interop
             .call_remote(RoutedCall {
                 consumer: self.consumer.clone(),
@@ -123,7 +123,7 @@ struct DirectToolInvoker {
 impl DirectToolInvoker {
     fn service(
         &self,
-    ) -> aios_adapter_interop::Result<kernel::ServiceHandle<DirectToolRegistrationService>> {
+    ) -> unified_adapter_interop::Result<kernel::ServiceHandle<DirectToolRegistrationService>> {
         self.kernel
             .service::<DirectToolRegistrationService>(&self.scope)
             .ok_or_else(|| {
@@ -755,7 +755,7 @@ impl DirectToolHost {
         Ok(snapshot)
     }
 
-    pub fn reference_stats(&self) -> aios_adapter_interop::ReferenceStats {
+    pub fn reference_stats(&self) -> unified_adapter_interop::ReferenceStats {
         self.interop.reference_stats()
     }
 
