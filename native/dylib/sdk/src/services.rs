@@ -1374,6 +1374,7 @@ mod receipt_tests {
             },
             tx: Some(tx),
             bindings: vec![("data".into(), true)],
+            host_lookups: Vec::new(),
             cancellation: None,
             groups: vec![],
             discovered: vec![],
