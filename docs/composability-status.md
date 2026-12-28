@@ -1,5 +1,7 @@
 # 十一项准则的实现与验收
 
+[行为清单](../verification/contracts.toml)按下表编号各选一个可编译的运行时反例。本地按改动检查时保留这十一项、联合回归和所有受影响的用例。执行范围、完整复验及未完成项的处理见[验证指南](../verification/README.md#按变更选择检查)。
+
 [项目设计准则](architecture.md#项目设计准则)要求十一项能力同时成立。内核通过 `Kernel::set_target` 保存每个作用域的目标装配，通过统一 `Context` 追踪实例及其登记项。[三种配置的集成用例](../verification/native-composition/tests/product_profiles.rs)覆盖服务共享和局部切换。
 
 | 设计准则 | 底座行为 | 验收方法 |
@@ -21,7 +23,7 @@
 - **监听与定时器撤销（1、2、5、9）。** [并发快照](../tests/inline_events.rs)在一次性监听执行中再次枚举和调用旧快照，检查筛选时撤销、释放捕获对象与资源登记同步消失。[定时器](../sdk/tests/timers.rs)检查多方撤销只有一个成功、排队时撤销、繁忙重试和卸载取消。[局部上下文](../tests/ctx.rs)分别检查作用域关闭、最后一个强引用消失、任务完成、任务报错和执行器放弃任务时的登记状态，也检查一次性任务从列表消失后仍能完成当前回调。
 - **按调用解析注入配置（4、8、10）。** [原版对照](../verification/concurrency/cordis-sdk/compare.test.mjs)区分普通子插件、空依赖和同名依赖的重新声明。[受管调用](../sdk/cordis/tests/local.test.mjs)核对并发嵌套调用的注入来源、各自的拦截配置与实际排队数。
 - **服务满载时的等待与回收（1、4、5、6、9、11）。** [服务通道](../tests/scheduling.rs)覆盖无缓冲、条数或字节耗尽、同一轮转中的交接与取消、超时、撤权及作用域退出。顶层调用等待共享额度前归还目标名额，避免持有名额阻塞当前调用的下游。[任务组](../tests/task_scope.rs)走同一条准入路径。[SDK 测试](../sdk/tests/channels.rs)检查请求结果、队列峰值和拒绝计数，并保留显式快速失败对照。[JS 专用通道](../sdk/cordis/tests/delegated.test.mjs)检查待发请求的取消、顺序交接、撤权及最终回执。
-- **可重入实例的自动调节（1、4、9）。** [自动调节测试](../src/scheduling/service/window.rs)覆盖不同 CPU 并行度、声明上限、处理负载变化和串行下游回退。[双动态库联调](../sdk/interop/tests/backpressure.py)在不同 CPU 亲和性下复用同一对插件，通过逐项校验结果、首批并发和执行峰值，区分机器可用资源与产品显式预算。进程亲和性仅用于测试。插件启动不改系统配置。
+- **可重入实例的自动调节（1、4、9）。** [自动调节测试](../src/scheduling/service/window.rs)覆盖不同 CPU 并行度、声明上限、同步阻塞、单次长尾与整批延迟后的恢复、串行下游回退、连续收缩及慢服务持续积压时的再次试探。重试覆盖扩容前单批变慢、退避中单批缓存命中、历史样本不足、少量独立定时器、部分扩容、集中完成、请求先后次序变化和时间戳乱序。检查内存受限时停止额外预取，交接名额时保留限制，最后一个名额归还或取消后复位。[双动态库联调](../sdk/interop/tests/backpressure.py)在不同 CPU 亲和性下复用同一对插件，通过逐项校验结果、首批并发和执行峰值，区分机器可用资源与产品显式预算。进程亲和性仅用于测试。插件启动不改系统配置。
 - **调节期间的循环等待（1、4、9）。** [等待图](../src/scheduling/waits.rs)按实际调节后的名额判断互等。单元测试让两个服务双向调用，检查扩张后能借助空余名额继续执行、缩减保留必要名额、多次子调用只计一次占用，彻底互等时仍可检测。排空后删除动态容量记录。对应模型见 [CapacityWaits](../verification/CapacityWaits.tla)。
 - **跨进程调用（1、4、9）。** [桥接压力用例](../bridge/tests/pressure.rs)分别核对接收方受管等待及显式快速失败。服务配额耗尽与连接在途帧受限各自独立，分别验证取消、后续调用及连接计费归零。
 
@@ -96,7 +98,7 @@ Agent 动态库联调在进程外核对宿主映射、文件描述符、线程�
 ### 2026-12-24　纯异步服务的默认策略（前一轮）
 
 - [SDK 入口与具名服务](../sdk/tests/auto_admission.rs)检查自动判断、显式串行、产品预算、别名共享、等待取消与运行时装载。[动态库测试](../sdk/interop/tests/default_admission.py)在空宿主中核对实际同时进入同一实例的请求数、连续调用、制品身份和卸载。
-- [AsyncAdmission](../verification/AsyncAdmission.tla)检查六类处理器的安全上限、资源预算和排空。[内核用例](../tests/scheduling.rs)覆盖同步与异步接口混用、手动策略优先、事件收发方向及 CPU 起始值。动态库和内置模式沿用已验证的单一服务通道。
+- [AsyncAdmission](../verification/AsyncAdmission.tla)检查八类处理器的安全上限、资源预算、分段扩容、回退和排空。[内核用例](../tests/scheduling.rs)覆盖同步与异步接口混用、手动策略优先、事件收发方向及 CPU 起始值。[调节器用例](../src/scheduling/service/window.rs)检查服务历史的作用域、失效和异常快速回复。动态库和内置模式沿用同一服务通道。
 - 底座无法从方法签名推断业务状态能否交错更新。要求互斥的异步插件可在提供方声明 `scheduling = Scheduling::SINGLE`。同一实例一次只处理一项请求，不保证不同来源之间的全局先后顺序。委托给 JS 的通道保持授权额度。
 - 在 4 个逻辑 CPU 上用两版 SDK 构建相同的调用方和提供方动态库，均省略并发声明。示例宿主的测试入口统一放行 1,000 个独立请求，每个请求经 ctx 调用同一实例并异步等待 2 ms。两版交替运行 6 轮，各 6,000 个结果均正确。P95 时延中位数从 2,173.8 ms 降至 35.3 ms，最后完成时间从 2,286.6 ms 降至 35.9 ms，宿主进程峰值 RSS 从 11.43 MiB 增至 15.44 MiB。同一实例中的并发峰值从 1 增至 256。此结果只代表该插件负载。
 - 对照组将等待替换为 10 万次整数乘加，仍使用相同的单线程 Tokio 入口。1,000 个请求的最后完成时间中位数从 214.3 ms 降至 134.4 ms，两版方法内同时执行的峰值均为 1。另用原始控制台一次提交 1,000 次异步调用，固定宿主连续运行 50 轮，每次调用等待 10 ms，全部正确，最后卸载两份动态库后无残留映射。
@@ -116,7 +118,7 @@ Agent 动态库联调在进程外核对宿主映射、文件描述符、线程�
 - SDK 工作区通过 97 项测试，动态库宿主工作区通过 53 项测试。将源码包解压至独立目录后，使用同一套插件源码运行[两种构建方式的用例](../sdk/interop/tests/portable.rs)，10 项均通过。各组单独统计，包含交叉覆盖的行为。
 
 - 准则 1、2、3、4、5。插件只通过 [plugin-sdk](../sdk/Cargo.toml) 开发。运行中首次添加新服务时，[宿主检查](../sdk/interop/tests/discovery.py)对比宿主、SDK 和调用方的实例及制品，验证只编译新增提供方。[局部挂载](../sdk/interop/tests/async_features.py)和[子插件](../sdk/interop/tests/children.py)覆盖异步初始化、配置改变、撤回和重新授权。
-- 准则 6、7、8。通过 [服务组测试](../sdk/interop/tests/groups.py)检查成员顺序、具名授权、失败回退和清理时的原始绑定。[真实动态库测试](../sdk/interop/tests/public_hooks.py)覆盖事件、同步与异步 `waterfall`、裁决、替换和撤销。调用方在监听插件替换时保持原实例。
+- 准则 6、7、8。通过 [服务组测试](../sdk/interop/tests/groups.py)检查成员顺序、具名授权、失败回退和清理时的原始绑定。[内核公开接口](../tests/ctx.rs)验证隔离后的组为空，不能按下标取回成员。[动态库调用方](../sdk/interop/tests/group_consumer.rs)同时检查启动、子插件挂载和服务调用时的隔离，外层成员仍按原顺序可用。[真实动态库测试](../sdk/interop/tests/public_hooks.py)覆盖事件、同步与异步 `waterfall`、裁决、替换和撤销。调用方在监听插件替换时保持原实例。
 - 准则 9、10、11。两个[调用通道反例](../tests/local_channel.rs)分别禁止让多个任务组重复借用名额、私有服务绕过委托名额。使用[独立插件工厂](../sdk/interop/tests/replicas.py)检验同一份制品可装配 1、3、1 个处理实例。候选未提交前，旧实例的服务仍可用。清理错误阻止卸载，原依赖视图不用于新版本。
 - [接口检查](../sdk/interop/tests/context_surface.py)比较 Rust 公开方法名、使用阶段及异步声明，`get` 另外核对根模块和 prelude 的导出，并用[同源插件](../sdk/interop/tests/late_init.rs)调用。签名细节与 JS/TS 兼容边界见[开发手册](ctx-sdk/dylib-api.md)。模型、环境假设与实现范围见[初始化与依赖清理](reliability.md#动态库初始化与依赖清理)。
 - 准则 3、5、9、11。[单服务换版](../native/dylib/src/services.rs)区分启动所需的依赖和可选的运行时回调。[独立宿主](../sdk/interop/tests/lab.py)连续替换提供方 8 次，调用方的实例编号和库映射标识均保持不变。[初始化测试](../sdk/interop/tests/optional_init.py)在共享和独立线程两种模式下检查可选服务的到达与撤回、初始化失败回退以及清理动作只执行一次。[注册测试](../tests/ctx.rs)拒绝跨权限、跨注册和过期修订的更新。
@@ -132,7 +134,9 @@ Agent 动态库联调在进程外核对宿主映射、文件描述符、线程�
 
 ### 统一 SDK 与运行期间新增契约
 
+- [动态库直接挂载和隔离](../native/dylib/tests/fixtures/typed_lookup.rs)与[多服务及私有绑定](../sdk/interop/tests/scoped_feature.rs)覆盖无显式可选依赖时的激活、撤回、恢复和拒绝授权。[开发会话](../host/tests/commands.rs)通过真实编译器验证引用文件变更、编译和启动失败、继续调用旧实例、成功替换与停机清理。
 - [作用域内发现](../tests/ctx.rs)验证当前调用不能跨作用域解析服务、枚举自身或读取组成员。[按名称查询](../sdk/tests/lookup.rs)对照 SDK 和内核命名客户端，验证具名依赖、服务组和自身导出都能阻止作用域或通配授权下的回退，同时保留显式默认绑定和其他名称。
+- [动态库强类型查询和隔离](../native/dylib/tests/fixtures/typed_lookup.rs)及[装配回归](../native/dylib/tests/services.rs)覆盖无需显式可选依赖的按需读取、局部挂载、撤回、恢复、限制授权和契约冲突。
 - [相同源码验证](../sdk/interop/tests/portable.rs)和[动态库验证](../sdk/interop/tests/lab.py)共用插件入口、服务、事件和 Hook 定义。内置和动态库两种构建下均验证审批拒绝与正常执行。新增主题、阶段化 Hook 和服务随批准的插件交付。[Echo](../sdk/interop/basic/echo.rs) 在内置测试宿主和未预编译业务契约的动态库宿主均返回 `hello`。
 - [按名发现验证](../sdk/interop/tests/discovery.py)在调用方启动后生成随机契约。提供方调用一次编译器，宿主、SDK 和原调用方的文件摘要、修改时间与 inode 均不变。覆盖专用回调通道、直接调用、同一服务换版、撤回、恢复和默认拒绝。[混合装配](../native/dylib/tests/services.rs)覆盖内置调用方发现及撤回动态库服务。
 - [SDK 服务查询](../sdk/tests/lookup.rs)和[动态库查询](../sdk/interop/tests/lookup.rs)对照 `ctx.get(name)` 与 `ctx.get(Service)`。已声明的依赖使用声明的绑定，隔离、缺失或撤回时不会绕过原绑定查询其他提供方。通用调用方可以直接按名查询获准的增量服务，无需先列目录。

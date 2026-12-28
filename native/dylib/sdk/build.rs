@@ -4,6 +4,7 @@ use ring::digest::{Context, SHA256};
 use std::{env, fs, path::PathBuf, process::Command};
 
 fn main() {
+    println!("cargo:rustc-check-cfg=cfg(plugin_sdk_runtime)");
     let rustc = env::var("RUSTC").unwrap();
     let target = env::var("TARGET").unwrap();
     let query = |args: &[&str]| {
@@ -50,6 +51,16 @@ fn main() {
         PathBuf::from("build.rs"),
     ];
     if env::var_os("CARGO_FEATURE_SERVICES").is_some() {
+        println!("cargo:rerun-if-env-changed=PLUGIN_PORTABLE_HOST");
+        if env::var_os("PLUGIN_PORTABLE_HOST").is_some() {
+            println!("cargo:rustc-cfg=plugin_sdk_runtime");
+            hash.update(b"prepared-runtime\0");
+        } else {
+            // Direct ABI consumers still get the entry macro from this crate.
+            for file in ["lib.rs", "plugin.rs", "calls.rs"] {
+                inputs.push(PathBuf::from("../../../sdk/macros/entry/src").join(file));
+            }
+        }
         inputs.push(PathBuf::from("src/services.rs"));
         inputs.push(PathBuf::from("src/events.rs"));
         inputs.push(PathBuf::from("src/scope.rs"));
@@ -65,7 +76,6 @@ fn main() {
         inputs.push(PathBuf::from("src/provision.rs"));
         inputs.push(PathBuf::from("src/effects.rs"));
         inputs.push(PathBuf::from("../../../sdk/macros/src/lib.rs"));
-        inputs.push(PathBuf::from("../../../sdk/macros/src/plugin.rs"));
         inputs.push(PathBuf::from("../../../sdk/macros/src/image.rs"));
         inputs.push(PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap()).join("../Cargo.lock"));
     }

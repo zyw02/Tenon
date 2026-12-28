@@ -4,6 +4,8 @@
 
 两种构建模式下，`ctx.plugin` 挂载子插件，`ctx.inject` 按依赖启停局部功能，`ctx.isolate` 隔离服务，`ctx.set` 更新实现，`ctx.effect` 登记清理。独立交付时请查阅[阶段和返回值](developer.html#dylib-api--局部挂载与清理)。
 
+**编写动态库时**，在 `#[plugin]` 的入口或内联模块中直接写 `ctx.on(Ping, handler)`、`ctx.emit(Ping, value)` 和 `ctx.inject([MemoryService], apply)`。回调需要调用上下文时，写 `ctx.on(Ping, |ctx, value| …)`。下文的显式泛型和 `on_with_ctx` 等方法仍可用于宏外代码及内置插件。详见[动态库常用写法](developer.html#dylib-api--常用写法)。
+
 跨节点调用沿用本地接口，宿主负责[节点装配](sdk.md#sdk-11)与[事件转发](sdk.md#sdk-12)。
 
 <a id="ctx-01"></a>
@@ -244,7 +246,7 @@ let local = ctx.fiber();
 
 ### ctx.config_as
 
-`let config = ctx.config_as::<Config>()?;` 将 JSON 配置读成实现了 `DeserializeOwned` 的类型。类型不匹配时返回错误。动态库的根插件读取 profile 配置，子插件读取本次挂载时解析出的配置。
+`let config = ctx.config_as::<Config>()?;` 将 JSON 配置读成实现了 `DeserializeOwned` 的类型。类型不匹配时返回错误。动态库的根插件读取 profile 配置，子插件读取本次挂载时解析出的配置。动态库的 `#[plugin]` 入口也可以把配置类型写在 `apply` 的第二个参数上。
 
 内置 SDK 需要启用 `wire`。两种模式都能读取 `plugin_sdk::Value` 和 `String`。字符串 `"123"` 保持为字符串，数字 `123` 仍是数字，空字符串和 `null` 也能区分。没有 JSON 或文本配置时，默认读取空对象 `{}`。直接传入 Rust 结构体时，用 `ctx.config_snapshot::<C>()` 取得对应类型的值。
 
@@ -341,7 +343,7 @@ pub fn isolate<S: Service>(&mut self, label: Option<ScopeLabel>) -> Ctx<'_, Setu
 pub fn isolate<S: Service>(&self, label: Option<ScopeLabel>) -> Ctx<'_, Call>
 ~~~
 
-隔离单项服务。隔离视图不向父级回退查找该服务。内置 Rust 插件通过原有导入键选择隔离实现时，仍保留该导入的注入值和拦截配置。只有局部 `ctx.inject` 重新声明该服务时，才会遮蔽父级注入值。
+隔离单项服务。动态库在当前作用域使用宿主已批准的增量服务契约时，无需另写 `optional`。隔离视图不向父级回退查找该服务。内置 Rust 插件通过原有导入键选择隔离实现时，仍保留该导入的注入值和拦截配置。只有局部 `ctx.inject` 重新声明该服务时，才会遮蔽父级注入值。
 
 **参数**
 
@@ -440,20 +442,22 @@ let limits = ctx.resolve_intercept::<SearchPolicy>()?;
 
 | 写法 | 返回值 | 使用条件 |
 |---|---|---|
-| `ctx.get("memory")?` | `Option<DynamicService<'_>>` | 启动阶段仅查声明依赖。调用阶段可按授权发现新服务。动态库自动生成编解码器，内置模式需启用 `wire` 并为已声明的服务生成 `wire` 契约。 |
+| `ctx.get("memory")?` | `Option<DynamicService<'_>>` | 启动阶段仅查已装配的绑定。调用阶段可按授权发现新服务。动态库自动生成编解码器，内置模式需启用 `wire` 并为已声明的服务生成 `wire` 契约。 |
 | `ctx.get(MemoryService)?` | `Option<MemoryClient<'_>>` | 传入服务宏生成的契约标记。两种模式均支持启动、调用和清理。清理时只访问原实例已经绑定的依赖。 |
 
 **清理时访问依赖。** `defer_async` 可以使用 `ctx.get(MemoryService)?` 查询已绑定的服务并等待其异步方法。`get_named` 和 `get_group` 分别沿用原来的名称和成员顺序。清理时不能通过字符串发现新服务。动态库在初始化完成前回滚时尚未移交依赖，此时应允许服务不可用，并完成本地清理。
 
-**已知接口**　声明 `inject(MemoryService)` 后可以直接调用 `ctx.memory().search(query)`。声明 `optional(MemoryService)` 时用 `ctx.get(MemoryService)?` 检查服务是否存在。未声明且无访问权限的强类型查询会返回错误。
+**已知接口**　动态库通过 `ctx.get(MemoryService)?` 查询当前可用的服务。对[当前作用域内可见的增量服务](developer.html#handbook-runtime--按需查询服务)，无需另写 `optional(MemoryService)`。缺失或不可见时返回 `None`。若整个插件都依赖此服务，声明 `inject(MemoryService)` 后直接调用 `ctx.memory().search(query).await?`。
 
-**按名称查询**　先查调用方声明的默认依赖。可选依赖缺失或被隔离时返回 `None`，不会回退到其他实现。若同一个键对应多个主版本，需传入契约标记。具名实现和组分别使用 `ctx.get_named` 和 `ctx.get_group`。未声明的增量服务只在产品通过 `discover` 授权且服务可用时返回代理，其余情况返回 `None`。
+**隔离后挂载**　动态库在 `apply` 中登记私有实现后，当前启动视图还看不到它。在同一隔离视图上通过 `inject` 挂载的子插件启动时，`child.get(MemoryService)?` 和 `child.get("memory")?` 都能读取该私有绑定。若在子插件内再次隔离到一个新标签，查询返回 `None`，不会回退到上层服务。内置模式在登记私有实现后可立即通过同一隔离视图访问，见[隔离同名服务](quickstart.md#3-隔离同名服务)。
+
+**按名称查询**　先查调用方声明的默认依赖。可选依赖缺失或被隔离时返回 `None`，不会回退到其他实现。若同一个键对应多个主版本，需传入契约标记。具名实现和组分别使用 `ctx.get_named` 和 `ctx.get_group`。动态库默认可查询作用域内可见的增量服务。宿主可用 `discover` 限定范围，空数组关闭发现。
 
 ~~~rust
 let Some(memory) = ctx.get("memory")? else {
     return Ok(None);
 };
-let result = memory.call("search", plugin_sdk::Value::from("AIOS")).await?;
+let result = memory.call("search", plugin_sdk::Value::from("project")).await?;
 Ok(Some(result))
 ~~~
 
@@ -1105,7 +1109,7 @@ pub async fn inject<S: Dependencies>(
 ) -> Result<Fiber>
 ~~~
 
-按依赖启停同步局部插件。`ctx.inject::<()>(apply)` 对应 Cordis 的 `ctx.inject([], apply)`，无需等待服务。单个服务可以写成 `MemoryService` 或 `(MemoryService,)`。
+按依赖启停同步局部插件。动态库使用与 `ctx.get` 相同的已批准增量契约，直接挂载即可。提供方撤下时撤销局部功能，恢复后重新挂载。`ctx.inject::<()>(apply)` 对应 Cordis 的 `ctx.inject([], apply)`，无需等待服务。单个服务可以写成 `MemoryService` 或 `(MemoryService,)`。
 
 **参数**
 
@@ -1317,7 +1321,7 @@ pub async fn on<E: Event>(
 ) -> Result<Fiber>
 ~~~
 
-登记持续监听器。回调只收输入，需要读取监听方身份时改用 `on_with_ctx`。
+登记持续监听器。动态库 `#[plugin]` 中可直接写 `ctx.on::<E>(|ctx, input| …)?` 读取监听方身份，详见[动态库常用写法](developer.html#dylib-api--常用写法)。内置构建或宏外代码需要同时接收上下文和输入时使用 `on_with_ctx`。
 
 **参数**
 
@@ -2615,16 +2619,21 @@ debounce<F extends (...args: any[]) => any>(callback: F, delay: number): Schedul
 
 ### Cordis 与 Rust 接口对照
 
-以下以[快速入门中的自定义服务](quickstart.md) `memory` 为例。装配提供方并声明依赖后，调用方才能按契约使用该服务。
+以下以[动态库示例](developer.html#handbook-runtime--动态启停记忆召回)中的 `memory` 服务为例。按需查询或局部挂载时，作用域内可发现的增量服务无需另写依赖声明。
 
-| Cordis 插件 | Rust 插件 | 接口说明 |
+| Cordis 插件 | Rust 动态库的 `#[plugin]` 内联模块 | 接口说明 |
 |---|---|---|
-| `ctx.provide('memory', store)` | `ctx.provide::<MemoryService>(Store)?` | 字符串键对应共享契约，需单独撤回时用带句柄版本 |
-| `ctx.memory.search(q)` | `ctx.memory().search(q)?` | Rust 需导入生成的扩展 trait，异步方法加 await |
-| `ctx.get('memory')` | `ctx.get("memory")?` | Rust 返回当前调用的服务代理或 `None`，需要授权，不开放 `strict = false` |
-| `ctx.inject(['memory'], apply)` | `ctx.inject::<MemoryService>(apply)?` | 右侧为启动阶段，调用阶段需 await |
-| `ctx.isolate('memory')` | `ctx.isolate::<MemoryService>(None)` | 两端均有独立服务域，标签类型不同 |
-| `ctx.on(name, fn)` | `ctx.on::<E>(handler)?` | Rust 模式由事件契约固定 |
+| `ctx.provide('memory', store)` | `ctx.provide(MemoryService, Store)?` | 字符串键对应共享契约，需单独撤回时用带句柄版本 |
+| `ctx.memory.search(q)` | `ctx.memory().search(q).await?` | 导入 `MemoryExt`，在声明了启动依赖的插件或 `ctx.inject` 回调中调用 |
+| `ctx.get('memory')` | `ctx.get("memory")?` 或 `ctx.get(MemoryService)?` | 前者按名查询，后者返回强类型客户端。不可见时均返回 `None`，不开放 `strict = false` |
+| `ctx.inject(['memory'], apply)` | `ctx.inject([MemoryService], apply)?` | 右侧为启动阶段，调用阶段需 await |
+| `ctx.isolate('memory')` | `ctx.isolate(MemoryService)` | 两端均有独立服务域，标签类型不同 |
+| `ctx.set('memory', other)` | `ctx.set(MemoryService, other)?` | 更新当前挂载自己的单实例实现 |
+| `ctx.on('ping', fn)` | `ctx.on(Ping, handler)?` | 事件契约决定派发方式 |
+| `ctx.once('ping', fn, true)` | `ctx.once(Ping, handler, true)?` | 优先执行，最多一次 |
+| `ctx.emit('ping', id)` | `ctx.emit(Ping, id)?` | 通知借用数据，调用后仍可使用 `id` |
+| `await ctx.serial('reader/recall', query)` | `ctx.serial(Recall, query).await?` | 没有处理结果时返回 `None` |
+| `ctx.logger('reader')` | `ctx.logger("reader")` | 使用指定名称记录日志 |
 | `ctx.registry` | `ctx.registry()` | JS 按插件查询运行对象，Rust 按 UID 查询直接子登记快照 |
 
 原生 JS 调用是否进入 AIOS 通道，取决于宿主为哪个作用域建立了路由。详见[服务调用与通信](sdk.md#sdk-08)。

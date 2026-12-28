@@ -7,6 +7,14 @@ use std::sync::{
 };
 const VERSION: &str = env!("VERSION");
 
+// A direct publish inside #[plugin] would infer emits(Audit) and defeat this probe.
+fn check_observe_only(ctx: &Ctx<'_, Call>, id: u64) -> Result<()> {
+    if ctx.publish::<Audit>(id).is_ok() {
+        return Err("observe grant allowed publication".into());
+    }
+    Ok(())
+}
+
 #[plugin(
     name = "late-listener",
     observes(Audit, Notify),
@@ -17,9 +25,7 @@ pub fn apply(ctx: &mut Ctx<'_, Setup>) -> StartResult {
     let audit = Arc::new(AtomicUsize::new(0));
     let seen = audit.clone();
     ctx.on_with_ctx::<Audit>(move |ctx, id| {
-        if ctx.publish::<Audit>(*id).is_ok() {
-            return Err("observe grant allowed publication".into());
-        }
+        check_observe_only(ctx, *id)?;
         seen.fetch_add(1, Ordering::Relaxed);
         Ok(())
     })?;

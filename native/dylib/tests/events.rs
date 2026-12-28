@@ -376,3 +376,47 @@ async fn a_denied_or_repeated_next_does_not_repeat_the_operation() -> Result<()>
     unload(&app.k, &app.h);
     Ok(())
 }
+
+#[tokio::test]
+async fn compact_handlers_share_the_existing_event_and_lifecycle_paths() -> Result<()> {
+    let lab = Lab::new();
+    let path = lab.build("compact.rs", "compact");
+    let (business, mut cmd) = lab.compiler("compact.rs", "business");
+    assert!(
+        cmd.args(["--cfg", "business_ctx"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let h = Host::new(BUDGET, 4, WAIT)?;
+    let mut b = host::builder();
+    let mut d = description();
+    // Notify is explicit. The image registers Record before Audit,
+    // but the inferred descriptor must still match Audit then Record.
+    d.observes.insert(0, topic::<Notify>("parallel"));
+    d.emits = vec![
+        topic::<Around>("waterfall_async"),
+        topic::<Audit>("emit"),
+        topic::<Record>("emit"),
+    ];
+    d.hooks.truncate(1);
+    let registration = contracts()
+        .resolve("bridge", d)?
+        .register_async(&mut b, &h)?;
+    let deployment = registration.select(SCOPE, artifact(&path, ""));
+    let shadowed = registration.select(SCOPE, artifact(&business, ""));
+    let k = b.build();
+    for deployment in [&deployment, &deployment, &shadowed] {
+        k.set_target_async(SCOPE, Target::new(&[deployment.selection()]))
+            .await?;
+        {
+            let handle = k.service::<PortService>(SCOPE).unwrap();
+            let port = PortService::bind(&handle);
+            assert_eq!(port.attempt(1).await?, "wrapped:11");
+            assert_eq!(port.attempt(2).await?, "wrapped:12");
+        }
+        k.set_target_async(SCOPE, Target::new(&[])).await?;
+    }
+    unload(&k, &h);
+    Ok(())
+}

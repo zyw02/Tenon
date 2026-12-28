@@ -19,7 +19,7 @@ const MAX_CONTRACTS: usize = 1024;
 // names, with a process-wide bound. Shapes stay owned by their host catalog.
 static NAMES: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
 
-fn base(key: &str) -> &str {
+pub(super) fn base(key: &str) -> &str {
     key.split_once('#').map_or(key, |(key, _)| key)
 }
 
@@ -32,11 +32,15 @@ pub(super) fn compatible(a: &Shape, b: &Shape) -> bool {
 
 // Only approved descriptors and product-selected addresses may enter this
 // bounded table. A plugin cannot allocate permanent names from a request.
-fn intern(keys: &[&str]) -> Result<Vec<&'static str>> {
+fn intern(keys: &[&str], mode: super::Resolution) -> Result<Vec<&'static str>> {
     let mut names = NAMES.lock().expect("incremental service names");
+    // Callers reject duplicate keys before reaching the process-wide table.
     let needed = keys.iter().filter(|key| !names.contains(key)).count();
     if names.len() + needed > MAX_CONTRACTS {
         return Err("incremental service contract capacity exhausted".into());
+    }
+    if mode == super::Resolution::Preview {
+        return Ok(Vec::new());
     }
     Ok(keys
         .iter()
@@ -69,7 +73,11 @@ impl Catalog {
             .any(|name| base(name) == key)
     }
 
-    pub(super) fn resolve(&self, shapes: &[&Shape], allow_new: bool) -> Result<Vec<Arc<Contract>>> {
+    pub(super) fn resolve(
+        &self,
+        shapes: &[&Shape],
+        mode: super::Resolution,
+    ) -> Result<Vec<Arc<Contract>>> {
         let mut known = self.0.lock().expect("incremental contracts");
         let mut seen = BTreeMap::new();
         for shape in shapes {
@@ -92,7 +100,7 @@ impl Catalog {
                         format!("incompatible incremental service contract {}", shape.key).into(),
                     );
                 }
-                None if !allow_new => {
+                None if mode == super::Resolution::Replacement => {
                     return Err(
                         format!("unapproved incremental service contract {}", shape.key).into(),
                     );
@@ -100,7 +108,8 @@ impl Catalog {
                 _ => {}
             }
         }
-        let names = intern(&shapes.iter().map(|s| s.key.as_str()).collect::<Vec<_>>())?;
+        let keys = shapes.iter().map(|s| s.key.as_str()).collect::<Vec<_>>();
+        let names = intern(&keys, mode)?;
         Ok(shapes
             .iter()
             .zip(names)
@@ -120,10 +129,19 @@ impl Catalog {
 }
 
 impl super::Plugin {
-    /// Only the product can expand lookup permissions. This is deliberately
-    /// not inferred from a plugin's description or from services it provides.
+    /// Grant name-based lookups after Contracts::resolve. A compiled client
+    /// must be resolved with its final grants so its imports match the policy.
     pub fn allow_discovery(mut self, grants: &[String]) -> Result<Self> {
+        if self.compiled_discovery.is_some() {
+            return Err(
+                "change grants for compiled contracts by calling resolve_with_discovery again"
+                    .into(),
+            );
+        }
         self.manifest = self.manifest.allow_discovery(grants)?;
+        // An image deployed later can contain a client even when resolution
+        // saw none. Check that image against the final grants, including clears.
+        self.policy.grants = self.manifest.clone();
         Ok(self)
     }
 }
@@ -251,13 +269,24 @@ impl super::Deployment {
             }
             addresses.push(format!("{service}#{member}"));
         }
-        let names = intern(&addresses.iter().map(String::as_str).collect::<Vec<_>>())?;
+        let keys = addresses.iter().map(String::as_str).collect::<Vec<_>>();
+        let names = intern(&keys, super::Resolution::Register)?;
         let targets = names.into_iter().map(Some).collect::<Vec<_>>();
         self.selection = self
             .selection
             .bind_group::<IncrementalServiceService>(group.name, &targets);
         Ok(self)
     }
+}
+
+pub(super) fn portable(shape: &Shape, version_field: &str) -> Value {
+    let mut item =
+        json!({"key":base(&shape.key),"methods":shape.methods.keys().collect::<Vec<_>>()});
+    if let Some((_, alias)) = shape.key.split_once('#') {
+        item["name"] = json!(alias);
+    }
+    item[version_field] = json!(shape.version);
+    item
 }
 
 impl Contract {
@@ -291,16 +320,6 @@ impl Contract {
 
     pub(super) fn name(&self) -> &'static str {
         self.name
-    }
-
-    pub(super) fn portable(&self, version_field: &str) -> Value {
-        let mut item =
-            json!({"key":base(self.name),"methods":self.shape.methods.keys().collect::<Vec<_>>()});
-        if let Some((_, alias)) = self.name.split_once('#') {
-            item["name"] = json!(alias);
-        }
-        item[version_field] = json!(self.shape.version);
-        item
     }
 
     pub(super) fn present(&self, ctx: &Ctx<'_, Call>) -> Result<bool> {

@@ -1,5 +1,5 @@
 use super::{
-    BIN, compiler,
+    BIN, cargo, compiler,
     files::{self, Stage, regular, write_json},
     manifest,
 };
@@ -67,39 +67,78 @@ fn describe(home: &Path, image: &Path) -> Result<Value> {
 }
 
 pub(super) fn build(home: &Path, name: &str, source: &Path, dist: &Path) -> Result<()> {
-    artifact(name)?;
-    let source = source.canonicalize().map_err(|e| {
+    compile(home, name, source, dist, None)
+}
+
+pub(super) fn source_path(source: &Path) -> Result<std::path::PathBuf> {
+    let path = source.canonicalize().map_err(|e| {
         format!(
             "{}: {e}, specify the plugin source with --src FILE",
             source.display()
         )
     })?;
-    let spec = compiler::check(home, true)?;
+    if !path.is_file() {
+        return Err(format!("expected a plugin source file: {}", source.display()).into());
+    }
+    Ok(path)
+}
+
+pub(super) fn compile(
+    home: &Path,
+    name: &str,
+    source: &Path,
+    dist: &Path,
+    dependencies: Option<&Path>,
+) -> Result<()> {
+    artifact(name)?;
+    let source = source_path(source)?;
+    let (spec, mut rustc) = compiler::plugin_compiler(home)?;
     fs::create_dir_all(dist)?;
     let dist = dist.canonicalize()?;
     let stage = Stage::new(&dist)?;
     let output = dist.join(name);
     let filename = format!("{name}.so");
     let image = stage.0.join(&filename);
-    let mut rustc = compiler::rustc(home, false);
+    rustc.env("PLUGIN_BUILD_NAME", name);
+    if dependencies.is_some() {
+        // Only dev builds disposable images. Keep release cfg and overflow
+        // semantics while saving the optimizer pass on every edit.
+        rustc.args([
+            "-Copt-level=0",
+            "-Cdebug-assertions=no",
+            "-Coverflow-checks=no",
+        ]);
+    } else {
+        rustc.arg(compiler::OPTIMIZE);
+    }
     if !spec["contract"].is_null() {
         rustc.arg("--extern").arg(format!(
             "plugin_contracts={}",
             home.join(compiler::CONTRACT).display()
         ));
     }
-    compiler::run(
-        rustc
-            .args([
-                "--crate-type",
-                "dylib",
-                "--crate-name",
-                &name.replace('-', "_"),
-            ])
-            .arg(source)
-            .arg("-o")
-            .arg(&image),
-    )?;
+    match cargo::Source::resolve(source, dependencies)? {
+        cargo::Source::Cargo(project) => {
+            project.build(home, &spec, &rustc, &image, dependencies)?
+        }
+        cargo::Source::File(source) => {
+            if let Some(path) = dependencies {
+                rustc.arg(format!("--emit=link,dep-info={}", path.display()));
+            }
+            compiler::run(
+                rustc
+                    .args([
+                        "--crate-type",
+                        "dylib",
+                        "--crate-name",
+                        &name.replace('-', "_"),
+                    ])
+                    .arg(source)
+                    .arg("-o")
+                    .arg(&image),
+            )?;
+        }
+    }
     let declaration = describe(home, &image)?;
     let mut doc = Host::package_manifest(name, declaration.clone())?;
     doc["dylib"] =
@@ -128,11 +167,18 @@ pub(super) fn build(home: &Path, name: &str, source: &Path, dist: &Path) -> Resu
         fs::rename(&stage.0, &output)?;
     }
     drop(guard);
-    println!(
-        "{}  SHA-256 {sha}\n{}",
-        output.join(filename).display(),
-        output.join("plugin.json").display()
-    );
+    // A watch build lives only until the reload. Do not advertise temporary
+    // artifacts as a package or interleave them with the dev JSON stream.
+    if dependencies.is_none() {
+        println!(
+            "{}  SHA-256 {sha}\n{}",
+            output.join(filename).display(),
+            output.join("plugin.json").display()
+        );
+        if let Some(id) = doc["id"].as_str().filter(|id| *id != name) {
+            eprintln!("built {name} for plugin {id}");
+        }
+    }
     Ok(())
 }
 
@@ -148,10 +194,16 @@ fn compare(spec: &Value, submitted: &Value) -> Result<()> {
     if actual["contract"].is_null() {
         fields.insert("contract".into(), Value::Null);
     }
-    for (key, value) in fields {
-        if *value != actual[key] {
-            return Err(format!("incompatible SDK or contract: {key} mismatch").into());
-        }
+    let mismatches = fields
+        .iter()
+        .filter(|(key, value)| actual[*key] != **value)
+        .map(|(key, _)| format!("{key} mismatch"))
+        .collect::<Vec<_>>();
+    if !mismatches.is_empty() {
+        return Err(format!(
+            "incompatible SDK or contract: {}. Compare {BIN} sdk-id on both machines and build with the target SDK",
+            mismatches.join(", ")
+        ).into());
     }
     Ok(())
 }
@@ -194,7 +246,7 @@ pub(super) struct Admission<'a> {
 }
 
 impl Admission<'_> {
-    pub fn verify(&self, name: &str, install: bool) -> Result<()> {
+    pub fn verify(&self, name: &str, install: bool) -> Result<String> {
         artifact(name)?;
         let package = self.dist.join(name);
         check_dir(&package)?;
@@ -253,7 +305,7 @@ impl Admission<'_> {
             return Err("unapproved artifact digest".into());
         }
         manifest::verify(&image, &manifest::binding(&doc)?)?;
-        dylib_loader::services::check_image(&image)?;
+        let contracts = dylib_loader::services::check_image(&image)?;
         doc.as_object_mut().unwrap().remove("dylib");
         // The portable manifest lists explicit declarations only. Discovery
         // grants belong to the local profile and cannot change this document.
@@ -267,7 +319,7 @@ impl Admission<'_> {
             write_json(&stage.0.join(&catalog), &public)?;
             write_json(
                 &stage.0.join(&record),
-                &json!({"description":description,"digest":self.sha,"shared":self.shared}),
+                &json!({"description":description,"digest":self.sha,"shared":self.shared,"contracts":contracts}),
             )?;
             Some([filename, catalog, record])
         } else {
@@ -275,27 +327,24 @@ impl Admission<'_> {
         };
         // The early slot check is a preflight. Re-read the profile under
         // the same lock as profile imports and hold it through publication.
-        let guard = if install {
+        let _guard = if install {
             files::lock(self.dest)?
         } else {
             files::lock_shared(self.dest)?
         };
-        PluginSource::check_slot(self.dest, self.profile, id)?;
+        PluginSource::check_contracts(self.dest, self.profile, &description, &contracts)?;
         if let Some(staged) = staged {
             publish(&stage.0, self.dest, &staged)?;
         }
-        // A paused reader of stdout must not block another profile writer.
-        drop(guard);
-        let action = if install { "installed" } else { "verified" };
-        println!("{action} {name} (id: {id}, profile: {})", self.profile);
-        Ok(())
+        Ok(id.to_owned())
     }
 }
 
 pub(super) fn source(name: &str) -> Result<std::path::PathBuf> {
-    ["plugins", "", "sdk/interop"]
+    ["plugins", ""]
         .iter()
-        .map(|p| Path::new(p).join(name).join("src/lib.rs"))
+        .flat_map(|p| ["Cargo.toml", "src/lib.rs"].map(|file| Path::new(p).join(name).join(file)))
+        .chain([Path::new("sdk/interop").join(name).join("src/lib.rs")])
         .find(|p| p.is_file())
         .ok_or_else(|| format!("missing source for {name}, specify --src FILE").into())
 }

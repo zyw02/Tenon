@@ -1,6 +1,6 @@
 use dylib_loader::{
     Artifact,
-    services::{Deployment, Description},
+    services::{Contracts, Deployment, Description, Plugin, Shape},
 };
 use plugin_sdk::{Manifest, ManifestExt, Result};
 use serde::Deserialize;
@@ -40,6 +40,27 @@ impl PluginSource {
     /// Check the operator's admission list without opening any plugin.
     pub fn check_slot(directory: &Path, profile: &str, id: &str) -> Result<()> {
         Self::admission_profile(directory, profile, id).map(drop)
+    }
+
+    /// Validate an image's contracts against the selected profile without
+    /// loading it or publishing anything into a running host's catalog.
+    pub fn check_contracts(
+        directory: &Path,
+        profile: &str,
+        declaration: &Value,
+        compiled: &[Shape],
+    ) -> Result<()> {
+        let spec = Description::deserialize(declaration)?;
+        let (rows, id) = Self::admission_profile(directory, profile, &spec.name)?;
+        super::Host::initial_contracts()?.preview(
+            id,
+            spec,
+            compiled,
+            rows.0[id].discover.as_deref(),
+            id,
+            "0.1.0",
+        )?;
+        Ok(())
     }
 
     fn admission_profile(
@@ -87,6 +108,8 @@ impl PluginSource {
 pub(super) struct Approved {
     digest: String,
     pub(super) description: Description,
+    #[serde(default, deserialize_with = "present")]
+    pub(super) contracts: Option<Vec<Shape>>,
     shared: bool,
     #[serde(default)]
     config: String,
@@ -119,8 +142,8 @@ pub(super) struct Row {
     pub(super) config: Option<Value>,
     #[serde(default)]
     pub(super) disabled: bool,
-    #[serde(default)]
-    pub(super) discover: Vec<String>,
+    #[serde(default, deserialize_with = "present")]
+    pub(super) discover: Option<Vec<String>>,
     #[serde(default)]
     pub(super) groups: Vec<GroupBinding>,
     #[serde(default)]
@@ -130,11 +153,36 @@ pub(super) struct Row {
 
 impl Row {
     fn check_policy(&self, slot: &'static str) -> Result<()> {
-        Manifest::new(slot).allow_discovery(&self.discover)?;
+        if let Some(patterns) = &self.discover {
+            Manifest::new(slot).allow_discovery(patterns)?;
+        }
         if let Some(policy) = &self.scheduling {
             plugin_sdk::policy::product(policy)?;
         }
         Ok(())
+    }
+
+    // Old approvals predate scoped discovery. An empty contracts array is
+    // a current approval, distinct from a missing field in an old record.
+    pub(super) fn grants(&self, approval: &Approved) -> Option<&[String]> {
+        match (self.discover.as_deref(), &approval.contracts) {
+            (None, None) => Some(&[]),
+            (grants, _) => grants,
+        }
+    }
+
+    pub(super) fn resolve(
+        &self,
+        catalog: &Contracts,
+        id: &'static str,
+        approval: &Approved,
+    ) -> Result<Plugin> {
+        catalog.resolve_with_discovery(
+            id,
+            approval.description.clone(),
+            approval.contracts.as_deref().unwrap_or_default(),
+            self.grants(approval),
+        )
     }
 
     pub(super) fn apply_groups(&self, mut deployment: Deployment) -> Result<Deployment> {
@@ -153,16 +201,26 @@ impl Profile {
     pub(super) fn read(directory: &Path, profile: &str) -> Result<Self> {
         let directory = directory.join("profiles").join(profile);
         let current = directory.join("profile.json");
-        let path = if current.exists() {
-            current
-        } else {
+        let legacy = !current.try_exists()?;
+        let path = if legacy {
             directory.join("cordis.json")
+        } else {
+            current
         };
         match fs::read(path) {
             Ok(bytes) => {
                 let entries: Vec<Row> = serde_json::from_slice(&bytes)?;
                 let mut rows = BTreeMap::new();
-                for row in entries {
+                for mut row in entries {
+                    if legacy && row.discover.is_none() {
+                        row.discover = Some(Vec::new());
+                    }
+                    // Discovery grants form a set. Reordering a profile must
+                    // not force a live caller to drop its existing bindings.
+                    if let Some(grants) = &mut row.discover {
+                        grants.sort_unstable();
+                        grants.dedup();
+                    }
                     let id = row.id.clone();
                     if !safe_name(&row.name) || rows.insert(id, row).is_some() {
                         return Err("invalid profile entry or duplicate plugin id".into());
@@ -200,6 +258,8 @@ impl Profile {
                     id,
                     Row {
                         disabled: true,
+                        // Legacy admission lists have no way to express restrictions.
+                        discover: Some(Vec::new()),
                         ..Row::default()
                     },
                 )
@@ -288,6 +348,9 @@ impl Approved {
                 config,
             )
         };
+        if self.contracts.is_none() {
+            image = image.name_grants_only();
+        }
         if self.shared {
             // SAFETY: the extra approval covers cooperative work, no TLS or jobs.
             image = unsafe { image.allow_shared() };
@@ -309,6 +372,28 @@ mod tests {
             config(r#"{"id":"a","name":"a","config":null}"#),
             Some(serde_json::Value::Null)
         );
+    }
+
+    #[test]
+    fn only_an_omitted_discover_uses_scope_visibility() {
+        let parse = |extra: &str| {
+            serde_json::from_str::<super::Row>(&format!(
+                r#"{{"id":"reader","name":"reader"{extra}}}"#
+            ))
+        };
+        assert_eq!(parse("").unwrap().discover, None);
+        assert_eq!(parse(r#","discover":[]"#).unwrap().discover, Some(vec![]));
+        assert_eq!(
+            parse(r#","discover":["echo"]"#).unwrap().discover,
+            Some(vec!["echo".into()])
+        );
+        for bad in [
+            r#","discover":null"#,
+            r#","discover":false"#,
+            r#","discover":"echo""#,
+        ] {
+            assert!(parse(bad).is_err());
+        }
     }
 
     #[test]

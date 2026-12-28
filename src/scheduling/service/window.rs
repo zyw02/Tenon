@@ -3,30 +3,270 @@
 //! for admission nor executing the caller is part of a sample. No worker,
 //! timer, or service instance is created by this controller.
 use super::{Permit, ServicePool, ServiceSchedule, State, WakeBatch};
+use crate::ServiceKey;
+use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, Instant};
+
+// Sampling the same number of recent groups at every retry prevents a
+// longer backoff from biasing the reference toward rare fast responses.
+const MIN_COOLDOWN: u8 = 4;
+const MAX_LIGHT_POLL: Duration = Duration::from_micros(32);
+const MAX_IDLE: Duration = Duration::from_millis(250);
+
+// A cooldown and a growth probe never overlap. Keep two low-width
+// observations, then use their storage for the next probe.
+enum Trial {
+    Cooldown { fastest: u128, second: u128 },
+    Growth(Probe),
+}
+
+struct Probe {
+    width: usize,
+    mean: u128,
+    confirming: bool,
+    accelerated: bool,
+    retry: Option<RetrySample>,
+}
+
+// A recent fully observed wave on this instance is a hint, never a permit.
+struct History {
+    key: ServiceKey,
+    width: usize,
+    mean: u128,
+    end: Instant,
+}
+
+struct Ramp {
+    key: Option<ServiceKey>,
+    target: usize,
+    peak: usize,
+    matched: usize,
+    missed: usize,
+    mean: u128,
+    end: Instant,
+}
+
+impl Ramp {
+    fn new(target: usize, mean: u128, end: Instant, key: Option<ServiceKey>) -> Self {
+        Self {
+            key,
+            target,
+            peak: 0,
+            matched: 0,
+            missed: 0,
+            mean,
+            end,
+        }
+    }
+
+    fn record(
+        &mut self,
+        running: usize,
+        elapsed: u128,
+        active: u128,
+        end: Instant,
+        poll: PollProfile,
+    ) {
+        self.peak = self.peak.max(running);
+        self.end = end;
+        if poll == PollProfile::Light
+            && active <= elapsed / 128
+            && elapsed.abs_diff(self.mean) <= self.mean / 4
+        {
+            self.matched = self.matched.saturating_add(1);
+        } else {
+            self.missed = self.missed.saturating_add(1);
+        }
+    }
+
+    fn history(self, base: usize) -> Option<History> {
+        // A delayed wake need not discard hundreds of good observations.
+        // Count only matching calls, and require a complete wave of replies.
+        let width = self.peak.min(self.matched);
+        (width > base
+            && self.missed <= self.peak / 8
+            && self.matched.saturating_add(self.missed) >= self.peak)
+            .then_some(History {
+                key: self.key?,
+                width,
+                mean: self.mean,
+                end: self.end,
+            })
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PollProfile {
+    Ready,
+    Light,
+    Other,
+}
+
+enum Outcome {
+    Confirm,
+    RollBack,
+    Improved,
+}
+
+impl Probe {
+    // With no throughput gain, mean latency grows in proportion to width.
+    // Express the observed slowdown on the same scale, without division by
+    // a small change in width or assuming that every probe doubles it.
+    fn assess(&self, width: usize, mean: u128, after_backoff: bool) -> Outcome {
+        // A slow group immediately before a retry can make a FIFO look
+        // faster at twice the width. Only compare with a rate attained
+        // at least twice near the end of cooldown, and only on a FIFO-like
+        // confirmation. Keep the original mean for pacing later retries.
+        let baseline = match &self.retry {
+            Some(r) if r.span > mean / 4 => r.reference,
+            _ => self.mean,
+        };
+        let added = width - self.width;
+        let serial = baseline.saturating_mul(added as u128);
+        let cost = mean
+            .saturating_sub(baseline)
+            .saturating_mul(self.width as u128);
+        // A delayed wake can affect a whole window. Conversely, old calls
+        // can make a serial downstream look fast, especially when adding
+        // just one credit. Only fast-track a clear gain on a fresh doubling.
+        if !self.confirming && (after_backoff || added < self.width || cost > serial / 4) {
+            return Outcome::Confirm;
+        }
+        // Allow for timing noise around the serial rate on confirmation.
+        if cost >= serial - serial / 8 {
+            Outcome::RollBack
+        } else {
+            Outcome::Improved
+        }
+    }
+}
+
+struct RetrySample {
+    reference: u128,
+    first: Option<Instant>,
+    span: u128,
+    previous_lead: u128,
+}
+
+impl RetrySample {
+    fn record(&mut self, first: bool, end: Instant, elapsed: u128) {
+        if first {
+            self.first = Some(end);
+            self.previous_lead = elapsed;
+            return;
+        }
+        let Some(first_end) = self.first else {
+            return;
+        };
+        // For a saturated FIFO the calls were already in flight at the
+        // first completion and finish in start order. Measure how long
+        // before that completion each call started. This lead cannot grow.
+        if let Some(gap) = end.checked_duration_since(first_end)
+            && gap.as_nanos() >= self.span
+            && let Some(lead) = elapsed.checked_sub(gap.as_nanos())
+            && lead > 0
+            && lead <= self.previous_lead
+        {
+            self.previous_lead = lead;
+            self.span = gap.as_nanos();
+        } else {
+            self.first = None;
+            self.span = 0;
+        }
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Feedback {
     completed: usize,
     elapsed: u128,
     active: u128,
-    previous: Option<(usize, u128)>,
-    probing: bool,
-    paused: bool,
+    light_samples: usize,
+    shortest: u128,
+    longest: u128,
+    faster_growth: bool,
+    repeat_growth: bool,
+    faster_veto: bool,
+    history: Option<History>,
+    ramp: Option<Ramp>,
+    trial: Option<Trial>,
+    backoff: u8,
+    cooldown: u8,
+    checking_memory: bool,
+    memory_limited: bool,
 }
 
 impl Feedback {
+    fn suspicious_reply(&self, elapsed: u128) -> bool {
+        matches!(&self.trial, Some(Trial::Growth(p))
+            if (p.accelerated || self.faster_veto) && elapsed < p.mean / 8)
+    }
+
+    fn back_off(&mut self, probe: &Probe) {
+        // For short calls, space out OS memory checks by 8, 16, then 32
+        // windows. For slow calls, aim for about 64 ms at the prior rate,
+        // keeping at least four windows between probes. This is a sample
+        // budget, not a timer or a deadline.
+        self.backoff = self.backoff.saturating_mul(2).clamp(8, 32);
+        let windows = Duration::from_millis(64).as_nanos() / probe.mean;
+        self.cooldown = windows.clamp(u128::from(MIN_COOLDOWN), u128::from(self.backoff)) as u8;
+    }
+
+    #[cfg(test)]
     fn propose(
         &mut self,
         current: usize,
         base: usize,
         elapsed: u128,
         active: u128,
+        end: Instant,
     ) -> Option<usize> {
-        if self.probing {
+        self.sample(current, base, elapsed, active, end, PollProfile::Other)
+    }
+
+    fn sample(
+        &mut self,
+        current: usize,
+        base: usize,
+        elapsed: u128,
+        active: u128,
+        end: Instant,
+        poll: PollProfile,
+    ) -> Option<usize> {
+        if self.checking_memory {
             return None;
         }
+        if self.suspicious_reply(elapsed)
+            && let Some(Trial::Growth(probe)) = self.trial.take()
+        {
+            // Even a rejection can suspend on a dynamic library round trip.
+            // After the first retreat, protect ordinary retries too. A wave
+            // of refusals otherwise looks like a sudden throughput gain.
+            self.completed = 0;
+            self.elapsed = 0;
+            self.active = 0;
+            self.light_samples = 0;
+            self.faster_growth = false;
+            self.faster_veto = true;
+            self.ramp = None;
+            self.back_off(&probe);
+            return Some(probe.width);
+        }
         self.completed += 1;
+        if self.completed == 1 {
+            self.shortest = elapsed;
+            self.longest = elapsed;
+        } else {
+            self.shortest = self.shortest.min(elapsed);
+            self.longest = self.longest.max(elapsed);
+        }
+        self.light_samples += usize::from(poll == PollProfile::Light);
+        if let Some(Trial::Growth(probe)) = &mut self.trial
+            && probe.confirming
+            && let Some(retry) = &mut probe.retry
+        {
+            retry.record(self.completed == 1, end, elapsed);
+        }
         self.elapsed = self.elapsed.saturating_add(elapsed.max(1));
         self.active = self.active.saturating_add(active.max(1));
         // One sample per current credit before changing the window.
@@ -36,26 +276,101 @@ impl Feedback {
         self.completed = 0;
         let elapsed = std::mem::take(&mut self.elapsed);
         let active = std::mem::take(&mut self.active);
-        let mean = (elapsed / current as u128).max(1);
-        // A service that serializes internally can spend most of its life
-        // suspended. Roll back a probe if width / mean service time has
-        // not improved. Do not keep probing a stalled downstream.
-        if let Some((before, latency)) = self.previous.take()
-            && before < current
-            && mean.saturating_mul(before as u128) >= latency.saturating_mul(current as u128)
-        {
-            self.paused = true;
-            return Some(before);
+        // Require every handler to suspend and the group to have similar
+        // residence times. A short poll by itself can be a downstream wait.
+        let light = std::mem::take(&mut self.light_samples) == current
+            && self.longest - self.shortest <= self.shortest / 4
+            && active <= elapsed / 128;
+        self.faster_growth = false;
+        self.repeat_growth = false;
+        self.ramp = None;
+        if self.memory_limited {
+            // Nested waits may have prevented the last contraction.
+            return (current > base).then_some(base);
         }
         let estimate =
             (elapsed.saturating_mul(base as u128) / active).min(usize::MAX as u128) as usize;
-        if estimate <= current {
-            return (estimate < current).then_some(estimate.max(base));
+        let (probe, history) = match self.trial.take() {
+            Some(Trial::Growth(probe)) if probe.width < current => (Some(probe), None),
+            Some(Trial::Cooldown { fastest, second }) => (None, Some((fastest, second))),
+            _ => (None, None),
+        };
+        // Shrink immediately on a long poll. Let one interrupted probe
+        // retry at once, but avoid checking memory on every alternation
+        // between suspended and compute-bound calls.
+        if estimate < current {
+            if let Some(probe) = probe {
+                if self.backoff == 0 {
+                    self.backoff = 4;
+                } else {
+                    self.back_off(&probe);
+                }
+            }
+            return Some(estimate.max(base));
         }
-        if self.paused {
+        let mean = (elapsed / current as u128).max(1);
+        if let Some(mut probe) = probe {
+            match probe.assess(current, mean, self.backoff != 0) {
+                Outcome::Confirm => {
+                    if probe.width.checked_mul(2) != Some(current) {
+                        probe.retry = None;
+                    }
+                    probe.confirming = true;
+                    self.trial = Some(Trial::Growth(probe));
+                    return None;
+                }
+                Outcome::RollBack => {
+                    self.back_off(&probe);
+                    return Some(probe.width);
+                }
+                Outcome::Improved => {
+                    self.repeat_growth = probe.accelerated;
+                    self.faster_growth = light
+                        && !self.faster_veto
+                        && !probe.confirming
+                        && self.backoff == 0
+                        && current >= probe.width.saturating_mul(2)
+                        && mean.abs_diff(probe.mean) <= probe.mean / 8;
+                    self.backoff = 0;
+                }
+            }
+        }
+        if self.cooldown > 0 {
+            self.cooldown -= 1;
+            // One quick request can dominate a group of one or two.
+            // Use the lower median of the last four larger groups. Ties
+            // count separately, but one fast group alone cannot set it.
+            if current < 3 || self.cooldown >= MIN_COOLDOWN {
+                return None;
+            }
+            let (fastest, second) = match history {
+                Some((fastest, second)) => (fastest.min(mean), second.min(fastest.max(mean))),
+                None if self.cooldown + 1 == MIN_COOLDOWN => (mean, u128::MAX),
+                // A contraction interrupted the four groups.
+                None => return None,
+            };
+            self.trial = Some(Trial::Cooldown { fastest, second });
             return None;
         }
-        self.previous = Some((current, mean));
+        if estimate == current {
+            return None;
+        }
+        let retry = match history {
+            Some((_, second)) if second < mean => Some(RetrySample {
+                reference: second,
+                first: None,
+                span: 0,
+                previous_lead: 0,
+            }),
+            _ => None,
+        };
+        self.trial = Some(Trial::Growth(Probe {
+            width: current,
+            mean,
+            confirming: false,
+            accelerated: false,
+            retry,
+        }));
         Some(estimate)
     }
 }
@@ -65,6 +380,7 @@ impl Feedback {
 impl Permit<'_> {
     pub(crate) async fn run<T>(
         permit: Option<&Self>,
+        key: Option<ServiceKey>,
         mut work: impl std::future::Future<Output = T> + Unpin,
     ) -> T {
         let Some(permit) = permit.filter(|p| p.pool.policy.automatic) else {
@@ -72,17 +388,36 @@ impl Permit<'_> {
         };
         let start = Instant::now();
         let mut active = Duration::ZERO;
+        let mut longest_poll = Duration::ZERO;
         let mut suspended = false;
-        let result = std::future::poll_fn(|cx| {
+        let (result, end) = std::future::poll_fn(|cx| {
             let begin = if suspended { Instant::now() } else { start };
             let answer = std::pin::Pin::new(&mut work).poll(cx);
-            active = active.saturating_add(begin.elapsed());
+            let end = Instant::now();
+            let spent = end.saturating_duration_since(begin);
+            if !suspended && answer.is_pending() && permit.pool.ramping.load(Relaxed) {
+                permit.pool.first_pending(spent, end, key);
+            }
+            active = active.saturating_add(spent);
+            longest_poll = longest_poll.max(spent);
             suspended |= answer.is_pending();
-            answer
+            answer.map(|value| (value, end))
         })
         .await;
-        let elapsed = if suspended { start.elapsed() } else { active };
-        permit.pool.observe(elapsed.as_nanos(), active.as_nanos());
+        let elapsed = end.saturating_duration_since(start);
+        permit.pool.observe(
+            key,
+            elapsed.as_nanos(),
+            active.as_nanos(),
+            end,
+            if !suspended {
+                PollProfile::Ready
+            } else if longest_poll <= MAX_LIGHT_POLL {
+                PollProfile::Light
+            } else {
+                PollProfile::Other
+            },
+        );
         result
     }
 }
@@ -99,17 +434,133 @@ impl State {
 }
 
 impl ServicePool {
-    fn observe(&self, elapsed: u128, active: u128) {
-        let base = self.policy.max_in_flight;
+    pub(super) fn reset_feedback(&self, control: &mut Feedback) {
+        let history = control
+            .ramp
+            .take()
+            .and_then(|r| r.history(self.policy.max_in_flight));
+        self.ramping.store(history.is_some(), Relaxed);
+        *control = Feedback {
+            history,
+            ..Feedback::default()
+        };
+    }
+
+    // A first suspension can release one more waiter within an approved
+    // probe. A single future that repeatedly yields cannot fill the window.
+    fn first_pending(&self, spent: Duration, end: Instant, key: Option<ServiceKey>) {
+        let mut wakes = WakeBatch::default();
         let mut state = self.state.lock().expect("service queue");
-        let width = state.window;
-        if state.load.running != width || state.load.pending() == 0 {
+        // The first completion can close the ramp while we wait for the lock.
+        if !self.ramping.load(Relaxed) {
             return;
         }
+        let base = self.policy.max_in_flight;
+        let width = state.window;
+        let full = state.load.running == width;
         let Some(control) = &mut state.feedback else {
             return;
         };
-        let Some(proposal) = control.propose(width, base, elapsed, active) else {
+        if control
+            .history
+            .as_ref()
+            .is_some_and(|h| Some(h.key) != key || end.saturating_duration_since(h.end) > MAX_IDLE)
+            || control
+                .ramp
+                .as_ref()
+                .is_some_and(|r| r.key != key || end.saturating_duration_since(r.end) > MAX_IDLE)
+        {
+            control.history = None;
+            control.ramp = None;
+            self.ramping.store(false, Relaxed);
+            return;
+        }
+        if spent > MAX_LIGHT_POLL {
+            control.history = None;
+            self.ramping.store(false, Relaxed);
+            return;
+        }
+        if !full || control.checking_memory {
+            return;
+        }
+        if control.history.is_some() {
+            control.checking_memory = true;
+            drop(state);
+            let room = super::memory::growth_room();
+            state = self.state.lock().expect("service queue");
+            let full = state.load.running == width;
+            let Some(control) = &mut state.feedback else {
+                return;
+            };
+            control.checking_memory = false;
+            control.memory_limited = room == 0;
+            // A concurrent completion or slow poll invalidates the hint.
+            let Some(history) = control.history.take() else {
+                return;
+            };
+            let target =
+                crate::rules::probe_width(base, history.width, usize::MAX, self.policy.per_replica);
+            if !full || room < (target - base).div_ceil(base) as u64 {
+                self.ramping.store(false, Relaxed);
+                return;
+            }
+            control.trial = Some(Trial::Growth(Probe {
+                width: base,
+                mean: history.mean,
+                confirming: false,
+                accelerated: true,
+                retry: None,
+            }));
+            control.ramp = Some(Ramp::new(target, history.mean, end, key));
+        }
+        let Some(ramp) = state.feedback.as_ref().and_then(|f| f.ramp.as_ref()) else {
+            return;
+        };
+        let next = width.saturating_add(1).min(ramp.target);
+        if next == ramp.target {
+            self.ramping.store(false, Relaxed);
+        }
+        if next > width {
+            state.adjust_window(next);
+            state.distribute(&self.policy, &mut wakes);
+        }
+    }
+
+    fn observe(
+        &self,
+        key: Option<ServiceKey>,
+        elapsed: u128,
+        active: u128,
+        end: Instant,
+        poll: PollProfile,
+    ) {
+        let base = self.policy.max_in_flight;
+        let mut state = self.state.lock().expect("service queue");
+        let width = state.window;
+        let running = state.load.running;
+        let busy = running == width && state.load.pending() != 0;
+        let Some(control) = &mut state.feedback else {
+            return;
+        };
+        if control.history.take().is_some() {
+            self.ramping.store(false, Relaxed);
+        }
+        // Stop staging at the first completion. Also check the tail after
+        // the queue empties so an untested reservation cannot seed a replay.
+        if let Some(ramp) = &mut control.ramp {
+            if ramp.peak == 0 {
+                self.ramping.store(false, Relaxed);
+            }
+            if key == ramp.key {
+                ramp.record(running, elapsed, active, end, poll);
+            } else {
+                control.ramp = None;
+            }
+        }
+        if !busy && !control.suspicious_reply(elapsed) {
+            return;
+        }
+        let Some(proposal) = control.sample(width, base, elapsed, active, end, poll) else {
             return;
         };
         let next = crate::rules::probe_width(base, width, proposal, self.policy.per_replica);
@@ -118,23 +569,41 @@ impl ServicePool {
             state.adjust_window(next);
             return;
         }
-        control.probing = true;
+        control.checking_memory = true;
+        let faster = control.faster_growth;
+        let repeat = control.repeat_growth;
         drop(state);
         // Never access the OS under a provider or runtime lock.
-        let room = super::memory::growth_allowed();
+        let room = super::memory::growth_room();
+        let mut widened = next;
+        if faster && room >= 3 {
+            widened = crate::rules::probe_width(base, next, proposal, self.policy.per_replica);
+            if repeat && room >= 7 {
+                widened =
+                    crate::rules::probe_width(base, widened, proposal, self.policy.per_replica);
+            }
+        }
         let mut wakes = WakeBatch::default();
         let mut state = self.state.lock().expect("service queue");
+        let pending = state.load.pending() > 0;
         let Some(control) = &mut state.feedback else {
             return;
         };
-        control.probing = false;
-        if !room {
-            control.paused = true;
-            control.previous = None;
+        control.checking_memory = false;
+        if room == 0 {
+            control.memory_limited = true;
+            control.trial = None;
             state.adjust_window(base);
             return;
         }
-        if state.load.pending() > 0 {
+        if pending {
+            if widened > next
+                && let Some(Trial::Growth(probe)) = &mut control.trial
+            {
+                probe.accelerated = true;
+                control.ramp = Some(Ramp::new(widened, probe.mean, end, key));
+                self.ramping.store(true, Relaxed);
+            }
             state.adjust_window(next);
             state.distribute(&self.policy, &mut wakes);
         }
@@ -145,9 +614,10 @@ impl ServicePool {
         if self.policy.automatic {
             // Let one further cohort reach admission so the controller
             // sees continuous backlog even when completions arrive in a
-            // batch. These are source futures, not extra execution permits.
+            // batch, including during cooldown. These are source futures,
+            // not extra execution permits.
             let state = self.state.lock().expect("service queue");
-            if state.feedback.as_ref().is_none_or(|f| f.paused) {
+            if state.feedback.as_ref().is_none_or(|f| f.memory_limited) {
                 return state.window;
             }
             crate::rules::probe_width(
@@ -171,28 +641,442 @@ impl ServiceSchedule {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const KEY: ServiceKey = ServiceKey::unnamed(crate::ServiceId {
+        name: "io",
+        major: 1,
+    });
+
+    fn staged_pool() -> std::sync::Arc<ServicePool> {
+        let pool = ServicePool::new(ServiceSchedule {
+            max_in_flight: 1,
+            per_replica: 4,
+            automatic: true,
+            backpressure: true,
+            ..ServiceSchedule::default()
+        });
+        pool.state.lock().unwrap().feedback.as_mut().unwrap().ramp =
+            Some(Ramp::new(4, 10_000_000, Instant::now(), Some(KEY)));
+        pool.ramping.store(true, Relaxed);
+        pool
+    }
+
+    #[test]
+    fn staging_needs_full_occupancy_and_stops_on_the_first_completion() {
+        let pool = staged_pool();
+        let step = || pool.first_pending(Duration::ZERO, Instant::now(), Some(KEY));
+        let a = pool.try_enter().unwrap();
+        step();
+        assert_eq!(pool.load().concurrency_limit, 2);
+        step();
+        assert_eq!(pool.load().concurrency_limit, 2);
+        let b = pool.try_enter().unwrap();
+        pool.observe(
+            Some(KEY),
+            10_000_000,
+            1000,
+            Instant::now(),
+            PollProfile::Light,
+        );
+        // A first poll read the hint before observe(), then waited for the lock.
+        step();
+        assert_eq!(pool.load().concurrency_limit, 2);
+        drop(a);
+        drop(b);
+        assert_eq!(pool.load().concurrency_limit, 1);
+        assert!(!pool.ramping.load(Relaxed)); // cancelled before enough evidence
+    }
+
+    #[test]
+    fn only_matching_light_completions_can_seed_the_next_burst() {
+        for (key, elapsed, active, expected) in [
+            (Some(KEY), 10_000_000, 1000, true),
+            (Some(KEY), 10_000_000, 500_000, false),
+            (Some(KEY), 20_000_000, 1000, false),
+            (None, 10_000_000, 1000, false),
+        ] {
+            let pool = staged_pool();
+            let a = pool.try_enter().unwrap();
+            pool.first_pending(Duration::ZERO, Instant::now(), Some(KEY));
+            let b = pool.try_enter().unwrap();
+            pool.observe(
+                Some(KEY),
+                10_000_000,
+                1000,
+                Instant::now(),
+                PollProfile::Light,
+            );
+            drop(a);
+            pool.observe(key, elapsed, active, Instant::now(), PollProfile::Light);
+            drop(b);
+            let state = pool.state.lock().unwrap();
+            assert_eq!(state.window, 1);
+            let history = state.feedback.as_ref().unwrap().history.as_ref();
+            assert_eq!(history.map(|h| h.width), expected.then_some(2));
+        }
+    }
+
+    #[test]
+    fn history_counts_only_the_stable_part_of_a_complete_wave() {
+        let now = Instant::now();
+        for (completed, misses, expected) in
+            [(7, 0, None), (8, 0, Some(8)), (8, 1, Some(7)), (8, 2, None)]
+        {
+            let mut ramp = Ramp::new(16, 1_000_000, now, Some(KEY));
+            for i in 0..completed {
+                let elapsed = if i < misses { 2_000_000 } else { 1_000_000 };
+                ramp.record(8 - i, elapsed, 1000, now, PollProfile::Light);
+            }
+            assert_eq!(ramp.history(2).map(|h| h.width), expected);
+        }
+    }
+
+    #[test]
+    fn a_quick_async_reply_can_retreat_even_when_the_last_waiter_was_admitted() {
+        let pool = staged_pool();
+        let a = pool.try_enter().unwrap();
+        let now = Instant::now();
+        pool.first_pending(Duration::ZERO, now, Some(KEY));
+        let b = pool.try_enter().unwrap();
+        {
+            let mut state = pool.state.lock().unwrap();
+            state.feedback.as_mut().unwrap().trial = Some(Trial::Growth(Probe {
+                width: 1,
+                mean: 10_000_000,
+                confirming: false,
+                accelerated: true,
+                retry: None,
+            }));
+        }
+        pool.observe(Some(KEY), 80_000, 2_000, now, PollProfile::Light);
+        assert_eq!(pool.load().concurrency_limit, 1);
+        assert_eq!(pool.load().running, 2);
+        drop(a);
+        assert!(pool.try_enter().is_err());
+        drop(b);
+        assert_eq!(pool.load().running, 0);
+        assert!(!pool.ramping.load(Relaxed));
+    }
+
+    #[test]
+    fn stale_slow_or_different_service_starts_cold() {
+        for (delay, spent, key) in [
+            (
+                MAX_IDLE + Duration::from_millis(1),
+                Duration::ZERO,
+                Some(KEY),
+            ),
+            (Duration::ZERO, Duration::from_millis(1), Some(KEY)),
+            (
+                Duration::ZERO,
+                Duration::ZERO,
+                Some(ServiceKey::named(KEY.service, "other")),
+            ),
+            (Duration::ZERO, Duration::ZERO, None),
+        ] {
+            let pool = staged_pool();
+            let _active = pool.try_enter().unwrap();
+            let now = Instant::now();
+            {
+                let mut state = pool.state.lock().unwrap();
+                let c = state.feedback.as_mut().unwrap();
+                c.ramp = None;
+                c.history = Some(History {
+                    key: KEY,
+                    mean: 10_000_000,
+                    width: 4,
+                    end: now,
+                });
+            }
+            pool.first_pending(spent, now + delay, key);
+            assert_eq!(pool.load().concurrency_limit, 1);
+            assert!(!pool.ramping.load(Relaxed));
+        }
+    }
+
+    // Feed one saturated window of completions without depending on timers,
+    // host CPU count or the availability of cgroup metrics.
+    fn round(c: &mut Feedback, width: usize, elapsed: u128, active: u128) -> Option<usize> {
+        let end = Instant::now();
+        for _ in 1..width {
+            assert_eq!(c.propose(width, 2, elapsed, active, end), None);
+        }
+        c.propose(width, 2, elapsed, active, end)
+    }
+
+    #[test]
+    fn quick_growth_requires_a_completed_expansion_with_consistent_short_polls() {
+        let end = Instant::now();
+        let initial = 10_000_000;
+        for (elapsed, active, light, expected) in [
+            (initial, 1_000, true, true),
+            (initial, 1_000, false, false),
+            (initial, 1_000_000, true, false),
+            (initial * 2, 1_000, true, false),
+            (initial / 10, 500, false, false),
+        ] {
+            let mut control = Feedback::default();
+            for completed in 1..=4 {
+                let proposal = control.sample(4, 4, initial, 1_000, end, PollProfile::Light);
+                assert_eq!(proposal, (completed == 4).then_some(40_000));
+                assert!(!control.faster_growth);
+            }
+            for completed in 1..=8 {
+                let last = completed == 8;
+                control.sample(
+                    8,
+                    4,
+                    if last { elapsed } else { initial },
+                    if last { active } else { 1_000 },
+                    end,
+                    if !last || light {
+                        PollProfile::Light
+                    } else {
+                        PollProfile::Other
+                    },
+                );
+                assert_eq!(control.faster_growth, last && expected);
+            }
+        }
+    }
+
+    #[test]
+    fn a_quick_ready_reply_stops_the_larger_probe_before_a_full_sample() {
+        let end = Instant::now();
+        let mut control = Feedback::default();
+        assert_eq!(round(&mut control, 4, 1_000, 1), Some(2_000));
+        let Some(Trial::Growth(probe)) = &mut control.trial else {
+            panic!("growth trial")
+        };
+        probe.accelerated = true;
+        assert_eq!(
+            control.sample(16, 2, 1_000, 1, end, PollProfile::Light),
+            None
+        );
+        assert_eq!(
+            control.sample(16, 2, 60, 60, end, PollProfile::Ready),
+            Some(4)
+        );
+        assert_eq!(control.completed, 0);
+        assert!(control.faster_veto);
+        assert!(!control.faster_growth);
+        for _ in 0..8 {
+            assert_eq!(round(&mut control, 4, 1_000, 1), None);
+        }
+        assert_eq!(round(&mut control, 4, 1_000, 1), Some(2_000));
+        // A normal retry after cooldown still sees fast overload replies.
+        assert_eq!(
+            control.sample(8, 2, 60, 1, end, PollProfile::Light),
+            Some(4)
+        );
+    }
+
+    fn retry_after(cooldown: [u128; 8], last: u128) -> Feedback {
+        let mut c = Feedback::default();
+        assert_eq!(round(&mut c, 3, 100, 10), Some(20));
+        assert_eq!(round(&mut c, 6, 200, 10), None);
+        assert_eq!(round(&mut c, 6, 200, 10), Some(3));
+        for mean in cooldown {
+            assert_eq!(round(&mut c, 3, mean, 10), None);
+        }
+        assert_eq!(round(&mut c, 3, last, 10), Some((last / 5) as usize));
+        c
+    }
+
+    fn confirm<const W: usize>(c: &mut Feedback, mean: u128, offsets: [u64; W]) -> Option<usize> {
+        assert_eq!(round(c, W, mean, 10), None);
+        let start = Instant::now() + Duration::from_nanos(1_000);
+        let mut next = None;
+        for offset in offsets {
+            assert_eq!(next, None);
+            next = c.propose(W, 2, mean, 10, start + Duration::from_nanos(offset));
+        }
+        next
+    }
+
+    #[test]
+    fn a_slow_group_before_a_retry_cannot_inflate_a_serial_queue() {
+        // At width three the queue normally takes 100 ns. A 200 ns mean
+        // at width six is no gain, even after a much slower group.
+        for last in [150, 1000] {
+            let mut c = retry_after([100; 8], last);
+            assert_eq!(confirm(&mut c, 200, [0, 33, 66, 100, 133, 166]), Some(3));
+            // A real change in backend latency on the next attempt
+            // must not be judged against the old 100 ns reference.
+            for _ in 0..16 {
+                assert_eq!(round(&mut c, 3, 300, 10), None);
+            }
+            assert_eq!(round(&mut c, 3, 300, 10), Some(60));
+            assert_eq!(confirm(&mut c, 300, [0, 50, 100, 150, 200, 250]), Some(60));
+        }
+    }
+
+    #[test]
+    fn one_cache_hit_cannot_block_a_gain_from_partial_parallelism() {
+        for i in 0..8 {
+            let mut history = [150; 8];
+            history[i] = 60;
+            let mut c = retry_after(history, 150);
+            // Six calls in 240 ns beat three calls in 150 ns by 25%.
+            assert_eq!(confirm(&mut c, 240, [0, 40, 80, 120, 160, 200]), Some(48));
+        }
+        let mut c = retry_after([100, 100, 100, 100, 150, 150, 150, 150], 150);
+        assert_eq!(confirm(&mut c, 200, [0, 33, 66, 100, 133, 166]), Some(40));
+        let mut c = retry_after([150, 150, 150, 150, 100, 150, 100, 150], 150);
+        assert_eq!(confirm(&mut c, 200, [0, 33, 66, 100, 133, 166]), Some(3));
+    }
+
+    #[test]
+    fn small_groups_of_independent_timers_use_the_current_rate() {
+        for width in [1, 2] {
+            let mut c = Feedback {
+                backoff: 8,
+                cooldown: 8,
+                ..Feedback::default()
+            };
+            let mut group = |size: usize, elapsed: u128| {
+                let start = Instant::now();
+                let mut next = None;
+                for i in 0..size {
+                    assert_eq!(next, None);
+                    let end = start + Duration::from_nanos(120 * i as u64);
+                    next = c.propose(size, width, elapsed, 10, end);
+                }
+                next
+            };
+            for _ in 0..8 {
+                assert_eq!(group(width, 100), None);
+            }
+            assert_eq!(group(width, 300), Some(width * 30));
+            assert_eq!(group(width * 2, 400), None);
+            assert_eq!(group(width * 2, 400), Some(width * 40));
+        }
+    }
+
+    #[test]
+    fn a_contraction_discards_the_incomplete_history() {
+        let mut c = Feedback {
+            backoff: 8,
+            cooldown: 4,
+            ..Feedback::default()
+        };
+        assert_eq!(round(&mut c, 4, 100, 10), None);
+        assert_eq!(round(&mut c, 4, 150, 100), Some(3));
+        for _ in 0..3 {
+            assert_eq!(round(&mut c, 3, 100, 10), None);
+        }
+        assert_eq!(round(&mut c, 3, 150, 10), Some(30));
+        assert_eq!(confirm(&mut c, 200, [0, 33, 66, 100, 133, 166]), Some(40));
+    }
+
+    #[test]
+    fn start_and_completion_order_must_both_match_fifo() {
+        for (offsets, times) in [
+            // Starts out of order, completions in order.
+            ([0, 30, 60, 90, 120, 150], [200, 160, 240, 200, 200, 200]),
+            // Starts in order, completion timestamps out of order.
+            ([0, 80, 70, 100, 130, 160], [200, 210, 190, 200, 200, 200]),
+        ] {
+            let mut c = retry_after([100; 8], 150);
+            assert_eq!(round(&mut c, 6, 200, 10), None);
+            let start = Instant::now();
+            for (i, elapsed) in times.into_iter().enumerate() {
+                let end = start + Duration::from_nanos(offsets[i]);
+                let proposal = c.propose(6, 2, elapsed, 10, end);
+                assert_eq!(proposal, (i == 5).then_some(40));
+            }
+        }
+    }
+
+    #[test]
+    fn partial_or_concurrent_retries_keep_the_recent_rate() {
+        for offsets in [
+            [0, 10, 20, 30, 40, 50],    // clustered
+            [0, 60, 90, 160, 200, 250], // started after the first completion
+            [10, 80, 0, 100, 130, 160], // earlier timestamp acquired the lock later
+        ] {
+            let mut c = retry_after([100; 8], 150);
+            assert_eq!(confirm(&mut c, 200, offsets), Some(40));
+        }
+        let mut c = retry_after([100; 8], 150);
+        assert_eq!(confirm(&mut c, 180, [0, 40, 80, 120, 160]), Some(36));
+    }
+
+    #[test]
+    fn a_slow_probe_recovers_without_draining_the_service() {
+        let end = Instant::now();
+        for samples in [[500, 100, 100, 100], [900; 4]] {
+            let mut c = Feedback::default();
+            assert_eq!(round(&mut c, 2, 100, 10), Some(20));
+            for elapsed in samples {
+                assert_eq!(c.propose(4, 2, elapsed, 10, end), None);
+            }
+            // Verify at four, then keep growing from the recovered rate.
+            assert_eq!(round(&mut c, 4, 100, 10), Some(20));
+            assert_eq!(round(&mut c, 8, 100, 10), Some(20));
+        }
+    }
+
+    #[test]
+    fn one_blocking_poll_can_retry_immediately_but_repeated_contractions_back_off() {
+        let mut c = Feedback::default();
+        assert_eq!(round(&mut c, 2, 100, 10), Some(20));
+        assert_eq!(round(&mut c, 4, 300, 300), Some(2));
+        assert_eq!(round(&mut c, 2, 100, 10), Some(20));
+        assert_eq!(round(&mut c, 4, 300, 300), Some(2));
+        for _ in 0..8 {
+            assert_eq!(round(&mut c, 2, 100, 10), None);
+        }
+        assert_eq!(round(&mut c, 2, 100, 10), Some(20));
+    }
+
+    #[test]
+    fn slow_serial_calls_do_not_require_32_long_windows_to_retry() {
+        let ms = Duration::from_millis(1).as_nanos();
+        for (latency, skip) in [(10 * ms, 6), (50 * ms, 4)] {
+            let mut c = Feedback::default();
+            for _ in 0..3 {
+                assert!(round(&mut c, 2, latency, ms).is_some());
+                assert_eq!(round(&mut c, 4, 2 * latency, ms), None);
+                assert_eq!(round(&mut c, 4, 2 * latency, ms), Some(2));
+                for _ in 0..skip {
+                    assert_eq!(round(&mut c, 2, latency, ms), None);
+                }
+            }
+            assert!(round(&mut c, 2, latency, ms).is_some());
+        }
+    }
+
     #[test]
     fn width_scales_with_cores_and_wait_ratio_within_the_provider_contract() {
+        let end = Instant::now();
         for base in [1, 2, 4, 19, 64, 256] {
             let mut c = Feedback::default();
             let mut width = base;
             let maximum = base * 3;
             // Four units of elapsed time per active unit. The first
             // sample set permits one extra credit per completed handler.
-            for expected in [base * 2, maximum, maximum] {
+            let target = Some(base * 4);
+            for (expected, proposal) in [
+                (base * 2, target),
+                (maximum, target),
+                (maximum, None), // Confirm the partial step from 2C to 3C.
+                (maximum, target),
+            ] {
                 for _ in 1..width {
-                    assert_eq!(c.propose(width, base, 40, 10), None);
+                    assert_eq!(c.propose(width, base, 40, 10, end), None);
                 }
-                let estimate = c.propose(width, base, 40, 10).unwrap();
-                width = crate::rules::probe_width(base, width, estimate, maximum);
+                let estimate = c.propose(width, base, 40, 10, end);
+                assert_eq!(estimate, proposal);
+                width = crate::rules::probe_width(base, width, estimate.unwrap_or(width), maximum);
                 assert_eq!(width, expected);
             }
             // A change to synchronous work must remove the speculative
             // capacity even when the downstream no longer suspends us.
             for _ in 1..width {
-                assert_eq!(c.propose(width, base, 10, 10), None);
+                assert_eq!(c.propose(width, base, 10, 10, end), None);
             }
-            assert_eq!(c.propose(width, base, 10, 10), Some(base));
+            assert_eq!(c.propose(width, base, 10, 10, end), Some(base));
         }
     }
 
@@ -209,19 +1093,164 @@ mod tests {
     }
 
     #[test]
-    fn probe_reacts_to_suspension_and_stops_on_a_serial_downstream() {
+    fn probe_reacts_to_suspension_and_backs_off_on_a_serial_downstream() {
+        let end = Instant::now();
         let mut c = Feedback::default();
         for _ in 0..2 {
-            assert_eq!(c.propose(2, 2, 10, 10), None);
+            assert_eq!(c.propose(2, 2, 10, 10, end), None);
         }
-        assert_eq!(c.propose(2, 2, 100, 10), None);
-        assert_eq!(c.propose(2, 2, 100, 10), Some(20));
-        for _ in 1..4 {
-            assert_eq!(c.propose(4, 2, 200, 10), None);
+        assert_eq!(c.propose(2, 2, 100, 10, end), None);
+        assert_eq!(c.propose(2, 2, 100, 10, end), Some(20));
+        assert_eq!(round(&mut c, 4, 200, 10), None);
+        assert_eq!(round(&mut c, 4, 200, 10), Some(2));
+        for delay in [8, 16, 32, 32] {
+            for _ in 0..delay {
+                assert_eq!(round(&mut c, 2, 100, 10), None);
+            }
+            assert_eq!(round(&mut c, 2, 100, 10), Some(20));
+            // Requests already in flight make the first window look fast.
+            // The next window only beats serial scaling by timer noise.
+            for elapsed in [100, 100, 150, 200] {
+                assert_eq!(c.propose(4, 2, elapsed, 10, end), None);
+            }
+            assert_eq!(round(&mut c, 4, 199, 10), Some(2));
         }
-        assert_eq!(c.propose(4, 2, 200, 10), Some(2));
-        for _ in 0..10 {
-            assert_eq!(c.propose(2, 2, 100, 10), None);
+    }
+
+    #[test]
+    fn a_sustained_slowdown_can_clear_while_the_queue_stays_full() {
+        let mut c = Feedback::default();
+        assert_eq!(round(&mut c, 2, 100, 10), Some(20));
+        assert_eq!(round(&mut c, 4, 500, 10), None);
+        assert_eq!(round(&mut c, 4, 300, 10), Some(2));
+        for _ in 0..8 {
+            assert_eq!(round(&mut c, 2, 100, 10), None);
         }
+        assert_eq!(round(&mut c, 2, 100, 10), Some(20));
+        assert_eq!(round(&mut c, 4, 100, 10), None);
+        assert_eq!(round(&mut c, 4, 100, 10), Some(20));
+        // After a successful retry use normal growth again.
+        assert_eq!(round(&mut c, 8, 100, 10), Some(20));
+    }
+
+    #[test]
+    fn a_serial_queue_cannot_use_transitional_completions_to_keep_growing() {
+        let end = Instant::now();
+        let mut c = Feedback::default();
+        assert_eq!(c.propose(1, 1, 10, 1, end), Some(10));
+        // With only one downstream slot the first call at width two
+        // did not have to wait for its peer. Subsequent calls do.
+        for elapsed in [10, 20, 20] {
+            assert_eq!(c.propose(2, 1, elapsed, 1, end), None);
+        }
+        assert_eq!(c.propose(2, 1, 20, 1, end), Some(1));
+    }
+
+    #[test]
+    fn a_partial_probe_at_the_declared_limit_still_checks_steady_state() {
+        let end = Instant::now();
+        let mut c = Feedback::default();
+        let estimate = round(&mut c, 4, 40, 1).unwrap();
+        let width = crate::rules::probe_width(2, 4, estimate, 5);
+        assert_eq!(width, 5);
+        // Only one completion reflects the depth of the new queue.
+        for elapsed in [40, 40, 40, 40, 50] {
+            assert_eq!(c.propose(width, 2, elapsed, 1, end), None);
+        }
+        assert_eq!(round(&mut c, width, 50, 1), Some(4));
+    }
+
+    #[test]
+    fn memory_pressure_retries_a_contraction_deferred_by_nested_waits() {
+        let mut c = Feedback {
+            memory_limited: true,
+            ..Feedback::default()
+        };
+        assert_eq!(round(&mut c, 4, 100, 10), Some(2));
+        assert_eq!(round(&mut c, 3, 100, 10), Some(2));
+        assert_eq!(round(&mut c, 2, 100, 10), None);
+    }
+
+    #[test]
+    fn feedback_survives_handoff_until_the_last_reservation_is_cancelled() {
+        let end = Instant::now();
+        use super::super::ChannelScope;
+        use std::task::{Context, Waker};
+
+        let pool = ServicePool::new(ServiceSchedule {
+            per_replica: 8,
+            automatic: true,
+            backpressure: true,
+            ..ServiceSchedule::default()
+        });
+        let permit = pool.try_enter().unwrap();
+        let scope = ChannelScope {
+            name: "caller",
+            grant: None,
+        };
+        let mut waiting =
+            Box::pin(pool.enter(scope, "caller", Default::default(), None, || Ok(())));
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(waiting.as_mut().poll(&mut cx).is_pending());
+        {
+            let mut state = pool.state.lock().unwrap();
+            let c = state.feedback.as_mut().unwrap();
+            c.memory_limited = true;
+            c.backoff = 8;
+        }
+        drop(permit);
+        // The queue is empty but the woken caller still owns its slot.
+        {
+            let state = pool.state.lock().unwrap();
+            assert_eq!(state.load.pending(), 0);
+            assert_eq!(state.load.running, 1);
+            let c = state.feedback.as_ref().unwrap();
+            assert!(c.memory_limited);
+            assert_eq!(c.backoff, 8);
+        }
+        drop(waiting);
+        let mut state = pool.state.lock().unwrap();
+        assert_eq!(state.load.running, 0);
+        let c = state.feedback.as_mut().unwrap();
+        assert!(!c.memory_limited);
+        assert_eq!(c.backoff, 0);
+        assert_eq!(c.propose(1, 1, 100, 10, end), Some(10));
+    }
+
+    #[test]
+    #[cfg(all(feature = "ctx", feature = "contract-metadata"))]
+    fn only_memory_pressure_disables_prefetch_until_drain() {
+        let pool = ServicePool::new(ServiceSchedule {
+            max_in_flight: 2,
+            per_replica: 8,
+            automatic: true,
+            ..ServiceSchedule::default()
+        });
+        let permit = pool.try_enter().unwrap();
+        {
+            let mut state = pool.state.lock().unwrap();
+            let c = state.feedback.as_mut().unwrap();
+            assert_eq!(round(c, 2, 100, 10), Some(20));
+            assert_eq!(round(c, 4, 200, 10), None);
+            assert_eq!(round(c, 4, 200, 10), Some(2));
+        }
+        // A sender can still supply the backlog needed for another probe.
+        assert_eq!(pool.transport_window(), 4);
+        {
+            let mut state = pool.state.lock().unwrap();
+            let c = state.feedback.as_mut().unwrap();
+            c.memory_limited = true;
+            for _ in 0..64 {
+                assert_eq!(round(c, 2, 100, 10), None);
+            }
+        }
+        assert_eq!(pool.transport_window(), 2);
+        drop(permit);
+        assert_eq!(pool.transport_window(), 4);
+        let mut state = pool.state.lock().unwrap();
+        assert_eq!(
+            round(state.feedback.as_mut().unwrap(), 2, 100, 10),
+            Some(20)
+        );
     }
 }

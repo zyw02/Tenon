@@ -16,16 +16,62 @@ use std::{
 pub(super) const ABI: &str = "libplugin_abi.so";
 pub(super) const SDK: &str = "libplugin_sdk.rlib";
 pub(super) const CONTRACT: &str = "libplugin_contracts.rlib";
-const TOOLCHAIN: &str = "1.98.1";
+const ENTRY: &str = "metadata/libplugin_entry.so";
+const AUTHOR: &str = "metadata/libplugin_author.rlib";
+pub(super) const OPTIMIZE: &str = "-Copt-level=3";
+pub(super) const TOOLCHAIN: &str = "1.98.1";
 const REMAP: &str = "PLUGIN_BUILD_REMAP";
+const BIND: &str = "PLUGIN_BUILD_BIND_SDK";
+
+// For a dual-use crate Cargo supplies the resident SDK. The dynamic build
+// passes its own --extern last. Never replace the SDK for dependency crates.
+pub(super) fn bind_sdk(build: &mut Command, home: &Path) {
+    if let Some(prior) = env::var_os("RUSTC_WORKSPACE_WRAPPER").filter(|v| !v.is_empty()) {
+        build.env("PLUGIN_BUILD_PRIOR_WRAPPER", prior);
+    } else {
+        build.env_remove("PLUGIN_BUILD_PRIOR_WRAPPER");
+    }
+    build
+        .env("RUSTC_WORKSPACE_WRAPPER", home.join(BIN))
+        .env(BIND, "1");
+}
+
+fn bind_externs(args: &mut Vec<std::ffi::OsString>) {
+    for key in ["plugin_sdk=", "plugin_contracts="] {
+        let mut seen = false;
+        for i in (0..args.len().saturating_sub(1)).rev() {
+            if args[i] == "--extern" && args[i + 1].as_encoded_bytes().starts_with(key.as_bytes()) {
+                if seen {
+                    args.drain(i..i + 2);
+                }
+                seen = true;
+            }
+        }
+    }
+}
 
 pub(super) fn rustc_wrapper() -> Result<()> {
-    let Some(spec) = env::var_os(REMAP) else {
+    let paths = env::var_os(REMAP);
+    let bind = env::var_os(BIND).is_some();
+    if paths.is_none() && !bind {
+        return Ok(());
+    }
+    // Cargo forwards wrapper environment variables to build scripts too.
+    // A build script may use normal kernel commands, e.g. kernel sdk-id.
+    let mut args = env::args_os().skip(1);
+    let Some(rustc) = args.next() else {
         return Ok(());
     };
-    let flags: Vec<String> = serde_json::from_str(spec.to_str().ok_or("invalid rustc paths")?)?;
-    let mut args = env::args_os().skip(1);
-    let rustc = args.next().ok_or("missing rustc command")?;
+    if bind
+        && !Path::new(&rustc).ends_with("rustc")
+        && env::var_os("RUSTC").as_ref() != Some(&rustc)
+    {
+        return Ok(());
+    }
+    let mut args = args.collect::<Vec<_>>();
+    if bind {
+        bind_externs(&mut args);
+    }
     let mut compiler = match env::var_os("PLUGIN_BUILD_PRIOR_WRAPPER") {
         Some(prior) => {
             let mut cmd = Command::new(prior);
@@ -36,13 +82,18 @@ pub(super) fn rustc_wrapper() -> Result<()> {
     };
     compiler
         .env_remove(REMAP)
+        .env_remove(BIND)
         .env_remove("PLUGIN_BUILD_PRIOR_WRAPPER")
         .args(args);
-    if env::var("CARGO_CRATE_NAME").as_deref() == Ok("plugin_abi") {
+    if !bind && env::var("CARGO_CRATE_NAME").as_deref() == Ok("plugin_abi") {
         let script = env::var("PLUGIN_BUILD_ABI_SCRIPT")?;
         compiler.args(["-Clink-arg=-T", &format!("-Clink-arg={script}")]);
     }
-    Err(compiler.args(flags).exec().into())
+    if let Some(spec) = paths {
+        let flags: Vec<String> = serde_json::from_str(spec.to_str().ok_or("invalid rustc paths")?)?;
+        compiler.args(flags);
+    }
+    Err(compiler.exec().into())
 }
 
 fn query(args: &[&str]) -> Result<String> {
@@ -121,6 +172,8 @@ fn compile_host(examples: bool, portable: bool) -> Result<Build> {
     let paths = remap(&root, &target)?;
     let stage = Stage::new(&target)?;
     let mut cargo = Command::new("cargo");
+    // Select the exact libraries used by this build. The unversioned
+    // release paths remain unambiguous when deps/ contains stale hashes.
     cargo
         .args([
             "build",
@@ -129,6 +182,13 @@ fn compile_host(examples: bool, portable: bool) -> Result<Build> {
             "--offline",
             "--manifest-path",
             "host/Cargo.toml",
+            "--package",
+            "plugin-host",
+            "--package",
+            "plugin-entry",
+            "--package",
+            "serde_json",
+            "--lib",
             "--bin",
             BIN,
         ])
@@ -139,7 +199,7 @@ fn compile_host(examples: bool, portable: bool) -> Result<Build> {
         .env("PLUGIN_PORTABLE_HOST", "1")
         .env_remove("CARGO_ENCODED_RUSTFLAGS");
     if examples {
-        cargo.args(["--features", "examples"]);
+        cargo.args(["--features", "plugin-host/examples"]);
     }
     if portable {
         let script = stage.0.join("abi.ld");
@@ -219,20 +279,10 @@ fn copy_profiles(from: &Path, to: &Path) -> Result<()> {
     write_json(&to.join("default/profile.json"), &json!([]))
 }
 
-pub(super) fn rustc(home: &Path, sdk: bool) -> Command {
+fn rustc(home: &Path, dep: &str, path: &str) -> Command {
     let mut cmd = Command::new("rustc");
-    let (dep, path) = if sdk {
-        ("plugin_abi", ABI)
-    } else {
-        ("plugin_sdk", SDK)
-    };
     cmd.env("RUSTUP_TOOLCHAIN", TOOLCHAIN)
-        .args([
-            "--edition=2024",
-            "-Cprefer-dynamic",
-            "-Copt-level=3",
-            "-Cpanic=unwind",
-        ])
+        .args(["--edition=2024", "-Cprefer-dynamic", "-Cpanic=unwind"])
         .arg("-L")
         .arg(format!("dependency={}", home.display()))
         .arg("-L")
@@ -240,6 +290,22 @@ pub(super) fn rustc(home: &Path, sdk: bool) -> Command {
         .arg("--extern")
         .arg(format!("{dep}={}", home.join(path).display()));
     cmd
+}
+
+pub(super) fn plugin_compiler(home: &Path) -> Result<(Value, Command)> {
+    let spec = check(home, true)?;
+    // Only plugin builds need the author tools. Deployment and host
+    // rebuilds can use a runtime without the compiler metadata directory.
+    let api = if let Some(author) = spec.get("author") {
+        if author["entry"] != sha(&home.join(ENTRY))? || author["api"] != sha(&home.join(AUTHOR))? {
+            return Err("plugin compiler does not match this SDK, run kernel prepare".into());
+        }
+        AUTHOR
+    } else {
+        // Earlier kits exported the entry macro from the SDK itself.
+        SDK
+    };
+    Ok((spec, rustc(home, "plugin_sdk", api)))
 }
 
 fn compile_kit(home: &Path, examples: bool) -> Result<()> {
@@ -281,22 +347,19 @@ fn compile_kit(home: &Path, examples: bool) -> Result<()> {
         }
     }
     let root = env::current_dir()?;
-    run(rustc(home, true)
-        .args([
-            "--crate-name",
-            "plugin_sdk",
-            "--cfg",
-            "plugin_image",
-            "--crate-type",
-            "rlib",
-        ])
+    let library = |name: &str, dep: &str, path: &str| {
+        let mut cmd = rustc(home, dep, path);
+        cmd.args([OPTIMIZE, "--crate-name", name, "--crate-type", "rlib"]);
+        cmd
+    };
+    run(library("plugin_sdk", "plugin_abi", ABI)
+        .args(["--cfg", "plugin_image"])
         .arg(root.join("sdk/src/lib.rs"))
         .arg("-o")
         .arg(home.join(SDK))
         .args(&build.paths))?;
     let contract = if examples {
-        run(rustc(home, false)
-            .args(["--crate-name", "plugin_contracts", "--crate-type", "rlib"])
+        run(library("plugin_contracts", "plugin_sdk", SDK)
             .arg(root.join("sdk/interop/contracts/src/lib.rs"))
             .arg("-o")
             .arg(home.join(CONTRACT))
@@ -305,10 +368,29 @@ fn compile_kit(home: &Path, examples: bool) -> Result<()> {
     } else {
         None
     };
+    // Build the author facade last. A change to the entry syntax can then
+    // change its Rust metadata without changing any shared binary, including
+    // the precompiled contracts in a kit prepared with --examples.
+    fs::copy(release.join("libplugin_entry.so"), home.join(ENTRY))?;
+    // This private extern is the --cfg plugin_image build above. Only
+    // plugin authors see the completed facade under the name plugin_sdk.
+    run(library("plugin_author", "plugin_image_sdk", SDK)
+        .arg("--extern")
+        .arg(format!("plugin_entry={}", home.join(ENTRY).display()))
+        .arg("--extern")
+        .arg(format!(
+            "serde_json={}",
+            release.join("libserde_json.rlib").display()
+        ))
+        .arg(root.join("sdk/src/author.rs"))
+        .arg("-o")
+        .arg(home.join(AUTHOR))
+        .args(&build.paths))?;
     write_json(
         &home.join("compiler.json"),
         &json!({
             "rustc":query(&["-vV"])?,"hostBuild":"workspace","pathMapping":1,
+            "author":{"entry":sha(&home.join(ENTRY))?,"api":sha(&home.join(AUTHOR))?},
             "std":sha(&std)?,"abi":sha(&home.join(ABI))?,"sdk":sha(&home.join(SDK))?,"contract":contract
         }),
     )?;
@@ -368,7 +450,7 @@ pub(super) fn id(home: &Path) -> Result<String> {
 
 pub(super) fn prepare(home: &Path, examples: bool) -> Result<()> {
     let parent = home.parent().ok_or("expected a private build directory")?;
-    let _current = if home.try_exists()? {
+    let current = if home.try_exists()? {
         if !home.symlink_metadata()?.is_dir()
             || (!home.join("compiler.json").is_file() && fs::read_dir(home)?.next().is_some())
         {
@@ -395,6 +477,12 @@ pub(super) fn prepare(home: &Path, examples: bool) -> Result<()> {
     let _guard = files::lock(parent)?;
     let mut backup = None;
     if home.try_exists()? {
+        // Concurrent first-time prepares may both start with no directory.
+        // Only the first publisher may install without a runtime lock.
+        let locked = current
+            .as_ref()
+            .ok_or("runtime appeared during prepare, retry")?;
+        files::check_directory(locked, home)?;
         if !home.symlink_metadata()?.is_dir()
             || (!home.join("compiler.json").is_file() && fs::read_dir(home)?.next().is_some())
         {
@@ -414,6 +502,8 @@ pub(super) fn prepare(home: &Path, examples: bool) -> Result<()> {
         let dest = previous.join("runtime");
         fs::rename(home, &dest)?;
         backup = Some(dest);
+    } else if current.is_some() {
+        return Err("runtime disappeared during prepare, retry".into());
     }
     if let Err(err) = fs::rename(&kit, home) {
         if let Some(path) = backup {

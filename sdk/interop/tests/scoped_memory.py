@@ -53,7 +53,7 @@ class Session:
         row = dict(id=identifier, name=name, disabled=True)
         if config is not None:
             row["config"] = config
-        if discover:
+        if discover is not None:
             row["discover"] = discover
         self.rows[identifier] = row
         lab.write_profile(self.images, list(self.rows.values()), self.profile)

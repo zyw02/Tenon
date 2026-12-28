@@ -2,6 +2,21 @@
 
 调用方 `welcome` 依赖 `greeting` 服务。本例在一个 `kernel` 进程内先装入调用方，再装入提供方，随后切换实现、撤回服务并恢复。
 
+如果只想修改一行问候语并立即试用，可以先用 [`kernel new` 和 `kernel dev`](../greeting-plugin/README.md#创建动态库并调用)。本例使用仓库内的独立构建产物，演示已安装的两个插件如何协作。
+
+## 读懂调用方
+
+[`welcome.rs`](welcome.rs) 的入口只写出启动条件。
+
+```rust
+#[plugin(name = "welcome", inject(GreetingService))]
+fn apply(ctx: _) {
+    ctx.provide(WelcomeService, Page)?;
+}
+```
+
+`inject(GreetingService)` 让整个调用方等待问候服务就绪。宿主从 `ctx.provide` 得到它对外提供的服务。若只想在服务可用时执行一项局部功能，可以在入口中用 `ctx.inject([GreetingService], callback)`，其余功能仍能启动。
+
 ## 运行
 
 使用 64 位 GNU/Linux、Rust 1.98.1 和系统链接器。首次从源码准备运行目录时，在仓库根目录执行以下命令。已构建的环境只需将相应运行目录加入 PATH。
@@ -12,7 +27,7 @@ cargo run --locked --bin kernel -- prepare
 export PATH="$PWD/target/kernel:$PATH"
 ```
 
-导入示例配置并编译三个版本。三个构建目录均只包含动态库和一份 `plugin.json`。
+导入示例配置，分别编译调用方和提供方的两个版本。每个构建目录都包含一个动态库和一份 `plugin.json`。
 
 ```sh
 kernel profile demo --file examples/dynamic-assembly/profile.json
@@ -44,7 +59,7 @@ kernel console --profile demo < examples/dynamic-assembly/commands.txt
 | 重新装入 `greeting-v1` | 调用方恢复，再次返回 `Hello, Ada!`。 |
 | `stop` | 宿主退出，插件动态库映射数归零。 |
 
-使用 `status` 核对底座 PID、已选插件与映射记录。
+使用 `status` 核对底座 PID、已选插件与映射记录。`greeting-v1` 和 `greeting-v2` 是交付包名。两个版本使用相同的插件 ID `greeting` 和同一份服务契约，所以换版时只需加载新包，撤回时使用插件 ID。
 
 ## 文件与职责
 

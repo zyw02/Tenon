@@ -4,19 +4,19 @@ AIOS 通过适配层接入 Cordis 插件。Rust 和 JS/TS 插件共享服务与�
 
 ## 1. 接口对应关系
 
-下表中的 `memory` 服务和 `search` 方法由[示例插件](quickstart.md)自行定义。使用前需装配相应的服务提供方。
+下表中的 Rust 简写用于动态库 `#[plugin]` 标注的入口及内联模块。以[动态库示例](developer.html#handbook-runtime--新插件如何调用后装入的服务)中的 `memory` 服务为例。它的 `search` 方法接收 `String`，调用时使用 `.await?`。[内置快速入门](quickstart.md)中的同名方法接收 `&str`，同步调用写作 `ctx.memory().search(query)?`。
 
 | 操作 | Cordis 插件 | Rust 插件 |
 |---|---|---|
-| 插件入口 | 直接使用原插件导出或 `apply` 函数。 | 两种构建均可用 `#[plugin]` 声明同步或异步 `apply`。 |
+| 插件入口 | 直接使用原插件导出或 `apply` 函数。 | 两种构建均可用 `#[plugin(name = "reader")]` 声明同步或异步 `apply`。动态库可简写为 `#[plugin]`。 |
 | 声明依赖 | 在插件对象中声明 `inject`，加载时等待依赖。 | 在 `#[plugin]` 中声明 `inject(S)`，缺少该服务时整个插件等待。 |
-| 局部挂载 | `ctx.plugin` 挂载子插件，`ctx.inject` 按依赖启停。 | `ctx.plugin` 和 `ctx.inject::<S>` 返回 `Fiber`。只让局部功能等待时使用 `optional(S)`。 |
-| 隔离与替换 | `ctx.isolate` 选择服务范围，`ctx.set` 更新已提供的值。 | `ctx.isolate::<S>` 只隔离指定服务，`ctx.set::<S>` 更新当前挂载提供的单实例服务。 |
-| 资源清理 | `ctx.effect` 登记资源与清理函数。 | `ctx.effect` 登记同步清理。`ctx.effect_async` 登记异步清理，支持分组撤销。 |
-| 按名获取服务 | `ctx.get("memory")`，不可见时返回 `undefined`。 | `ctx.get("memory")?`，不可见时返回 `None`。要求可编解码的契约。启动时仅查询已声明依赖，调用时可按授权发现新服务。 |
-| 调用已声明的服务 | `ctx.memory.search(query)` | `ctx.memory().search(query).await?`，可选依赖使用 `ctx.get(MemoryService)?`。 |
+| 局部挂载 | `ctx.plugin` 挂载子插件，`ctx.inject` 按依赖启停。 | `ctx.plugin(apply)?` 和 `ctx.inject([MemoryService], apply)?` 都返回 `Fiber`。作用域内可发现的增量服务无需另写 `optional(S)`。 |
+| 隔离与替换 | `ctx.isolate` 选择服务范围，`ctx.set` 更新已提供的值。 | `ctx.isolate(MemoryService)` 只隔离指定服务。`ctx.set(MemoryService, store)?` 更新当前挂载提供的单实例服务。 |
+| 资源清理 | `ctx.effect` 登记资源与清理函数。 | `ctx.effect(install)?` 登记同步资源。闭包直接返回异步块时用 `ctx.effect(\|\| async { … }).await?`。 |
+| 按名获取服务 | `ctx.get("memory")`，不可见时返回 `undefined`。 | `ctx.get("memory")?`，不可见时返回 `None`。启动时只查已装配的绑定，调用时可按授权发现新服务。内置模式还需启用 `wire` 并生成相应编解码器。 |
+| 按契约访问服务 | `ctx.memory.search(query)` | 按需查询用 `ctx.get(MemoryService)?`。声明启动依赖后可直接调用 `ctx.memory().search(query).await?`。 |
 | 生命周期 | 插件挂载后失效时，由 Cordis 撤销 Fiber 和资源。 | 宿主在插件撤回后停止提供服务、撤销监听并回收登记。 |
-| 事件与 Hook | 使用 `ctx.on`、`ctx.emit`、`ctx.waterfall` 等方法。 | 用契约宏声明事件和派发方式，再使用对应的 `ctx` 方法。 |
+| 事件与 Hook | 使用 `ctx.on`、`ctx.emit`、`ctx.waterfall` 等方法。 | 通过契约声明派发方式后，写 `ctx.on(Ping, handler)?`、`ctx.emit(Ping, value)?` 或 `ctx.waterfall(Wrap, value, next)?`。 |
 | 异步服务并发 | 同一服务的多个异步调用可以交错进行。 | 含异步入口的 SDK 插件默认自适应，服务和监听器共享额度。宿主控制在途数，`Scheduling::SINGLE` 保证单实例互斥。详见[并发控制](channels.md)。 |
 
 Cordis 插件在 JS/TS 运行环境中执行。Rust 插件统一使用 `plugin-sdk`，可内置或独立装载。双方以服务键、方法名、参数和返回值约定调用方式。

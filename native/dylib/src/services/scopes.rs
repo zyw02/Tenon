@@ -117,11 +117,24 @@ impl Export {
     }
 }
 
-pub(super) struct Addresses(BTreeMap<&'static str, Slot>);
+pub(super) struct Addresses {
+    slots: BTreeMap<&'static str, Slot>,
+    // Only declared routes, never the physical targets of a group.
+    named: BTreeMap<&'static str, Vec<ServiceKey>>,
+}
 impl Addresses {
     pub(super) fn new(imports: &Imports, exports: &[Export]) -> Self {
         let mut slots = BTreeMap::new();
+        let mut named: BTreeMap<_, Vec<_>> = BTreeMap::new();
         for (&name, import) in imports {
+            if matches!(import, Import::Incremental(_) | Import::Group(_))
+                && let Some((base, _)) = name.split_once('#')
+            {
+                named
+                    .entry(base)
+                    .or_default()
+                    .push(Requirement::named::<Dynamic>(name, 0).key());
+            }
             slots.insert(
                 name,
                 match import {
@@ -140,7 +153,7 @@ impl Addresses {
                 },
             );
         }
-        Self(slots)
+        Self { slots, named }
     }
 }
 
@@ -152,6 +165,7 @@ const UPDATING: u8 = 2;
 
 pub(super) struct Layout {
     spec: Arc<Description>,
+    discovered: Arc<[Shape]>,
     config: String,
     addresses: Arc<Addresses>,
     labels: Mutex<BTreeMap<Label, (ScopeLabel, usize)>>,
@@ -196,6 +210,7 @@ impl Layout {
     pub(super) fn new(factory: &Factory, config: &str) -> Self {
         Self {
             spec: factory.spec.clone(),
+            discovered: factory.discovered.clone(),
             config: config.to_owned(),
             addresses: factory.addresses.clone(),
             labels: Default::default(),
@@ -218,15 +233,20 @@ impl Layout {
             _ => Err("plugin generation is being replaced".into()),
         }
     }
+    fn imports(&self, shape: &Shape) -> bool {
+        self.spec.inject.contains(shape)
+            || self.spec.optional.contains(shape)
+            || self.discovered.contains(shape)
+    }
     fn import(&self, shape: &Shape) -> Result<&Slot> {
-        if !self.spec.inject.contains(shape) && !self.spec.optional.contains(shape) {
+        if !self.imports(shape) {
             return Err(format!("undeclared or incompatible dependency {}", shape.key).into());
         }
         self.slot(&shape.key)
     }
     fn slot(&self, key: &str) -> Result<&Slot> {
         self.addresses
-            .0
+            .slots
             .get(key)
             .ok_or_else(|| format!("undeclared service {key}").into())
     }
@@ -260,19 +280,35 @@ impl Layout {
         }
         self.keys(path)
     }
-    pub(super) fn keys(&self, path: &Scopes) -> Result<Keys> {
+    pub(super) fn keys(&self, path: &[(Shape, Label)]) -> Result<Keys> {
         if path.is_empty() {
             return Ok(vec![]);
         }
         let labels = self.labels.lock().expect("scope labels");
-        path.iter()
-            .map(|(shape, id)| {
-                let slot = self.import(shape)?;
-                // A fresh read never creates persistent state or falls through.
-                let label = labels.get(id).map(|v| v.0).unwrap_or_default();
-                Ok((slot.requirement().key(), label))
-            })
-            .collect()
+        let mut keys = Vec::with_capacity(path.len());
+        for (shape, id) in path {
+            // A fresh read never creates persistent state or falls through.
+            let label = labels.get(id).map(|v| v.0).unwrap_or_default();
+            if let Some(named) = self.addresses.named.get(shape.key.as_str()) {
+                // The catalog has checked that every alias has one shape.
+                // Isolation can narrow named imports without a default grant.
+                if !self
+                    .spec
+                    .inject
+                    .iter()
+                    .chain(&self.spec.optional)
+                    .any(|s| incremental::compatible(s, shape))
+                {
+                    return Err(format!("incompatible isolation contract {}", shape.key).into());
+                }
+                keys.extend(named.iter().map(|&key| (key, label)));
+                if !self.imports(shape) {
+                    continue;
+                }
+            }
+            keys.push((self.import(shape)?.requirement().key(), label));
+        }
+        Ok(keys)
     }
 }
 
@@ -696,6 +732,12 @@ impl Control for Worker {
     }
     fn present(&self, path: &Scopes, key: &str) -> Guest<bool> {
         let keys = self.scope.keys(path).map_err(err)?;
+        if path
+            .iter()
+            .any(|(s, _)| s.key == key && !self.scope.imports(s))
+        {
+            return Ok(false);
+        }
         self.scope
             .slot(key)
             .map_err(err)?
@@ -788,20 +830,6 @@ impl<'c, C: Borrow<CallCtx<'c>> + Send + Sync> Control for events::Frame<'_, 'c,
             .map_err(err)
     }
 }
-impl<'c, C: Borrow<CallCtx<'c>> + Send + Sync> events::Frame<'_, 'c, C> {
-    pub(super) fn isolated_view(&self, shape: &Shape, label: Label) -> Guest<Ctx<'_, Call>> {
-        let layout = &self.owner.scope;
-        let key = layout.import(shape).map_err(err)?.requirement().key();
-        let label = layout
-            .labels
-            .lock()
-            .expect("scope labels")
-            .get(&label)
-            .map(|v| v.0)
-            .unwrap_or_default();
-        Ok(self.view().isolate_keys(&[(key, label)]))
-    }
-}
 
 #[cfg(test)]
 mod tests {
@@ -809,6 +837,7 @@ mod tests {
     fn layout() -> Arc<Layout> {
         Arc::new(Layout {
             spec: Arc::new(Description::new("reader")),
+            discovered: Arc::default(),
             config: String::new(),
             addresses: Arc::new(Addresses::new(&Imports::new(), &[])),
             labels: Default::default(),

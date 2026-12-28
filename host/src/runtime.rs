@@ -28,7 +28,7 @@ struct Selected {
 struct Enrollment {
     description: Description,
     registration: Registered,
-    discover: Vec<String>,
+    discover: Option<Vec<String>>,
 }
 
 /// Snapshot for embedders. Selection does not imply dependency readiness.
@@ -108,9 +108,7 @@ impl Host {
     pub fn package_manifest(package: &str, declaration: Value) -> Result<Value> {
         let description: Description = serde_json::from_value(declaration)?;
         let id = profile::slot(&description.name)?;
-        Self::initial_contracts()?
-            .resolve(id, description)?
-            .plugin_json(package, "0.1.0")
+        Self::initial_contracts()?.preview(id, description, &[], Some(&[]), package, "0.1.0")
     }
 
     async fn initialize(source: Option<PluginSource>) -> Result<Self> {
@@ -139,27 +137,23 @@ impl Host {
                 let name = &entry.name;
                 let approval = approved(directory, name)?;
                 let image = approval.artifact(directory, name, entry.config.as_ref())?;
-                let plugin = contracts
-                    .resolve(id, approval.description.clone())?
-                    .allow_discovery(&entry.discover)?;
-                let registration = plugin.register_async(&mut builder, &loader)?;
-                initial.push((id, name.clone(), image, approval.description, registration));
+                let plugin = entry.resolve(&contracts, id, &approval)?;
+                let enrollment = Enrollment {
+                    discover: entry.grants(&approval).map(<[String]>::to_vec),
+                    description: approval.description,
+                    registration: plugin.register_async(&mut builder, &loader)?,
+                };
+                initial.push((id, name.clone(), image, enrollment));
             }
         }
         let mut runtime = Self::new(builder.build(), loader, contracts, Some(source));
         let mut next = BTreeMap::new();
-        for (id, name, image, description, registration) in initial {
-            let deployment = Arc::new(
-                profile.0[id].apply_groups(registration.select(runtime.scope(), image.clone()))?,
-            );
-            runtime.registered.insert(
-                id,
-                Enrollment {
-                    description,
-                    registration,
-                    discover: profile.0[id].discover.clone(),
-                },
-            );
+        for (id, name, image, enrollment) in initial {
+            let deployment = enrollment
+                .registration
+                .select(runtime.scope(), image.clone());
+            let deployment = Arc::new(profile.0[id].apply_groups(deployment)?);
+            runtime.registered.insert(id, enrollment);
             next.insert(
                 id,
                 Selected {
@@ -312,30 +306,33 @@ impl Host {
         let approval = approved(&source.directory, name)?;
         let profile = Profile::read(&source.directory, &source.profile)?;
         let id = profile.slot(&approval.description.name)?;
-        let image = approval.artifact(&source.directory, name, profile.0[id].config.as_ref())?;
-        let description = approval.description;
-        let discover = &profile.0[id].discover;
         let row = &profile.0[id];
+        let image = approval.artifact(&source.directory, name, row.config.as_ref())?;
+        let discover = row.grants(&approval);
         let owner = row.owner.as_deref().map(|v| profile.slot(v)).transpose()?;
         let mut staged = None;
         let mut first = None;
         if let Some(existing) = self.registered.get(id) {
-            if &existing.discover != discover {
+            if existing.discover.as_deref() != discover {
                 return Err(
                     "discovery grants changed; remove the plugin before reloading it".into(),
                 );
             }
-            if description != existing.description {
-                self.contracts.validate_replacement(id, description)?;
+            if approval.description != existing.description {
+                self.contracts
+                    .validate_replacement(id, approval.description)?;
                 return Err(
                     "incompatible plugin interface; review the new declaration first".into(),
                 );
             }
+            // An unchanged declaration may still hide a changed client type,
+            // even when the profile disables all undeclared service lookups.
+            existing
+                .registration
+                .validate_clients(approval.contracts.as_deref().unwrap_or_default())?;
         } else {
             let catalog = self.contracts.staged();
-            let plugin = catalog
-                .resolve(id, description.clone())?
-                .allow_discovery(discover)?;
+            let plugin = row.resolve(&catalog, id, &approval)?;
             let mut batch = PluginBatch::new();
             let registration = plugin.register_async(&mut batch, &self.loader)?;
             first = Some(row.apply_groups(registration.select(scope, image.clone()))?);
@@ -343,9 +340,9 @@ impl Host {
             self.registered.insert(
                 id,
                 Enrollment {
-                    description,
+                    description: approval.description,
                     registration,
-                    discover: discover.clone(),
+                    discover: discover.map(<[String]>::to_vec),
                 },
             );
             staged = Some(catalog);
@@ -357,7 +354,7 @@ impl Host {
             // Compare the full artifact, including the configuration format.
             // The legacy text alone cannot distinguish e.g. 123 from "123".
             // Identical intent is a no-op even with a missing dependency.
-            let same_image = selected.image == image;
+            let same_image = selected.image.same_input(&image);
             let replacement = if selected.groups != row.groups
                 || selected.owner != owner
                 || (owner.is_some() && !same_image)

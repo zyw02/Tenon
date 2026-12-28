@@ -1,11 +1,108 @@
 # 构建、加载与更新插件
 
-插件构建、安装、装载和运行管理统一使用 `kernel`。下面按源码根目录给出命令。带 `kernel` 前缀的命令在系统终端执行，控制台内直接输入 `load`、`call` 等指令。
+用 `kernel` 创建、调试和交付动态库插件。带 `kernel` 前缀的命令在系统终端执行，控制台内直接输入 `load`、`call` 等指令。
+
+## 5. 构建插件
+
+### 本地开发与热加载
+
+将配套的 `kernel` 加入 `PATH`，在项目根目录创建一个问候服务。还没有 SDK 时，先按[准备构建环境](#准备构建环境)生成运行目录。
+
+```sh
+kernel new greeting
+kernel dev greeting
+```
+
+`new` 在 `plugins/greeting/` 创建 Cargo 项目。`dev` 启动临时宿主，自动编译并装入插件。它会自动批准和运行本地代码，**只在信任插件源码、构建脚本和依赖时使用**。
+
+保持第一个终端运行。另开终端，进入同一目录并使用同一份 SDK。等 `kernel services --dev` 列出 `greeting` 后，调用它的 `greet` 方法。
+
+```sh
+kernel call greeting greet '"Ada"' --dev
+```
+
+首次返回 `{"result":"Hello, Ada!"}`。把 `plugins/greeting/src/lib.rs` 里的 `"Hello"` 改为 `"Hi"` 并保存。等第一个终端报告重新装入后，再执行同一条命令，结果变为 `{"result":"Hi, Ada!"}`。用 `kernel stop --dev` 或在第一个终端按 Ctrl+C 退出。
+
+### 同时调试多个插件
+
+已有 `plugins/reader` 和 `plugins/memory` 两个项目时，运行 `kernel dev reader memory`。两个插件在同一临时宿主中运行，可以按各自的作用域发现服务。保存源码后，`dev` 只重建受改动影响的插件。
+
+把 `--src FILE` 和 `--config JSON` 写在对应的插件名之后、下一个插件名之前。例如，`kernel dev greeting --config '{"prefix":"Hi"}' memory` 只给 `greeting` 传入配置。
+
+也可以在 SDK 源码根目录直接试用[记忆召回示例](#动态启停记忆召回)。启动前先退出上一个开发会话。
+
+```sh
+kernel dev reader --src sdk/interop/basic/recall.rs \
+           memory --src sdk/interop/basic/memory.rs
+```
+
+等两个插件都装入后，在另一终端执行以下命令。示例中的 `memory` 为 `project` 保存了字符串 `AIOS`。撤下 `memory` 后，`ctx.inject` 自动撤销召回 Hook，`reader` 返回自己的默认值 `basic`。重新装入后又能读到 `AIOS`。这两个值都由示例插件定义。
+
+```sh
+kernel call reader run '"project"' --dev
+kernel remove memory --dev
+kernel call reader run '"project"' --dev
+kernel load memory --dev
+kernel call reader run '"project"' --dev
+kernel stop --dev
+```
+
+**选择开发会话。** `status`、`services`、`manifest`、`load`、`remove`、`call` 和 `stop` 都支持 `--dev`。它只选择使用同一份 SDK、在当前目录启动的唯一开发会话。找不到会话或有多个会话时，命令报错，不会连接正式宿主。多个会话并存时，取目标终端首行 JSON 的 `plugins` 路径作为 `DIR`，改用 `kernel status --plugins "$DIR"` 等命令。`--dev` 不能与 `--plugins` 或 `--profile` 同用。
+
+每个会话使用独立的临时 profile 和批准目录，正常退出时自动清理。开发期间的装卸与热替换不会修改正式安装记录。
+
+### Cargo 项目与单文件入口
+
+`kernel new` 生成的项目可直接用 Rust 1.98.1 的 Cargo 检查代码和运行单元测试。把生成的 `.sdk/` 随项目一起提交。它会从 `PLUGIN_SDK_HOME` 或 `PATH` 中的 `kernel` 找到本机 SDK，项目中不会记录开发者机器上的安装路径。若设置 `PLUGIN_SDK_HOME`，请使用绝对路径。
+
+```sh
+cargo check --manifest-path plugins/greeting/Cargo.toml
+cargo test --manifest-path plugins/greeting/Cargo.toml --lib
+kernel build greeting
+```
+
+`kernel dev` 和 `kernel build` 优先读取 `plugins/NAME/Cargo.toml` 或 `NAME/Cargo.toml`。可以在清单的 `[dependencies]` 中添加依赖。例如，若已有相邻的 `common` 库，加入 `common = { path = "../common" }` 后，`dev` 也会监听构建用到的 `common` 源码。首次构建需要能从 Cargo 缓存或配置的源取得依赖。
+
+交付时运行 `kernel build` 生成可供宿主核验的动态库和清单。自定义入口路径时，可直接指定插件包的清单，例如 `kernel build greeting-v1 --src plugins/greeting/Cargo.toml`。在多包工作区中，请指向包含插件库目标的成员包。
+
+向服务传递 JSON 时，使用 SDK 导出的标准 `json!` 宏即可生成 `plugin_sdk::Value`。需要解析 JSON 文本时可以用 `plugin_sdk::serde_json::from_str`。
+
+```rust
+use plugin_sdk::{Value, json};
+
+let request: Value = json!({"query": "Ada", "limit": 3});
+```
+
+插件可在内部使用自己的 `serde_json` 依赖。即使版本号相同，Cargo 单独编译的库与 SDK 中的库也可能产生不同的 Rust 类型。需要跨插件传递的值请用 SDK 提供的类型构造。自定义配置用 [`#[config]`](dylib-api.md#读取配置) 即可。
+
+已有单文件插件可继续指定 Rust 入口。以下示例在 SDK 源码根目录运行，使用[动态库简写](dylib-api.md#动态库简写)。
+
+```sh
+kernel dev greeter --src sdk/interop/basic/dev.rs --config '{"prefix":"Hello"}'
+```
+
+在另一终端执行 `kernel call greeter greet '" Ada "' --dev`，得到 `Hello, Ada!`。此处 `--config` 已指定前缀，修改源码里的默认前缀不会改变这次调用的结果。
+
+[问候服务和消息处理](../../sdk/interop/basic/dev.rs)
+
+`--config` 接受一个 JSON 值。对象中的重复字段会被拒绝。可以传 `--config '"123"'` 得到字符串，或传 `--config '123'` 得到数字。结构体用法见[读取配置](dylib-api.md#读取配置)。
+
+### 保存修改后发生什么
+
+`dev` 合并连续保存，监听入口和编译器记录的本地输入。Cargo 项目还会跟踪包清单和工作区锁文件。宿主在标准输出上逐行报告 JSON 状态，构建错误写到标准错误。编译失败、接口不兼容或新实例启动被拒时，旧实例继续服务。修改插件 ID 或契约集合时需要重新启动开发会话。
+
+如果 `--src` 指向符号链接，更换链接目标时，`dev` 会重新读取入口和新目录里的模块。首次编译失败时，编译器可能尚未列出所有输入，`dev` 还会检查入口目录和已知路径依赖的 `src` 目录。每轮最多检查 4096 个目录项，跳过隐藏目录、`target`、`node_modules` 和扫描中遇到的符号链接。修复扫描范围外的文件后，可在入口文件中补一行注释并保存，触发重新编译。
+
+为了缩短保存后的等待时间，`dev` 只对会话内的临时插件关闭编译优化，调试断言和整数溢出检查与发布版保持一致。宿主、共享库和并发调度策略不变。测量性能和正式交付时请使用 `kernel build` 生成优化后的插件，再用 `kernel check` 和 `kernel install` 校验和安装。
+
+### 命令速查
 
 | 环节 | 常用命令 | 作用 |
 |---|---|---|
 | 准备 | `kernel prepare`、`kernel sdk-id` | 从源码构建配套运行目录，查询本机 SDK 兼容标识 |
-| 构建 | `kernel build NAME --src FILE` | 编译指定插件并生成交付清单 |
+| 创建 | `kernel new NAME` | 在 `plugins/NAME/` 创建 Cargo 项目 |
+| 本地开发 | `kernel dev NAME [NAME ...]` | 监听文件修改，自动构建并热加载一个或多个插件 |
+| 构建 | `kernel build NAME [--src FILE]` | 编译指定插件并生成交付清单 |
 | 配置 | `kernel profile NAME --file FILE` | 导入一组插件的运行配置 |
 | 校验 | `kernel check NAME --sha256 HASH` | 仅检查制品、声明与本机授权 |
 | 安装 | `kernel install NAME --sha256 HASH` | 校验通过后写入本机插件目录，不改变运行中的实例 |
@@ -15,9 +112,9 @@
 | 调用 | `kernel call SERVICE METHOD JSON` | 向正在运行的底座提交一次服务调用 |
 | 停机 | `kernel stop` | 等待插件停用和资源回收 |
 
-未指定 `--profile` 时使用 `default` 配置，初始内容为空。使用其他配置时，为安装、启动和后续管理命令指定同一个 `--profile NAME`。管理命令需要已有的 `kernel serve` 进程，详见[底座进程入口](handbook-host.md#底座进程入口)。
+未指定 `--profile` 时使用 `default` 配置，初始内容为空。使用其他配置时，为安装、启动和后续管理命令指定同一个 `--profile NAME`。
 
-## 5. 构建插件
+管理命令默认连接已启动的 [`kernel serve`](handbook-host.md#底座进程入口)。管理 [`kernel dev`](#本地开发与热加载) 会话时，加上 `--dev`。
 
 ### 准备构建环境
 
@@ -33,7 +130,9 @@ export PATH="$PLUGIN_SDK_HOME:$PATH"
 kernel sdk-id
 ~~~
 
-首次用 Cargo 编译命令行入口，`prepare` 随后生成配套的 `kernel`、ABI 库、标准库、SDK 和配置文件。以后可直接运行目录中的 `kernel`。若保留多个运行目录，请将目标目录放在 PATH 最前面，并使 `PLUGIN_SDK_HOME` 与该目录一致，或直接取消这个变量。
+首次构建或切换到新版 SDK 源码时，用上面的 `cargo run` 命令编译当前版本的入口，再由它准备配套的 `kernel`、ABI 库、标准库、SDK 和配置文件。旧版 `kernel` 可能缺少新版编译参数。平时开发插件直接使用已准备好的 `kernel` 即可。
+
+若保留多个运行目录，请将目标目录放在 PATH 最前面，并使 `PLUGIN_SDK_HOME` 与该目录一致，或直接取消这个变量。
 
 ### 不同单位独立构建
 
@@ -56,7 +155,7 @@ kernel sdk-id
 
 ### 编译插件
 
-`build` 只编译目标插件。按 `plugins/NAME/src/lib.rs` 或 `NAME/src/lib.rs` 组织源码时可直接执行 `kernel build NAME`。第一个参数指定构建名称，`--src` 指定包含 `apply` 的入口文件，`--dist` 指定输出根目录。工具在独立进程中加载本次构建的动态库并读取声明，不调用 `apply`。只构建可信源码。
+`build` 只构建指定插件及其依赖。第一个参数指定构建名称，`--src` 可指定 Rust 入口或插件包的 `Cargo.toml`。`--dist` 指定输出根目录，默认是 `dist/`。构建工具在独立进程中加载本次生成的动态库并读取声明，不调用 `apply`。构建过程可以执行依赖中的代码和构建脚本，请先确认代码来源可信。
 
 **仅构建服务提供方。** 将 `api.rs` 和 `echo.rs` 放在 `sdk/interop/basic/` 下，执行以下命令。编译器根据 `echo.rs` 中的 `mod api;` 自动引入 `api.rs`。
 
@@ -103,11 +202,11 @@ echo-v1/
 
 | 字段 | 说明 |
 |---|---|
-| `id` | 必填。与源码中 `#[plugin(name = …)]` 的值一致，在同一个 profile 中不能重复。 |
+| `id` | 必填。与显式插件 ID 或默认构建名一致，在同一个 profile 中不能重复。 |
 | `name` | 必填。使用 `build` 指定的构建名称，不含 `.so` 后缀。 |
 | `disabled` | 默认为 `false`。设为 `true` 时，宿主启动时跳过该插件，仍允许手动加载。 |
-| `config` | 传给插件的配置。`ctx.config_text()` 读取文本，对象和数组以 JSON 文本传入。 |
-| `discover` | 调用方获准按名发现的增量服务。支持完整键 `["example.echo"]` 和命名空间 `["example.*"]`。默认关闭，最多 64 项，每项最多 128 字节，不能使用单独的 `*`。 |
+| `config` | 传给插件的 JSON 值。用入口第二个参数或 `ctx.config_as::<T>()?` 读取指定类型。`ctx.config_text()` 仍可读取文本。 |
+| `discover` | 可选。新安装的动态库在 `profile.json` 中省略此项时可发现当前作用域内可见的增量服务。`[]` 关闭发现。非空数组限定服务键或命名空间，例如 `["example.echo"]` 或 `["example.*"]`。最多 64 项，每项最多 128 字节，不能使用单独的 `*` 或 `null`。 |
 | `groups` | 调用方声明的服务组。示例 `[{"service":"format","name":"steps","members":["b","a"]}]` 指定按 b、a 的顺序取得客户端。 |
 | `owner` | 独立子插件的父插件 ID。须指向同一 profile 中的插件，禁止循环归属。省略时该插件为根插件。 |
 | `scheduling` | 可选。产品指定并发、缓冲和超时预算。未指定时，含异步服务或异步监听的 SDK 插件默认自适应调节。插件显式指定的 `single` 始终生效。详见[插件并发控制](channels.md)。 |
@@ -121,7 +220,25 @@ echo-v1/
 ]
 ~~~
 
-宿主先登记子插件的服务和依赖。父插件通过 `ctx.child("memory")` 获取管理句柄，在调用期间请求挂载。父插件停用后，子插件不会自动转成根插件。管理授权与服务访问权限分别校验。需要读取记忆服务时，父插件还应声明可选依赖或获得 `discover` 授权。
+宿主先登记子插件的服务和依赖。父插件通过 `ctx.child("memory")` 获取管理句柄，在调用期间请求挂载。父插件停用后，子插件不会自动转成根插件。管理授权与服务访问权限分别校验。父插件可以用 `ctx.get(MemoryService)?` 查询当前可见的记忆服务。
+
+### 按需查询服务
+
+插件引入共享的 `#[service]` 契约后，直接写 `ctx.get(EchoService)?`。无需声明 `optional(EchoService)`。服务在当前上下文不可见时返回 `None`，提供方上线后，下次查询即可取得客户端。服务键来自配置时也可以写 `ctx.get("example.echo")?`。
+
+局部挂载和服务隔离使用同一组契约，在动态库入口中直接写 `ctx.inject([EchoService], apply)` 或 `ctx.isolate(EchoService)`。未获批准的契约不能用于挂载或登记私有实现。默认只需要在 profile 中选择插件。
+
+```json
+{ "id": "reader", "name": "reader-v1" }
+```
+
+需要限制调用方时再加 `discover`。例如，`"discover": ["example.echo"]` 只允许发现 `example.echo`。`"discover": []` 关闭对未声明服务的发现。限制同时适用于按名和强类型查询，已声明的依赖仍沿用原绑定。
+
+**升级提示**　新版 `kernel install` 会保存动态库的契约。在 `profile.json` 中省略 `discover`，新安装的插件可以发现当前作用域内可见的增量服务。旧批准记录没有 `contracts` 字段时，省略 `discover` 仍关闭发现，显式授权只允许按名查找。旧版 `cordis.json` 省略该项以及仅有 `allowed-plugins.json` 时也保持关闭。若要在重新安装后保持关闭，请先设置 `"discover": []`。如需启用新默认，使用 `profile.json` 并通过新版 `kernel install` 重新安装。已加载的插件若授权范围改变，须先撤下再加载。
+
+`kernel build` 将编入动态库的服务契约随镜像打包。`kernel install` 校验镜像摘要后读取契约。宿主装配时只为授权范围内的增量服务建立默认绑定，并检查版本、方法名、参数个数和签名。宿主会检查发现范围内编入库中的全部契约，即使当前分支没有调用它们。显式声明的同键契约在首次装载和热替换时都要一致，关闭发现也不能跳过校验。已有的显式依赖、具名路由、组和自身导出优先。只声明具名实现时，`ctx.get("memory")` 和 `ctx.get(MemoryService)` 都不会从其他提供方补上默认实现。宿主内置服务仍沿用原声明。
+
+更改授权或已绑定的契约集合时，先撤回调用方，再重新加载。升级 SDK 时，先用 `kernel sdk-id` 比较兼容标识，再用目标宿主的 `kernel check` 核验原包。详见[本次变更需要编译什么](#本次变更需要编译什么)。
 
 ### 校验并安装插件
 
@@ -197,7 +314,10 @@ kernel console --profile basic
 | 新定义事件或 Hook | 编写或修改相应声明的发布方、订阅方 | 无关插件和已启用增量契约的宿主无需重编 |
 | 切换已批准的实现、移除后恢复、修改发现授权 | 无 | 操作控制台或调整 profile 后重新加载相关插件 |
 | 仅更新宿主程序，ABI 库完全一致 | 仅重建宿主程序 | 保留已批准的插件、SDK 与 profile，重启宿主后新程序生效 |
+| 仅更新 `#[plugin]` 入口的参数或闭包简写，兼容标识不变 | 只在开发机准备新工具。需要使用新语法时再编译相应插件 | 通过 `kernel check` 的原包可继续使用 |
 | Rust 工具链或底层 ABI 变化 | 重新构建匹配的宿主、SDK 和动态库 | 按整套运行环境升级 |
+
+`kernel sdk-id` 汇总运行所需的兼容信息。入口宏和编译辅助库各有独立摘要，`kernel build` 和 `kernel dev` 在编译前校验它们。只更新这部分代码不会要求所有作者重编。服务与事件契约生成器、依赖锁文件、工具链或共享库变化时，请重新核对兼容标识。
 
 ### 只更新宿主程序
 
@@ -214,7 +334,7 @@ kernel rebuild-host
 
 该命令核对已安装 SDK 的编译器、制品摘要和本次构建的 ABI 库、共享标准库。校验通过后只替换磁盘上的 `kernel`。运行中的宿主仍使用原程序，需按正常流程停机再启动。校验失败时保留原程序，不会自动修改审批记录。
 
-如确需升级底层 ABI，应在独立运行目录执行 `prepare` 并重新构建、审核插件。保留原环境以便回退。
+如确需升级底层 ABI，应在独立运行目录执行 `prepare` 并重新构建、审核插件。保留原运行目录和对应的批准记录、配置与制品。如需回退，切回完整的原目录，避免旧宿主读取新格式的批准记录。
 
 ### 新插件如何调用后装入的服务
 
@@ -239,10 +359,12 @@ kernel console --profile memory
 
 ### 动态启停记忆召回
 
-沿用 `memory` 配置，将调用方改为含可选依赖的 `scoped_reader.rs`。
+如果只在某次调用中使用记忆服务，直接写 `if let Some(memory) = ctx.get(MemoryService)? { … }`。如果希望记忆服务上线时挂载召回 Hook，撤下时自动清理，用 `ctx.inject`。这两种写法都不需要为作用域内允许发现的增量服务再写 `optional`。
+
+沿用上节的 `memory` 配置。下面的动态库直接使用 `ctx.inject([MemoryService], …)`。服务缺席时 `reader` 仍能响应请求。宿主只启停子插件登记的 `child.on(Recall, …)`。`ctx.serial(Recall, query)` 没有收到结果时，调用方返回 `basic`。
 
 ~~~sh
-kernel build scoped-reader --src sdk/interop/basic/scoped_reader.rs
+kernel build scoped-reader --src sdk/interop/basic/recall.rs
 digest=$(sha256sum dist/scoped-reader/scoped-reader.so)
 kernel install scoped-reader --profile memory --sha256 "${digest%% *}"
 kernel console --profile memory
@@ -257,11 +379,13 @@ kernel console --profile memory
 | 撤下 `memory` | `basic` | 自动撤销 |
 | 重新装入 `memory` | `AIOS` | 重新启用 |
 
-`basic` 是示例插件自行定义的默认结果。底座只管理依赖和登记，不处理记忆查询的业务逻辑。将以下两个文件放在同一目录，编译入口为 `scoped_reader.rs`。
+入口和服务实现位于同一个 `#[plugin]` 内联模块，宏从 `provide`、`on` 和 `serial` 推导服务、监听和触发声明。将以下两份源码放在同一目录，入口为 `recall.rs`。
 
 [记忆服务契约](../../sdk/interop/basic/memory_api.rs)
 
-[调用方与召回 Hook](../../sdk/interop/basic/scoped_reader.rs)
+[动态库调用方与召回 Hook](../../sdk/interop/basic/recall.rs)
+
+同时支持内置构建时，可参考[保留显式声明的跨模式版本](../../sdk/interop/basic/scoped_reader.rs)。
 
 ### 已运行的插件如何调用新服务
 
@@ -310,7 +434,7 @@ kernel install echo-v1 --profile discovery --dist target/discovery --sha256 "${d
 
 `services` 和 `call` 是受信宿主的本地管理命令。插件使用自己的 `ctx`，无权直接读取宿主全量目录。示例 `browser` 允许转发请求，实际产品还应限制调用来源、业务方法及参数，避免把它直接暴露给不受信用户。
 
-**授权与生命周期。** `discover` 只允许当前作用域中已就绪的增量服务，默认关闭。`example.*` 不匹配 `examples.secret`。单项精确授权优先选用 `["example.echo"]`。调整已加载调用方的授权时，先执行 `remove browser`，再执行 `load browser-v1`。只改配置文件不会立即撤权。新调用按新装配查找服务，在途调用沿已接纳的装配完成。
+**授权与生命周期。** 调用方默认可发现当前作用域内可见且已就绪的增量服务。本例用 `discover` 限制转发范围。`example.*` 不匹配 `examples.secret`。单项精确授权优先选用 `["example.echo"]`。调整已加载调用方的授权时，先执行 `remove browser`，再执行 `load browser-v1`。只改配置文件不会立即撤权。新调用按新装配查找服务，在途调用沿已接纳的装配完成。
 
 ### 通用调用方源码
 

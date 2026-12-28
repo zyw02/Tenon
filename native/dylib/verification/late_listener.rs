@@ -17,7 +17,10 @@ pub fn apply(ctx: &mut Ctx<'_, Setup>) -> StartResult {
             return Err("wrong callback identity or receiver".into());
         }
         // The publisher has both grants. This observer has neither.
-        if c.get(ReportService).is_ok() || c.events().dispatch::<Deny>().is_ok() {
+        if c.get(ReportService)?.is_some()
+            || c.get("report")?.is_some()
+            || c.events().dispatch::<Deny>().is_ok()
+        {
             return Err("an observer acquired the publisher's grants".into());
         }
         if *id == 98 {

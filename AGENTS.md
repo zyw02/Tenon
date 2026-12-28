@@ -4,7 +4,7 @@
 
 十一项能力必须全部通过验收。每项安全性和活性要求都要明确适用范围、环境假设、机器可检查的证明或模型、对应的 Rust 实现及反例测试。变更装配规则时同步更新证明和测试。有限状态检查、源码级证明和集成测试分别报告，禁止用单项结果替代整体验收。
 
-维护[十一项准则的验收清单](docs/composability-status.md)和[形式化验证范围](docs/reliability.md#形式化检查及范围)。用 `sh verification/prove.sh --mutations` 检查正向证明与违规改动，用 `sh verification/check.sh --mutations` 检查时序模型和反例，用 `RUSTUP_TOOLCHAIN=1.98.1 python3 verification/runtime_mutations.py` 验证十一项能力的运行时反例。同步运行内核公开接口测试、装配顺序对照和相关宿主测试。
+维护[十一项准则的验收清单](docs/composability-status.md)和[形式化验证范围](docs/reliability.md#形式化检查及范围)。新增或调整生产规则、模型和反例时，同步维护[行为与检查的映射](verification/contracts.toml)，记录适用的准则、环境假设、调用方和预期失败判据。同步运行内核公开接口测试、装配顺序对照和相关宿主测试。
 
 底座仅保留 `host/src/main.rs` 作为宿主入口。应用和业务适配器在上层使用公开接口，底座与加载器不依赖业务组件。用 `python3 verification/check_layout.py` 检查入口和依赖边界。
 
@@ -24,6 +24,10 @@
 ## 验证与交付
 
 开发中先跑受影响模块的测试。提交 PR 时核对工作区、SDK、相关宿主和跨端行为。合入前对最新基线与任务分支的合并结果完成上面的十一项验收。独立检查可并行，性能对照与其他编译、压测分开执行。
+
+开发者可按需在本地选择[形式化验证范围](verification/README.md#按变更选择检查)。普通构建、联调和提 PR 无需运行 `./verify formal`。快速验证和按改动验证只为实际运行的项目提供证据。按[验收约定](docs/architecture.md#验收约定)，底座发布必须同时满足十一项能力完备和安全可靠性可证明两项要求。
+
+仅在对应命令完整退出且退出码为 0 时报告该范围通过。超时、取消、工具错误或缺少必需结果均按未完成处理，记录用例、阶段、命令和时限。
 
 从 [`native/dylib` 目录](native/dylib/README.md#复测)运行动态库工作区的 Cargo 命令，以便加载该目录的链接配置。如需指定 `CARGO_TARGET_DIR`，请将它与根工作区分开，避免两种链接方式生成的同名 `libplugin_abi.so` 互相覆盖。
 

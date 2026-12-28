@@ -12,3 +12,11 @@ proc-macro = true
 proc-macro2 = "1"
 quote = "1"
 syn = { version = "2", features = ["full"] }
+
+# Exercise the standalone entry compiler in the regular SDK workspace tests.
+[dev-dependencies]
+syn = { version = "2", features = ["visit-mut"] }
+
+[[test]]
+name = "entry_expansion"
+path = "entry/src/tests.rs"

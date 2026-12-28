@@ -16,7 +16,7 @@ impl Preview for Cached {
     }
 }
 
-#[plugin(name = "preview", optional(MemoryService), provide(PreviewService))]
+#[plugin(name = "preview", provide(PreviewService))]
 pub async fn apply(ctx: &mut Ctx<'_, Setup>) -> StartResult {
     let current = ctx.get(MemoryService)?;
     let by_name = ctx.get("memory")?;

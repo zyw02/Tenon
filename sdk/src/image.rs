@@ -5,8 +5,7 @@ pub use plugin_abi::export_services;
 pub use plugin_abi::{
     Call, Concurrency, Ctx, Dependencies, EffectDisposer, Event, EventOptions, Execution, Fiber,
     FiberState, ListenerDisposer, ListenerOptions, MessageSubscription, Replication, Result,
-    Scheduling, ScopeLabel, ServiceFuture, Setup, StartResult, event, events, plugin, serde,
-    service,
+    Scheduling, ScopeLabel, ServiceFuture, Setup, StartResult, event, events, serde, service,
 };
 pub use plugin_abi::{EffectGroup, EffectInfo, Registry};
 pub use plugin_abi::{InstanceId, Mixin, ServicePolicy, Setting};

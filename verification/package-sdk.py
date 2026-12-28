@@ -67,6 +67,7 @@ INCLUDE = (
     "sdk/src/**/*.rs", "sdk/consumer/Cargo.toml", "sdk/consumer/Cargo.lock",
     "sdk/consumer/src/*.rs", "sdk/consumer/src/request.json", "sdk/examples/*.rs",
     "sdk/macros/Cargo.toml", "sdk/macros/src/**/*.rs", "sdk/tests/*.rs",
+    "sdk/macros/entry/Cargo.toml", "sdk/macros/entry/src/*.rs",
     "sdk/cordis/*.mjs", "sdk/cordis/*.d.mts", "sdk/cordis/README.md",
     "sdk/cordis/package.json", "sdk/cordis/package-lock.json",
     "sdk/cordis/tests/*.test.mjs", "sdk/cordis/tests/types.mts", "sdk/cordis/examples/*.mjs",

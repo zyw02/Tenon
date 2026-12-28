@@ -178,6 +178,19 @@ fn scoped_discovery_excludes_other_scopes_self_and_group_members() {
             for hidden in ["self", "other", "member", "group"] {
                 assert!(ctx.get_discovered::<Value>(hidden).unwrap().is_none());
             }
+            let isolated =
+                ctx.isolate_keys(&[(ServiceKey::named(Value::ID, "group"), ScopeLabel::new())]);
+            assert!(isolated.get_group::<Value>("group").unwrap().is_empty());
+            assert!(isolated.group_member::<Value>("group", 0).is_err());
+            assert!(isolated.get_group::<Value>("unknown").is_err());
+            assert!(
+                isolated
+                    .get_discovered::<Value>("member")
+                    .unwrap()
+                    .is_none()
+            );
+            assert_eq!(local.get_group::<Value>("group").unwrap().len(), 1);
+            assert_eq!(ctx.group_size::<Value>("group").unwrap(), 1);
         })
         .unwrap();
 }

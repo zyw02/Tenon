@@ -973,6 +973,13 @@ impl<'view> CallContext<'view> {
         let targets = bindings.routes[self.owner.id][&key]
             .group_targets()
             .expect("declared group in the service view");
+        // A group is a single declared route. Isolating that route hides
+        // its members without granting access to their individual names.
+        #[cfg(feature = "ctx")]
+        let targets = &targets[..crate::rules::visible_group_size(
+            targets.len(),
+            self.local.labels.lookup(key).is_some(),
+        )];
         let consumer = self.origin;
         #[cfg(feature = "scheduling")]
         let request = self.request;
@@ -1487,6 +1494,7 @@ impl<S: Service> DependencyMember<'_, S> {
                 )?;
                 let result = crate::scheduling::Permit::run(
                     permit.as_ref(),
+                    Some(self.target),
                     run.invoke(api.as_ref(), context),
                 )
                 .await;
@@ -1786,7 +1794,7 @@ impl<S: Service> ServiceHandle<S> {
         )?;
         let task = run(api.as_ref(), context);
         #[cfg(feature = "scheduling")]
-        return Ok(crate::scheduling::Permit::run(permit, task).await);
+        return Ok(crate::scheduling::Permit::run(permit, Some(self.key), task).await);
         #[cfg(not(feature = "scheduling"))]
         Ok(task.await)
     }

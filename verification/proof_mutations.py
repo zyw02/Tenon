@@ -3,11 +3,11 @@ for every intentional violation in a private, temporary copy of the proof crate.
 """
 
 from pathlib import Path
-import re
 import shutil
-import subprocess
 import sys
 import tempfile
+
+from evidence import Report, slug
 
 RULES = "src/rules.rs"
 NATIVE = "native/shared/unload.rs"
@@ -168,7 +168,13 @@ MUTATIONS = [
 ]
 
 
-def check(verus: str) -> None:
+def proof_id(label):
+    return "proof." + slug(label)
+
+
+def check(verus: str, selected=None, report=None) -> None:
+    report = report or Report()
+    count = 0
     with tempfile.TemporaryDirectory(prefix="kernel-mutations-") as temporary:
         scratch = Path(temporary)
         (scratch / "src").mkdir()
@@ -181,22 +187,22 @@ def check(verus: str) -> None:
         for source in Path("verification").glob("*.rs"):
             shutil.copyfile(source, scratch / source)
         for label, name, original, replacement in MUTATIONS:
+            key = proof_id(label)
+            if selected is not None and key not in selected:
+                continue
             source = Path(name).read_text()
             if source.count(original) != 1:
                 raise SystemExit(f"{label}: update mutation after changing {name}")
             (scratch / name).write_text(source.replace(original, replacement))
-            result = subprocess.run(
-                [verus, "--no-cheating", "--crate-type", "lib", "--triggers-mode", "silent",
-                 scratch / "verification/kernel_proof.rs"],
-                text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=90,
-                cwd=scratch,
-            )
-            (scratch / name).write_text(source)
-            if result.returncode == 0 or not re.search(
-                    r"verification results:: \d+ verified, [1-9]\d* errors?", result.stdout):
-                raise SystemExit(f"{label}: expected a failed proof\n{result.stdout}")
+            try:
+                report.run(key, [verus, "--no-cheating", "--crate-type", "lib",
+                                 "--triggers-mode", "silent", scratch / "verification/kernel_proof.rs"],
+                           cwd=scratch, timeout=90, kind="verus", mutation=True)
+            finally:
+                (scratch / name).write_text(source)
+            count += 1
             print(f"Rejected mutation: {label}", flush=True)
-    print(f"{len(MUTATIONS)} mutations rejected by verification")
+    print(f"{count} mutations rejected by verification")
 
 
 if __name__ == "__main__":

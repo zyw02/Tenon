@@ -81,10 +81,14 @@ impl<'de> Deserialize<'de> for Strict {
 pub(super) fn read(path: &Path) -> Result<Value> {
     let mut bytes = Vec::new();
     regular(path)?.take(LIMIT + 1).read_to_end(&mut bytes)?;
+    parse(&bytes)
+}
+
+pub(super) fn parse(bytes: &[u8]) -> Result<Value> {
     if bytes.len() as u64 > LIMIT {
         return Err("manifest too large".into());
     }
-    Ok(serde_json::from_slice::<Strict>(&bytes)?.0)
+    Ok(serde_json::from_slice::<Strict>(bytes)?.0)
 }
 
 /// Compute before adding dylib.sha256, or after removing exactly that key.
