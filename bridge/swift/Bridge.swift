@@ -9,16 +9,16 @@ public enum PeerError: Error {
 private func check(_ ok: Bool) throws {
     if !ok { throw PeerError.invalid }
 }
-private func valid(_ s: String) -> Bool {
+func valid(_ s: String) -> Bool {
     !s.isEmpty && s.utf8.count <= 192 &&
         s.trimmingCharacters(in: .whitespacesAndNewlines) == s &&
         s.rangeOfCharacter(from: .controlCharacters) == nil
 }
 private let jsonOptions: JSONSerialization.WritingOptions = [.fragmentsAllowed, .sortedKeys]
-private func encode(_ v: Any) throws -> Data {
+func encode(_ v: Any) throws -> Data {
     try JSONSerialization.data(withJSONObject: v, options: jsonOptions)
 }
-private func parse(_ input: Data) throws -> Any {
+func parse(_ input: Data) throws -> Any {
     try JSONSerialization.jsonObject(with: input, options: .fragmentsAllowed)
 }
 private typealias Object = [String: Any]
@@ -207,10 +207,19 @@ public struct Plugin: Sendable {
     let provide: Service?
     let inject: [Service]
     let sendEvents, receiveEvents: [Event]
-    let start: @Sendable (Data) throws -> any Handler
+    // A companion service has its own lease but shares the plugin's activation.
+    let companion: Service?
+    let start: @Sendable (Data) throws -> (any Handler, (any Handler)?)
+    init(provide: Service, companion: Service, inject: [Service], sendEvents: [Event], receiveEvents: [Event],
+         start: @escaping @Sendable (Data) throws -> (any Handler, any Handler)) {
+        self.provide = provide; self.inject = inject; self.companion = companion
+        self.sendEvents = sendEvents; self.receiveEvents = receiveEvents
+        self.start = { try start($0) }
+    }
     public init(provide: Service? = nil, inject: [Service] = [], sendEvents: [Event] = [], receiveEvents: [Event] = [],
                 start: @escaping @Sendable (Data) throws -> any Handler) {
-        self.provide = provide; self.inject = inject; self.start = start
+        self.provide = provide; self.inject = inject; self.companion = nil
+        self.start = { (try start($0), nil) }
         self.sendEvents = sendEvents; self.receiveEvents = receiveEvents
     }
 }
@@ -220,18 +229,20 @@ private final class Instance {
     let leases: [UInt64]
     let plugin: Plugin
     let target: any Handler
+    let companion: (any Handler)?
     let lease: UInt64
     var calls = 0
     var retired = false
     init(_ config: Data, _ leases: [UInt64], _ plugin: Plugin, _ lease: UInt64) throws {
         self.config = config; self.leases = leases; self.plugin = plugin; self.lease = lease
-        target = try plugin.start(config)
+        (target, companion) = try plugin.start(config)
         if !plugin.receiveEvents.isEmpty && !(target is any EventListener) {
+            companion?.close()
             target.close()
             throw PeerError.invalid
         }
     }
-    func retire() { retired = true; if calls == 0 { target.close() } }
+    func retire() { retired = true; companion?.close(); if calls == 0 { target.close() } }
     func release() { calls -= 1; if calls == 0 && retired { target.close() } }
 }
 private struct Ticket: Equatable, Sendable {
@@ -345,7 +356,7 @@ public actor Bridge {
         var sends = Set<Event>(), receives = [String: Event]()
         for (alias, p) in plugins {
             try check(valid(alias))
-            if let provides = p.provide {
+            for provides in [p.provide, p.companion].compactMap({ $0 }) {
                 try check(provides.key != eventInbox && known.insert(provides.address).inserted)
                 try provides.validate()
             }
@@ -384,10 +395,14 @@ public actor Bridge {
         try output(data)
     }
     private func publish() throws {
-        let services: [Object] = active.keys.sorted().compactMap { alias in
-            guard let i = active[alias], let s = i.plugin.provide else { return nil }
-            let key: Object = ["service": s.key, "major": s.major, "name": s.name as Any? ?? NSNull()]
-            return ["key": key, "minor": s.minor, "methods": s.methods, "lease": i.lease, "path": [id]]
+        var services = [Object]()
+        for i in active.keys.sorted().compactMap({ active[$0] }) {
+            for (index, service) in [i.plugin.provide, i.plugin.companion].enumerated() {
+                guard let s = service else { continue }
+                let key: Object = ["service": s.key, "major": s.major, "name": s.name as Any? ?? NSNull()]
+                services.append(["key": key, "minor": s.minor, "methods": s.methods,
+                                 "lease": i.lease + UInt64(index), "path": [id]])
+            }
         }
         revision += 1
         var topics = active.keys.sorted().compactMap { active[$0] }
@@ -411,9 +426,10 @@ public actor Bridge {
                 if let old = active[alias], old.config == config && old.leases == bindings {
                     next[alias] = old
                 } else {
-                    leases += 1
-                    try check(leases < eventLease)
-                    let i = try Instance(config, bindings, plugin, leases)
+                    let count: UInt64 = plugin.companion == nil ? 1 : 2
+                    try check(leases < eventLease - count)
+                    let i = try Instance(config, bindings, plugin, leases + 1)
+                    leases += count
                     staged.append(i); next[alias] = i
                 }
             }
@@ -694,8 +710,11 @@ public actor Bridge {
             return try inbox(frame, body, rid, t)
         }
         let parts = version.split(separator: ".", omittingEmptySubsequences: false).compactMap { Int($0) }
-        guard let instance = active.values.first(where: { $0.lease == frame.lease }),
-              let provides = instance.plugin.provide,
+        guard let instance = active.values.first(where: {
+                  $0.lease == frame.lease || ($0.companion != nil && $0.lease + 1 == frame.lease)
+              }),
+              let provides = instance.lease == frame.lease ? instance.plugin.provide : instance.plugin.companion,
+              let handler = instance.lease == frame.lease ? instance.target : instance.companion,
               let key = body["key"] as? String, key == provides.key,
               body["name"] as? String == provides.name, parts.count == 2,
               parts[0] == provides.major, (0...provides.minor).contains(parts[1]),
@@ -705,7 +724,6 @@ public actor Bridge {
             return try result(rid, t, nil, "revoked", false)
         }
         let data = try encode(payload)
-        let handler = instance.target
         _ = try admit(frame, body, rid, t, instance) { ctx, _ in
             try await handler.handle(ctx, method: method, payload: data)
         }
