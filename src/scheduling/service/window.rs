@@ -197,6 +197,11 @@ pub(super) struct Feedback {
 }
 
 impl Feedback {
+    fn suspicious_reply(&self, elapsed: u128) -> bool {
+        matches!(&self.trial, Some(Trial::Growth(p))
+            if (p.accelerated || self.faster_veto) && elapsed < p.mean / 8)
+    }
+
     fn back_off(&mut self, probe: &Probe) {
         // For short calls, space out OS memory checks by 8, 16, then 32
         // windows. For slow calls, aim for about 64 ms at the prior rate,
@@ -231,11 +236,12 @@ impl Feedback {
         if self.checking_memory {
             return None;
         }
-        if let Some(Trial::Growth(probe)) = self.trial.take_if(|trial| {
-                matches!(trial, Trial::Growth(probe) if probe.accelerated && elapsed < probe.mean / 8)
-            })
+        if self.suspicious_reply(elapsed)
+            && let Some(Trial::Growth(probe)) = self.trial.take()
         {
             // Even a rejection can suspend on a dynamic library round trip.
+            // After the first retreat, protect ordinary retries too. A wave
+            // of refusals otherwise looks like a sudden throughput gain.
             self.completed = 0;
             self.elapsed = 0;
             self.active = 0;
@@ -551,9 +557,7 @@ impl ServicePool {
                 control.ramp = None;
             }
         }
-        if !busy
-            && !matches!(&control.trial, Some(Trial::Growth(p)) if p.accelerated && elapsed < p.mean / 8)
-        {
+        if !busy && !control.suspicious_reply(elapsed) {
             return;
         }
         let Some(proposal) = control.sample(width, base, elapsed, active, end, poll) else {
@@ -856,7 +860,15 @@ mod tests {
         assert_eq!(control.completed, 0);
         assert!(control.faster_veto);
         assert!(!control.faster_growth);
-        assert_eq!(round(&mut control, 4, 1_000, 1), None);
+        for _ in 0..8 {
+            assert_eq!(round(&mut control, 4, 1_000, 1), None);
+        }
+        assert_eq!(round(&mut control, 4, 1_000, 1), Some(2_000));
+        // A normal retry after cooldown still sees fast overload replies.
+        assert_eq!(
+            control.sample(8, 2, 60, 1, end, PollProfile::Light),
+            Some(4)
+        );
     }
 
     fn retry_after(cooldown: [u128; 8], last: u128) -> Feedback {
