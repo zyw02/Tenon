@@ -147,6 +147,10 @@ proofs = ["bridge: accept a handshake begun before suspension", "bridge: allow o
           "bridge: reuse withdrawn export"]
 
 [contract.distributed]
+# SharedBindings assumes one trusted volume with coherent cross-process locks,
+# atomic same-directory rename and no rollback. BindingStorage is private to
+# route adapters. Both controllers must see the same winner; loss of the file
+# must not create a fresh key, allow a stale write or block ordinary reads.
 # Peer-enabled Profiles choose one approved source. Built-in discovery is
 # resident for the Bridge lifetime. Kubernetes requires a blocking pool.
 # network::discovery_tests rejects conflicting configuration and verifies
@@ -158,7 +162,7 @@ paths = ["bridge/src/routing/*", "bridge/plugins/*", "bridge/tests/routing*",
 models = ["MeshLinks", "MixedPool", "MemberLink", "NodeSource", "SourceDeadline", "StandardProfile",
           "ProfileTrust", "InstanceDiscovery", "InstanceWatch", "InspectRevalidation",
           "DirectedInspect", "ConcurrentInspect", "ImageRouting", "RoutedDeadline",
-          "InvocationAffinity", "AffinityHandoff", "FencedRecovery", "RetireSeal",
+          "InvocationAffinity", "SharedBindings", "AffinityHandoff", "FencedRecovery", "RetireSeal",
           "PlannedDecommission", "DirectoryRecovery", "AuthorityContinuity", "NamedPeerAssembly",
           "ProfileEventSlots"]
 proofs = ["profile: allow transfer without a binding",

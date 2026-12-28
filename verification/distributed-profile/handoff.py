@@ -8,6 +8,7 @@ import asyncio
 from concurrent.futures import ThreadPoolExecutor
 import json
 import signal
+import subprocess
 import time
 
 import lab
@@ -36,7 +37,7 @@ def configured(config, name, volume, links=None):
         return
     if links and name in ("w1", "w2"):
         bridge["directory"]["address"] = links.address(name, "p1")
-    if not links:
+    if not links and "bindings" not in bridge:
         bridge["directory"] = dict(kind="local", plugin="store")
         config["execution"] = std.EXECUTION
         config["plugins"].append(std.row("store", config="mount:" + str(volume.parent / "volume")))
@@ -408,14 +409,45 @@ def cooperative_poll(work, hosts, binding, record):
     record("cooperative edit completed before preparation", inventory=in_flight, records=records)
 
 
-def mounted(work, dist, images, record):
+def builtin_hosts(work, dist, images, application):
+    """Only the two entry hosts and two workers participate in this run."""
+    certs = work / "identity"
+    workers = ("w1", "w2")
+    names = (*workers, *std.FRONTS)
+    subprocess.run(["sh", lab.ROOT / "bridge/verification/identities.sh", certs, *names],
+                   check=True, capture_output=True)
+    addresses = std.ports(workers, builtin=True)
+    shared = work / "volume"
+    shared.mkdir()
+    lab.write_json(shared / "bindings", [])
+    hosts = {}
+    for name in names:
+        doc = std.profile(name, addresses, shared, certs, builtin=True)
+        configured(doc, name, application)
+        bridge = doc["bridge"]
+        bridge["peers"] = [p for p in bridge["peers"] if p["id"] in names]
+        bridge["discovery"] = dict(kind="static", nodes=[
+            dict(id=n, incarnation=n + "-1", **(dict(address=addresses[n]) if n in workers else {}))
+            for n in (workers if name in std.FRONTS else std.FRONTS)])
+        hosts[name] = std.Host(work, name, doc, dist, images)
+    return hosts
+
+
+def mounted(work, dist, images, record, *, builtin=False):
     """The same calls with no directory daemon or handoff RPC to a central host."""
     work.mkdir()
     volume = volume_at(work)
-    hosts = std.prepare(work, dist, images, configure=lambda n, cfg: configured(cfg, n, volume))
+    if builtin:
+        hosts = builtin_hosts(work, dist, images, volume)
+    else:
+        hosts = std.prepare(work, dist, images, configure=lambda n, cfg: configured(cfg, n, volume))
     try:
-        for n in ("registry", "w1", "w2", "c1", "c2"):
-            hosts[n].start()
+        for n in (hosts if builtin else ("registry", "w1", "w2", "c1", "c2")):
+            h = hosts[n].start()
+            if builtin:
+                expected = {"controller", "ingress"} if n in std.FRONTS else {"agent"}
+                require(h.boots[-1]["images"].keys() == expected
+                        and h.network()["bindings"] == "shared-file", h.boots)
         a, b = hosts["c1"], hosts["c2"]
         for h in (a, b):
             h.ready("w1", "w2")
@@ -428,22 +460,29 @@ def mounted(work, dist, images, record):
         current = successor(binding, workers["w2"])
         require(answer == {"Binding": current}, answer)
         drained = retire(hosts["w1"], workers["w1"], 0)
+        if builtin:
+            a.stop()
         pid = hosts["w1"].process.pid
         stopped = hosts["w1"].stop()
         require(stopped["pid"] == pid, stopped)
         std.view(b, 1)
         std.check_edit(b, current, "w2", who="red-two")
-        require(a.request({"Release": current}, "local") == {"Released": True}, current)
+        closer = b if builtin else a
+        require(closer.request({"Release": current}, "local") == {"Released": True}, current)
         require(b.request("State", "local") == {"State": "Closed"}, "closed state")
         failed(b.request({"Probe": {"Prepare": current}}, "local"), "closed")
         failed(b.request({"Probe": {"Claim": current["instance"]}}, "local"), "closed")
         rows = audit(volume)
         require([r["value"] for r in rows] == [1, 2, 2, 3], rows)
-        record("separate mounted directory adapters, full retirement and terminal close",
-               inventory=drained, stopped=stopped,
-               nodes=observe(hosts, std.FRONTS, ("w2",), local=True), rows=rows)
+        if builtin:
+            record("Bridge bindings, handoff and terminal close without a directory host",
+                   inventory=drained, stopped=stopped, rows=rows)
+        else:
+            record("separate mounted directory adapters, full retirement and terminal close",
+                   inventory=drained, stopped=stopped,
+                   nodes=observe(hosts, std.FRONTS, ("w2",), local=True), rows=rows)
         retire(hosts["w2"], current["instance"], 0)
-        for n in ("c1", "c2", "w2", "registry"):
+        for n in (("c2", "w2") if builtin else ("c1", "c2", "w2", "registry")):
             hosts[n].stop()
         return {n: h.boots for n, h in hosts.items() if h.boots}
     finally:

@@ -95,6 +95,16 @@ def run(work, options):
             folder = work / f"trial-{i+1}"
             folder.mkdir()
             exercise(folder, dist, images, options.report, i+1)
+            if options.static and options.transport == "tls":
+                from handoff import mounted
+                steps = []
+                hosts = mounted(folder / "transfer", dist, images,
+                                lambda step, **data: steps.append(dict(step=step, **data)), builtin=True)
+                if options.report:
+                    lab.write_json(options.report / f"static-handoff-{i+1}.json",
+                                   dict(hosts=hosts, steps=steps, sdk=lab.cli("sdk-id"),
+                                        kernel=lab.sha(lab.PROGRAM)))
+                print("PASS built-in Bridge: planned handoff and close on four hosts", flush=True)
         return
     images = {name: lab.build(name, standard.SOURCES / f"{name}.rs", dist)
               for name in ("controller", "agent")}

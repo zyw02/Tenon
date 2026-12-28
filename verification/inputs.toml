@@ -28,7 +28,7 @@
 "bridge/src/protocol" = ["tests.rs"]
 "bridge/src/references" = ["deferred.rs"]
 "bridge/src/relay" = ["grants.rs"]
-"bridge/src/routing" = ["affinity.rs", "consumer.rs", "discovery.rs", "handoff.rs", "idle.rs", "locator.rs", "members.rs",
+"bridge/src/routing" = ["affinity.rs", "bindings.rs", "consumer.rs", "discovery.rs", "handoff.rs", "idle.rs", "locator.rs", "members.rs",
     "mod.rs", "network.rs", "provider.rs", "source.rs"]
 "bridge/src/routing/consumer" = ["inspect.rs"]
 "bridge/src/routing/source" = ["tests.rs"]
@@ -204,7 +204,7 @@
     "InspectRevalidation.cfg", "InspectRevalidation.tla", "InstanceCapacity.cfg",
     "InstanceCapacity.tla", "InstanceDiscovery.cfg", "InstanceDiscovery.tla", "InstanceReuse.cfg",
     "InstanceReuse.tla", "InstanceWatch.cfg", "InstanceWatch.tla", "InvocationAffinity.cfg",
-    "InvocationAffinity.tla", "JointAdmission.cfg", "JointAdmission.tla", "LinkSuspend.cfg",
+    "InvocationAffinity.tla", "SharedBindings.cfg", "SharedBindings.tla", "JointAdmission.cfg", "JointAdmission.tla", "LinkSuspend.cfg",
     "LinkSuspend.tla", "LinkTiming.cfg", "LinkTiming.tla", "ListenerMesh.cfg",
     "ListenerMesh.tla", "LocalChannel.cfg", "LocalChannel.tla", "ManagedAssembly.cfg",
     "ManagedAssembly.tla", "MemberLink.cfg", "MemberLink.tla", "MeshLinks.cfg", "MeshLinks.tla", "MessageRetention.cfg",

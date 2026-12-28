@@ -465,7 +465,7 @@ mod tests {
             "peers":[{"id":"reader","certificate":"peer","exports":["items"]}],
             "pools":[{"name":"items","namespace":"tenant","service":"sample.item",
                 "methods":["edit"],"provider":"worker","issuer":"accounts",
-                "target":"documents","handoff":true}],
+                "target":"documents","handoff":true,"recovery":null}],
             "directory":null, "bindings":{"kind":"shared-file","path":"/mounted/bindings"}
         })
     }
