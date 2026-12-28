@@ -52,10 +52,13 @@ type Handler interface {
 	Close()
 }
 type Plugin struct {
-	Provide       Service // The zero value is valid for an event-only plugin.
-	Inject        []Service
-	SendEvents    []Event
-	ReceiveEvents []Event
+	// ReferenceCapacity opts this plugin into publishing bridge.references
+	// and bounds the number of live grants including pending reservations.
+	ReferenceCapacity int
+	Provide           Service // The zero value is valid for an event-only plugin.
+	Inject            []Service
+	SendEvents        []Event
+	ReceiveEvents     []Event
 	// Synchronous local validation/factory. A rejected change preserves
 	// the previous instance. Do not call out to other services in Activate.
 	Activate func(json.RawMessage) (Handler, error)
@@ -120,20 +123,25 @@ func (o offer) accept(s Service) bool {
 }
 
 type instance struct {
-	plugin  Plugin
-	offer   offer
-	input   json.RawMessage
-	deps    []uint64
-	handler Handler
-	mu      sync.Mutex
-	calls   int
-	retired bool
+	publisher  *Publisher
+	references offer
+	plugin     Plugin
+	offer      offer
+	input      json.RawMessage
+	deps       []uint64
+	handler    Handler
+	mu         sync.Mutex
+	calls      int
+	retired    bool
 }
 
 func (i *instance) release(retire bool) {
 	i.mu.Lock()
 	if retire {
 		i.retired = true
+		if i.publisher != nil {
+			i.publisher.close()
+		}
 	} else {
 		i.calls--
 	}
@@ -280,9 +288,12 @@ func (r *runtime) advertise() error {
 		if i == nil || i.offer.Lease == 0 {
 			continue
 		}
-		o := i.offer
-		services = append(services, jsonMap{"key": jsonMap{"service": o.Key.Service, "major": o.Key.Major, "name": o.Key.Name},
-			"minor": o.Minor, "lease": o.Lease, "methods": o.Methods, "path": []string{r.ID}})
+		for _, o := range []offer{i.offer, i.references} {
+			if o.Lease != 0 {
+				services = append(services, jsonMap{"key": jsonMap{"service": o.Key.Service, "major": o.Key.Major, "name": o.Key.Name},
+					"minor": o.Minor, "lease": o.Lease, "methods": o.Methods, "path": []string{r.ID}})
+			}
+		}
 	}
 	r.revision++
 	return r.write(catalog, r.revision, 0, jsonMap{"plugins": r.aliases, "services": services, "topics": r.eventOffers()})
@@ -344,6 +355,12 @@ outer:
 		}
 		i := &instance{plugin: plugin, offer: offer{Key: k, Minor: s.Minor, Methods: s.Methods, Lease: lease},
 			input: config, deps: deps, handler: h}
+		if plugin.ReferenceCapacity > 0 {
+			r.lease++
+			spec := referenceOffer()
+			i.references = offer{Key: key{Service: spec.Key, Major: spec.Major}, Methods: spec.Methods, Lease: r.lease}
+			i.publisher = newPublisher(plugin.ReferenceCapacity)
+		}
 		staged = append(staged, i)
 		next[alias] = i
 	}
@@ -622,20 +639,26 @@ func (r *runtime) serve(m message, t ticket, size int) error {
 		return r.eventInbox(m, t, size)
 	}
 	var slot *instance
+	var s Service
+	var name *string
+	var handler func(*Ctx, string, json.RawMessage) (any, error)
 	for _, i := range r.mounted {
 		if i.offer.Lease == t.lease {
-			slot = i
+			slot, s, name, handler = i, i.plugin.Provide, i.offer.Key.Name, i.handler.Handle
+			break
+		}
+		if i.references.Lease == t.lease {
+			slot, s, handler = i, referenceOffer(), i.publisher.handle
 			break
 		}
 	}
 	if slot == nil {
 		return r.answer(m, t, nil, "revoked", false)
 	}
-	s := slot.plugin.Provide
 	arity, ok := s.Methods[m.Method]
 	var major, minor uint16
 	if _, err := fmt.Sscanf(m.Version, "%d.%d", &major, &minor); err != nil || m.Version != fmt.Sprintf("%d.%d", major, minor) ||
-		s.Major != major || minor > s.Minor || s.Key != m.Key || !reflect.DeepEqual(m.Name, slot.offer.Key.Name) || !ok {
+		s.Major != major || minor > s.Minor || s.Key != m.Key || !reflect.DeepEqual(m.Name, name) || !ok {
 		return r.answer(m, t, nil, "revoked", false)
 	}
 	var many []json.RawMessage
@@ -644,7 +667,7 @@ func (r *runtime) serve(m message, t ticket, size int) error {
 		return r.answer(m, t, nil, "invalid_arguments", false)
 	}
 	return r.admit(m, t, size, slot, "", nil, func(c *Ctx) (any, error) {
-		return slot.handler.Handle(c, m.Method, m.Payload)
+		return handler(c, m.Method, m.Payload)
 	})
 }
 
@@ -812,6 +835,13 @@ func Serve(reader io.Reader, writer io.Writer, config Config) error {
 		} else if len(p.SendEvents)+len(p.ReceiveEvents) == 0 {
 			return invalid
 		}
+		if n := p.ReferenceCapacity; n != 0 {
+			addr := referenceOffer().address()
+			if n < 1 || n > 65536 || s.Key == "" || known[addr] {
+				return invalid
+			}
+			known[addr] = true
+		}
 		for _, dep := range p.Inject {
 			if !dep.valid() || dep.Key == inboxKey {
 				return invalid
@@ -834,6 +864,12 @@ func Serve(reader io.Reader, writer io.Writer, config Config) error {
 		a.stop()
 	}
 	r.mu.Unlock()
+	// Stop detached work on link loss without changing the handler drain order.
+	for _, i := range r.mounted {
+		if i.publisher != nil {
+			i.publisher.close()
+		}
+	}
 	r.jobs.Wait()
 	for _, i := range r.mounted {
 		i.release(true)
