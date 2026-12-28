@@ -18,6 +18,7 @@ const MAX_LIGHT_POLL: Duration = Duration::from_micros(32);
 enum Stage {
     #[default]
     Stopped,
+    Cold,
     FirstPoll,
     Clock,
 }
@@ -25,7 +26,7 @@ enum Stage {
 impl Stage {
     fn poll_limit(self) -> Duration {
         match self {
-            Self::Clock => MAX_CLOCK_POLL,
+            Self::Clock | Self::Cold => MAX_CLOCK_POLL,
             _ => MAX_LIGHT_POLL,
         }
     }
@@ -34,7 +35,7 @@ impl Stage {
     // requires another resident working set of visible memory headroom.
     fn doublings(self, repeat: bool) -> u32 {
         match self {
-            Self::Stopped => 1,
+            Self::Stopped | Self::Cold => 1,
             Self::FirstPoll if repeat => 3,
             Self::FirstPoll => 2,
             Self::Clock => 6,
@@ -44,6 +45,47 @@ impl Stage {
 
 const MAX_CLOCK_POLL: Duration = Duration::from_micros(128);
 const MAX_IDLE: Duration = Duration::from_millis(250);
+
+// No throughput estimate exists before the first reply. Require all
+// initial slots to reach comparable, single, finite host waits. Afterwards
+// each additional suspension can fund only the next admission.
+struct Cold {
+    key: ServiceKey,
+    delay: Duration,
+    started: Instant,
+    active: Duration,
+    seen: usize,
+}
+
+impl Cold {
+    fn record(
+        &mut self,
+        key: ServiceKey,
+        delay: Duration,
+        spent: Duration,
+        end: Instant,
+        base: usize,
+    ) -> bool {
+        self.active = self.active.saturating_add(spent);
+        self.seen += 1;
+        self.key == key
+            && (MAX_CLOCK_POLL * 32..=MAX_IDLE).contains(&delay)
+            && delay.abs_diff(self.delay) <= self.delay / 4
+            // A single thread start or preemption can cost more than
+            // 128 us. Keep a cumulative CPU budget even on noisy hosts.
+            && spent <= (self.delay / 8).min(Duration::from_millis(1))
+            && self.active.as_micros() <= 512 + self.seen as u128 * MAX_LIGHT_POLL.as_micros()
+            && end.saturating_duration_since(self.started) < self.delay
+            && self.started.elapsed() < self.delay
+            && self.active.as_nanos() <= self.delay.as_nanos() * base as u128
+    }
+
+    fn target(base: usize, maximum: usize, room: u64) -> usize {
+        // Charge one additional working set per CPU-sized group.
+        let groups = room.min(255) as usize + 1;
+        base.saturating_mul(groups).min(maximum)
+    }
+}
 
 // A cooldown and a growth probe never overlap. Keep two low-width
 // observations, then use their storage for the next probe.
@@ -74,6 +116,7 @@ struct Ramp {
     key: Option<ServiceKey>,
     target: usize,
     staged: usize,
+    interruptions: usize,
     peak: usize,
     matched: usize,
     missed: usize,
@@ -88,6 +131,7 @@ impl Ramp {
             stage,
             target,
             staged: 0,
+            interruptions: 0,
             peak: 0,
             matched: 0,
             missed: 0,
@@ -228,7 +272,9 @@ pub(super) struct Feedback {
     longest: u128,
     repeat_growth: bool,
     faster_veto: bool,
+    refused_at: Option<usize>,
     history: Option<History>,
+    cold: Option<Cold>,
     ramp: Option<Ramp>,
     trial: Option<Trial>,
     backoff: u8,
@@ -290,6 +336,7 @@ impl Feedback {
             self.clock_samples = 0;
             self.stage = Stage::Stopped;
             self.faster_veto = true;
+            self.refused_at = Some(current);
             // A first refusal can arrive after many other handlers reached
             // the clock. Keep at most half the window, and never count the
             // speculative starting slots as evidence of progress.
@@ -394,6 +441,9 @@ impl Feedback {
                     return Some(probe.width);
                 }
                 Outcome::Improved => {
+                    if self.refused_at.is_some_and(|limit| current >= limit) {
+                        self.refused_at = None;
+                    }
                     self.repeat_growth = probe.accelerated;
                     stable = !probe.confirming
                         && self.backoff == 0
@@ -447,6 +497,14 @@ impl Feedback {
         }));
         Some(estimate)
     }
+
+    fn retry_target(&self, current: usize, target: usize) -> usize {
+        // Reapproach a suspected refusal boundary normally, then
+        // cross it by one. A successful confirmation lifts the guard.
+        self.refused_at.map_or(target, |limit| {
+            target.min((limit - 1).max(current.saturating_add(1)))
+        })
+    }
 }
 
 // Manual budgets and non-reentrant services skip timing entirely. Borrow the
@@ -466,6 +524,7 @@ impl Permit<'_> {
         let mut suspended = false;
         let mut timed = false;
         let mut staged = false;
+        let mut cold = false;
         let (result, end) = std::future::poll_fn(|cx| {
             let begin = if suspended { Instant::now() } else { start };
             let answer = std::pin::Pin::new(&mut work).poll(cx);
@@ -474,10 +533,28 @@ impl Permit<'_> {
             active = active.saturating_add(spent);
             longest_poll = longest_poll.max(spent);
             if answer.is_pending() {
+                if cold && permit.inline.clock_micros.load(Relaxed) == u32::MAX {
+                    // A losing timer branch must not fund another admission.
+                    if permit.pool.ramping.load(Relaxed) == Stage::Cold as u8 {
+                        let _guard = permit.pool.state.lock().expect("service queue");
+                        permit.pool.stop_cold();
+                    }
+                    cold = false;
+                }
                 let clock = !timed && permit.inline.clock_waits.load(Relaxed) != 0;
                 if !staged && (!suspended || clock) {
                     let hint = permit.pool.ramping.load(Relaxed);
-                    if clock && hint == Stage::Clock as u8 {
+                    if clock && hint == Stage::Cold as u8 {
+                        cold = true;
+                        let micros = permit.inline.clock_micros.load(Relaxed);
+                        permit.pool.cold_wait(
+                            key,
+                            Duration::from_micros(micros.into()),
+                            active,
+                            end,
+                        );
+                        staged = true;
+                    } else if clock && hint == Stage::Clock as u8 {
                         permit.pool.stage(Stage::Clock, longest_poll, end, key);
                         staged = true;
                     } else if !suspended && hint == Stage::FirstPoll as u8 {
@@ -524,18 +601,115 @@ impl State {
 
 impl ServicePool {
     pub(super) fn reset_feedback(&self, control: &mut Feedback) {
+        let unconfirmed = control.ramp.is_some()
+            || control.memory_limited
+            || control.faster_veto
+            || control.backoff != 0;
         let history = control
             .ramp
             .take()
             .and_then(|r| r.history(self.policy.max_in_flight));
         self.ramping.store(
-            history.as_ref().map_or(Stage::Stopped, |h| h.stage) as u8,
+            history.as_ref().map_or(
+                if unconfirmed {
+                    Stage::Stopped
+                } else {
+                    Stage::Cold
+                },
+                |h| h.stage,
+            ) as u8,
             Relaxed,
         );
         *control = Feedback {
             history,
             ..Feedback::default()
         };
+    }
+
+    // Called under the provider lock, including for cancelled reservations.
+    pub(super) fn stop_cold(&self) {
+        if self.ramping.load(Relaxed) == Stage::Cold as u8 {
+            self.ramping.store(Stage::Stopped as u8, Relaxed);
+        }
+    }
+
+    fn cold_wait(&self, key: Option<ServiceKey>, delay: Duration, active: Duration, end: Instant) {
+        self.try_cold(key, delay, active, end, super::memory::growth_room);
+    }
+
+    fn try_cold(
+        &self,
+        key: Option<ServiceKey>,
+        delay: Duration,
+        active: Duration,
+        end: Instant,
+        room: impl FnOnce() -> u64,
+    ) {
+        let mut wakes = WakeBatch::default();
+        let mut state = self.state.lock().expect("service queue");
+        if self.ramping.load(Relaxed) != Stage::Cold as u8 {
+            return;
+        }
+        let base = self.policy.max_in_flight;
+        let width = state.window;
+        let full = state.load.running == width;
+        let Some(control) = &mut state.feedback else {
+            return;
+        };
+        let Some(key) = key else {
+            self.stop_cold();
+            return;
+        };
+        let cold = control.cold.get_or_insert(Cold {
+            key,
+            delay,
+            started: end,
+            active: Duration::ZERO,
+            seen: 0,
+        });
+        if !cold.record(key, delay, active, end, base) {
+            self.stop_cold();
+            return;
+        }
+        if !full || cold.seen < width {
+            return;
+        }
+        if control.ramp.is_none() {
+            // The last qualifying wait owns this probe until it returns.
+            if control.checking_memory {
+                return;
+            }
+            control.checking_memory = true;
+            let (started, delay) = (cold.started, cold.delay);
+            let mean = delay.as_nanos();
+            drop(state);
+            let room = room();
+            state = self.state.lock().expect("service queue");
+            // Completion and cancellation both disarm this trial. This
+            // permit is still live so a new burst cannot have started.
+            let Some(control) = &mut state.feedback else {
+                return;
+            };
+            control.checking_memory = false;
+            if self.ramping.load(Relaxed) != Stage::Cold as u8 || control.ramp.is_some() {
+                return;
+            }
+            let target = Cold::target(base, self.policy.per_replica, room);
+            if target <= width || started.elapsed() >= delay {
+                control.memory_limited = room == 0;
+                self.stop_cold();
+                return;
+            }
+            control.trial = Some(Trial::Growth(Probe {
+                width: base,
+                mean,
+                confirming: false,
+                accelerated: true,
+                retry: None,
+            }));
+            control.ramp = Some(Ramp::new(target, mean, end, Some(key), Stage::Clock));
+        }
+        self.advance(&mut state, &mut wakes);
     }
 
     // A qualifying suspension can release one more waiter within an approved
@@ -567,7 +741,15 @@ impl ServicePool {
             self.ramping.store(Stage::Stopped as u8, Relaxed);
             return;
         }
-        if spent > stage.poll_limit() {
+        if spent > stage.poll_limit()
+            && !(stage == Stage::Clock
+                && control.ramp.as_mut().is_some_and(|r| {
+                    r.interruptions += 1;
+                    r.interruptions <= r.staged / 32
+                        && spent.as_nanos() <= r.mean / 8
+                        && spent <= Duration::from_millis(1)
+                }))
+        {
             control.history = None;
             self.ramping.store(Stage::Stopped as u8, Relaxed);
             return;
@@ -592,7 +774,12 @@ impl ServicePool {
             };
             let target =
                 crate::rules::probe_width(base, history.width, usize::MAX, self.policy.per_replica);
-            if !full || room < (target - base).div_ceil(base) as u64 {
+            let affordable = usize::try_from(room)
+                .unwrap_or(usize::MAX)
+                .saturating_add(1)
+                .saturating_mul(base);
+            let target = target.min(affordable);
+            if !full || target <= width {
                 self.ramping.store(Stage::Stopped as u8, Relaxed);
                 return;
             }
@@ -605,6 +792,11 @@ impl ServicePool {
             }));
             control.ramp = Some(Ramp::new(target, history.mean, end, key, history.stage));
         }
+        self.advance(&mut state, &mut wakes);
+    }
+
+    fn advance(&self, state: &mut State, wakes: &mut WakeBatch) {
+        let width = state.window;
         let Some(ramp) = state.feedback.as_mut().and_then(|f| f.ramp.as_mut()) else {
             return;
         };
@@ -615,7 +807,7 @@ impl ServicePool {
         if next > width {
             ramp.staged += 1;
             state.adjust_window(next);
-            state.distribute(&self.policy, &mut wakes);
+            state.distribute(&self.policy, wakes);
         }
     }
 
@@ -635,6 +827,7 @@ impl ServicePool {
         let Some(control) = &mut state.feedback else {
             return;
         };
+        self.stop_cold();
         if control.history.take().is_some() {
             self.ramping.store(Stage::Stopped as u8, Relaxed);
         }
@@ -657,6 +850,7 @@ impl ServicePool {
             return;
         };
         let next = crate::rules::probe_width(base, width, proposal, self.policy.per_replica);
+        let next = control.retry_target(width, next);
         if next <= width {
             // Drain excess admissions naturally. Never cancel running work.
             state.adjust_window(next);
@@ -725,6 +919,15 @@ impl ServicePool {
 }
 
 impl ServiceSchedule {
+    pub(super) fn initial_stage(&self) -> std::sync::atomic::AtomicU8 {
+        let stage = if self.automatic && self.max_in_flight < self.per_replica {
+            Stage::Cold
+        } else {
+            Stage::Stopped
+        };
+        std::sync::atomic::AtomicU8::new(stage as u8)
+    }
+
     pub(super) fn feedback(&self) -> Option<Box<Feedback>> {
         self.automatic.then(Box::default)
     }
@@ -738,6 +941,173 @@ mod tests {
         name: "io",
         major: 1,
     });
+
+    fn cold_pool() -> std::sync::Arc<ServicePool> {
+        ServicePool::new(ServiceSchedule {
+            max_in_flight: 2,
+            per_replica: 10,
+            automatic: true,
+            backpressure: true,
+            ..ServiceSchedule::default()
+        })
+    }
+
+    #[test]
+    fn a_discarded_clock_cannot_help_another_call_start_a_cold_probe() {
+        use std::task::{Context, Poll, Waker};
+        let pool = cold_pool();
+        let a = pool.try_enter().unwrap();
+        let _b = pool.try_enter().unwrap();
+        a.inline.clock_waits.store(1, Relaxed);
+        a.inline.clock_micros.store(10_000, Relaxed);
+        let mut task = std::pin::pin!(Permit::run(
+            Some(&a),
+            Some(KEY),
+            std::future::poll_fn(|_| Poll::<()>::Pending)
+        ));
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(std::future::Future::poll(task.as_mut(), &mut cx).is_pending());
+        assert_eq!(pool.ramping.load(Relaxed), Stage::Cold as u8);
+        a.inline.clock_micros.store(u32::MAX, Relaxed);
+        a.inline.clock_waits.store(0, Relaxed);
+        assert!(std::future::Future::poll(task.as_mut(), &mut cx).is_pending());
+        assert_eq!(pool.ramping.load(Relaxed), Stage::Stopped as u8);
+        assert_eq!(pool.load().concurrency_limit, 2);
+    }
+
+    #[test]
+    fn a_retry_crosses_the_last_refusal_by_one_until_confirmed() {
+        let mut c = Feedback {
+            faster_veto: true,
+            refused_at: Some(33),
+            ..Feedback::default()
+        };
+        assert_eq!(c.retry_target(8, 16), 16);
+        assert_eq!(c.retry_target(24, 48), 32);
+        assert_eq!(c.retry_target(32, 64), 33);
+        assert_eq!(c.retry_target(32, 8), 8);
+        assert_eq!(round(&mut c, 32, 10_000_000, 5000), Some(4000));
+        assert_eq!(round(&mut c, 33, 10_000_000, 5000), None);
+        assert_eq!(round(&mut c, 33, 10_000_000, 5000), Some(4000));
+        assert!(c.refused_at.is_none());
+    }
+
+    #[test]
+    fn cold_waits_need_every_initial_slot_then_add_one_until_the_first_reply() {
+        let pool = cold_pool();
+        let now = Instant::now();
+        let delay = Duration::from_millis(200);
+        let vote = || pool.try_cold(Some(KEY), delay, Duration::from_micros(3), now, || 50);
+        let a = pool.try_enter().unwrap();
+        vote();
+        assert_eq!(pool.load().concurrency_limit, 2);
+        let b = pool.try_enter().unwrap();
+        vote();
+        assert_eq!(pool.load().concurrency_limit, 3);
+        let c = pool.try_enter().unwrap();
+        vote();
+        assert_eq!(pool.load().concurrency_limit, 4);
+        let d = pool.try_enter().unwrap();
+        pool.observe(
+            Some(KEY),
+            delay.as_nanos(),
+            3000,
+            now + delay,
+            PollProfile::Clock,
+        );
+        vote();
+        assert_eq!(pool.load().concurrency_limit, 4);
+        drop((a, b, c, d));
+        assert_eq!(pool.load().concurrency_limit, 2);
+        assert_eq!(pool.ramping.load(Relaxed), Stage::Stopped as u8);
+    }
+
+    #[test]
+    fn cold_evidence_must_match_and_stay_within_cost_and_resource_limits() {
+        assert_eq!(Cold::target(4, usize::MAX, u64::MAX), 1024);
+        assert_eq!(Cold::target(4, 100, 0), 4);
+        assert_eq!(Cold::target(4, 100, 2), 12);
+        assert_eq!(Cold::target(4, 5, 999), 5);
+        assert_eq!(Cold::target(usize::MAX, usize::MAX, u64::MAX), usize::MAX);
+        let now = Instant::now();
+        let delay = Duration::from_millis(10);
+        for (key, wait, poll, age, room) in [
+            (None, 10, 5, 0, 100),
+            (Some(ServiceKey::named(KEY.service, "other")), 10, 5, 0, 100),
+            (Some(KEY), 0, 5, 0, 100),
+            (Some(KEY), 4, 5, 0, 100),
+            (Some(KEY), 13, 5, 0, 100),
+            (Some(KEY), 10, 1200, 0, 100),
+            (Some(KEY), 10, 5, 10, 100),
+            (Some(KEY), 10, 5, 0, 0),
+        ] {
+            let pool = cold_pool();
+            let _a = pool.try_enter().unwrap();
+            let _b = pool.try_enter().unwrap();
+            pool.try_cold(Some(KEY), delay, Duration::ZERO, now, || {
+                panic!("one wait is insufficient")
+            });
+            pool.try_cold(
+                key,
+                Duration::from_millis(wait),
+                Duration::from_micros(poll),
+                now + Duration::from_millis(age),
+                || room,
+            );
+            assert_eq!(pool.load().concurrency_limit, 2);
+            assert_eq!(pool.ramping.load(Relaxed), Stage::Stopped as u8);
+        }
+    }
+
+    #[test]
+    fn only_one_cold_probe_can_check_memory_and_install_a_ramp() {
+        let pool = cold_pool();
+        let _a = pool.try_enter().unwrap();
+        let _b = pool.try_enter().unwrap();
+        let now = Instant::now();
+        let delay = Duration::from_millis(200);
+        pool.try_cold(Some(KEY), delay, Duration::ZERO, now, || unreachable!());
+        pool.try_cold(Some(KEY), delay, Duration::ZERO, now, || {
+            // Exercise the unlocked interval without relying on thread timing.
+            pool.try_cold(Some(KEY), delay, Duration::ZERO, now, || {
+                panic!("duplicate memory probe")
+            });
+            assert_eq!(pool.load().concurrency_limit, 2);
+            1
+        });
+        assert_eq!(pool.load().concurrency_limit, 3);
+        let state = pool.state.lock().unwrap();
+        let control = state.feedback.as_ref().unwrap();
+        assert!(!control.checking_memory);
+        let ramp = control.ramp.as_ref().unwrap();
+        assert_eq!((ramp.target, ramp.staged), (4, 1));
+    }
+
+    #[test]
+    fn cancellation_during_the_memory_check_disarms_the_cold_probe() {
+        let pool = cold_pool();
+        let a = pool.try_enter().unwrap();
+        let _b = pool.try_enter().unwrap();
+        let now = Instant::now();
+        let delay = Duration::from_millis(10);
+        pool.try_cold(Some(KEY), delay, Duration::ZERO, now, || unreachable!());
+        pool.try_cold(Some(KEY), delay, Duration::ZERO, now, || {
+            drop(a);
+            256
+        });
+        assert_eq!(pool.load().concurrency_limit, 2);
+        assert_eq!(pool.ramping.load(Relaxed), Stage::Stopped as u8);
+        assert!(
+            !pool
+                .state
+                .lock()
+                .unwrap()
+                .feedback
+                .as_ref()
+                .unwrap()
+                .checking_memory
+        );
+    }
 
     #[test]
     fn a_clock_probe_requires_a_full_stable_wave_and_retreats_on_quick_replies() {

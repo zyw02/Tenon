@@ -1171,29 +1171,34 @@ impl Proxy {
         method: Cow<'static, str>,
         payload: Value,
     ) -> ServiceFuture<'a, Result<Value>> {
-        Box::pin(async move {
-            // Private overrides run inline: they may be called from the
-            // same owner's current operation. A new public value inherits
-            // the original scheduling path, including after ctx.set().
-            if let Some(implementation) = &self.implementation
-                && (self.scope.direct() || self.imports.contains_key(service))
-            {
+        // Private overrides run inline: they may be called from the
+        // same owner's current operation. A new public value inherits
+        // the original scheduling path, including after ctx.set().
+        if let Some(implementation) = &self.implementation
+            && (self.scope.direct() || self.imports.contains_key(service))
+        {
+            return Box::pin(async move {
                 let _flight = self.instance.enter_image(false)?;
                 let frame = events::Frame::new(self, ctx);
-                return Ok(plugin_abi::services::Routes::invoke_local(
+                Ok(plugin_abi::services::Routes::invoke_local(
                     implementation.as_ref(),
                     &frame,
                     &method,
                     payload,
                 )
-                .await?);
-            }
-            if self.scope.direct() {
+                .await?)
+            });
+        }
+        if self.scope.direct() {
+            return Box::pin(async move {
                 let _flight = self.instance.enter_image(false)?;
                 let routes = self.routes.upgrade().ok_or("retired plugin image")?;
                 let frame = events::Frame::new(self, ctx);
-                return Ok(routes.invoke(&frame, service, &method, payload).await?);
-            }
+                Ok(routes.invoke(&frame, service, &method, payload).await?)
+            });
+        }
+        // Keep owner-thread state out of every directly dispatched future.
+        Box::pin(async move {
             let mut bindings = Vec::with_capacity(self.imports.len());
             let mut groups = Vec::new();
             for (&id, dep) in &*self.imports {
