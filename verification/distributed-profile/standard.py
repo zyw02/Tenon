@@ -60,7 +60,7 @@ def row(name, **settings):
     return dict(id=name, name=name, **settings)
 
 
-def profile(name, addresses, volume, identities, *, fronts=FRONTS, builtin=False):
+def profile(name, addresses, volume, identities, *, fronts=FRONTS, builtin=False, store=None):
     if name == "registry":
         return [row("registry", config=addresses[name])]
 
@@ -79,9 +79,12 @@ def profile(name, addresses, volume, identities, *, fronts=FRONTS, builtin=False
 
     front = name in fronts
     if builtin:
-        # Bridge reads an operator-provisioned volume. The scenario supplies
-        # bridge.discovery before importing the Profile.
-        bridge["bindings"] = dict(kind="shared-file", path=str(volume.resolve()))
+        # The binding backend is deployment configuration, independent of the plugins.
+        if store is not None:
+            require(volume is None, "network storage cannot use a binding file")
+            bridge["bindings"] = store.profile(identities / name)
+        else:
+            bridge["bindings"] = dict(kind="shared-file", path=str(volume.resolve()))
         plugins = []
     else:
         # Workload identity survives a plugin reload. A replacement workload

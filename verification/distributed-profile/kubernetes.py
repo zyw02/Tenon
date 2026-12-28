@@ -23,6 +23,7 @@ import lab
 from lab import require
 import standard as std
 import control_plane as plane
+import etcd
 
 SERVICE_ACCOUNT = "bridge-endpoints"
 NODES = (*std.FRONTS, *std.WORKERS)
@@ -113,20 +114,17 @@ def check_images(host, roles, info):
     selected = host.status()["selected"]
     require(set(selected) == host.boots[-1]["images"].keys() == expected, selected)
     require(info["source"]["plugin"] == "bridge.discovery", info["source"])
-    require(info["bindings"] == "shared-file" and info["directory"], info)
+    require(info["bindings"] == "etcd" and info["directory"], info)
     return selected
 
 
-def hosts(work, dist, images, addresses, cluster, uids):
+def hosts(work, dist, images, addresses, cluster, uids, store):
     certs = work / "identity"
     subprocess.run(["sh", REPO / "bridge/verification/identities.sh", certs, *NODES],
                    check=True, capture_output=True, timeout=30)
-    volume = work / "volume"
-    volume.mkdir()
-    lab.write_json(volume / "bindings", [])
     configs = {}
     for name in NODES:
-        config = std.profile(name, addresses, volume, certs, builtin=True)
+        config = std.profile(name, addresses, None, certs, store=store, builtin=True)
         network = configure_discovery(config, cluster)
         grant = network.pop("peers")[0]
         group = {k: v for k, v in grant.items() if k in ("imports", "exports", "retain_bound_calls")}
@@ -155,10 +153,10 @@ def set_ready(kubectl, address, name, available=True):
             "-p", json.dumps(dict(status=status)))
 
 
-def exercise(work, dist, images, kubectl, address, ca, port):
+def exercise(work, dist, images, kubectl, address, ca, port, store):
     addresses = reserve(address)
     cluster, uids, permissions = deployment(kubectl, addresses, ca, port)
-    nodes = hosts(work, dist, images, addresses, cluster, uids)
+    nodes = hosts(work, dist, images, addresses, cluster, uids, store)
     a, b, x, y, z = (nodes[name] for name in NODES)
     stages = []
 
@@ -233,7 +231,7 @@ def exercise(work, dist, images, kubectl, address, ca, port):
         require(std.count(b, expanded["w1"]) == 4 and std.count(b, expanded["w3"]) == 1, expanded)
         for host in (a, b, x, z):
             host.stop()
-        return dict(storage="shared-file", stages=stages, confirmed_empty=empty, initial_instances=first,
+        return dict(storage="etcd", stages=stages, confirmed_empty=empty, initial_instances=first,
                     expanded_instances=expanded, bindings=dict(session=old, new=new),
                     role_edits={"w1": 4, "w3": 1}, expanded_watch=growth, withdrawn_watch=removal,
                     role_permissions=permissions)
@@ -253,16 +251,13 @@ MESH_AGENTS = ("w1", "w2", "w3")
 MESH_NODES = ("c1", *MESH_AGENTS)
 
 
-def mesh_hosts(work, dist, images, addresses, cluster, uids):
+def mesh_hosts(work, dist, images, addresses, cluster, uids, store):
     certs = work / "identity"
     subprocess.run(["sh", REPO / "bridge/verification/identities.sh", certs, *MESH_NODES],
                    check=True, capture_output=True, timeout=30)
-    volume = work / "volume"
-    volume.mkdir()
-    lab.write_json(volume / "bindings", [])
     configs = {}
     for name in MESH_NODES:
-        config = std.profile(name, addresses, volume, certs, fronts=("c1",), builtin=True)
+        config = std.profile(name, addresses, None, certs, store=store, fronts=("c1",), builtin=True)
         network = configure_discovery(config, cluster)
         if name == "w1":
             config["plugins"].extend([std.row("controller", discover=["fixture.*"]), std.row("ingress")])
@@ -311,10 +306,10 @@ def established_mesh_dials(nodes, active, addresses):
     return sorted(found)
 
 
-def exercise_mesh(work, dist, images, kubectl, address, ca, port):
+def exercise_mesh(work, dist, images, kubectl, address, ca, port, store):
     addresses = reserve(address, MESH_NODES)
     cluster, uids, permissions = deployment(kubectl, addresses, ca, port, MESH_NODES)
-    nodes = mesh_hosts(work, dist, images, addresses, cluster, uids)
+    nodes = mesh_hosts(work, dist, images, addresses, cluster, uids, store)
     mixed, observer, initial_peer, added_peer = (nodes[name] for name in ("w1", "c1", "w2", "w3"))
     stages = []
 
@@ -431,7 +426,7 @@ def exercise_mesh(work, dist, images, kubectl, address, ca, port):
         require(counts == {"w1": 3, "w3": 2}, counts)
         for host in (initial_peer, observer, mixed, added_peer):
             host.stop()
-        return dict(mode="mesh", storage="shared-file", stages=stages, local_only=local_only,
+        return dict(mode="mesh", storage="etcd", stages=stages, local_only=local_only,
                     trust_revision=dict(before=before, discovered=seen, approved=after),
                     bindings=dict(local=local, remote=remote, new=new),
                     expanded_watch=growth, withdrawn_watch=shrink, rejected_old=rejected, role_edits=counts,
@@ -480,7 +475,13 @@ def main():
             plane.start(run, kubectl, str(api / "admin.json"), ports,
                         failed=lambda: any(p.poll() is not None for p in processes.values()))
             run_exercise = exercise_mesh if args.mesh else exercise
-            data = run_exercise(work, dist, images, kubectl, str(args.address), api / "ca.crt", ports[2])
+            # A fresh mTLS store, with its own trust root and data directory,
+            # keeps the application namespace out of the control plane.
+            with etcd.provision(root / "bindings", binaries / "etcd") as store:
+                data = run_exercise(work, dist, images, kubectl, str(args.address),
+                                    api / "ca.crt", ports[2], store)
+                data["binding_storage"] = store.evidence()
+                require(store.process.pid != processes["etcd"].pid, "shared control-plane store")
             for stage in data["stages"]:
                 expected = set(stage["controllers"]) | set(stage["agents"])
                 hosts = stage["hosts"]
