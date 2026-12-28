@@ -1412,11 +1412,28 @@ impl<S: Service> DependencyMember<'_, S> {
     }
 
     #[doc(hidden)]
-    pub async fn call_operation<R>(
+    pub fn call_operation<R>(
         &self,
         run: impl ServiceOperation<S, R>,
+    ) -> impl Future<Output = Result<R, CallError>> {
+        self.call_resolved(run, None)
+    }
+
+    // Only the immediate named call can supply the binding it just checked.
+    // A retained member still resolves on first poll. Both paths recheck
+    // the selected provider and caller in invocation() after admission.
+    async fn call_resolved<R>(
+        &self,
+        run: impl ServiceOperation<S, R>,
+        resolved: Option<Arc<Binding>>,
     ) -> Result<R, CallError> {
-        let binding = self.binding()?;
+        let binding = match resolved {
+            // Local overrides may be revoked independently before queueing.
+            #[cfg(feature = "ctx")]
+            Some(_) if self.local_binding.is_some() => self.binding()?,
+            Some(binding) => binding,
+            None => self.binding()?,
+        };
         #[cfg(all(feature = "ctx", feature = "scheduling"))]
         let loan = self.scoped_loan(&binding)?;
         #[cfg(all(feature = "ctx", feature = "scheduling"))]
@@ -1440,14 +1457,18 @@ impl<S: Service> DependencyMember<'_, S> {
         #[cfg(feature = "scheduling")]
         let caller = self.request.caller(self.consumer);
         #[cfg(feature = "scheduling")]
-        let mut request = self.request.through(&caller);
-        #[cfg(feature = "scheduling")]
-        if binding.pool().is_some() || request.options.deadline.is_some() {
+        if binding.pool().is_some() || self.request.options.deadline.is_some() {
             let pool = binding.pool();
-            request.options = request.options.bounded(pool.and_then(|p| p.policy.timeout));
+            // Only the deadline may change while bounding this hop. Borrow
+            // the remaining request fields from the member across admission.
+            let deadline = self
+                .request
+                .options
+                .bounded(pool.and_then(|p| p.policy.timeout))
+                .deadline;
             let scope = self.channel_scope();
             let check = || {
-                if request.signal.is_some_and(|s| s.cancelled()) {
+                if self.request.signal.is_some_and(|s| s.cancelled()) {
                     return Err(ScheduleError::Cancelled.into());
                 }
                 if let ServiceAccess::Committed(caller) = self.access {
@@ -1460,12 +1481,17 @@ impl<S: Service> DependencyMember<'_, S> {
                 Ok(())
             };
             let work = std::pin::pin!(async {
+                let request = || {
+                    let mut hop = self.request.through(&caller);
+                    hop.options.deadline = deadline;
+                    hop
+                };
                 let permit = match pool {
                     // Optional dependencies can form a runtime callback path.
                     // Let it use a spare slot, never wait behind its own caller.
-                    Some(pool) if request.holds(&binding.instance.context) => {
+                    Some(pool) if request().holds(&binding.instance.context) => {
                         check()?;
-                        Some(pool.try_call(|| scope, &request.options).map_err(|e| {
+                        Some(pool.try_call(|| scope, &request().options).map_err(|e| {
                             if e == ScheduleError::Busy {
                                 ScheduleError::WouldDeadlock
                             } else {
@@ -1477,8 +1503,8 @@ impl<S: Service> DependencyMember<'_, S> {
                         pool.enter(
                             scope,
                             self.consumer.component(),
-                            request.options,
-                            request.callers,
+                            request().options,
+                            request().callers,
                             check,
                         )
                         .await?,
@@ -1490,7 +1516,7 @@ impl<S: Service> DependencyMember<'_, S> {
                     self.access,
                     self.target,
                     Some(self),
-                    request.enter(permit.as_ref()),
+                    request().enter(permit.as_ref()),
                 )?;
                 let result = crate::scheduling::Permit::run(
                     permit.as_ref(),
@@ -1502,11 +1528,7 @@ impl<S: Service> DependencyMember<'_, S> {
                 crate::scheduling::Permit::complete(permit);
                 Ok(result)
             });
-            return binding
-                .instance
-                .clock
-                .until(request.options.deadline, work)
-                .await;
+            return binding.instance.clock.until(deadline, work).await;
         }
         let (api, context) = binding.invocation::<S>(
             self.bindings,
@@ -1514,7 +1536,7 @@ impl<S: Service> DependencyMember<'_, S> {
             self.target,
             Some(self),
             #[cfg(feature = "scheduling")]
-            request.enter(None),
+            self.request.through(&caller).enter(None),
         )?;
         Ok(run.invoke(api.as_ref(), context).await)
     }

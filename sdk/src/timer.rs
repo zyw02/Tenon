@@ -312,22 +312,26 @@ pub struct Ticks<'a, 'call> {
 impl Ticks<'_, '_> {
     /// Wait for the next tick. Missed ticks are skipped, not replayed.
     pub async fn next(&mut self) -> Result<()> {
-        self.ctx.wait_for(self.at).await?;
+        Ctx::wait_until(self.ctx, self.at, None).await?;
         self.at = due(Instant::now(), self.delay)?;
         Ok(())
     }
 }
 impl<'call> Ctx<'call, Call> {
-    async fn wait_for(&self, end: Instant) -> Result<()> {
-        let scope = self.task_scope()?;
-        let mut alarm = std::pin::pin!(scope.wait_until(Some(end)));
+    /// Same-process transport carries monotonic instants. Preserve both
+    /// the requested wake and any shorter deadline across the boundary.
+    #[doc(hidden)]
+    pub async fn wait_until(ctx: &Self, end: Instant, limit: Option<Instant>) -> Result<()> {
+        let mut alarm = std::pin::pin!(ctx.0.wait_until(end, limit));
         poll_fn(|cx| {
             // The wire endpoint wakes this operation on explicit cancellation.
             // Check before re-parking a long wait on the shared kernel clock.
-            if self.deadline().is_some_and(|at| Instant::now() >= at) {
+            if ctx.deadline().is_some_and(|at| Instant::now() >= at)
+                || limit.is_some_and(|at| Instant::now() >= at)
+            {
                 return Poll::Ready(Err(ScheduleError::DeadlineExceeded.into()));
             }
-            if self.cancelled() {
+            if ctx.cancelled() {
                 return Poll::Ready(Err(ScheduleError::Cancelled.into()));
             }
             alarm.as_mut().poll(cx).map_err(Into::into)
@@ -336,7 +340,7 @@ impl<'call> Ctx<'call, Call> {
     }
     /// Cordis timeout(delay) on a call returns a cancellable wait.
     pub async fn timeout(&self, delay: Duration) -> Result<()> {
-        self.wait_for(due(Instant::now(), delay)?).await
+        Self::wait_until(self, due(Instant::now(), delay)?, None).await
     }
     /// Backwards-compatible spelling for an in-call delay.
     pub async fn sleep(&self, delay: Duration) -> Result<()> {

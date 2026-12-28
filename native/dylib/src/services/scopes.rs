@@ -97,7 +97,7 @@ impl Slot {
         match self {
             Self::Typed(addr) => (addr.set)(edit, proxy),
             Self::Incremental(contract) => {
-                edit.set::<Dynamic>(Some(contract.name()), contract.proxy(proxy).into())
+                edit.set::<Dynamic>(Some(contract.name()), contract.proxy(proxy))
             }
         }
     }

@@ -237,3 +237,27 @@ pub fn request_charge(method: &str, payload: &Value) -> Result<usize> {
     serde_json::to_writer(&mut bytes, payload)?;
     Ok(bytes.0)
 }
+
+/// Resident transport only. Validate the declared method on first poll, then
+/// resolve its name under the caller's original view. Keep both the wire
+/// charge and the generated client's argument floor.
+#[cfg(not(plugin_image))]
+#[doc(hidden)]
+pub async fn request_named(
+    ctx: &Ctx<'_, Call>,
+    validate: impl FnOnce(&str, &Value) -> Result<&'static str>,
+    method: &str,
+    payload: Value,
+) -> Result<Value> {
+    let name = validate(method, &payload)?;
+    let bytes = request_charge(method, &payload)?
+        .max(method.len().saturating_add(std::mem::size_of_val(&payload)));
+    ctx.0
+        .invoke_named_charged_async::<IncrementalServiceService, _>(
+            name,
+            bytes,
+            move |api, call| api.__plugin_request(call, method.to_owned(), payload),
+        )
+        .await?
+        .ok_or("incremental dependency unavailable")?
+}

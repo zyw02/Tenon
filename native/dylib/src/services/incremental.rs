@@ -4,7 +4,9 @@
 use super::{Export, Import, Kind, Proxy as ImageProxy, ReplicaImages, Result, Shape, Update};
 use plugin_sdk::{
     Call, Ctx, Manifest, ManifestExt, Provision, ProvisionState, ServiceFuture,
-    discovery::{IncrementalService, IncrementalServiceService, request_charge},
+    discovery::{
+        __IncrementalServiceDispatch, IncrementalServiceService, request_charge, request_named,
+    },
     host::{CallOptions, Kernel},
 };
 use serde_json::{Value, json};
@@ -347,20 +349,21 @@ impl Contract {
         client.request(method.to_owned(), payload).await
     }
 
-    pub(super) async fn invoke(
+    pub(super) fn invoke(
         &self,
         ctx: &Ctx<'_, Call>,
         method: &str,
         payload: Value,
-    ) -> Result<Value> {
-        self.method(method, &payload)?;
-        let charged = ctx.with_payload_floor(request_charge(method, &payload)?);
-        // Finish both fallible lookups before awaiting. Otherwise the
-        // suspended request also stores the intermediate client results.
-        let client = charged
-            .get_named::<IncrementalServiceService>(self.name)?
-            .ok_or("incremental dependency unavailable")?;
-        client.request(method.to_owned(), payload).await
+    ) -> impl Future<Output = Result<Value>> {
+        request_named(
+            ctx,
+            move |method, payload| {
+                self.method(method, payload)?;
+                Ok(self.name)
+            },
+            method,
+            payload,
+        )
     }
 
     fn method(&self, name: &str, payload: &Value) -> Result<()> {
@@ -389,7 +392,7 @@ impl Contract {
     ) -> Result<Arc<dyn Update>> {
         let provision = ctx.register_slot::<IncrementalServiceService>(
             Some(self.name),
-            target.map(|v| self.proxy(v).into()),
+            target.map(|v| self.proxy(v)),
             check,
         )?;
         Ok(Arc::new(Registration(self.clone(), provision)))
@@ -402,32 +405,51 @@ impl Contract {
     ) -> plugin_sdk::StartResult {
         let contract = self.clone();
         ctx.provide_factory::<IncrementalServiceService>(Some(self.name), move |index| {
-            Ok(contract.proxy(images.get(index)?).into())
+            Ok(contract.proxy(images.get(index)?))
         })
     }
 
-    pub(super) fn proxy(self: &Arc<Self>, target: Arc<ImageProxy>) -> Proxy {
-        Proxy {
+    pub(super) fn proxy(
+        self: &Arc<Self>,
+        target: Arc<ImageProxy>,
+    ) -> Box<dyn __IncrementalServiceDispatch> {
+        Box::new(Proxy {
             contract: self.clone(),
             target,
-        }
+        })
     }
 }
 
-pub(super) struct Proxy {
+struct Proxy {
     contract: Arc<Contract>,
     target: Arc<ImageProxy>,
 }
-impl IncrementalService for Proxy {
-    async fn describe(&self) -> Result<Value> {
-        Ok(serde_json::to_value(&self.contract.shape)?)
+// The resident bridge already returns a boxed future. Forward it directly
+// instead of boxing an adapter that keeps a second copy of the call frame.
+impl __IncrementalServiceDispatch for Proxy {
+    fn __plugin_describe<'a>(
+        &'a self,
+        _ctx: kernel::CallContext<'a>,
+    ) -> ServiceFuture<'a, Result<Value>> {
+        Box::pin(async move { Ok(serde_json::to_value(&self.contract.shape)?) })
     }
 
-    async fn request(&self, ctx: &Ctx<'_, Call>, method: String, payload: Value) -> Result<Value> {
-        self.contract.method(&method, &payload)?;
-        self.target
-            .invoke_request(ctx, self.contract.name, method.into(), payload)
-            .await
+    fn __plugin_request<'a>(
+        &'a self,
+        ctx: kernel::CallContext<'a>,
+        method: String,
+        payload: Value,
+    ) -> ServiceFuture<'a, Result<Value>> {
+        self.target.invoke_request(
+            Ctx::from_invocation(ctx),
+            self.contract.name,
+            move |payload| {
+                // Check the selected provider on first poll, before image entry.
+                self.contract.method(&method, payload)?;
+                Ok(method.into())
+            },
+            payload,
+        )
     }
 }
 

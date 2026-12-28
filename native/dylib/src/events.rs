@@ -522,14 +522,7 @@ impl<'c, C: Borrow<CallCtx<'c>> + Send + Sync> Portal for Frame<'_, 'c, C> {
         at: std::time::Instant,
         deadline: Option<std::time::Instant>,
     ) -> ServiceFuture<'_, Guest<()>> {
-        // The guest passes the effective deadline back, even when it did
-        // not add a timeout. Borrow that same cancellable view in this case.
-        let ctx = self.view();
-        if deadline.is_none() || deadline == ctx.deadline() {
-            Box::pin(super::request::wait_on(ctx, at))
-        } else {
-            Box::pin(super::request::wait(ctx, at, deadline))
-        }
+        Box::pin(super::request::wait(self.view(), at, deadline))
     }
     fn limited(&self, timeout: Option<Duration>, bytes: Option<usize>) -> Box<dyn Portal + '_> {
         let ctx = match timeout {
@@ -619,6 +612,19 @@ impl<'c, C: Borrow<CallCtx<'c>> + Send + Sync> Portal for Frame<'_, 'c, C> {
         payload: Value,
         options: plugin_abi::view::Options,
     ) -> ServiceFuture<'a, Guest<Value>> {
+        // A declared image client with no per-call overrides can borrow
+        // the original view. Keep discovery, groups and derived contexts
+        // out of this future. The import table is immutable for this frame.
+        if let Operation::Typed(name) = &method
+            && let plugin_abi::view::Options {
+                deadline: None,
+                bytes: None,
+                tags: None,
+            } = &options
+            && let Some(super::Import::Incremental(contract)) = self.owner.imports.get(key)
+        {
+            return Box::pin(contract.invoke(self.view(), name, payload).map_err(err));
+        }
         let call = Proxy::import_request(
             &self.owner.imports,
             self.view(),

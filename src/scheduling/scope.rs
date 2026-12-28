@@ -19,13 +19,39 @@ type Id = u64;
 // Count live waits, including sibling futures. A timer dropped by a losing
 // select branch must not classify a later opaque suspension as clock work.
 #[cfg(feature = "ctx")]
-struct ClockWait<'a>(&'a super::DispatchSlot);
+struct ClockWait<'a> {
+    slot: &'a super::DispatchSlot,
+    reached_deadline: bool,
+}
+
+#[cfg(feature = "ctx")]
+struct Waiting<'a> {
+    alarm: Option<super::timer::Alarm>,
+    waker: Waker,
+    clock: Option<ClockWait<'a>>,
+    deadline: Option<Instant>,
+}
 
 #[cfg(feature = "ctx")]
 impl Drop for ClockWait<'_> {
     fn drop(&mut self) {
-        self.0.clock_micros.store(u32::MAX, Ordering::Relaxed);
-        self.0.clock_waits.fetch_sub(1, Ordering::Relaxed);
+        let micros = &self.slot.clock_micros;
+        let finished = self.reached_deadline && {
+            let current = micros.load(Ordering::Relaxed);
+            (1..super::DispatchSlot::CLOCK_FINISHED).contains(&current)
+                && micros
+                    .compare_exchange(
+                        current,
+                        super::DispatchSlot::CLOCK_FINISHED,
+                        Ordering::Relaxed,
+                        Ordering::Relaxed,
+                    )
+                    .is_ok()
+        };
+        if !finished {
+            micros.store(u32::MAX, Ordering::Relaxed);
+        }
+        self.slot.clock_waits.fetch_sub(1, Ordering::Relaxed);
     }
 }
 
@@ -78,6 +104,10 @@ pub(crate) struct Tree {
 struct State {
     next: Id,
     groups: BTreeMap<Id, Group>,
+    // A call with no visible parent can wait directly on owner withdrawal.
+    // It has neither descendants nor a separate join/cancel handle.
+    #[cfg(feature = "ctx")]
+    calls: CallWaiters,
 }
 
 // A call-scoped timer normally has exactly one member. Avoid allocating
@@ -128,6 +158,68 @@ impl Registrations {
             }
         }
     }
+}
+
+// Calls receive increasing tickets from the same sequence as groups.
+// Index a block of nearby tickets together. A gap (e.g. a long-lived
+// group) never requires allocating the intervening blocks.
+#[cfg(feature = "ctx")]
+#[derive(Default)]
+struct CallWaiters(BTreeMap<Id, Box<WaitBlock>>);
+
+#[cfg(feature = "ctx")]
+#[derive(Default)]
+struct WaitBlock {
+    entries: [Option<Waker>; 32],
+    live: usize,
+}
+
+#[cfg(feature = "ctx")]
+impl CallWaiters {
+    fn insert(&mut self, id: Id, waker: Waker) -> Option<Waker> {
+        let block = self.0.entry(id / 32).or_default();
+        let old = block.entries[(id % 32) as usize].replace(waker);
+        block.live += usize::from(old.is_none());
+        old
+    }
+
+    fn remove(&mut self, id: Id) -> Option<Waker> {
+        let block = self.0.get_mut(&(id / 32))?;
+        let old = block.entries[(id % 32) as usize].take()?;
+        block.live -= 1;
+        if block.live == 0 {
+            self.0.remove(&(id / 32));
+        }
+        Some(old)
+    }
+
+    fn ordered(self) -> impl Iterator<Item = (Id, Waker)> {
+        self.0.into_iter().flat_map(|(page, block)| {
+            block
+                .entries
+                .into_iter()
+                .enumerate()
+                .filter_map(move |(i, w)| w.map(|w| (page * 32 + i as Id, w)))
+        })
+    }
+}
+
+#[cfg(all(test, feature = "ctx"))]
+#[test]
+fn sparse_waiters_release_blocks_and_preserve_order() {
+    let mut waits = CallWaiters::default();
+    for id in [1, 31, 32, 33, Id::MAX] {
+        assert!(waits.insert(id, Waker::noop().clone()).is_none());
+    }
+    assert!(waits.insert(31, Waker::noop().clone()).is_some());
+    assert!(waits.remove(31).is_some());
+    assert!(waits.remove(31).is_none());
+    assert!(waits.remove(1).is_some());
+    assert_eq!(waits.0.len(), 2);
+    assert_eq!(
+        waits.ordered().map(|(id, _)| id).collect::<Vec<_>>(),
+        [32, 33, Id::MAX]
+    );
 }
 
 struct Group {
@@ -202,15 +294,49 @@ impl State {
     }
 }
 
+enum Entry {
+    Blocking,
+    Async,
+    #[cfg(feature = "ctx")]
+    Wait(Waker),
+}
+
 impl Tree {
+    fn for_owner<'a>(owner: &'a Arc<TaskOwner>, pool: &Arc<TaskPool>) -> &'a Arc<Self> {
+        owner.scopes.get_or_init(|| {
+            Arc::new(Self {
+                owner: Arc::downgrade(owner),
+                pool: Arc::downgrade(pool),
+                // Background-only plugins may opt in without exporting a service.
+                // Never make another channel for an existing provider.
+                channel: owner
+                    .services
+                    .clone()
+                    .unwrap_or_else(|| ServicePool::new(Default::default())),
+                state: Mutex::default(),
+            })
+        })
+    }
+
     // Called with the task pool lock held. Only transfer wake ownership.
     // The existing owner-withdrawal path wakes the blocking pool once.
     pub(crate) fn withdraw(&self, wakes: &mut WakeBatch) {
         let mut state = self.state.lock().expect("task scopes");
-        for group in state.groups.values_mut() {
+        #[cfg(feature = "ctx")]
+        let mut calls = std::mem::take(&mut state.calls).ordered().peekable();
+        for (&_id, group) in &mut state.groups {
+            // Interleave anonymous waits with ordinary groups in creation order.
+            #[cfg(feature = "ctx")]
+            while let Some((_, waker)) = calls.next_if(|(id, _)| *id < _id) {
+                wakes.push(waker);
+            }
             group.mark_closed();
             group.signal.stop_group();
             group.polls.drain_into(wakes);
+        }
+        #[cfg(feature = "ctx")]
+        for (_, waker) in calls {
+            wakes.push(waker);
         }
     }
 
@@ -248,23 +374,34 @@ impl Tree {
         Ok(id)
     }
 
-    fn enter(self: &Arc<Self>, id: Id, blocking: bool) -> Result<Member, CallError> {
+    fn enter(self: &Arc<Self>, id: Id, entry: Entry) -> Result<Member, CallError> {
         let mut state = self.state.lock().expect("task scopes");
-        let ticket = if blocking { None } else { Some(state.next()?) };
-        let g = state.groups.get_mut(&id).expect("live scope");
+        let ticket = if matches!(entry, Entry::Blocking) {
+            None
+        } else {
+            Some(state.next()?)
+        };
+        let mut g = state.groups.get_mut(&id).expect("live scope");
         if g.closed {
             return Err(ScheduleError::Cancelled.into());
         }
         let signal = g.signal.clone();
-        if blocking {
-            g.blocking += 1;
+        match entry {
+            Entry::Blocking => g.blocking += 1,
+            Entry::Async => {}
+            #[cfg(feature = "ctx")]
+            Entry::Wait(waker) => {
+                // A wait knows its cancellation target at admission. A
+                // fresh ticket cannot replace an existing registration.
+                let old = g.polls.insert(ticket.unwrap(), waker);
+                debug_assert!(old.is_none());
+            }
         }
-        let mut current = Some(id);
-        while let Some(i) = current {
-            let g = state.groups.get_mut(&i).unwrap();
+        loop {
             g.outstanding += 1;
             g.peak = g.peak.max(g.outstanding);
-            current = g.parent;
+            let Some(parent) = g.parent else { break };
+            g = state.groups.get_mut(&parent).unwrap();
         }
         Ok(Member {
             tree: self.clone(),
@@ -307,25 +444,27 @@ impl Drop for Member {
     fn drop(&mut self) {
         let mut wakes = WakeBatch::default();
         let mut state = self.tree.state.lock().expect("task scopes");
-        let g = state.groups.get_mut(&self.id).unwrap();
+        let mut g = state.groups.get_mut(&self.id).unwrap();
         let old = if let Some(k) = self.ticket {
             g.polls.remove(k)
         } else {
             g.blocking -= 1;
             None
         };
-        let mut current = Some(self.id);
-        while let Some(i) = current {
-            let g = state.groups.get_mut(&i).unwrap();
+        let detached = g.detached;
+        loop {
             g.outstanding -= 1;
             if g.outstanding == 0 {
                 for (_, w) in std::mem::take(&mut g.joins) {
                     wakes.push(w);
                 }
             }
-            current = g.parent;
+            let Some(parent) = g.parent else { break };
+            g = state.groups.get_mut(&parent).unwrap();
         }
-        state.reclaim(self.id);
+        if detached {
+            state.reclaim(self.id);
+        }
         drop(state);
         drop(old);
     }
@@ -451,7 +590,61 @@ impl StartContext<'_> {
     }
 }
 
+#[cfg(feature = "ctx")]
+struct CallWait<'a> {
+    tree: &'a Tree,
+    owner: &'a TaskOwner,
+    ticket: Option<Id>,
+}
+
+#[cfg(feature = "ctx")]
+impl CallWait<'_> {
+    fn watch(&mut self, waker: &Waker) -> Result<(), CallError> {
+        let next = waker.clone();
+        let mut state = self.tree.state.lock().expect("task scopes");
+        // TaskPool marks the owner cancelled before withdrawing its tree.
+        // A concurrent withdrawal must see this ticket or prevent its use.
+        if self.owner.is_cancelled() {
+            return Err(ScheduleError::Cancelled.into());
+        }
+        let id = match self.ticket {
+            Some(id) => id,
+            None => *self.ticket.insert(state.next()?),
+        };
+        let old = state.calls.insert(id, next);
+        drop(state);
+        drop(old);
+        Ok(())
+    }
+}
+
+#[cfg(feature = "ctx")]
+impl Drop for CallWait<'_> {
+    fn drop(&mut self) {
+        if let Some(ticket) = self.ticket {
+            let old = self
+                .tree
+                .state
+                .lock()
+                .expect("task scopes")
+                .calls
+                .remove(ticket);
+            drop(old);
+        }
+    }
+}
+
 impl CallContext<'_> {
+    fn private_parent(&self) -> Option<Id> {
+        // Only a task's own service view can inherit that task's private id.
+        // A dependency in the same request may have an unrelated tree.
+        if self.invocation.is_none() {
+            self.request.signal.and_then(Signal::group)
+        } else {
+            None
+        }
+    }
+
     /// An optional child group. Calls through ctx already have a channel,
     /// even if the plugin never requests a task scope.
     pub fn task_scope(&self) -> Result<TaskScope<'_>, CallError> {
@@ -471,14 +664,63 @@ impl CallContext<'_> {
         if let Some(branch) = self.branch_tasks() {
             return branch.child(owner, pool, Some(view), self.request);
         }
-        // Only a task's own service view can inherit that task's private id.
-        // A dependency in the same request may have an unrelated tree.
-        let parent = if self.invocation.is_none() {
-            self.request.signal.and_then(Signal::group)
-        } else {
-            None
+        TaskScope::new(owner, pool, Some(view), self.request, self.private_parent())
+    }
+
+    /// SDK call timer. Only unobservable root groups can be elided. The
+    /// borrowed call continues to pin its original instance and admission.
+    #[doc(hidden)]
+    #[cfg(feature = "ctx")]
+    pub async fn wait_until(&self, due: Instant, limit: Option<Instant>) -> Result<(), CallError> {
+        let ServiceAccess::Committed(view) = self.access else {
+            return Err(CallError::TaskOutsideCall);
         };
-        TaskScope::new(owner, pool, Some(view), self.request, parent)
+        let limit = match limit {
+            Some(at) => self.request.options.with_deadline(at).deadline,
+            None => self.request.options.deadline,
+        };
+        if self.branch_tasks().is_some() || self.private_parent().is_some() {
+            // Keep a real child in a subtree that can be joined or cancelled
+            // independently. Keep its larger future off the common call path.
+            return Box::pin(async {
+                let mut scope = self.task_scope()?;
+                scope.request.options.deadline = limit;
+                scope.wait_until(Some(due)).await
+            })
+            .await;
+        }
+        let (owner, pool) = view.task_origin(self.component());
+        let mut target = CallWait {
+            tree: Tree::for_owner(owner, pool),
+            owner,
+            ticket: None,
+        };
+        let mut waiting: Option<Waiting<'_>> = None;
+        poll_fn(move |cx| {
+            if limit.is_some_and(|at| Instant::now() >= at) {
+                return Poll::Ready(Err(ScheduleError::DeadlineExceeded.into()));
+            }
+            if self.request.signal.is_some_and(|s| s.cancelled()) {
+                return Poll::Ready(Err(ScheduleError::Cancelled.into()));
+            }
+            let wait = match &mut waiting {
+                Some(wait) => wait,
+                None => {
+                    target.watch(cx.waker())?;
+                    waiting.insert(Waiting::new(
+                        self.request.inline,
+                        Some(due),
+                        limit,
+                        cx.waker(),
+                    ))
+                }
+            };
+            if owner.is_cancelled() {
+                return Poll::Ready(Err(ScheduleError::Cancelled.into()));
+            }
+            wait.poll(cx.waker(), owner, limit, |w| target.watch(w))
+        })
+        .await
     }
 }
 
@@ -512,22 +754,7 @@ impl<'a> TaskScope<'a> {
         request: Request<'a>,
         parent: Option<Id>,
     ) -> Result<Self, CallError> {
-        let tree = owner
-            .scopes
-            .get_or_init(|| {
-                Arc::new(Tree {
-                    owner: Arc::downgrade(owner),
-                    pool: Arc::downgrade(pool),
-                    // A plugin with only background work can opt in without exporting
-                    // a service. Never make another channel for an existing provider.
-                    channel: owner
-                        .services
-                        .clone()
-                        .unwrap_or_else(|| ServicePool::new(Default::default())),
-                    state: Mutex::default(),
-                })
-            })
-            .clone();
+        let tree = Tree::for_owner(owner, pool).clone();
         let id = tree.create(parent)?;
         Ok(Self {
             #[cfg(feature = "ctx")]
@@ -667,7 +894,7 @@ impl<'a> TaskScope<'a> {
     where
         F: Future<Output = R>,
     {
-        let member = self.tree.enter(self.id, false)?;
+        let member = self.tree.enter(self.id, Entry::Async)?;
         let owner = self.owner()?;
         let channel = &self.tree.channel;
         let options = self.request.options.bounded(channel.policy.timeout);
@@ -787,7 +1014,7 @@ impl<'a> TaskScope<'a> {
         task: impl for<'job> FnOnce(TaskContext<'job>) -> StartResult + Send + 'static,
         view: Option<&Arc<Generation>>,
     ) -> Result<(), CallError> {
-        let member = self.tree.enter(self.id, true)?;
+        let member = self.tree.enter(self.id, Entry::Blocking)?;
         let owner = self.owner()?;
         let admission = if view.is_some() {
             None
@@ -843,60 +1070,125 @@ impl TaskScope<'_> {
     /// pending group member, never a service call or an executor reservation.
     /// A missing deadline waits until the group is cancelled.
     pub async fn wait_until(&self, due: Option<Instant>) -> Result<(), CallError> {
-        let member = self.tree.enter(self.id, false)?;
-        let owner = self.owner()?;
-        let deadline = match (due, self.request.options.deadline) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
-        };
-        // A sibling's wake can repoll every pending wait in a fan-out.
-        // Only cancellation or member drop removes the registered waker.
-        let mut registered: Option<Waker> = None;
-        let waiting = poll_fn(|cx| -> Poll<Result<(), CallError>> {
+        let mut waiting = None;
+        let limit = self.request.options.deadline;
+        poll_fn(|cx| {
+            let (wait, owner, member) = match &mut waiting {
+                None => {
+                    let member = self.tree.enter(self.id, Entry::Wait(cx.waker().clone()))?;
+                    let owner = self.owner()?;
+                    let wait = Waiting::new(self.request.inline, due, limit, cx.waker());
+                    waiting.insert((wait, owner, member))
+                }
+                Some(entry) => entry,
+            };
             if member.signal.cancelled() {
                 return Poll::Ready(Err(ScheduleError::Cancelled.into()));
             }
-            if registered.as_ref().is_none_or(|w| !w.will_wake(cx.waker())) {
-                member.watch(cx.waker())?;
-                registered = Some(cx.waker().clone());
-            }
-            Poll::Pending
-        });
+            wait.poll(cx.waker(), owner, limit, |w| member.watch(w))
+        })
+        .await
+    }
+}
+
+#[cfg(feature = "ctx")]
+impl<'a> Waiting<'a> {
+    fn new(
+        slot: Option<&'a super::DispatchSlot>,
+        due: Option<Instant>,
+        limit: Option<Instant>,
+        waker: &Waker,
+    ) -> Self {
+        let deadline = match (due, limit) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
         // This guard is visible to the enclosing service poll only while
         // a finite wait is pending. A caller deadline alone does not count.
-        let _clock = self.request.inline.zip(due).map(|(slot, due)| {
+        let clock = slot.zip(due).map(|(slot, due)| {
             slot.clock_waits.fetch_add(1, Ordering::Relaxed);
             // Never restore a hint after overlap or a losing select branch.
             // The count remains available for the ordinary completed-wave policy.
             let micros = due.saturating_duration_since(Instant::now()).as_micros();
+            let micros = u32::try_from(micros)
+                .ok()
+                .filter(|micros| (1..super::DispatchSlot::CLOCK_FINISHED).contains(micros));
             if deadline != Some(due)
-                || micros == 0
-                || slot
-                    .clock_micros
-                    .compare_exchange(
-                        0,
-                        u32::try_from(micros).unwrap_or(u32::MAX),
-                        Ordering::Relaxed,
-                        Ordering::Relaxed,
-                    )
-                    .is_err()
+                || !micros.is_some_and(|micros| {
+                    slot.clock_micros
+                        .compare_exchange(0, micros, Ordering::Relaxed, Ordering::Relaxed)
+                        .is_ok()
+                })
             {
                 slot.clock_micros.store(u32::MAX, Ordering::Relaxed);
             }
-            ClockWait(slot)
-        });
-        let result = owner.clock.until(deadline, waiting).await;
-        if member.signal.cancelled() {
-            return Err(ScheduleError::Cancelled.into());
-        }
-        match result {
-            Err(CallError::Scheduling(ScheduleError::DeadlineExceeded))
-                if due.is_some() && !self.request.options.expired() =>
-            {
-                Ok(())
+            ClockWait {
+                slot,
+                reached_deadline: false,
             }
-            other => other,
+        });
+        Self {
+            alarm: None,
+            waker: waker.clone(),
+            clock,
+            deadline,
         }
+    }
+
+    fn poll(
+        &mut self,
+        waker: &Waker,
+        owner: &TaskOwner,
+        limit: Option<Instant>,
+        watch: impl FnOnce(&Waker) -> Result<(), CallError>,
+    ) -> Poll<Result<(), CallError>> {
+        if self.deadline.is_some_and(|at| Instant::now() >= at) {
+            // A request deadline wins a tie, including an already expired call.
+            if limit.is_some_and(|deadline| Instant::now() >= deadline) {
+                return Poll::Ready(Err(ScheduleError::DeadlineExceeded.into()));
+            }
+            if let Some(clock) = &mut self.clock {
+                clock.reached_deadline = true;
+            }
+            return Poll::Ready(Ok(()));
+        }
+        // Cancellation and the clock share a single cached identity.
+        // Register both again only when the executor changes the waker.
+        let moved = !self.waker.will_wake(waker);
+        if moved {
+            watch(waker)?;
+            self.waker.clone_from(waker);
+        }
+        if let Some(at) = self.deadline
+            && (moved || self.alarm.is_none())
+        {
+            self.alarm = Some(owner.clock.arm(at, waker.clone())?);
+        }
+        Poll::Pending
+    }
+}
+
+#[cfg(all(test, feature = "ctx"))]
+#[test]
+fn only_a_single_observed_clock_can_complete() {
+    use super::DispatchSlot;
+
+    for (hint, reached_deadline, expected) in [
+        (10_000, true, DispatchSlot::CLOCK_FINISHED),
+        (10_000, false, u32::MAX),
+        (0, true, u32::MAX),
+        (u32::MAX, true, u32::MAX),
+        (DispatchSlot::CLOCK_FINISHED, true, u32::MAX),
+    ] {
+        let slot = DispatchSlot::default();
+        slot.clock_waits.store(1, Ordering::Relaxed);
+        slot.clock_micros.store(hint, Ordering::Relaxed);
+        drop(ClockWait {
+            slot: &slot,
+            reached_deadline,
+        });
+        assert_eq!(slot.clock_waits.load(Ordering::Relaxed), 0);
+        assert_eq!(slot.clock_micros.load(Ordering::Relaxed), expected);
     }
 }
 
@@ -971,6 +1263,10 @@ fn a_repolled_wait_moves_cancellation_to_the_latest_waker() {
                     .is_pending()
             );
         }
+        // Only the cancellation target, one cached identity, and the
+        // optional alarm can retain the executor's current waker.
+        assert_eq!(Arc::strong_count(&old), 2);
+        assert_eq!(Arc::strong_count(&new), 4 + usize::from(due.is_some()));
         scope.cancel();
         assert!(!old.0.load(Ordering::Relaxed));
         assert!(new.0.load(Ordering::Relaxed));
@@ -979,15 +1275,13 @@ fn a_repolled_wait_moves_cancellation_to_the_latest_waker() {
             Poll::Ready(Err(CallError::Scheduling(ScheduleError::Cancelled)))
         );
         assert_eq!(scope.status().outstanding, 0);
+        assert_eq!(Arc::strong_count(&new), 2);
     }
 }
 
 #[cfg(all(test, feature = "ctx"))]
-#[test]
-fn only_live_finite_waits_count_toward_the_current_call() {
+fn with_clock_call(run: impl FnOnce(&crate::Kernel, CallContext<'_>)) {
     use crate::{KernelBuilder, Manifest, Service, ServiceId};
-    use std::task::{Context, Waker};
-    use std::time::Duration;
 
     struct Port;
     impl Service for Port {
@@ -1010,44 +1304,164 @@ fn only_live_finite_waits_count_toward_the_current_call() {
     kernel
         .service::<Port>("app")
         .unwrap()
-        .call(|_, ctx| {
-            let ctx = ctx.with_timeout(Duration::from_secs(60));
-            let scope = ctx.task_scope().unwrap();
-            let count = || {
-                scope
-                    .request
-                    .inline
-                    .unwrap()
-                    .clock_waits
-                    .load(Ordering::Relaxed)
-            };
-            let hint = || {
-                scope
-                    .request
-                    .inline
-                    .unwrap()
-                    .clock_micros
-                    .load(Ordering::Relaxed)
-            };
-            let mut cx = Context::from_waker(Waker::noop());
-            let mut watch = Box::pin(scope.wait_until(None));
-            assert!(watch.as_mut().poll(&mut cx).is_pending());
-            assert_eq!(count(), 0);
-            assert_eq!(hint(), 0);
-            let due = Some(Instant::now() + Duration::from_secs(30));
-            let mut a = Box::pin(scope.wait_until(due));
-            let mut b = Box::pin(scope.wait_until(due));
-            assert!(a.as_mut().poll(&mut cx).is_pending());
-            assert!(a.as_mut().poll(&mut cx).is_pending());
-            assert!((1..u32::MAX).contains(&hint()));
-            assert!(b.as_mut().poll(&mut cx).is_pending());
-            assert_eq!(hint(), u32::MAX);
-            assert_eq!(count(), 2);
-            drop(a);
-            assert_eq!(count(), 1);
-            drop(b);
-            assert_eq!(count(), 0);
-            assert_eq!(hint(), u32::MAX);
-        })
+        .call(|_, ctx| run(&kernel, ctx))
         .unwrap();
+}
+
+#[cfg(all(test, feature = "ctx"))]
+#[test]
+fn only_live_finite_waits_count_toward_the_current_call() {
+    use std::task::{Context, Waker};
+    use std::time::Duration;
+
+    with_clock_call(|_, ctx| {
+        let ctx = ctx.with_timeout(Duration::from_secs(60));
+        let scope = ctx.task_scope().unwrap();
+        let count = || {
+            scope
+                .request
+                .inline
+                .unwrap()
+                .clock_waits
+                .load(Ordering::Relaxed)
+        };
+        let hint = || {
+            scope
+                .request
+                .inline
+                .unwrap()
+                .clock_micros
+                .load(Ordering::Relaxed)
+        };
+        let mut cx = Context::from_waker(Waker::noop());
+        let mut watch = Box::pin(scope.wait_until(None));
+        assert!(watch.as_mut().poll(&mut cx).is_pending());
+        assert_eq!(count(), 0);
+        assert_eq!(hint(), 0);
+        let due = Some(Instant::now() + Duration::from_secs(30));
+        let mut a = Box::pin(scope.wait_until(due));
+        let mut b = Box::pin(scope.wait_until(due));
+        assert!(a.as_mut().poll(&mut cx).is_pending());
+        assert!(a.as_mut().poll(&mut cx).is_pending());
+        assert!((1..u32::MAX).contains(&hint()));
+        assert!(b.as_mut().poll(&mut cx).is_pending());
+        assert_eq!(hint(), u32::MAX);
+        assert_eq!(count(), 2);
+        drop(a);
+        assert_eq!(count(), 1);
+        drop(b);
+        assert_eq!(count(), 0);
+        assert_eq!(hint(), u32::MAX);
+    });
+}
+
+#[cfg(all(test, feature = "ctx"))]
+#[test]
+fn call_waits_follow_their_owner_and_release_abandoned_tickets() {
+    use std::pin::Pin;
+    use std::task::{Context, Wake};
+    use std::time::Duration;
+
+    struct Note(Id, Arc<Mutex<Vec<Id>>>);
+    impl Wake for Note {
+        fn wake(self: Arc<Self>) {
+            self.1.lock().unwrap().push(self.0);
+        }
+    }
+    fn park<F: Future>(wait: &mut Pin<Box<F>>, waker: &Waker) {
+        assert!(
+            wait.as_mut()
+                .poll(&mut Context::from_waker(waker))
+                .is_pending()
+        );
+    }
+
+    with_clock_call(|kernel, ctx| {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let note = |id| Waker::from(Arc::new(Note(id, seen.clone())));
+        let end = Instant::now() + Duration::from_secs(60);
+        let mut first = Box::pin(ctx.wait_until(end, None));
+        let old = Arc::new(Note(100, seen.clone()));
+        let original = Waker::from(old.clone());
+        park(&mut first, &original);
+        park(&mut first, &note(1));
+        assert_eq!(Arc::strong_count(&old), 2);
+        let group = ctx.task_scope().unwrap();
+        let mut second = Box::pin(group.wait_until(Some(end)));
+        let mut third = Box::pin(ctx.wait_until(end, None));
+        park(&mut second, &note(2));
+        park(&mut third, &note(3));
+        let mut abandoned = Box::pin(ctx.wait_until(end, None));
+        park(&mut abandoned, &note(4));
+        drop(abandoned);
+        assert_eq!(group.tree.state.lock().unwrap().groups.len(), 1);
+        kernel.close_scope("app");
+        assert_eq!(*seen.lock().unwrap(), [1, 2, 3]);
+        let mut cx = Context::from_waker(Waker::noop());
+        for result in [
+            first.as_mut().poll(&mut cx),
+            second.as_mut().poll(&mut cx),
+            third.as_mut().poll(&mut cx),
+            Box::pin(ctx.wait_until(end, None)).as_mut().poll(&mut cx),
+        ] {
+            assert_eq!(
+                result,
+                Poll::Ready(Err(CallError::Scheduling(ScheduleError::Cancelled)))
+            );
+        }
+        assert_eq!(group.status().outstanding, 0);
+        assert_eq!(
+            ctx.request
+                .inline
+                .unwrap()
+                .clock_waits
+                .load(Ordering::Relaxed),
+            0
+        );
+    });
+}
+
+#[cfg(all(test, feature = "ctx"))]
+#[test]
+fn call_waits_keep_private_parent_membership_and_absolute_deadlines() {
+    use std::task::Context;
+    use std::time::Duration;
+    fn as_task<'a>(mut ctx: CallContext<'a>, signal: &'a Signal) -> CallContext<'a> {
+        ctx.invocation = None;
+        ctx.request.signal = Some(signal);
+        ctx
+    }
+
+    with_clock_call(|_, ctx| {
+        let now = Instant::now();
+        let end = now + Duration::from_secs(60);
+        let mut cx = Context::from_waker(Waker::noop());
+        let expired = Poll::Ready(Err(CallError::Scheduling(ScheduleError::DeadlineExceeded)));
+        let check = |ctx: &CallContext<'_>, due, limit| {
+            Box::pin(ctx.wait_until(due, limit))
+                .as_mut()
+                .poll(&mut Context::from_waker(Waker::noop()))
+        };
+        assert_eq!(check(&ctx, now, Some(end)), Poll::Ready(Ok(())));
+        assert_eq!(check(&ctx, end, Some(now)), expired);
+        assert_eq!(check(&ctx, now, Some(now)), expired);
+        assert_eq!(
+            check(&ctx.with_timeout(Duration::ZERO), now, Some(end)),
+            expired
+        );
+        let group = ctx.task_scope().unwrap();
+        let signal = group.tree.state.lock().unwrap().groups[&group.id]
+            .signal
+            .clone();
+        let private = as_task(ctx.with_timeout(Duration::from_secs(90)), &signal);
+        let mut child = Box::pin(private.wait_until(end, None));
+        assert!(child.as_mut().poll(&mut cx).is_pending());
+        assert_eq!(group.status().outstanding, 1);
+        group.cancel();
+        assert_eq!(
+            child.as_mut().poll(&mut cx),
+            Poll::Ready(Err(CallError::Scheduling(ScheduleError::Cancelled)))
+        );
+        assert_eq!(group.status().outstanding, 0);
+    });
 }

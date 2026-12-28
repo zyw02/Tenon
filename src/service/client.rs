@@ -4,6 +4,9 @@ use super::{
     CallContext, CallError, Service, ServiceAccess, ServiceFuture, ServiceKey, StartContext,
 };
 use std::marker::PhantomData;
+use std::sync::Arc;
+
+type Resolved<'a, S> = (super::DependencyMember<'a, S>, Arc<super::Binding>);
 
 /// Implemented by the SDK for a service that exposes a typed client.
 pub trait ClientService: Service + Sized {
@@ -28,35 +31,26 @@ enum Address {
     Group(&'static str, usize),
 }
 
-impl<'ctx, S: ClientService> ServiceProxy<'ctx, S> {
-    fn new(view: CallContext<'ctx>, name: Option<&'static str>) -> Self {
-        Self {
-            view,
-            address: Address::Single(name),
-            marker: PhantomData,
-        }
-    }
-
-    fn lookup(self) -> Result<Option<S::Client<'ctx>>, CallError> {
-        let Address::Single(name) = self.address else {
-            unreachable!()
-        };
+impl<'ctx> CallContext<'ctx> {
+    fn checked_member<S: ClientService>(
+        &self,
+        name: Option<&'static str>,
+    ) -> Result<Option<Resolved<'ctx, S>>, CallError> {
         let key = ServiceKey {
             service: S::ID,
             name,
         };
-        let member = self.view.dependency::<S>(key)?;
+        let member = self.dependency::<S>(key)?;
         let Ok(binding) = member.binding() else {
             // A withdrawn caller must not probe even an absent optional service.
-            if let ServiceAccess::Committed(generation) = self.view.access {
-                generation.provider_available(self.view.component())?;
+            if let ServiceAccess::Committed(generation) = self.access {
+                generation.provider_available(self.component())?;
             }
             #[cfg(feature = "ctx")]
             if member.local_binding.is_some() {
                 return Ok(None);
             }
             if self
-                .view
                 .owner
                 .imports
                 .iter()
@@ -72,7 +66,45 @@ impl<'ctx, S: ClientService> ServiceProxy<'ctx, S> {
             member.target,
             Some((member.consumer, key)),
         )?;
-        Ok(Some(S::client(self)))
+        Ok(Some((member, binding)))
+    }
+
+    /// A transport that looks up and immediately calls a named dependency
+    /// can reuse the selected route. The member still checks the binding
+    /// after admission, including any withdrawal during the wait.
+    #[cfg(all(feature = "scheduling", feature = "contract-metadata"))]
+    #[doc(hidden)]
+    pub async fn invoke_named_charged_async<S: ClientService, R>(
+        &self,
+        name: &'static str,
+        bytes: usize,
+        run: impl for<'call> FnOnce(&'call S::Api, CallContext<'call>) -> ServiceFuture<'call, R>,
+    ) -> Result<Option<R>, CallError> {
+        let Some((mut member, binding)) = self.checked_member::<S>(Some(name))? else {
+            return Ok(None);
+        };
+        member.request.options = member.request.options.at_least_bytes(bytes);
+        member.call_resolved(run, Some(binding)).await.map(Some)
+    }
+}
+
+impl<'ctx, S: ClientService> ServiceProxy<'ctx, S> {
+    fn new(view: CallContext<'ctx>, name: Option<&'static str>) -> Self {
+        Self {
+            view,
+            address: Address::Single(name),
+            marker: PhantomData,
+        }
+    }
+
+    fn lookup(self) -> Result<Option<S::Client<'ctx>>, CallError> {
+        let Address::Single(name) = self.address else {
+            unreachable!()
+        };
+        Ok(self
+            .view
+            .checked_member::<S>(name)?
+            .map(|_| S::client(self)))
     }
 
     #[cfg(feature = "scheduling")]
