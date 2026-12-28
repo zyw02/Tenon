@@ -380,7 +380,7 @@ async def remote(work, dist, images, record):
         await net.close()
 
 
-def cooperative_poll(work, hosts, binding, record):
+def cooperative_poll(work, hosts, binding, record, store=None):
     """Exercise the normal, yielding image path with two live callers.
 
     Read the persisted phase directly here so the observer cannot race for
@@ -396,8 +396,12 @@ def cooperative_poll(work, hosts, binding, record):
             std.until(lambda: (volume / "inside").exists(), bool, "yielding poll entered")
             require(lab.read(volume / "inside") == binding, binding)
             prepare = executor.submit(b.request, {"Prepare": binding}, "local")
-            records = std.until(lambda: lab.read(work / "volume/bindings")["records"],
-                                lambda rows: rows == [[binding["key"], {"Draining": binding}]],
+            def read_records():
+                if store is not None:
+                    return store.records()
+                return [row[1] for row in lab.read(work / "volume/bindings")["records"]]
+
+            records = std.until(read_records, lambda rows: rows == [{"Draining": binding}],
                                 "frozen while the old writer is still executing", seconds=1.2)
             require(not edit.done() and not prepare.done(), records)
             in_flight = retire(w, binding["instance"], 0, draining=1, calls=1)
@@ -409,7 +413,7 @@ def cooperative_poll(work, hosts, binding, record):
     record("cooperative edit completed before preparation", inventory=in_flight, records=records)
 
 
-def builtin_hosts(work, dist, images, application):
+def builtin_hosts(work, dist, images, application, store):
     """Only the two entry hosts and two workers participate in this run."""
     certs = work / "identity"
     workers = ("w1", "w2")
@@ -417,12 +421,14 @@ def builtin_hosts(work, dist, images, application):
     subprocess.run(["sh", lab.ROOT / "bridge/verification/identities.sh", certs, *names],
                    check=True, capture_output=True)
     addresses = std.ports(workers, builtin=True)
-    shared = work / "volume"
-    shared.mkdir()
-    lab.write_json(shared / "bindings", [])
+    shared = None
+    if store is None:
+        shared = work / "volume"
+        shared.mkdir()
+        lab.write_json(shared / "bindings", [])
     hosts = {}
     for name in names:
-        doc = std.profile(name, addresses, shared, certs, builtin=True)
+        doc = std.profile(name, addresses, shared, certs, builtin=True, store=store)
         configured(doc, name, application)
         bridge = doc["bridge"]
         bridge["peers"] = [p for p in bridge["peers"] if p["id"] in names]
@@ -433,12 +439,12 @@ def builtin_hosts(work, dist, images, application):
     return hosts
 
 
-def mounted(work, dist, images, record, *, builtin=False):
+def mounted(work, dist, images, record, *, builtin=False, store=None):
     """The same calls with no directory daemon or handoff RPC to a central host."""
     work.mkdir()
     volume = volume_at(work)
     if builtin:
-        hosts = builtin_hosts(work, dist, images, volume)
+        hosts = builtin_hosts(work, dist, images, volume, store)
     else:
         hosts = std.prepare(work, dist, images, configure=lambda n, cfg: configured(cfg, n, volume))
     try:
@@ -447,14 +453,14 @@ def mounted(work, dist, images, record, *, builtin=False):
             if builtin:
                 expected = {"controller", "ingress"} if n in std.FRONTS else {"agent"}
                 require(h.boots[-1]["images"].keys() == expected
-                        and h.network()["bindings"] == "shared-file", h.boots)
+                        and h.network()["bindings"] == ("etcd" if store else "shared-file"), h.boots)
         a, b = hosts["c1"], hosts["c2"]
         for h in (a, b):
             h.ready("w1", "w2")
         workers = std.instance_map(a, 2)
         binding = std.create(a, "w1", workers["w1"], "local")
         retire(hosts["w1"], workers["w1"], 1)
-        cooperative_poll(work, hosts, binding, record)
+        cooperative_poll(work, hosts, binding, record, store)
         checkpoint(a, binding, 2)
         answer = b.request({"Commit": [binding, workers["w2"]]}, "local")
         current = successor(binding, workers["w2"])

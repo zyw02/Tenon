@@ -3,7 +3,7 @@
 Only the fixture provisions a new authority or stops its storage process.
 The tested hosts operate via their normal Bridge Profiles and ctx calls.
 """
-from base64 import b64encode
+from base64 import b64decode, b64encode
 from contextlib import contextmanager
 from http.client import HTTPSConnection, HTTPException
 import json
@@ -32,7 +32,6 @@ class Etcd:
         self.pids = []
         self.cid = None
         self.authority = b64(self.prefix + "/authority")
-        self.marker = b64("bridge-bindings-v1")
         self.openssl("req", "-new", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
                      "-nodes", "-days", "1", "-subj", "/CN=binding-lab", "-keyout", "ca.key",
                      "-out", "ca.crt", "-addext", "basicConstraints=critical,CA:TRUE")
@@ -104,6 +103,7 @@ class Etcd:
             if state.get("kvs") or int(current) == 0:
                 raise RuntimeError("expected a new binding cluster")
             self.cid = current
+            self.marker = b64(f"bridge-bindings-v1:{self.cid}")
             self.request("put", key=self.authority, value=self.marker)
         elif self.cid != current or state["kvs"][0]["value"] != self.marker:
             raise RuntimeError("binding authority lost on restart")
@@ -127,6 +127,13 @@ class Etcd:
             yield
         finally:
             self.start()
+
+    def records(self):
+        # Both controller commands are blocked in the handoff fixture.
+        # Inspect only persisted rows through etcd's read-only range API.
+        keys = self.prefix + "/keys"
+        result = self.request("range", key=b64(keys + "/"), range_end=b64(keys + "0"))
+        return [json.loads(b64decode(row["value"])) for row in result.get("kvs", [])]
 
     def evidence(self):
         result = self.request("range", key=b64(self.prefix + "/"), range_end=b64(self.prefix + "0"),

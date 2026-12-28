@@ -12,6 +12,7 @@ from ipaddress import IPv4Address
 import json
 import os
 from pathlib import Path
+import shutil
 import socket
 import subprocess
 import sys
@@ -100,7 +101,13 @@ def reserve(address, nodes=NODES):
     return ports
 
 
-def configure_discovery(config, cluster):
+def configure_discovery(config, cluster, directory):
+    cluster = cluster.copy()
+    for field in ("ca_file", "token_file"):
+        local = directory / ("kube-" + field)
+        shutil.copyfile(cluster[field], local)
+        local.chmod(0o600)
+        cluster[field] = str(local)
     network = config["bridge"]
     network["discovery"] = dict(kind="kubernetes", namespace="lab", service=SERVICE,
                                 port=PORT, family="ipv4", poll_ms=500, request_timeout_ms=1000,
@@ -125,7 +132,7 @@ def hosts(work, dist, images, addresses, cluster, uids, store):
     configs = {}
     for name in NODES:
         config = std.profile(name, addresses, None, certs, store=store, builtin=True)
-        network = configure_discovery(config, cluster)
+        network = configure_discovery(config, cluster, certs / name)
         grant = network.pop("peers")[0]
         group = {k: v for k, v in grant.items() if k in ("imports", "exports", "retain_bound_calls")}
         pins = work / f"{name}-trust"
@@ -258,7 +265,7 @@ def mesh_hosts(work, dist, images, addresses, cluster, uids, store):
     configs = {}
     for name in MESH_NODES:
         config = std.profile(name, addresses, None, certs, store=store, fronts=("c1",), builtin=True)
-        network = configure_discovery(config, cluster)
+        network = configure_discovery(config, cluster, certs / name)
         if name == "w1":
             config["plugins"].extend([std.row("controller", discover=["fixture.*"]), std.row("ingress")])
             network["issuers"] = [dict(plugin="ingress", service="fixture.ingress", issuer="fixture")]

@@ -206,9 +206,11 @@ class Host:
 
     def start(self):
         require(self.process is None, f"already running {self.name}")
+        bridge = self.config.get("bridge", {}) if isinstance(self.config, dict) else {}
+        cwd = self.folder if bridge.get("bindings", {}).get("kind") == "etcd" else None
         with (self.folder / "stderr").open("a") as errors:
             p = self.process = sp.Popen([lab.PROGRAM, "serve", *self.flags], stdout=sp.PIPE,
-                                        stdin=sp.DEVNULL, stderr=errors, text=True)
+                                        stdin=sp.DEVNULL, stderr=errors, text=True, cwd=cwd)
         require(select.select([p.stdout], [], [], 15)[0], f"{self.name} failed to start")
         line = p.stdout.readline()
         if not line:

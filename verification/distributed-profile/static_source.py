@@ -3,6 +3,7 @@
 The embedded driver cannot observe a prepared SDK or an independently
 restarted process. This module only provisions hosts and checks results.
 """
+from contextlib import contextmanager
 from copy import deepcopy
 import socket
 import ssl
@@ -65,7 +66,19 @@ def check_wss_listener(work, identities, address):
     raise RuntimeError("WSS listener accepted the direct Bridge TLS ALPN")
 
 
-def shared_bindings(a, b, volume, current, original):
+@contextmanager
+def file_outage(volume):
+    state = volume / "bindings"
+    offline = volume / "offline"
+    state.rename(offline)
+    try:
+        yield
+        require(not state.exists(), "missing bindings recreated as an empty store")
+    finally:
+        offline.rename(state)
+
+
+def shared_bindings(a, b, volume, current, original, store):
     # No request below is retried. A and B submit a new key concurrently
     # against different agents and must both observe the same committed row.
     require(a.request("Scope") == {"Visible": ["fixture.ingress"]}, "private service became visible")
@@ -75,38 +88,35 @@ def shared_bindings(a, b, volume, current, original):
     require(a.request({"Release": winner}, "race") == {"Released": True}, "release")
     std.classify(b, {"Claim": current["w2"]}, "closed", "race")
 
-    # Remove the provisioned file after real traffic warmed both controllers.
+    # Stop binding storage after real traffic warmed both controllers.
     # Neither side may recreate it or accept stale writes. Direct reads
     # unrelated to bindings must stay available.
     before = {node: std.count(a, iid) for node, iid in current.items()}
-    state = volume / "bindings"
-    offline = volume / "offline"
-    state.rename(offline)
-    try:
+    with store.outage() if store else file_outage(volume):
         errors = {
             "lookup": std.classify(a, "Lookup", "directory-unavailable", "shared"),
             "replay": std.classify(b, {"Replay": original}, "directory-unavailable", "shared"),
             "claim": std.classify(a, {"Claim": current["w2"]}, "directory-unavailable", "outage"),
         }
         require(std.instance_map(b, len(current)) == current, "unbound service unavailable")
-        require(not state.exists(), "missing bindings recreated as an empty store")
-    finally:
-        offline.rename(state)
+        require({node: std.count(b, iid) for node, iid in current.items()} == before, "direct read")
     require(b.request("Lookup", "shared") == {"Owner": original}, original)
     require(a.request("Lookup", "outage") == {"Owner": None}, "phantom binding")
     require({node: std.count(b, iid) for node, iid in current.items()} == before, "stale write")
     return dict(winner=winner, outage=errors, outage_writes=0)
 
 
-def exercise(work, dist, images, report, number, *, transport="tls", plugin=False):
+def exercise(work, dist, images, report, number, *, transport="tls", plugin=False, store=None):
     # No registry process. The only stable input is the operator's inventory.
     identities = work / "identities"
     nodes = ("p1", *std.CLIENTS) if plugin else std.CLIENTS
     subprocess.run(["sh", lab.ROOT / "bridge/verification/identities.sh", identities,
                     *nodes], check=True, capture_output=True)
-    volume = work / "volume"
-    volume.mkdir()
-    lab.write_json(volume / "bindings", [])
+    volume = None
+    if store is None:
+        volume = work / "volume"
+        volume.mkdir()
+        lab.write_json(volume / "bindings", [])
     addresses = std.ports(builtin=not plugin)
     hosts, stages = {}, []
     expected_source = SOURCE if plugin else "bridge.discovery"
@@ -117,7 +127,7 @@ def exercise(work, dist, images, report, number, *, transport="tls", plugin=Fals
                      **(dict(address=addresses[p]) if p in addresses else {})) for p in peers]
 
     def config(name, peers, *, labels=False):
-        p = std.profile(name, addresses, volume, identities, builtin=not plugin)
+        p = std.profile(name, addresses, volume, identities, builtin=not plugin, store=store)
         if name != "p1":
             bridge = p["bridge"]
             if transport == "wss":
@@ -176,7 +186,7 @@ def exercise(work, dist, images, report, number, *, transport="tls", plugin=Fals
                 require(selected == h.boots[-1]["images"].keys() == expected, selected)
                 require(info["source"]["plugin"] == expected_source, info["source"])
                 if not plugin:
-                    require(info["bindings"] == "shared-file" and info["directory"], info)
+                    require(info["bindings"] == ("etcd" if store else "shared-file") and info["directory"], info)
                     require(info["links"].keys() <= set(std.CLIENTS), info["links"])
             observed[name] = dict(pid=status["pid"], plugins=sorted(selected),
                                   storage=info.get("bindings"), links=sorted(info["links"]))
@@ -228,7 +238,7 @@ def exercise(work, dist, images, report, number, *, transport="tls", plugin=Fals
                 and warm["hits"] > cold["hits"], (initial, cold, warm))
         std.check_edit(b, blue, "w2", who="blue-one")
         require(stage("second controller", std.FRONTS, ("w1", "w2")) == first, first)
-        contention = None if plugin else shared_bindings(a, b, volume, first, red)
+        contention = None if plugin else shared_bindings(a, b, volume, first, red, store)
         z.start()
         for h in (a, b):
             load_source(h, rows(std.WORKERS))
@@ -305,6 +315,7 @@ def exercise(work, dist, images, report, number, *, transport="tls", plugin=Fals
         report_name = f"{prefix}-{number}.json" if transport == "tls" else f"{prefix}-wss-{number}.json"
         lab.write_json(report / report_name, dict(sdk=lab.cli("sdk-id"), images=images,
                        source=expected_source, transport=transport, stages=stages, red=red, blue=blue, old=first, reloaded=fresh,
+                       binding_storage=store.evidence() if store else None,
                        contention=contention, unplanned_writes=0, probes=[initial["probes"], cold["probes"], warm["probes"]],
                        watch=[v["revision"] for v in history], local="local-45", labels=labels))
     print(f"PASS {transport}: fixed inventory, cold affinity, isolation, withdrawal, reload, ordinary service",

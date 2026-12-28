@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parent.parent
 SUITE = ROOT / "verification/distributed-profile"
 sys.path[:0] = [str(ROOT / "sdk/interop/tests"), str(SUITE)]
 import lab  # noqa: E402
+import etcd  # noqa: E402
 import standard  # noqa: E402
 
 
@@ -94,16 +95,24 @@ def run(work, options):
         for i in range(options.repeat):
             folder = work / f"trial-{i+1}"
             folder.mkdir()
-            exercise(folder, dist, images, options.report, i+1)
-            if options.static and options.transport == "tls":
+            if not options.static:
+                exercise(folder, dist, images, options.report, i+1)
+                continue
+            with etcd.provision(folder / "storage", options.etcd_bin) as store:
+                exercise(folder, dist, images, options.report, i+1, store=store)
+            if options.transport == "tls":
                 from handoff import mounted
                 steps = []
-                hosts = mounted(folder / "transfer", dist, images,
-                                lambda step, **data: steps.append(dict(step=step, **data)), builtin=True)
-                if options.report:
-                    lab.write_json(options.report / f"static-handoff-{i+1}.json",
-                                   dict(hosts=hosts, steps=steps, sdk=lab.cli("sdk-id"),
-                                        kernel=lab.sha(lab.PROGRAM)))
+                with etcd.provision(folder / "transfer-storage", options.etcd_bin) as store:
+                    hosts = mounted(folder / "transfer", dist, images,
+                                    lambda step, **data: steps.append(dict(step=step, **data)),
+                                    builtin=True, store=store)
+                    if options.report:
+                        lab.write_json(options.report / f"static-handoff-{i+1}.json",
+                                       dict(hosts=hosts, steps=steps, sdk=lab.cli("sdk-id"),
+                                            binding_storage=store.evidence() if store else "shared-file",
+                                            application_journal="shared handoff-only test fixture",
+                                            kernel=lab.sha(lab.PROGRAM)))
                 print("PASS built-in Bridge: planned handoff and close on four hosts", flush=True)
         return
     images = {name: lab.build(name, standard.SOURCES / f"{name}.rs", dist)
@@ -151,6 +160,8 @@ if __name__ == "__main__":
     mode.add_argument("--standard-guests", action="store_true",
                       help="launch kernel serve in six isolated Linux QEMU guests")
     mode.add_argument("--embedded", action="store_true", help="run the embedded typed host instead")
+    parser.add_argument("--etcd-bin", type=Path,
+                        help="with --static, use a disposable mTLS etcd for Bridge bindings")
     parser.add_argument("--transport", choices=("tls", "wss"), default="tls",
                         help="peer link transport with --static or --static-plugin (default: tls)")
     parser.add_argument("--repeat", type=int, default=1, help="independent standard host trials")
@@ -164,6 +175,9 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="distributed-profile-") as directory:
         args = parser.parse_args()
         embedded = args.embedded or args.partitions or args.guests or args.fanout
+        if args.etcd_bin is not None and (
+                not args.static or not args.etcd_bin.is_file() or not os.access(args.etcd_bin, os.X_OK)):
+            parser.error("--etcd-bin requires --static and the path to an executable etcd")
         static = args.static or args.static_plugin
         if args.transport == "wss" and (not static or embedded):
             parser.error("--transport wss requires the standard host with --static or --static-plugin")
