@@ -1169,55 +1169,17 @@ impl Proxy {
             _ => Err(format!("undeclared group {key}").into()),
         }
     }
-    async fn dependency(
-        &self,
-        ctx: &Ctx<'_, Call>,
-        key: &str,
-        operation: Operation<&str>,
-        payload: Value,
-        options: plugin_abi::view::Options,
-    ) -> Result<Value> {
-        let mut options = options;
-        let issued = options
-            .principal
-            .take()
-            .map(|identity| {
-                self.scope
-                    .issuer
-                    .as_ref()
-                    .ok_or("unapproved principal issuer")?
-                    .issue(ctx, Arc::unwrap_or_clone(identity))
-            })
-            .transpose()?;
-        Self::import_request(
-            &self.imports,
-            issued.as_ref().unwrap_or(ctx),
-            key,
-            operation,
-            payload,
-            options,
-        )
-        .await
-    }
     async fn import_request(
         imports: &Imports,
+        issuer: Option<&routing::Issuer>,
         ctx: &Ctx<'_, Call>,
         key: &str,
         operation: Operation<&str>,
         payload: Value,
         options: plugin_abi::view::Options,
     ) -> Result<Value> {
-        if options.principal.is_some() {
-            return Err("cannot issue identity during setup".into());
-        }
-        let with_deadline = options
-            .deadline
-            .map(|at| ctx.with_timeout(at.saturating_duration_since(std::time::Instant::now())));
-        let ctx = with_deadline.as_ref().unwrap_or(ctx);
-        let charged = options.bytes.map(|n| ctx.with_payload_floor(n));
-        let ctx = charged.as_ref().unwrap_or(ctx);
-        let tagged = options.tags.map(|tags| ctx.with_call_attachment(tags));
-        let ctx = tagged.as_ref().unwrap_or(ctx);
+        let derived = request::derive(ctx, options, issuer)?;
+        let ctx = derived.as_ref().unwrap_or(ctx);
         match operation {
             Operation::Member(method, index) => {
                 match imports.get(key) {
@@ -1261,12 +1223,13 @@ impl Proxy {
             }
             // An owner-thread snapshot is for lookup only. Resolve again
             // on the admitted caller's SDK view for each nested operation.
-            Operation::Describe => ctx.get(key)?.ok_or("service unavailable")?.describe().await,
+            Operation::Describe => {
+                let client = ctx.get(key)?.ok_or("service unavailable")?;
+                client.describe().await
+            }
             Operation::Call(method) => {
-                ctx.get(key)?
-                    .ok_or("service unavailable")?
-                    .call(method, payload)
-                    .await
+                let client = ctx.get(key)?.ok_or("service unavailable")?;
+                client.call(method, payload).await
             }
         }
     }
