@@ -217,8 +217,14 @@ def exercise(work, dist, images, kubectl, address, ca, port):
         # still exist, so the withdrawal must come from Kubernetes.
         removal = std.watch_change(b, growth[-1], 2, lambda: ready(y.name, False))
         require(y.process.poll() is None and "agent" in y.status()["selected"], "lost the live Agent")
-        require(std.instance_map(b, 2) == {"w1": expanded["w1"], "w3": expanded["w3"]}, expanded)
-        std.reject(lambda: b.request({"Location": expanded["w2"]}), "routing: Unavailable")
+        # The two EndpointSlice readers poll independently. Keep Y alive
+        # until BOTH controllers have removed its link and reject its ID.
+        for controller in (a, b):
+            std.until(controller.network, lambda info: "w2" not in info["links"],
+                      f"{controller.name} to withdraw the still-running w2")
+            require(std.instance_map(controller, 2) == {"w1": expanded["w1"], "w3": expanded["w3"]}, expanded)
+            std.reject(lambda: controller.request({"Location": expanded["w2"]}), "routing: Unavailable")
+        require(y.process.poll() is None and "agent" in y.status()["selected"], "w2 exited during withdrawal")
         y.stop()
         kubectl("delete", "pod", "w2", "-n", "lab", "--grace-period=0", "--force", "--wait=false")
         stage(("c1", "c2"), ("w1", "w3"))

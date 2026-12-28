@@ -160,7 +160,7 @@ cargo +1.98.1 test --locked -p plugin-sdk --all-features
             intro += """
 ## 服务实例发现与定向调用
 
-Rust 插件从 `ctx` 查询实例、等待成员变化和指定调用目标。常驻构建须启用 `plugin-sdk` 的 `wire` 功能。Bridge 内置节点发现。部署时在 Profile 的 `bridge.discovery` 中选择固定清单或 Kubernetes。参阅[装配与弹缩](docs/ctx-sdk/distributed-routing.md)及[只使用 SDK 的示例](sdk/tests/routing.rs)。
+Rust 插件从 `ctx` 查询实例、等待成员变化和指定调用目标。常驻构建须启用 `plugin-sdk` 的 `wire` 功能。Bridge 内置节点发现。部署时在 Profile 的 `bridge.discovery` 中选择固定清单或 Kubernetes。需要保持亲和性时，可用 `bridge.bindings` 配置共享存储。参阅[装配与弹缩](docs/ctx-sdk/distributed-routing.md)及[只使用 SDK 的示例](sdk/tests/routing.rs)。
 
 ## 启动独立节点
 

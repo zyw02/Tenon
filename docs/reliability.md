@@ -301,6 +301,8 @@ Verus 检查 `join_search` 只允许同一组授权下的重叠冷查共享一�
 
 ### 调用身份与强绑定
 
+[SharedBindings](../verification/SharedBindings.tla)检查两份 Bridge 同时为一个键申请不同实例时的互斥、首次分配唯一性、关闭后禁止重用和回执一致性。允许进程在取得目录锁、写临时文件、替换文件后退出，也允许存储临时失联。模型假定同一份持久存储、进程退出释放锁、原子替换及记录不回退，不证明文件系统实现、跨机锁兼容性、断电持久性或等待公平性。[实现](../bridge/src/routing/bindings.rs)采用目录锁、文件与目录同步及有界快照。把已提交记录恢复到历史版本超出该实现的能力，故共享文件模式不启用故障接管。五项反例分别放开互斥、覆盖已有归属、重用关闭的键、错报获胜实例，以及在存储失联时确认请求。
+
 [InvocationAffinity](../verification/InvocationAffinity.tla)检查两个隔离域共享同一个业务键、目录中断、实例变化和代次不匹配时的唯一归属与准入条件。另检查已关闭的键能否被同一个实例重新占用，以及错误代次能否释放当前绑定。模型以每键线性化、关闭记录保留、经历重启的实例获新 ID 为假设。源码级验证覆盖 `bridge/src/rules.rs` 的键、实例与代次判定。`python3 bridge/verification/mutations.py --affinity` 检查接收端实际拒绝过期代次。目录协议和凭证校验由装配的插件提供。
 
 [ImageRouting](../verification/ImageRouting.tla) 枚举常驻和动态库两种调用、认证身份、应用传入的主体、具名路由授权和上游准入。验证转交身份只能来自宿主签发的本次调用，只有声明的显式路由可以转交身份，上游亲和准入不能成为下游调用准入。`Preserved` 还要求获准路由保留可委托身份，防止实现丢弃所有合法身份却仍满足安全条件。模型只检查转交时的值，不保证请求一定送达。常驻与动态库使用[同一段 SDK 代码](../sdk/src/affinity.rs)。[动态库 Profile 多进程验收](../verification/distributed-profile.py) 跑同一调用路径的 Rust 实现，实际目录和对端各自复核归属与实例。

@@ -40,7 +40,7 @@ kernel --help
 
 `kernel` 是底座的唯一可执行程序。直接运行 `kernel` 可启动空底座，按 Ctrl+C 停机。要在运行期间管理已安装的插件，先用 `kernel serve` 启动常驻进程，再在另一终端执行 `kernel status` 和 `kernel stop`。两个终端使用同一运行目录和 profile。
 
-需要跨节点发现和定向调用时，仍以 `kernel serve --profile NAME` 启动。标准宿主从[对象形式的 Profile](docs/ctx-sdk/distributed-routing.md#用标准宿主按-profile-启动)配置 Bridge 内置的节点发现、双向 TLS、服务池和可选绑定目录。本地数组配置保持兼容。见[单机多进程与虚拟机复测](verification/distributed-profile/README.md)。
+需要跨节点发现和定向调用时，仍以 `kernel serve --profile NAME` 启动。标准宿主从[对象形式的 Profile](docs/ctx-sdk/distributed-routing.md#用标准宿主按-profile-启动)配置 Bridge 内置的节点发现、双向 TLS、服务池和可选的实例绑定。本地数组配置保持兼容。见[单机多进程与虚拟机复测](verification/distributed-profile/README.md)。
 
 ## 本地验证与源码同步
 

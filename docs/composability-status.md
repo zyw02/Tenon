@@ -78,6 +78,10 @@
 
 [独立扩缩实验](../verification/distributed-profile/asymmetric.py)在同一台机器运行五轮，每轮 11 个阶段。中间五个阶段保持十个宿主进程和发现插件不变，只装卸业务插件。调用方和提供方数量依次为 5∶3、1∶3、4∶3、4∶1、4∶3。核对实际映射、连接代次、服务通告、实例 ID、绑定及提供方计数。混合流量共 930 次成功写入、930 次跨租户拒绝。另有 40 次旧绑定拒绝。控制器和有状态文档服务都是测试插件，未涵盖完整应用。
 
+### Bridge 内置绑定管理
+
+[标准宿主](../host/src/runtime/network/config.rs)通过 `bridge.bindings` 启用[共享文件](../bridge/src/routing/bindings.rs)，不新增业务插件接口。只有声明绑定目标并核对身份的池可以使用。普通池不依赖绑定存储。内置实现与外部目录互斥，不接受故障恢复授权。适用准则与反例见[分布式契约](../verification/contracts.toml)和[共享绑定模型](../verification/SharedBindings.tla)。[静态清单实验](../verification/distributed-profile/static_source.py)验证并发、关闭和存储中断。[交接实验](../verification/distributed-profile/handoff.py)核对在途调用、退役和重启。
+
 ### 可选 Bridge 与内置节点发现
 
 在单机上可以只加载业务插件。在 Profile 里启用 Bridge 后，通过 `bridge.discovery.kind` 选择 `static` 或 `kubernetes`，无需另装动态库。宿主拒绝同时配置 `bridge.source` 和 `bridge.discovery`。插件开发者仍通过 `ctx` 查询或调用服务。参见[使用方式](ctx-sdk/distributed-routing.md)与[能力对照](bridge-baseline.md)。

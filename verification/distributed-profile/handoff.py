@@ -465,6 +465,20 @@ def mounted(work, dist, images, record, *, builtin=False):
         pid = hosts["w1"].process.pid
         stopped = hosts["w1"].stop()
         require(stopped["pid"] == pid, stopped)
+        if builtin:
+            # A fixed inventory still lists the retired worker. B must use
+            # the new binding even while its view is explicitly incomplete.
+            partial = std.until(lambda: b.request("View")["View"],
+                                lambda v: [r["instance"] for r in v["candidates"]] == [workers["w2"]]
+                                and v["observation"]["coverage"]["connecting"] == 1,
+                                "retired w1 unavailable in the fixed inventory")
+            phase(b, current, "Active")
+            record("retired worker still listed in static Profile", view=partial)
+            b.stop()
+            discovery = b.config["bridge"]["discovery"]
+            discovery["nodes"] = [n for n in discovery["nodes"] if n["id"] != "w1"]
+            b.import_profile(b.config)
+            b.start().ready("w2")
         std.view(b, 1)
         std.check_edit(b, current, "w2", who="red-two")
         closer = b if builtin else a
