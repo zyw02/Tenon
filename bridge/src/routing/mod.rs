@@ -2,6 +2,8 @@
 //! chooses an instance. The bridge validates and dispatches that one hop.
 //! See docs/ctx-sdk/distributed-routing.md for the deployment contract.
 mod affinity;
+mod bindings;
+pub use bindings::BindingStorage;
 mod consumer;
 #[cfg(feature = "discovery")]
 mod discovery;
