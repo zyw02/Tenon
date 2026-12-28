@@ -292,7 +292,8 @@ pub(crate) fn response(stream: impl Read) -> Result<Vec<u8>> {
         return Err(format!(
             "Kubernetes EndpointSlice list returned HTTP {}",
             reply.code.unwrap_or(0)
-        ));
+        )
+        .into());
     }
     let mut chunked = false;
     let mut length = None;

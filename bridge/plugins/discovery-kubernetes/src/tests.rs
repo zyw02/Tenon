@@ -208,7 +208,7 @@ fn accepts_only_complete_bounded_api_frames() {
     assert!(read(&format!("X: {}\r\n\r\n", "x".repeat(65536))).is_err());
     for code in [403, 410, 429, 503] {
         let s = format!("HTTP/1.1 {code} Error\r\nContent-Length: 2\r\n\r\n{{}}");
-        let err = response(s.as_bytes()).unwrap_err();
+        let err = response(s.as_bytes()).unwrap_err().to_string();
         assert!(err.contains(&code.to_string()));
         assert!(!err.contains("{}"));
     }
