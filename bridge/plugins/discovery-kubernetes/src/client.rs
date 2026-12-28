@@ -1,6 +1,6 @@
 //! Synchronous, deadline-bound HTTPS, run only in a ctx task. The HTTP
 //! framing and TLS validation belong to maintained libraries.
-use crate::selection::{Cluster, SERVICE_LABEL, Settings, complete};
+use super::selection::{Cluster, SERVICE_LABEL, Settings, complete};
 use k8s_openapi::{List, api::discovery::v1::EndpointSlice};
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use plugin_sdk::{prelude::Result, routing::NodeRecord};

@@ -14,7 +14,7 @@ use std::{
 pub(crate) const SERVICE_LABEL: &str = "kubernetes.io/service-name";
 const MAX_NODES: usize = 4096;
 
-#[derive(Clone, Copy, Default, Deserialize)]
+#[derive(Clone, Copy, Default, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum Family {
     #[default]
@@ -22,7 +22,7 @@ pub(crate) enum Family {
     Ipv6,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
 pub(crate) enum Cluster {
     Explicit {
@@ -34,12 +34,14 @@ pub(crate) enum Cluster {
     InCluster,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Settings {
     pub namespace: String,
     pub service: String,
     pub port: String,
+    // The built-in source derives this from the enclosing node identity.
+    #[serde(default)]
     pub local: String,
     #[serde(default)]
     pub family: Family,

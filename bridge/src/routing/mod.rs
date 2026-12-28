@@ -3,6 +3,10 @@
 //! See docs/ctx-sdk/distributed-routing.md for the deployment contract.
 mod affinity;
 mod consumer;
+#[cfg(feature = "discovery")]
+mod discovery;
+#[cfg(feature = "discovery")]
+pub use discovery::NodeDiscovery;
 mod handoff;
 mod idle;
 mod locator;

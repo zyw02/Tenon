@@ -16,7 +16,7 @@ pub struct NodeBuilder {
     pub(crate) routing: routing::Host,
     #[cfg(feature = "routing")]
     pub(crate) profiles: routing::Profiles,
-    id: String,
+    pub(crate) id: String,
     scope: String,
     kernel: KernelBuilder,
     pub(crate) limits: Limits,

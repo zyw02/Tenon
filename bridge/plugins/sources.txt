@@ -1,10 +1,12 @@
 discovery-static/src/lib.rs
+discovery-static/src/source.rs
 discovery-kubernetes/Cargo.toml
 discovery-kubernetes/Cargo.lock
 discovery-kubernetes/.sdk/Cargo.toml
 discovery-kubernetes/.sdk/build.rs
 discovery-kubernetes/.sdk/lib.rs
 discovery-kubernetes/src/lib.rs
+discovery-kubernetes/src/source.rs
 discovery-kubernetes/src/client.rs
 discovery-kubernetes/src/selection.rs
 discovery-kubernetes/src/tests.rs
