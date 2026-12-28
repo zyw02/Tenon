@@ -9,7 +9,7 @@ use crate::task::{TaskOwner, TaskPool};
 use crate::{CallContext, CallError, StartContext, StartResult, TaskContext};
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::{Future, poll_fn};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::task::{Poll, Waker};
 use std::time::Instant;
@@ -18,8 +18,10 @@ type Id = u64;
 
 // Count live waits, including sibling futures. A timer dropped by a losing
 // select branch must not classify a later opaque suspension as clock work.
-struct ClockWait<'a>(&'a AtomicUsize);
+#[cfg(feature = "ctx")]
+struct ClockWait<'a>(&'a std::sync::atomic::AtomicUsize);
 
+#[cfg(feature = "ctx")]
 impl Drop for ClockWait<'_> {
     fn drop(&mut self) {
         self.0.fetch_sub(1, Ordering::Relaxed);
@@ -827,7 +829,7 @@ impl TaskScope<'_> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "ctx"))]
 #[test]
 fn only_live_finite_waits_count_toward_the_current_call() {
     use crate::{KernelBuilder, Manifest, Service, ServiceId};

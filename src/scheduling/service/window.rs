@@ -377,6 +377,7 @@ impl Feedback {
                         && self.longest.saturating_sub(probe.mean) > probe.mean / 2))
             {
                 self.back_off(&probe);
+                self.faster_veto = true;
                 return Some(ramp.matched);
             }
             match probe.assess(current, mean, self.backoff != 0) {
@@ -803,6 +804,11 @@ mod tests {
             }
             assert!(c.cooldown > 0);
             assert!(c.ramp.is_none());
+            while c.cooldown > 0 {
+                assert_eq!(round(&mut c, 8, 10_000_000, 5000), None);
+            }
+            assert!(round(&mut c, 8, 10_000_000, 5000).unwrap() >= 16);
+            assert_eq!(c.sample(16, 4, 1000, 100, now, PollProfile::Light), Some(8));
         }
     }
 
