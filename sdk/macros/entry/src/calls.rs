@@ -27,6 +27,7 @@ pub(super) fn expand(
         target,
         named_mount: false,
         bindings,
+        values: Vec::new(),
         scopes: Vec::new(),
         scope_start: 0,
         inferred,
@@ -117,6 +118,9 @@ struct Calls<'a> {
     target: Target,
     named_mount: bool,
     bindings: Vec<(Ident, Binding)>,
+    // Index by binding, not spelling. A shadowing pattern hides the value
+    // even when its own type is unknown.
+    values: Vec<(usize, syn::TypePath)>,
     scopes: Vec<(Binding, syn::TypePath)>,
     scope_start: usize,
     inferred: &'a mut Vec<TokenStream>,
@@ -134,7 +138,51 @@ fn contract_path(call: &ExprMethodCall) -> Option<&syn::TypePath> {
         })
 }
 
+// plugin_manifest cannot evaluate apply's initializers. Only carry a type
+// that is written in the source; rustc resolves its associated contract.
+fn literal_type(expr: &Expr) -> Option<syn::TypePath> {
+    match expr {
+        Expr::Struct(s) if s.attrs.is_empty() => Some(syn::TypePath {
+            qself: s.qself.clone(),
+            path: s.path.clone(),
+        }),
+        Expr::Group(g) => literal_type(&g.expr),
+        Expr::Paren(p) => literal_type(&p.expr),
+        _ => None,
+    }
+}
+
+fn local_type(local: &syn::Local) -> Option<syn::TypePath> {
+    let (pat, ty) = match &local.pat {
+        Pat::Type(p) => (&*p.pat, Some(&*p.ty)),
+        pat => (pat, None),
+    };
+    if !matches!(pat, Pat::Ident(p) if p.by_ref.is_none() && p.subpat.is_none()) {
+        return None;
+    }
+    match ty {
+        Some(Type::Path(ty)) => Some(ty.clone()),
+        None | Some(Type::Infer(_)) => literal_type(&local.init.as_ref()?.expr),
+        _ => None,
+    }
+}
+
 impl Calls<'_> {
+    fn provided_type(&self, expr: &Expr) -> Option<syn::TypePath> {
+        if let Expr::Path(p) = expr {
+            let index = self
+                .bindings
+                .iter()
+                .rposition(|(id, _)| p.path.is_ident(id))?;
+            return self
+                .values
+                .iter()
+                .rev()
+                .find_map(|(i, ty)| (*i == index).then(|| ty.clone()));
+        }
+        literal_type(expr)
+    }
+
     // A marker in the first position names a type, just like the type
     // parameter in the explicit form. Never consume an expression that
     // would otherwise run code, or reinterpret a local value as a type.
@@ -166,6 +214,14 @@ impl Calls<'_> {
             return;
         }
         let first = &call.args[0];
+        if self.target == Target::Author
+            && name == "provide"
+            && call.args.len() == 1
+            && let Some(ty) = self.provided_type(first)
+        {
+            call.turbofish = Some(parse_quote!(::<<#ty as ::plugin_sdk::__Provided>::Service>));
+            return;
+        }
         call.turbofish = if name == "inject"
             && let Expr::Array(deps) = first
             && deps.attrs.is_empty()
@@ -299,13 +355,15 @@ impl Calls<'_> {
         let saved = self.bindings.len();
         let depth = self.scopes.len();
         let scope_start = self.scope_start;
-        // An inner import or item can shadow an outer isolate::<Type>.
-        // Do not resolve that type again under different bindings.
-        if block
+        // An inner import or item can shadow the type of an outer value
+        // or isolate::<Type>. Do not resolve it under different bindings.
+        let shadowed = block
             .stmts
             .iter()
-            .any(|stmt| matches!(stmt, Stmt::Item(_) | Stmt::Macro(_)))
-        {
+            .any(|stmt| matches!(stmt, Stmt::Item(_) | Stmt::Macro(_)));
+        let outer_values = shadowed.then(|| std::mem::take(&mut self.values));
+        let value_count = self.values.len();
+        if shadowed {
             self.scope_start = depth;
         }
         let start = self.inferred.len();
@@ -323,6 +381,12 @@ impl Calls<'_> {
                 };
                 let before = self.bindings.len();
                 self.bind(&mut local.pat, kind);
+                if self.target == Target::Author
+                    && !conditional(&local.attrs)
+                    && let Some(ty) = local_type(local)
+                {
+                    self.values.push((before, ty));
+                }
                 if conditional(&local.attrs) {
                     // The proc macro cannot evaluate the plugin's cfg. Never
                     // choose between two different receivers by source order.
@@ -346,6 +410,10 @@ impl Calls<'_> {
             }
         }
         self.bindings.truncate(saved);
+        self.values.truncate(value_count);
+        if let Some(values) = outer_values {
+            self.values = values;
+        }
         self.scopes.truncate(depth);
         self.scope_start = scope_start;
         let names = std::mem::replace(&mut self.names, outer);

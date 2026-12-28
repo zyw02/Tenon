@@ -11,6 +11,11 @@ pub use plugin_image_sdk::*;
 pub use plugin_image_sdk::{event as __event, service as __service};
 pub use serde_json::{self, json};
 
+#[doc(hidden)]
+pub trait __Provided {
+    type Service;
+}
+
 // Cargo dependencies compiled by a plugin can have a different crate
 // identity. The SDK's JSON constructor must produce the ABI's exact Value.
 const _: fn(serde_json::Value) -> Value = |value| value;

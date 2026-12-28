@@ -67,5 +67,5 @@ kernel console --profile demo < examples/dynamic-assembly/commands.txt
 |---|---|
 | [profile.json](profile.json) | 允许装入两个插件。两项均设为 `disabled: true`，启动时留空，按命令启用。 |
 | [welcome.rs](welcome.rs) | 声明 `inject(GreetingService)`，由 `ctx.greeting().greet(name)` 调用当前实现。 |
-| [原实现](../greeting-plugin/src/lib.rs) 和 [greeting_v2.rs](greeting_v2.rs) | 使用相同插件 ID 和[服务契约](../greeting-plugin/src/api.rs)，分别构建为 `greeting-v1` 和 `greeting-v2`。 |
+| [原实现](../greeting-plugin/src/lib.rs) 和 [greeting_v2.rs](greeting_v2.rs) | 使用相同插件 ID。原实现与调用方共享[服务契约](../greeting-plugin/src/api.rs)，新实现从公开方法推导出相同契约。两个版本分别构建为 `greeting-v1` 和 `greeting-v2`。 |
 | [命令清单](commands.txt) | 通过标准输入重放装配、服务调用、在线换版与卸载。 |
