@@ -66,8 +66,8 @@ impl Address {
     {
         Self {
             requirement: Requirement::of::<S>(S::MINOR),
-            provide: |ctx, proxy| ctx.provide::<S>(LocalProxy::<S>::new(proxy)),
-            set: |edit, proxy| edit.set::<S>(None, LocalProxy::<S>::new(proxy).into()),
+            provide: |ctx, proxy| ctx.provide::<S>(LocalProxy::<S>::implementation(proxy)),
+            set: |edit, proxy| edit.set::<S>(None, LocalProxy::<S>::implementation(proxy).into()),
             present: |edits, keys| edits.present::<S>(keys, None),
         }
     }
@@ -140,7 +140,7 @@ impl Addresses {
                 match import {
                     Import::Typed { contract, .. } => Slot::Typed(*contract),
                     Import::Incremental(c) => Slot::Incremental(c.clone()),
-                    Import::Group(_) => continue,
+                    Import::Group(_) | Import::Routed(_) => continue,
                 },
             );
         }
@@ -164,6 +164,7 @@ const LOCAL: u8 = 1;
 const UPDATING: u8 = 2;
 
 pub(super) struct Layout {
+    pub(super) issuer: Option<Arc<routing::Issuer>>,
     spec: Arc<Description>,
     discovered: Arc<[Shape]>,
     config: String,
@@ -209,6 +210,7 @@ impl Layout {
     }
     pub(super) fn new(factory: &Factory, config: &str) -> Self {
         Self {
+            issuer: factory.issuer.clone(),
             spec: factory.spec.clone(),
             discovered: factory.discovered.clone(),
             config: config.to_owned(),
@@ -836,6 +838,7 @@ mod tests {
     use super::*;
     fn layout() -> Arc<Layout> {
         Arc::new(Layout {
+            issuer: None,
             spec: Arc::new(Description::new("reader")),
             discovered: Arc::default(),
             config: String::new(),
@@ -865,6 +868,7 @@ mod tests {
         let owner = layout();
         let mut path = vec![(
             Shape {
+                affinity: Default::default(),
                 key: "memory".into(),
                 version: "1.0".into(),
                 methods: Default::default(),

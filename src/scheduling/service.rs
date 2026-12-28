@@ -40,6 +40,8 @@ struct State {
     #[cfg(feature = "joint-scheduling")]
     joint: Option<Box<super::joint::Joint>>,
     load: Load,
+    #[cfg(feature = "queue-metrics")]
+    queue_wait: super::QueueWait,
     window: usize,
     feedback: Option<Box<window::Feedback>>,
     slots: Vec<usize>,
@@ -54,6 +56,8 @@ struct State {
 }
 
 struct Node {
+    #[cfg(feature = "queue-metrics")]
+    enqueued: std::time::Instant,
     links: Links,
     bytes: usize,
     waker: Option<Waker>,
@@ -360,6 +364,8 @@ impl State {
         }
         node.admission.stop_waiting(&self.destination);
         node.admission = Admission::Reserved(slot);
+        #[cfg(feature = "queue-metrics")]
+        self.queue_wait.observe(node.enqueued.elapsed());
         if let Some(waker) = node.waker.take() {
             wakes.push(waker);
         }
@@ -393,6 +399,8 @@ impl ServicePool {
                 #[cfg(feature = "joint-scheduling")]
                 joint: None,
                 load: Load::default(),
+                #[cfg(feature = "queue-metrics")]
+                queue_wait: super::QueueWait::default(),
                 window: policy.max_in_flight,
                 feedback: policy.feedback(),
                 levels: (!keyed && policy.replicas > 1)
@@ -410,7 +418,16 @@ impl ServicePool {
     }
 
     pub(crate) fn load(&self) -> Load {
+        self.load_locked(&self.state.lock().expect("service queue"))
+    }
+
+    #[cfg(feature = "queue-metrics")]
+    pub(crate) fn load_with_queue_wait(&self) -> (Load, super::QueueWait) {
         let state = self.state.lock().expect("service queue");
+        (self.load_locked(&state), state.queue_wait)
+    }
+
+    fn load_locked(&self, state: &State) -> Load {
         let mut load = Load {
             ready_replicas: state.ready() - usize::from(state.delegated()),
             draining_replicas: state.slots.len() - state.ready(),
@@ -693,6 +710,8 @@ impl ServicePool {
                 state.nodes.insert(
                     id,
                     Node {
+                        #[cfg(feature = "queue-metrics")]
+                        enqueued: std::time::Instant::now(),
                         links,
                         bytes: options.bytes,
                         waker: next,

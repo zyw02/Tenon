@@ -49,7 +49,7 @@ fn sample(stage: &str, batch: usize) {
         .unwrap()
         .flatten()
         .filter_map(|e| std::fs::read_to_string(e.path().join("comm")).ok())
-        .filter(|name| name.trim() == "aios-blocking")
+        .filter(|name| name.trim() == "blocking")
         .count();
     println!("sample,{stage},{batch},{rss},{threads}");
     if matches!(stage, "idle" | "start" | "closed") {

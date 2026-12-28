@@ -100,7 +100,7 @@ def verify(mutants: bool, selected=None, report=None):
     if any(enabled(key) for key in BASELINES if key != "dylib.proof"):
         jar = jar.resolve(strict=True)
         validate_jar(jar)
-    with TemporaryDirectory(prefix="aios-dylib-proof-") as tmp:
+    with TemporaryDirectory(prefix="plugin-dylib-proof-") as tmp:
         lab = Path(tmp)/"native/dylib"
         for file in [VFILE, GATE, NATIVE, TLA, CFG, SWITCH, SWITCH_CFG]:
             (lab/file).parent.mkdir(parents=True, exist_ok=True)

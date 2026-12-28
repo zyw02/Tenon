@@ -140,6 +140,18 @@ impl KernelBuilder {
         &mut self.components
     }
 
+    /// Install a batch of SDK factories before building the kernel.
+    #[cfg(feature = "scheduling")]
+    #[doc(hidden)]
+    pub fn register_service_components(
+        &mut self,
+        batch: ComponentBatch,
+    ) -> Result<(), AssemblyError> {
+        self.components = self.components.merged(&batch)?;
+        self.require_service_channels();
+        Ok(())
+    }
+
     /// Require a channel for every service and inline listener, including
     /// future registrations. Typed providers with any async service or
     /// listener share one adaptive budget. Unknown and sync-only providers
@@ -865,6 +877,7 @@ impl Scope {
             task_pool: self.task_pool.clone(),
             instance_quota: self.instance_quota.clone(),
             permit,
+            retain: Vec::new(),
         }
     }
 
@@ -2331,6 +2344,17 @@ impl Kernel {
         } else {
             (plan, managed)
         };
+        // Factories can report an unavailable service during preparation.
+        // Such a restriction cannot weaken a planned edit's retention guard.
+        if let Some(&id) = preparation
+            .retain
+            .iter()
+            .find(|&&id| plan.dependencies(id).is_none())
+        {
+            return Err(preparation
+                .interrupt(&mut tasks, PrepareError::RetentionRequired(id), allow_async)
+                .await);
+        }
         #[cfg(feature = "ctx")]
         if let Err((id, reason)) = preparation
             .resources
@@ -2922,6 +2946,29 @@ impl Kernel {
         &self,
         snapshot: &RegistrySnapshot,
     ) -> Result<(), RetirementWaitError> {
+        self.wait_retirements(snapshot, None).await
+    }
+
+    /// Wait until existing retirements through `revision` have left this
+    /// scope's registry, including cleanups already owned by another collector.
+    /// Later publications and a new incarnation of the same name are separate.
+    /// Does not run cleanup. A managed scope or a separate collector must
+    /// drive it. Bound the wait when other views may still retain resources.
+    /// Check the collector's report or the managed target's reclamation
+    /// failure for callback errors. Uses the same wait budget as event readers.
+    pub async fn wait_reclaimed_at(
+        &self,
+        snapshot: &RegistrySnapshot,
+        revision: u64,
+    ) -> Result<(), RetirementWaitError> {
+        self.wait_retirements(snapshot, Some(revision)).await
+    }
+
+    async fn wait_retirements(
+        &self,
+        snapshot: &RegistrySnapshot,
+        reclaim_through: Option<u64>,
+    ) -> Result<(), RetirementWaitError> {
         let name = &snapshot.scope;
         let through_revision = {
             let state = self.core.state.lock().expect("kernel state");
@@ -2937,6 +2984,7 @@ impl Kernel {
         let Some(through_revision) = through_revision else {
             return Ok(());
         };
+        let through_revision = through_revision.min(reclaim_through.unwrap_or(u64::MAX));
         let mut registration = WaitRegistration::new(Arc::downgrade(&self.core.state), name);
         poll_fn(|cx| {
             let mut waker = Some(cx.waker().clone());
@@ -2956,7 +3004,7 @@ impl Kernel {
                 .retired
                 .iter()
                 .take_while(|retired| retired.generation.revision <= through_revision)
-                .all(Retirement::work_is_idle)
+                .all(|retired| reclaim_through.is_none() && retired.work_is_idle())
             {
                 return Poll::Ready(Ok(()));
             }
@@ -3495,6 +3543,7 @@ struct Preparation {
     task_pool: Arc<TaskPool>,
     instance_quota: Arc<Quota>,
     permit: PreparationPermit,
+    retain: Vec<&'static str>,
 }
 
 impl Preparation {
@@ -4822,6 +4871,71 @@ impl Error for ReconcileError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "ctx")]
+    #[test]
+    fn guarded_preparation_rolls_back_if_startup_suspends_a_required_export() {
+        struct Data;
+        impl Service for Data {
+            const ID: crate::ServiceId = crate::ServiceId {
+                name: "retirement.test",
+                major: 1,
+            };
+            type Api = ();
+        }
+
+        let mut builder = KernelBuilder::new();
+        builder
+            .register_configured(
+                Manifest::new("data").provides::<Data>(0),
+                |ctx, ready: &bool| {
+                    let ready = *ready;
+                    ctx.register_provision::<Data>(
+                        None,
+                        Some(Box::new(())),
+                        Some(Box::new(move || ready)),
+                    )?;
+                    Ok(())
+                },
+            )
+            .unwrap();
+        builder
+            .register(Manifest::new("export").requires::<Data>(0), |_| Ok(()))
+            .unwrap();
+        let kernel = builder.build();
+        let target = |ready| {
+            [
+                ComponentSelection::configured("data", ready),
+                ComponentSelection::new("export"),
+            ]
+        };
+        let live = kernel.prepare_configured("app", &target(true)).unwrap();
+        kernel.commit(live).unwrap();
+        let registry = kernel.registry("app").unwrap();
+
+        // The public edit rejects this restart at preflight. Exercise its
+        // defensive final-plan check directly with a real non-ready offer.
+        let (plan, work) = kernel
+            .reserve_selection("app", &target(false), Some(&registry))
+            .unwrap();
+        assert!(plan.plan.dependencies("export").is_some());
+        let prepared = kernel.prepare_plan("app", plan, work, None).unwrap();
+        assert!(prepared.generation.plan.dependencies("export").is_none());
+        drop(prepared);
+
+        let (plan, mut work) = kernel
+            .reserve_selection("app", &target(false), Some(&registry))
+            .unwrap();
+        work.retain.push("export");
+        assert!(matches!(
+            kernel.prepare_plan("app", plan, work, None),
+            Err(PrepareError::RetentionRequired("export"))
+        ));
+        let current = kernel.registry("app").unwrap();
+        assert_eq!(current.revision(), registry.revision());
+        assert_eq!(current.components, registry.components);
+        assert!(kernel.service::<Data>("app").is_some());
+    }
 
     #[test]
     fn a_plan_from_before_reregistration_cannot_reserve_the_new_registration() {

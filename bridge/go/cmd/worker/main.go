@@ -1,11 +1,12 @@
 package main
 
 import (
-	bridge "aios.local/bridge"
 	"encoding/json"
 	"errors"
 	"log"
 	"os"
+
+	"bridge.local/bridge"
 )
 
 type render string

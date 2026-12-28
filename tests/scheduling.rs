@@ -110,6 +110,36 @@ impl Wake for Notify {
     }
 }
 
+#[cfg(feature = "queue-metrics")]
+#[test]
+fn queue_wait_is_measured_at_handoff_and_requires_a_live_handle() {
+    let (k, port) = setup(policy(2, 7));
+    let snapshot = || port.load_with_queue_wait().unwrap().unwrap();
+    let held = hold(&port);
+    let mut withdrawn = request(&port, 0, 2);
+    let mut granted = request(&port, 1, 2);
+    assert!(step(&mut withdrawn).is_pending());
+    assert!(step(&mut granted).is_pending());
+    assert_eq!(snapshot().0.queued, 2);
+    drop(withdrawn);
+    let (load, before) = snapshot();
+    assert_eq!(load.queued, 1);
+    assert_eq!(before, kernel::QueueWait::default());
+
+    // The caller need never poll or execute its callback to receive a slot.
+    drop(held);
+    let (load, handoff) = snapshot();
+    assert_eq!((load.running, load.queued), (1, 0));
+    assert_eq!(handoff.handoffs, 1);
+    assert_eq!(handoff.total, handoff.longest);
+    drop(granted);
+    assert_eq!(step(&mut request(&port, 0, 0)), Poll::Ready(Ok(42)));
+    assert_eq!(snapshot().1, handoff);
+    assert_eq!(snapshot().0, port.load().unwrap().unwrap());
+    k.commit(k.prepare("app", &[]).unwrap()).unwrap();
+    assert!(port.load_with_queue_wait().is_err());
+}
+
 #[test]
 fn bounded_by_count_and_bytes_and_cancel_after_handoff_returns_the_slot() {
     let (k, port) = setup(policy(2, 7));
@@ -1041,8 +1071,11 @@ fn completion_survives_late_poll_panic_and_owner_unload() {
             .unwrap(),
     );
     eventually(|| k.blocking_load().unwrap().running == 0);
-    assert!(step(&mut broken).is_ready());
+    // The worker releases its slot before publishing completion outside
+    // the queue lock. Seeing the next job start on this single worker
+    // guarantees that the first poll below really is a late poll.
     let resume = occupy(&a);
+    assert!(step(&mut broken).is_ready());
     let mut cancelled = Box::pin(
         a.call(|_, ctx| ctx.spawn_blocking_tracked("discard", 1, |_| panic!("should not run")))
             .unwrap()

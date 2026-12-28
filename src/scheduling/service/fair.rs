@@ -237,6 +237,8 @@ mod tests {
                     nodes.insert(
                         id,
                         Node {
+                            #[cfg(feature = "queue-metrics")]
+                            enqueued: std::time::Instant::now(),
                             links,
                             bytes: 0,
                             waker: None,

@@ -1,0 +1,14 @@
+[package]
+name = "bridge-values"
+description = "Portable, checked service values for plugins and optional Bridge adapters"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98"
+publish = false
+
+[workspace]
+
+[dependencies]
+base64 = "0.22"
+serde = "1"
+serde_json = "1"

@@ -34,17 +34,19 @@ impl Default for Limits {
     }
 }
 impl Limits {
-    pub(crate) fn validate(&self) -> Result<()> {
-        let valid_duration =
-            |d: Duration| d >= Duration::from_millis(1) && d <= Duration::from_secs(86400);
+    /// Check a proposed policy before starting a node. Node startup also
+    /// enforces these bounds. A valid policy does not guarantee peer health.
+    pub fn validate(&self) -> Result<()> {
         if !(1024..=16 << 20).contains(&self.max_frame)
             || !(self.max_frame..=(1 << 30).min(tokio::sync::Semaphore::MAX_PERMITS))
                 .contains(&self.buffered_bytes)
             || !(1..=65536).contains(&self.pending)
-            || ![self.heartbeat, self.idle, self.timeout, self.handshake]
-                .into_iter()
-                .all(valid_duration)
-            || self.idle <= self.heartbeat
+            || !crate::rules::valid_timing(
+                self.heartbeat.as_nanos(),
+                self.idle.as_nanos(),
+                self.timeout.as_nanos(),
+                self.handshake.as_nanos(),
+            )
         {
             return Err("invalid bridge limits".into());
         }
@@ -66,7 +68,16 @@ pub(crate) type Configure = dyn Fn(&Value) -> Result<ComponentSelection<'static>
 #[derive(Clone)]
 pub(crate) struct Allowed {
     pub id: Id,
+    /// Preconfigured host companions, such as the exact service export.
+    /// The wire can only request or release the complete local selection.
+    pub companions: Vec<ComponentSelection<'static>>,
     pub configure: Arc<Configure>,
+}
+
+impl Allowed {
+    pub(crate) fn components(&self) -> impl Iterator<Item = Id> + '_ {
+        std::iter::once(self.id).chain(self.companions.iter().map(|c| c.id()))
+    }
 }
 
 /// A node-specific import, export and activation policy, configured by the host.
@@ -76,6 +87,7 @@ pub struct Peer {
     pub(crate) discover: bool,
     pub(crate) transit: bool,
     pub(crate) takeover: bool,
+    pub(crate) reconnect: ReconnectPolicy,
     pub(crate) private: BTreeSet<String>,
     pub(crate) scope: Option<String>,
     pub(crate) exports: BTreeMap<Key, Export>,
@@ -85,6 +97,10 @@ pub struct Peer {
     pub(crate) receive: BTreeSet<Topic>,
     pub(crate) topics: Vec<events::Definition>,
     pub(crate) desired: Desired,
+    #[cfg(feature = "references")]
+    pub(crate) references: Option<crate::references::Scope>,
+    #[cfg(feature = "references")]
+    pub(crate) relay_references: bool,
 }
 impl Peer {
     pub fn new(name: &str) -> Self {
@@ -94,6 +110,7 @@ impl Peer {
             discover: false,
             transit: false,
             takeover: false,
+            reconnect: ReconnectPolicy::default(),
             private: Default::default(),
             scope: None,
             exports: BTreeMap::new(),
@@ -103,6 +120,10 @@ impl Peer {
             receive: BTreeSet::new(),
             topics: vec![],
             desired: Desired::new(),
+            #[cfg(feature = "references")]
+            references: None,
+            #[cfg(feature = "references")]
+            relay_references: false,
         }
     }
 
@@ -118,12 +139,24 @@ impl Peer {
         self.takeover = true;
         self
     }
+    /// Configure the host dialer's transport retry behavior for this peer.
+    pub fn reconnect_policy(&mut self, policy: ReconnectPolicy) -> &mut Self {
+        self.reconnect = policy;
+        self
+    }
     /// Permit public capabilities to cross an intermediary in the same
     /// trust domain. Both legs have to opt in.
     pub fn transit(&mut self) -> &mut Self {
         self.discover = true;
         self.transit = true;
         self
+    }
+    pub(crate) fn permits_relay(&self, service: &str) -> bool {
+        #[cfg(feature = "references")]
+        if service == "bridge.references" {
+            return self.relay_references;
+        }
+        !service.starts_with("bridge.")
     }
     /// Keep every major version and named instance of this contract local
     /// on this link. Incompatible with a manual grant for the same key.
@@ -165,7 +198,23 @@ impl Peer {
         methods: &[Id],
         relay: bool,
     ) -> Result<&mut Self> {
-        let spec = Export::new::<S>(name, methods, relay)?;
+        self.insert_export(Export::new::<S>(name, methods, relay)?)
+    }
+    #[cfg(feature = "routing")]
+    pub(crate) fn export_methods_at_minor<S: WireService>(
+        &mut self,
+        name: Id,
+        methods: &[Id],
+        minor: u16,
+    ) -> Result<&mut Self> {
+        if minor > S::MINOR {
+            return Err("export revision exceeds its codec".into());
+        }
+        let mut spec = Export::new::<S>(Some(name), methods, false)?;
+        spec.shape.minor = minor;
+        self.insert_export(spec)
+    }
+    fn insert_export(&mut self, spec: Export) -> Result<&mut Self> {
         if self.exports.contains_key(&spec.shape.key) {
             return Err("duplicate export".into());
         }
@@ -231,7 +280,7 @@ impl Peer {
             Ok(ComponentSelection::configured(component, decode(v)?))
         })
     }
-    fn permit(
+    pub(crate) fn permit(
         &mut self,
         alias: Id,
         component: Id,
@@ -245,6 +294,7 @@ impl Peer {
             Allowed {
                 id: component,
                 configure: Arc::new(configure),
+                companions: Vec::new(),
             },
         );
         Ok(self)

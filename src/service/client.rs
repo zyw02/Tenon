@@ -170,6 +170,36 @@ impl<'ctx, S: ClientService> ServiceProxy<'ctx, S> {
     }
 }
 
+/// Construct a typed client only when both named capabilities refer to
+/// the same installed instance. This keeps one-hop metadata from being
+/// silently ignored by an unrelated implementation of the service.
+#[cfg(feature = "ctx")]
+impl<'ctx> CallContext<'ctx> {
+    // The proxy owns its derived view. A temporary view can be dropped
+    // immediately, but the client still cannot outlive this invocation.
+    #[doc(hidden)]
+    pub fn paired_client<S: ClientService, D: ClientService>(
+        &self,
+        name: &'static str,
+        attachment: impl Send + Sync + 'static,
+    ) -> Result<S::Client<'ctx>, CallError> {
+        let unavailable = || CallError::Unavailable(S::ID).with_name(Some(name));
+        let companion = self.dependency::<D>(ServiceKey::named(D::ID, name))?;
+        let target = self.dependency::<S>(ServiceKey::named(S::ID, name))?;
+        self.get_named::<D>(name)?.ok_or_else(unavailable)?;
+        if !crate::rules::paired_imports(
+            target.target.name == companion.target.name,
+            target.local_binding.is_some() || companion.local_binding.is_some(),
+            std::sync::Arc::ptr_eq(&target.binding()?.instance, &companion.binding()?.instance),
+        ) {
+            return Err(unavailable());
+        }
+        ServiceProxy::<S>::new(self.with_call_attachment(attachment), Some(name))
+            .lookup()?
+            .ok_or_else(unavailable)
+    }
+}
+
 macro_rules! clients {
     ($context:ident, $view:ident) => {
         impl $context<'_> {

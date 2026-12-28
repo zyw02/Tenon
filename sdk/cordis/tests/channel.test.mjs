@@ -3,6 +3,7 @@ import test from 'node:test'
 import { readFile } from 'node:fs/promises'
 import {
   bindChannel,
+  ApplicationError,
   routeServices,
   createHost,
   currentCall,
@@ -503,4 +504,46 @@ test('reusing a frame for overlapping reads cannot misroute replies or leak a li
   assert.equal(result.version, base.version)
   assert.equal(result.payload, 'one')
   assert.equal((await route.receive({ ...base })).status, 'ok')
+})
+
+
+test('only bounded public application errors carry service details on the channel', async (t) => {
+  const left = createHost()
+  const right = createHost()
+  right.ctx.provide('memory', {
+    search(q) {
+      if (q === 'private') throw new Error('/internal/path')
+      if (q === 'large') throw new ApplicationError('LookupError', 'NO_ITEM', 'x'.repeat(8193))
+      if (q === 'invalid') throw new ApplicationError('LookupError', 'NO_ITEM', 'test', new Date())
+      if (q === 'unknown') throw new ApplicationError('LookupError', 'NO_ITEM', '未找到标签', [0, false, null])
+      return q
+    },
+  })
+  const remote = bindChannel(right.ctx, {
+    local: b, peer: a, provide: [memory], send: async () => assert.fail('unexpected reverse call'),
+  })
+  const local = bindChannel(left.ctx, {
+    local: a, peer: b, inject: [memory],
+    send: async (request) => copy(await remote.receive(copy(request))),
+  })
+  t.after(async () => {
+    await Promise.all([local.close(), remote.close()])
+    await Promise.all([left.close(), right.close()])
+  })
+  await assert.rejects(left.ctx.memory.search('unknown'), (error) => {
+    assert(error instanceof ApplicationError)
+    assert.deepEqual([error.name, error.code, error.message, error.data],
+      ['LookupError', 'NO_ITEM', '未找到标签', [0, false, null]])
+    return true
+  })
+  for (const key of ['large', 'invalid', 'private']) {
+    await assert.rejects(left.ctx.memory.search(key), (error) => {
+      assert(error instanceof ChannelError)
+      assert.deepEqual(error.failure, {
+        code: 'service_error', message: 'service_error', started: true, stage: 'execution',
+      })
+      return true
+    })
+  }
+  assert.equal(await left.ctx.memory.search('ok'), 'ok')
 })

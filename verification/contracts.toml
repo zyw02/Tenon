@@ -69,7 +69,8 @@ proofs = ["redirect an old call", "cross isolation", "admit revoked", "revoke an
           "accept a borrowed owner identity", "ignore a child's explicit opt-out",
           "use group as scalar", "merge another import's policy", "reuse revoked declaration",
           "use updated metadata for a pinned call",
-          "ignore withdrawn caller when entering a pinned service"]
+          "ignore withdrawn caller when entering a pinned service",
+          "pair unrelated providers"]
 suites = ["ctx", "inline_events", "extension_contract"]
 
 [contract.scheduling]
@@ -138,7 +139,9 @@ paths = ["native/*", "verification/native_unload.rs", "verification/native-compo
 models = ["NativeUnload", "NativeAdmission", "CodeUpdate", "RetirementWake"]
 proofs = ["allow a quarantined activation", "overspend the native image budget",
           "unload while a code reference survives", "accept unobservable native release",
-          "skip task drain", "skip native TLS join"]
+          "skip task drain", "skip native TLS join",
+          "image: turn an unacknowledged submitted write into cancellation",
+          "image: mark a failed enqueue as possibly delivered"]
 dylib = true
 
 [contract.bridge]
@@ -146,13 +149,120 @@ requirements = [3, 4, 5, 9, 11]
 paths = ["bridge/*", "sdk/cordis/*", "verification/concurrency/cordis-sdk/*",
          "verification/concurrency/dsh-contract.test.mjs", "verification/concurrency/envelope.test.mjs"]
 models = ["LinkSuspend", "InboxOrder", "ListenerMesh", "RuntimeRestore", "NodeLink",
-          "GrantDrain", "AsyncCallback", "CallbackQueue"]
+          "GrantDrain", "AsyncCallback", "CallbackQueue", "ProfileEventSlots",
+          "ApprovedSession", "NamedPeerAssembly", "DialBudget", "DialRetry", "LinkTiming",
+          "OfferLifecycle", "CallOutcome",
+          "DeadlineTransfer"]
 proofs = ["bridge: accept a handshake begun before suspension", "bridge: allow old snapshot",
           "bridge: remove another connection", "bridge: ignore buffered bytes",
           "bridge: deliver a response from another lease", "bridge: import over a private service",
           "bridge: loop an export", "bridge: publish through denied ingress",
           "bridge: route to a missing listener", "bridge: dispatch to a second live route",
-          "bridge: recycle a revoked lease", "bridge: let an event overtake emit"]
+          "bridge: recycle a revoked lease", "bridge: let an event overtake emit",
+          "bridge: admit a zero heartbeat",
+          "bridge: expire at the first heartbeat",
+          "bridge: accept an unbounded silent connection",
+          "bridge: couple a long request to link silence",
+          "bridge: accept a zero handshake",
+          "bridge: confuse equal names with different image contracts",
+          "bridge: mix binding targets",
+          "bridge: ignore the method grant",
+          "bridge: skip retirement for a grant not yet visible",
+          "bridge: forget pending retirement",
+          "bridge: reuse withdrawn export"]
+
+[contract.distributed]
+# RemoteBindings assumes one non-rollback etcd namespace per deployment,
+# linearizable conditional writes and exclusive ownership by Bridge. Two
+# plugin hosts racing a seal or a lost reply must never admit a stale claim,
+# report a false winner or change a record after loss of the authority marker.
+# Memory is confined to a single activation. Static loopback tests only:
+# SharedBindings assumes one trusted volume with coherent cross-process locks,
+# atomic same-directory rename and no rollback. BindingStorage is private to
+# route adapters. Both controllers must see the same winner; loss of the file
+# must not create a fresh key, allow a stale write or block ordinary reads.
+# Provider delivery checks the local gate even with a stale client view.
+# local_affinity_protects_both_typed_entry_points and explicit_route_uses_the_declared_method_and_never_falls_back
+# reject unbound calls during drain. Only valid continuations may enter.
+# Peer-enabled Profiles choose one approved source. Built-in discovery is
+# resident for the Bridge lifetime. Kubernetes requires a blocking pool.
+# network::discovery_tests rejects conflicting configuration and verifies
+# revocation. The static and Kubernetes scenarios fail on extra image loads.
+requirements = [1, 3, 4, 5, 7, 8, 9, 10, 11]
+paths = ["bridge/src/routing/*", "bridge/plugins/*", "bridge/tests/routing*",
+         "host/src/runtime/network*", "host/src/runtime/profile.rs", "host/src/runtime/rules.rs", "sdk/src/routing*",
+         "sdk/src/affinity*", "verification/distributed-profile*"]
+models = ["MeshLinks", "MixedPool", "MemberLink", "NodeSource", "SourceDeadline", "StandardProfile",
+          "ProfileTrust", "InstanceDiscovery", "InstanceWatch", "InspectRevalidation",
+          "DirectedInspect", "ConcurrentInspect", "ImageRouting", "RoutedDeadline",
+          "InvocationAffinity", "RemoteBindings", "SharedBindings", "AffinityHandoff", "FencedRecovery", "RetireSeal",
+          "PlannedDecommission", "DirectoryRecovery", "AuthorityContinuity", "NamedPeerAssembly",
+          "ProfileEventSlots"]
+proofs = ["profile: allow transfer without a binding",
+          "profile: drop the trusted issuer",
+          "profile: drop the binding directory",
+          "profile: split the private extension from its store",
+          "profile: ignore the requested directory interface",
+          "handoff: allow a stale generation",
+          "handoff: allow an unrelated deployment key",
+          "handoff: allow a replacement activation",
+          "handoff: bypass quiescence",
+          "handoff: ignore the retirement seal",
+          "handoff: lose an acknowledged freeze",
+          "handoff: reuse a generation on resume",
+          "handoff: freeze an exhausted generation",
+          "image: turn an unacknowledged submitted write into cancellation",
+          "image: mark a failed enqueue as possibly delivered",
+          "bridge: let a cached hint sleep past expiry",
+          "bridge: drop the partial-view recheck",
+          "bridge: overrun the observation budget",
+          "profile: trust an unreviewed replacement",
+          "profile: let a child inherit a role",
+          "profile: reuse a routed activation after an image change",
+          "profile: rotate an unchanged authority",
+          "profile: preserve a changed owner policy",
+          "bridge: cache an inconclusive result for a new request",
+          "bridge: share an inconclusive search across permission changes",
+          "bridge: repeatedly skip a deferred provider",
+          "bridge: infer absence from partial results",
+          "bridge: reuse a sample after grant changes",
+          "bridge: retain unbound calls during drain",
+          "bridge: retain bound calls without host opt-in",
+          "bridge: accept a stale binding generation",
+          "bridge: accept a binding for another instance",
+          "bridge: accept a binding from another domain or key",
+          "bridge: install a withdrawn source result",
+          "bridge: skip the source capacity",
+          "bridge: reuse another inventory at the same revision",
+          "bridge: permit source revision zero",
+          "bridge: roll back a pending removal",
+          "bridge: ignore instance rotation"]
+
+[contract.bridge_references]
+requirements = [1, 2, 4, 5, 8, 9]
+paths = ["bridge/src/references*", "bridge/src/relay*", "bridge/src/catalog.rs",
+         "bridge/src/channel.rs", "bridge/cordis/publisher.*", "bridge/cordis/references.*",
+         "bridge/tests/relay_grants.rs", "bridge/tests/references.rs", "bridge/tests/support/*",
+         "bridge/python/bridge.py", "bridge/python/references.py", "bridge/go/bridge.go",
+         "bridge/go/references*.go", "bridge/go/cmd/references-worker/*",
+         "bridge/swift/Bridge.swift", "bridge/swift/References.swift",
+         "bridge/verification/SwiftReferences.swift", "bridge/verification/python_references.py",
+         "bridge/verification/references.sh", "bridge/verification/references.test.mjs",
+         "bridge/verification/publisher.test.mjs", "bridge/verification/reference-publisher.mjs"]
+models = ["ReferenceGrants", "ReferenceReservations", "RelayReferenceGrants"]
+
+[contract.host_retirement]
+# The host waits for a fixed prefix. A later retirement still pending at
+# the final collection must not yield a successful lifecycle receipt.
+# See collector_reports_later_retirement_pending_at_the_last_receipt.
+requirements = [1, 2, 5, 8, 11]
+paths = ["host/src/runtime.rs", "src/runtime/reaper.rs", "src/runtime.rs",
+         "bridge/src/routing/handoff.rs", "bridge/cordis/index.mjs", "bridge/verification/cordis-unload.test.mjs"]
+models = ["RetirementReceipts", "RetirementWake", "CollectorHandoff", "EffectCleanup"]
+proofs = ["retire: reopen on a delayed receipt",
+          "retire: ignore active bindings",
+          "retire: ignore draining bindings",
+          "retire: ignore pending transfers"]
 
 [contract.delivery]
 requirements = [1, 4, 5, 9, 11]

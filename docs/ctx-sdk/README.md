@@ -1,5 +1,7 @@
 # AIOS 插件开发规范 · ctx 与插件 SDK
 
+常驻与动态库 Rust 插件通过 `ctx.instances` 和 `ctx.at` [发现并调用实例](distributed-routing.md)，需要等待时使用 `ctx.watch_instances`。插件决定选路策略，需要续接同一任务时可通过 [`ctx.affinity`](ctx.md#ctx.affinity) 查询归属。[Bridge 内置节点发现](distributed-routing.md#用标准宿主按-profile-启动)，在 Profile 中选择固定清单或 Kubernetes。需要跨底座保持实例绑定时，可按需启用 [Bridge 内置绑定管理](distributed-routing.md#bridge-内置绑定管理)。
+
 **ctx 是插件使用内核能力的统一入口。** 插件通过 ctx 获取依赖、登记服务、收发事件和管理资源。SDK 向开发者提供插件入口、服务与事件类型、调用接口和打包工具。宿主负责选择服务实现、校验权限，并在插件停用时撤回登记。
 
 ## 1. AIOS 插件接口与 DSH 兼容
@@ -159,9 +161,10 @@ try {
 | [动态库插件接口](dylib-api.md) | 动态库装载方式下的接口子集、事件和 Hook 签名、宿主装载和能力边界 |
 | [内置 Rust 插件接口](release-api.md) | 与宿主一起编译的插件接口、宏、清单和调用约束 |
 | [JS/TS 宿主](../../sdk/cordis/README.md) | 原版 DSH 插件挂载、同宿主受管调用、双向服务代理 |
-| [跨进程与跨设备装配](../../bridge/README.md) | 用 aios-node 配置节点和语言运行时、发现服务、远程装卸、多跳调用及断开重连 |
+| [实例发现与定向调用](distributed-routing.md) | 按 Profile 装配跨节点服务，使用 ctx 发现实例、传递身份和续接任务 |
+| [跨进程与跨设备装配](../../bridge/README.md) | 用 bridge-node 配置节点和语言运行时、发现服务、远程装卸、多跳调用及断开重连 |
 | [独立外部协议适配器](../../bridge/compat5/README.md) | 按需添加的 Protocol 5 服务互通驱动，原生节点无需引入 |
-| [节点协议 aios-bridge/1](node-link.md) | 节点认证、目录、装配回执、S3 数据帧、事件和回调 |
+| [节点协议 bridge/1](node-link.md) | 节点认证、目录、装配回执、S3 数据帧、事件和回调 |
 | [兼容范围](compatibility.md) | Cordis 原版行为、Rust 对应写法及移植限制 |
 | [插件并发控制](channels.md) | 单实例声明、产品授权、排队、拒绝与取消 |
 | [Rust SDK 与 manifest 接口基线](rust-sdk.md) | 开发入口、共享契约、Rust 声明到清单字段的映射及原型验收条件 |
