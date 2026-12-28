@@ -5,9 +5,9 @@
 以下命令在 SDK 根目录执行。依赖已经缓存或随包提供时可使用 `--offline`，首次获取依赖时移除该选项。
 
 ```bash
-cargo +1.98.1 run --offline --locked --manifest-path sdk/Cargo.toml --example memory
-cargo +1.98.1 run --offline --locked --manifest-path sdk/consumer/Cargo.toml
-cargo +1.98.1 run --offline --locked --manifest-path sdk/consumer/Cargo.toml -- --manifest
+cargo +1.97.1 run --offline --locked --manifest-path sdk/Cargo.toml --example memory
+cargo +1.97.1 run --offline --locked --manifest-path sdk/consumer/Cargo.toml
+cargo +1.97.1 run --offline --locked --manifest-path sdk/consumer/Cargo.toml -- --manifest
 ```
 
 [memory 示例](../../sdk/examples/memory.rs)注册 provider 和调用方，输出查询结果 `1.0`。[独立调用方](../../sdk/consumer/src/request_example.rs)只依赖 `plugin-sdk`，读取一条上下文请求，通过 `lookup` 服务调用 `memory`，再返回 `requestId` 为 `r-1`、结果为 `1.0` 的应答。最后一条命令只导出插件清单，不运行请求。
@@ -84,7 +84,7 @@ let result = view.memory().search(query)?;
 运行并发示例：
 
 ```bash
-cargo +1.98.1 run --offline --locked --manifest-path sdk/Cargo.toml --features wire --example channel
+cargo +1.97.1 run --offline --locked --manifest-path sdk/Cargo.toml --features wire --example channel
 ```
 
 完整接口见[内置 Rust 插件接口](release-api.md)，跨进程消息格式见[跨进程服务调用](protocol.md)。
@@ -104,7 +104,7 @@ Cordis 插件继续使用原生 `ctx`。宿主按调用场景选择路由方式�
 在 SDK 根目录构建 Rust 端点，然后通过 Node.js 启动 Cordis 示例。两个进程通过双向管道交换消息：
 
 ```bash
-cargo +1.98.1 build --offline --locked --manifest-path sdk/Cargo.toml --features wire --examples
+cargo +1.97.1 build --offline --locked --manifest-path sdk/Cargo.toml --features wire --examples
 node sdk/cordis/examples/roundtrip.mjs "${CARGO_TARGET_DIR:-target}/debug/examples/cordis_bridge"
 node sdk/cordis/examples/burst.mjs "${CARGO_TARGET_DIR:-target}/debug/examples/cordis_load"
 ```

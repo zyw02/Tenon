@@ -69,7 +69,7 @@ test("one manifest carries Rust build information without changing the public se
   const dylib = {
     sha256: digest,
     compatibility: {
-      target: "x86_64-unknown-linux-gnu", rustc: "rustc 1.98.1",
+      target: "x86_64-unknown-linux-gnu", rustc: "rustc 1.97.1",
       std: digest, abi: digest, sdk: digest, contract: null,
     },
     description: {

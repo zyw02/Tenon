@@ -108,7 +108,7 @@ test('Cordis and SDK preserve the same observable calls, decisions and cleanup a
   const output = execFileSync(
     'cargo',
     [
-      '+1.98.1',
+      '+1.97.1',
       'run',
       '--quiet',
       '--locked',
@@ -159,7 +159,7 @@ test('live config, vetoed restart, noSave, explicit restart and disposal agree w
   const output = execFileSync(
     'cargo',
     [
-      '+1.98.1',
+      '+1.97.1',
       'run',
       '--quiet',
       '--locked',
@@ -225,7 +225,7 @@ test('the closest inject controls metadata without dropping outer intercepts or 
   const output = execFileSync(
     'cargo',
     [
-      '+1.98.1',
+      '+1.97.1',
       'run',
       '--quiet',
       '--locked',

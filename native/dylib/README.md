@@ -79,10 +79,10 @@ SDK 预置的节点源、绑定存储契约只随插件清单中的相应声明�
 
 ## 复测
 
-从本目录运行，Cargo 会读取本工作区的 [配置](.cargo/config.toml)。从其他目录使用 `--manifest-path` 时须显式设置 `RUSTFLAGS=-Cprefer-dynamic`。环境需安装 Rust 1.98.1 和操作系统链接器。以下命令使用已缓存的依赖。
+从本目录运行，Cargo 会读取本工作区的 [配置](.cargo/config.toml)。从其他目录使用 `--manifest-path` 时须显式设置 `RUSTFLAGS=-Cprefer-dynamic`。环境需安装 Rust 1.97.1 和操作系统链接器。以下命令使用已缓存的依赖。
 
 ```sh
-export RUSTUP_TOOLCHAIN=1.98.1 CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=2
+export RUSTUP_TOOLCHAIN=1.97.1 CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=2
 cargo fmt --all --check
 cargo clippy --offline --locked --workspace --all-targets --all-features -- -D warnings
 AIOS_DYLIB_SWAPS=10000 cargo test --release --offline --locked --workspace --all-features -- --test-threads=1 --nocapture

@@ -3,7 +3,7 @@
 set -eu
 cd "$(dirname "$0")/../.."
 export CARGO_TARGET_DIR="$(realpath -m "${CARGO_TARGET_DIR:-$PWD/bridge/target}")"
-export RUSTUP_TOOLCHAIN="${RUSTUP_TOOLCHAIN:-1.98.1}"
+export RUSTUP_TOOLCHAIN="${RUSTUP_TOOLCHAIN:-1.97.1}"
 if [ "$#" -eq 0 ]; then set -- python node bun go swift; fi
 manifest=bridge/Cargo.toml
 cargo build --manifest-path "$manifest" --all-features --locked --example node --bin bridge-worker

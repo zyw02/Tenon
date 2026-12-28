@@ -23,7 +23,7 @@ Rust 插件应使用与宿主配套的工具链、SDK 和 ABI 构建。仅有 `.
 
 ```sh
 export PLUGIN_SDK_HOME="$(mktemp -d)"
-cargo +1.98.1 fetch --locked --manifest-path host/Cargo.toml
+cargo +1.97.1 fetch --locked --manifest-path host/Cargo.toml
 cargo run --locked --bin kernel -- prepare
 python3 sdk/interop/tests/commands.py
 python3 sdk/interop/tests/host_entry.py

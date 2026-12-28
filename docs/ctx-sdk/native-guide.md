@@ -24,7 +24,7 @@
 ```sh
 npm ci --prefix verification/concurrency/cordis-sdk --ignore-scripts --no-audit --no-fund
 NODE_PATH="$PWD/verification/concurrency/cordis-sdk/node_modules" node --test verification/concurrency/manifest.test.mjs
-cargo +1.98.1 test --locked --manifest-path verification/concurrency/Cargo.toml \
+cargo +1.97.1 test --locked --manifest-path verification/concurrency/Cargo.toml \
   --all-features --test sdk_manifest
 ```
 
@@ -38,7 +38,7 @@ cargo +1.98.1 test --locked --manifest-path verification/concurrency/Cargo.toml 
 
 ## 1. 内置组件
 
-仅嵌入内核的 Rust 应用可使用 `KernelBuilder` 注册组件。以下示例采用 Rust 1.98.1，假设应用与底座源码目录 `kernel` 同级。在应用根目录执行以下命令，按实际位置调整 `--path`。Cargo 将直接引入 `kernel` 库。
+仅嵌入内核的 Rust 应用可使用 `KernelBuilder` 注册组件。以下示例采用 Rust 1.97.1，假设应用与底座源码目录 `kernel` 同级。在应用根目录执行以下命令，按实际位置调整 `--path`。Cargo 将直接引入 `kernel` 库。
 
 ```sh
 cargo add --path ../kernel
@@ -244,10 +244,10 @@ impl Plugin for Echo {
 plugin_abi::export!(Echo);
 ```
 
-使用 GNU/Linux x86_64、Rust 1.98.1 和宿主匹配的共享 SDK 构建。以下命令从仓库根目录执行，生成 libecho.so。
+使用 GNU/Linux x86_64、Rust 1.97.1 和宿主匹配的共享 SDK 构建。以下命令从仓库根目录执行，生成 libecho.so。
 
 ```sh
-export RUSTUP_TOOLCHAIN=1.98.1
+export RUSTUP_TOOLCHAIN=1.97.1
 export CARGO_TARGET_DIR="$PWD/target/ctx-guide"
 (cd native/dylib && cargo build --locked -p plugin-abi)
 rustc --edition=2024 --crate-type=dylib --crate-name=echo \

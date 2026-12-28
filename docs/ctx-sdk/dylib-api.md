@@ -492,7 +492,7 @@ let output = ctx.waterfall(Execute, id, || async {
 本地生成带完整类型、生命周期和宏说明的 rustdoc：
 
 ```sh
-cargo +1.98.1 doc --locked --manifest-path sdk/Cargo.toml -p plugin-sdk --all-features --no-deps
+cargo +1.97.1 doc --locked --manifest-path sdk/Cargo.toml -p plugin-sdk --all-features --no-deps
 ```
 
 在 Cargo 目标目录的 `doc/plugin_sdk/` 下查看内置构建的索引。动态库可用范围以本页为准。

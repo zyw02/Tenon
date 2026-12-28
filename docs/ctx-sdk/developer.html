@@ -125,7 +125,7 @@ plugin-sdk.workspace = true
 </code></pre></div>
 <p>插件何时装入不影响调用写法。已知接口的业务代码优先用强类型客户端，编译器可以检查参数和返回值。</p>
 <h3 id="handbook-plugins--运行随附示例">运行随附示例</h3>
-<p>在 64 位 GNU/Linux 上安装 Rust 1.98.1 和系统链接器。在源码根目录运行 <code>cargo test --locked -p greeting-plugin</code>，验证<span class="repo-ref">服务插件（<code>examples/greeting-plugin/README.md</code>）</span>的注册、调用和撤回。插件入口为 <code>apply</code>。</p>
+<p>在 64 位 GNU/Linux 上安装 Rust 1.97.1 和系统链接器。在源码根目录运行 <code>cargo test --locked -p greeting-plugin</code>，验证<span class="repo-ref">服务插件（<code>examples/greeting-plugin/README.md</code>）</span>的注册、调用和撤回。插件入口为 <code>apply</code>。</p>
 <p><span class="repo-ref">动态装配示例（<code>examples/dynamic-assembly/README.md</code>）</span>用同一份源码构建动态库。按示例依次执行 <code>kernel profile</code>、<code>kernel build</code> 和 <code>kernel install</code>，随后在 <code>kernel console --profile demo</code> 中输入下列命令。先装入调用方 <code>welcome</code>，再加载 <code>greeting-v1</code>，调用返回 <code>Hello, Ada!</code>。换为 <code>greeting-v2</code> 后返回 <code>你好，Ada！</code>，调用方实例保持不变。</p>
 <p><strong>examples/dynamic-assembly/commands.txt</strong></p><div class="snippet"><div class="code-head">TEXT<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-text">load welcome
 services
@@ -273,14 +273,14 @@ fn apply(ctx: _) {
 <h4 id="handbook-plugins--一份源码两种构建方式">一份源码，两种构建方式</h4>
 <p><code>echo.rs</code> 是上面示例的唯一插件入口。两种构建都使用同一份 <code>api.rs</code> 和 <code>apply</code>。只交付动态库时可直接跳到<a href="#handbook-runtime--5-构建插件">构建插件</a>。</p>
 <p><strong>本地调试。</strong> 在源码根目录执行以下命令，内置示例将调用 <code>send</code> 并输出 <code>hello</code>。</p>
-<div class="snippet"><div class="code-head">SH<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-sh">cargo +1.98.1 run --locked --manifest-path sdk/interop/basic/Cargo.toml --example builtin
+<div class="snippet"><div class="code-head">SH<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-sh">cargo +1.97.1 run --locked --manifest-path sdk/interop/basic/Cargo.toml --example builtin
 </code></pre></div>
 <p>示例的 Cargo 配置只为插件引入 <code>plugin-sdk</code>，<code>tokio</code> 供本地测试宿主使用。移到自己的工程时，调整 <code>plugin-sdk</code> 路径即可。</p>
 <p><strong>sdk/interop/basic/Cargo.toml</strong></p><div class="snippet"><div class="code-head">TOML<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-toml">[package]
 name = "example-echo"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.98"
+rust-version = "1.97.1"
 publish = false
 
 [workspace]
@@ -610,7 +610,7 @@ kernel stop --dev
 <p><strong>选择开发会话。</strong> <code>status</code>、<code>services</code>、<code>manifest</code>、<code>load</code>、<code>remove</code>、<code>call</code> 和 <code>stop</code> 都支持 <code>--dev</code>。它只选择使用同一份 SDK、在当前目录启动的唯一开发会话。找不到会话或有多个会话时，命令报错，不会连接正式宿主。多个会话并存时，取目标终端首行 JSON 的 <code>plugins</code> 路径作为 <code>DIR</code>，改用 <code>kernel status --plugins "$DIR"</code> 等命令。<code>--dev</code> 不能与 <code>--plugins</code> 或 <code>--profile</code> 同用。</p>
 <p>每个会话使用独立的临时 profile 和批准目录，正常退出时自动清理。开发期间的装卸与热替换不会修改正式安装记录。</p>
 <h4 id="handbook-runtime--cargo-项目与单文件入口">Cargo 项目与单文件入口</h4>
-<p><code>kernel new</code> 生成的项目可直接用 Rust 1.98.1 的 Cargo 检查代码和运行单元测试。把生成的 <code>.sdk/</code> 随项目一起提交。它会从 <code>PLUGIN_SDK_HOME</code> 或 <code>PATH</code> 中的 <code>kernel</code> 找到本机 SDK，项目中不会记录开发者机器上的安装路径。若设置 <code>PLUGIN_SDK_HOME</code>，请使用绝对路径。</p>
+<p><code>kernel new</code> 生成的项目会在 <code>rust-toolchain.toml</code> 中指定 Rust 1.97.1。进入插件目录后，可直接用 Cargo 检查代码和运行单元测试。把生成的 <code>.sdk/</code> 随项目一起提交。它会从 <code>PLUGIN_SDK_HOME</code> 或 <code>PATH</code> 中的 <code>kernel</code> 找到本机 SDK，项目中不会记录开发者机器上的安装路径。若设置 <code>PLUGIN_SDK_HOME</code>，请使用绝对路径。</p>
 <div class="snippet"><div class="code-head">SH<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-sh">cargo check --manifest-path plugins/greeting/Cargo.toml
 cargo test --manifest-path plugins/greeting/Cargo.toml --lib
 kernel build greeting
@@ -756,7 +756,7 @@ mod greeter {
 <p>管理命令默认连接已启动的 <a href="#handbook-host--底座进程入口"><code>kernel serve</code></a>。管理 <a href="#handbook-runtime--本地开发与热加载"><code>kernel dev</code></a> 会话时，加上 <code>--dev</code>。</p>
 <p>本机命令开始发送后，如果宿主退出、连接断开或没有返回完整的回执，CLI 会报告 <code>control command outcome unknown</code>。它表明操作结果尚未确认。命令行不会自动重发。对 <code>kernel call</code> 应按原业务操作 ID 查询结果，对 <code>kernel retire</code> 应核对原来的池和激活 ID，其他装卸命令先核对 <code>kernel status</code>。连接前就找不到运行中的宿主、宿主明确返回的错误，仍分别报告原来的原因。</p>
 <h4 id="handbook-runtime--准备构建环境">准备构建环境</h4>
-<p>插件和底座可以在不同机器上从源码独立构建。双方使用同一版 SDK 源码、依赖锁文件、Rust 1.98.1 和相同的目标平台，系统链接器及运行库须兼容。各自选择源码目录、Cargo 缓存和输出目录，无需容器或共享文件系统。</p>
+<p>插件和底座可以在不同机器上从源码独立构建。双方使用同一版 SDK 源码、依赖锁文件、Rust 1.97.1 和相同的目标平台，系统链接器及运行库须兼容。各自选择源码目录、Cargo 缓存和输出目录，无需容器或共享文件系统。</p>
 <p>首次构建只需 Rust 工具链和系统链接器。编译插件时优先使用 <code>rust-objcopy</code>，缺少时使用 <code>llvm-objcopy</code> 或 GNU <code>objcopy</code>。GNU/Linux 底座需能读取 <code>/proc</code> 并从 <code>memfd</code> 加载动态库。以下命令为第 5 至 7 节的 <code>basic</code> 示例准备独立目录。开发自有插件时省去 <code>--examples</code>。</p>
 <div class="snippet"><div class="code-head">SH<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-sh">export PLUGIN_SDK_HOME="$PWD/target/kernel-basic"
 cargo fetch --locked
@@ -765,6 +765,7 @@ export PATH="$PLUGIN_SDK_HOME:$PATH"
 kernel sdk-id
 </code></pre></div>
 <p>首次构建或切换到新版 SDK 源码时，用上面的 <code>cargo run</code> 命令编译当前版本的入口，再由它准备配套的 <code>kernel</code>、ABI 库、标准库、SDK 和配置文件。旧版 <code>kernel</code> 可能缺少新版编译参数。平时开发插件直接使用已准备好的 <code>kernel</code> 即可。</p>
+<p>切换到 Rust 1.97.1 时，建议保留原运行目录及其插件，在新目录准备整套运行环境。用新目录的 <code>kernel sdk-id</code> 核对目标版本，再用配套的 <code>kernel build</code> 重编插件，重新校验和安装。需要回滚时，切回原运行目录和原插件。</p>
 <p>若保留多个运行目录，请将目标目录放在 PATH 最前面，并使 <code>PLUGIN_SDK_HOME</code> 与该目录一致，或直接取消这个变量。</p>
 <h4 id="handbook-runtime--不同单位独立构建">不同单位独立构建</h4>
 <p>双方首次准备环境时按用途选择同一条构建命令。<code>prepare</code> 会初始化运行目录和默认 profile。已部署的底座只需查询现有 SDK 标识，<strong>新增插件、契约或服务时无需重新执行 <code>prepare</code></strong>。</p>
@@ -1475,7 +1476,7 @@ kernel install echo-v2 --profile basic \
 <h3 id="handbook-host--底座进程入口">底座进程入口</h3>
 <p>命令行程序负责解析参数、接收退出信号和处理控制台输入输出。编写插件无需新增 <code>main</code>。</p>
 <h4 id="handbook-host--启动空底座">启动空底座</h4>
-<p>在 GNU/Linux 下，从完整源码根目录执行以下命令。仓库用 <code>rust-toolchain.toml</code> 选择 Rust 1.98.1。默认构建不包含智能体应用和示例契约。</p>
+<p>在 GNU/Linux 下，从完整源码根目录执行以下命令。仓库用 <code>rust-toolchain.toml</code> 选择 Rust 1.97.1。默认构建不包含智能体应用和示例契约。</p>
 <div class="snippet"><div class="code-head">SH<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-sh">cargo run --locked
 </code></pre></div>
 <p>无参数启动时，底座不读取当前目录的插件或配置。进程输出 <code>started</code> 后在前台常驻，标准输入关闭不影响运行。按 Ctrl+C 或发送 <code>SIGTERM</code> 时，底座撤回插件，等待受管资源回收，成功后输出 <code>stopped</code> 并退出。</p>
@@ -1632,7 +1633,7 @@ let candidate = kernel.prepare("app", &amp;["reader", "store"])?;
 kernel.commit(candidate)?;
 </code></pre></div>
 <p>运行完整示例 <code>sdk/examples/memory.rs</code>。<code>reader</code> 调用 <code>ctx.memory().search("release")</code> 并输出查询结果 <code>1.0</code>：</p>
-<div class="snippet"><div class="code-head">SH<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-sh">cargo +1.98.1 run --locked --manifest-path sdk/Cargo.toml --example memory
+<div class="snippet"><div class="code-head">SH<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-sh">cargo +1.97.1 run --locked --manifest-path sdk/Cargo.toml --example memory
 </code></pre></div>
 <h3 id="handbook-host--动态库加载器与契约登记">动态库加载器与契约登记</h3>
 <p>独立宿主和嵌入式 <code>Host</code> 均已启用增量契约。经批准的插件可以带入新服务、事件和 Hook，宿主无需为每种插件增加适配分支。直接使用底层加载器、自行从 <code>Contracts::new()</code> 创建契约目录时，默认只接受预登记契约。可以分别允许插件声明新服务和新事件，Hook 使用事件选项。</p>
@@ -1736,7 +1737,7 @@ host::register(&amp;mut builder, manifest, browser::apply)?;
 <p>常驻 Rust 插件声明具名的 <code>DiscoveryService</code> 和同名的业务服务。通过 <a href="#ctx--ctx.instances">ctx.instances</a> 查询候选，<a href="#ctx--ctx.watch_instances">ctx.watch_instances</a> 等待变更，<a href="#ctx--ctx.at">ctx.at</a> 调用选中的实例。应用决定用哪个实例和如何保存任务归属，宿主与 SDK 无需接入指定的存储服务。</p>
 <h4 id="handbook-host--启动两个-python-工作进程">启动两个 Python 工作进程</h4>
 <p>这是可选的跨语言示例，需要 <code>bridge</code> 源码包。示例插件用 Python 编写，仅运行这两个插件时需要 Python 3.11 或更高版本。运行前，请确认 <code>bridge/examples/assembly.json</code> 中的 <code>driver.program</code> 指向可用的 Python 解释器。</p>
-<div class="snippet"><div class="code-head">SH<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-sh">cargo +1.98.1 run --locked --manifest-path bridge/Cargo.toml \
+<div class="snippet"><div class="code-head">SH<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-sh">cargo +1.97.1 run --locked --manifest-path bridge/Cargo.toml \
   --no-default-features --features cli --bin bridge-node -- \
   run bridge/examples/assembly.json --stdio
 </code></pre></div>
@@ -1838,7 +1839,7 @@ listener.peer("caller").receive_waterfall::&lt;Wrap&gt;()?;
 </table></div>
 <h4 id="handbook-host--在-js-与-rust-之间双向调用服务">在 JS 与 Rust 之间双向调用服务</h4>
 <p>按 <code>sdk/cordis</code> 的依赖锁文件安装所需的 JS 包后，在 SDK 根目录执行：</p>
-<div class="snippet"><div class="code-head">SH<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-sh">cargo +1.98.1 build --locked --manifest-path sdk/Cargo.toml --features wire --example cordis_bridge
+<div class="snippet"><div class="code-head">SH<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-sh">cargo +1.97.1 build --locked --manifest-path sdk/Cargo.toml --features wire --example cordis_bridge
 node sdk/cordis/examples/roundtrip.mjs "${CARGO_TARGET_DIR:-target}/debug/examples/cordis_bridge"
 </code></pre></div>
 <p>调用顺序为 <code>entry.run("AIOS")</code> → Rust <code>lookup.run</code> → JS <code>memory.search</code>，返回 <code>lookup(memory:AIOS)</code>。</p>
@@ -8726,7 +8727,7 @@ pub struct Execute;
 <li><code>plugin_sdk</code> 是稳定的源码导入名。宿主与插件仍需匹配 Rust 工具链、目标平台和 SDK 构建标识。更新底层 ABI 后需要重编动态库。仅新增业务契约且 ABI 未变时，仅构建引入该契约的新插件。</li>
 </ul>
 <p>本地生成带完整类型、生命周期和宏说明的 rustdoc：</p>
-<div class="snippet"><div class="code-head">SH<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-sh">cargo +1.98.1 doc --locked --manifest-path sdk/Cargo.toml -p plugin-sdk --all-features --no-deps
+<div class="snippet"><div class="code-head">SH<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-sh">cargo +1.97.1 doc --locked --manifest-path sdk/Cargo.toml -p plugin-sdk --all-features --no-deps
 </code></pre></div>
 <p>在 Cargo 目标目录的 <code>doc/plugin_sdk/</code> 下查看内置构建的索引。动态库可用范围以本页为准。</p>
 </article>
@@ -9851,9 +9852,9 @@ pub fn apply(ctx: &amp;mut Ctx&lt;'_, Setup&gt;) -&gt; StartResult {
 <article id="quickstart" aria-labelledby="quickstart-title"><p class="eyebrow">专题参考</p><h2 id="quickstart-title">Rust 插件快速入门</h2>
 <p>两种 Rust 构建模式统一使用 <code>plugin-sdk</code>。本页演示内置模式下共享契约的强类型调用。独立交付请看<a href="#handbook-runtime">插件构建与安装</a>，接入未知服务请看<a href="#handbook-runtime--已运行的插件如何调用新服务">运行时发现示例</a>。已有的 Cordis 插件通过 <span class="repo-ref">Cordis 宿主（<code>sdk/cordis/README.md</code>）</span>接入。</p>
 <p>以下命令在 SDK 根目录执行。依赖已经缓存或随包提供时可使用 <code>--offline</code>，首次获取依赖时移除该选项。</p>
-<div class="snippet"><div class="code-head">BASH<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-bash">cargo +1.98.1 run --offline --locked --manifest-path sdk/Cargo.toml --example memory
-cargo +1.98.1 run --offline --locked --manifest-path sdk/consumer/Cargo.toml
-cargo +1.98.1 run --offline --locked --manifest-path sdk/consumer/Cargo.toml -- --manifest
+<div class="snippet"><div class="code-head">BASH<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-bash">cargo +1.97.1 run --offline --locked --manifest-path sdk/Cargo.toml --example memory
+cargo +1.97.1 run --offline --locked --manifest-path sdk/consumer/Cargo.toml
+cargo +1.97.1 run --offline --locked --manifest-path sdk/consumer/Cargo.toml -- --manifest
 </code></pre></div>
 <p><span class="repo-ref">memory 示例（<code>sdk/examples/memory.rs</code>）</span>注册 provider 和调用方，输出查询结果 <code>1.0</code>。<span class="repo-ref">独立调用方（<code>sdk/consumer/src/request_example.rs</code>）</span>只依赖 <code>plugin-sdk</code>，读取一条上下文请求，通过 <code>lookup</code> 服务调用 <code>memory</code>，再返回 <code>requestId</code> 为 <code>r-1</code>、结果为 <code>1.0</code> 的应答。最后一条命令只导出插件清单，不运行请求。</p>
 <h3 id="quickstart--1-定义契约并实现服务">1. 定义契约并实现服务</h3>
@@ -9925,7 +9926,7 @@ let result = view.memory().search(query)?;
 <h3 id="quickstart--4-控制服务并发">4. 控制服务并发</h3>
 <p>本页的内置插件只提供同步方法，默认串行。若增加异步服务方法或异步监听器，省略 <code>scheduling</code> 即可由宿主根据资源和负载调整并发度。需要串行处理的异步插件在 <code>#[plugin(...)]</code> 中指定 <code>scheduling = Scheduling::SINGLE</code>。名额用尽时，受管异步调用默认等待。详见<a href="#channels">插件并发控制</a>。</p>
 <p>运行并发示例：</p>
-<div class="snippet"><div class="code-head">BASH<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-bash">cargo +1.98.1 run --offline --locked --manifest-path sdk/Cargo.toml --features wire --example channel
+<div class="snippet"><div class="code-head">BASH<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-bash">cargo +1.97.1 run --offline --locked --manifest-path sdk/Cargo.toml --features wire --example channel
 </code></pre></div>
 <p>完整接口见<a href="#release-api">内置 Rust 插件接口</a>，跨进程消息格式见<a href="#protocol">跨进程服务调用</a>。</p>
 <h3 id="quickstart--5-与-cordis-插件协作">5. 与 Cordis 插件协作</h3>
@@ -9958,7 +9959,7 @@ let result = view.memory().search(query)?;
 </table></div>
 <p>宿主在 <code>route.ctx</code> 下挂载调用方，插件按原有服务契约发起调用。路由配置见 <span class="repo-ref">JS 宿主接入（<code>sdk/cordis/README.md</code>）</span>。</p>
 <p>在 SDK 根目录构建 Rust 端点，然后通过 Node.js 启动 Cordis 示例。两个进程通过双向管道交换消息：</p>
-<div class="snippet"><div class="code-head">BASH<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-bash">cargo +1.98.1 build --offline --locked --manifest-path sdk/Cargo.toml --features wire --examples
+<div class="snippet"><div class="code-head">BASH<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-bash">cargo +1.97.1 build --offline --locked --manifest-path sdk/Cargo.toml --features wire --examples
 node sdk/cordis/examples/roundtrip.mjs "${CARGO_TARGET_DIR:-target}/debug/examples/cordis_bridge"
 node sdk/cordis/examples/burst.mjs "${CARGO_TARGET_DIR:-target}/debug/examples/cordis_load"
 </code></pre></div>

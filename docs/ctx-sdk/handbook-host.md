@@ -29,7 +29,7 @@
 
 ### 启动空底座
 
-在 GNU/Linux 下，从完整源码根目录执行以下命令。仓库用 `rust-toolchain.toml` 选择 Rust 1.98.1。默认构建不包含智能体应用和示例契约。
+在 GNU/Linux 下，从完整源码根目录执行以下命令。仓库用 `rust-toolchain.toml` 选择 Rust 1.97.1。默认构建不包含智能体应用和示例契约。
 
 ```sh
 cargo run --locked
@@ -149,7 +149,7 @@ kernel.commit(candidate)?;
 运行完整示例 `sdk/examples/memory.rs`。`reader` 调用 `ctx.memory().search("release")` 并输出查询结果 `1.0`：
 
 ```sh
-cargo +1.98.1 run --locked --manifest-path sdk/Cargo.toml --example memory
+cargo +1.97.1 run --locked --manifest-path sdk/Cargo.toml --example memory
 ```
 
 ## 动态库加载器与契约登记
@@ -233,7 +233,7 @@ host::register(&mut builder, manifest, browser::apply)?;
 这是可选的跨语言示例，需要 `bridge` 源码包。示例插件用 Python 编写，仅运行这两个插件时需要 Python 3.11 或更高版本。运行前，请确认 `bridge/examples/assembly.json` 中的 `driver.program` 指向可用的 Python 解释器。
 
 ```sh
-cargo +1.98.1 run --locked --manifest-path bridge/Cargo.toml \
+cargo +1.97.1 run --locked --manifest-path bridge/Cargo.toml \
   --no-default-features --features cli --bin bridge-node -- \
   run bridge/examples/assembly.json --stdio
 ```
@@ -285,7 +285,7 @@ listener.peer("caller").receive_waterfall::<Wrap>()?;
 按 `sdk/cordis` 的依赖锁文件安装所需的 JS 包后，在 SDK 根目录执行：
 
 ```sh
-cargo +1.98.1 build --locked --manifest-path sdk/Cargo.toml --features wire --example cordis_bridge
+cargo +1.97.1 build --locked --manifest-path sdk/Cargo.toml --features wire --example cordis_bridge
 node sdk/cordis/examples/roundtrip.mjs "${CARGO_TARGET_DIR:-target}/debug/examples/cordis_bridge"
 ```
 

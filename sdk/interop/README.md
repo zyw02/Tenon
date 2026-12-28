@@ -10,7 +10,7 @@
 
 ## 1　先运行一次
 
-在 GNU/Linux 上使用 Rust 1.98.1 和系统链接器。从源码根目录构建带示例契约的底座。开发自己的插件时使用默认 `prepare`，无需内置这些示例契约。
+在 GNU/Linux 上使用 Rust 1.97.1 和系统链接器。从源码根目录构建带示例契约的底座。开发自己的插件时使用默认 `prepare`，无需内置这些示例契约。
 
 ~~~sh
 export PLUGIN_SDK_HOME="$PWD/target/kernel-lab"
@@ -120,7 +120,7 @@ stop
 
 ### 插件作者
 
-开发机准备 Rust 1.98.1 和系统链接器。联调包中的编译器元数据要求同一目标平台和工具链。按需修改对应插件的 `src/lib.rs`，在源码包根目录执行对应的构建命令。各插件共享契约，不依赖其他插件的实现源码。使用仓库源码且未下载过编译依赖时，先运行 `cargo +1.98.1 fetch --locked --manifest-path host/Cargo.toml`，再按第 1 节运行 prepare。
+开发机准备 Rust 1.97.1 和系统链接器。联调包中的编译器元数据要求同一目标平台和工具链。按需修改对应插件的 `src/lib.rs`，在源码包根目录执行对应的构建命令。各插件共享契约，不依赖其他插件的实现源码。使用仓库源码且未下载过编译依赖时，先运行 `cargo +1.97.1 fetch --locked --manifest-path host/Cargo.toml`，再按第 1 节运行 prepare。
 
 ~~~sh
 kernel build unit-a
