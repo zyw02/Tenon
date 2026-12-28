@@ -120,6 +120,7 @@ struct Ramp {
     peak: usize,
     matched: usize,
     missed: usize,
+    unsuitable_reply: bool,
     mean: u128,
     end: Instant,
 }
@@ -135,6 +136,7 @@ impl Ramp {
             peak: 0,
             matched: 0,
             missed: 0,
+            unsuitable_reply: false,
             mean,
             end,
         }
@@ -158,7 +160,21 @@ impl Ramp {
             self.matched = self.matched.saturating_add(1);
         } else {
             self.missed = self.missed.saturating_add(1);
+            self.unsuitable_reply |=
+                !matches || elapsed < self.mean || elapsed >= self.mean.saturating_mul(2);
         }
+    }
+
+    fn can_retry_cold(&self, base: usize) -> bool {
+        // Delayed timer replies can invalidate a replay even with no
+        // signal of a refusal or expensive work. Require a complete
+        // wave with at least half its replies within the expected range.
+        self.stage == Stage::Clock
+            && self.key.is_some()
+            && self.matched > base
+            && self.matched >= self.peak.div_ceil(2)
+            && !self.unsuitable_reply
+            && self.matched.saturating_add(self.missed) >= self.peak
     }
 
     fn history(self, base: usize) -> Option<History> {
@@ -601,23 +617,23 @@ impl State {
 
 impl ServicePool {
     pub(super) fn reset_feedback(&self, control: &mut Feedback) {
-        let unconfirmed = control.ramp.is_some()
-            || control.memory_limited
+        let blocked = control.memory_limited
             || control.faster_veto
-            || control.backoff != 0;
+            || control.backoff != 0
+            || control
+                .ramp
+                .as_ref()
+                .is_some_and(|r| !r.can_retry_cold(self.policy.max_in_flight));
         let history = control
             .ramp
             .take()
             .and_then(|r| r.history(self.policy.max_in_flight));
         self.ramping.store(
-            history.as_ref().map_or(
-                if unconfirmed {
-                    Stage::Stopped
-                } else {
-                    Stage::Cold
-                },
-                |h| h.stage,
-            ) as u8,
+            history
+                .as_ref()
+                .map_or(if blocked { Stage::Stopped } else { Stage::Cold }, |h| {
+                    h.stage
+                }) as u8,
             Relaxed,
         );
         *control = Feedback {
@@ -1293,6 +1309,41 @@ mod tests {
                 ramp.record(8 - i, elapsed, 1000, now, PollProfile::Light);
             }
             assert_eq!(ramp.history(2).map(|h| h.width), expected);
+        }
+    }
+
+    #[test]
+    fn late_clock_replies_retry_from_cpu_width_without_reusing_history() {
+        let pool = cold_pool();
+        let now = Instant::now();
+        let mean = 10_000_000;
+        for (late, count, poll, veto, expected) in [
+            (5 * mean / 4 + 1, 8, PollProfile::Clock, false, Stage::Cold),
+            (mean / 2, 8, PollProfile::Clock, false, Stage::Stopped),
+            (2 * mean, 8, PollProfile::Clock, false, Stage::Stopped),
+            (3 * mean / 2, 7, PollProfile::Clock, false, Stage::Stopped),
+            (3 * mean / 2, 8, PollProfile::Other, false, Stage::Stopped),
+            (3 * mean / 2, 8, PollProfile::Clock, true, Stage::Stopped),
+        ] {
+            let mut ramp = Ramp::new(10, mean, now, Some(KEY), Stage::Clock);
+            for index in 0..count {
+                let (elapsed, poll) = if index < 4 {
+                    (mean, PollProfile::Clock)
+                } else {
+                    (late, poll)
+                };
+                ramp.record(8 - index, elapsed, 1000, now, poll);
+            }
+            let mut feedback = Feedback {
+                ramp: Some(ramp),
+                faster_veto: veto,
+                ..Feedback::default()
+            };
+            pool.reset_feedback(&mut feedback);
+            assert!(feedback.history.is_none());
+            assert!(feedback.ramp.is_none());
+            assert_eq!(pool.ramping.load(Relaxed), expected as u8);
+            assert_eq!(pool.load().concurrency_limit, 2);
         }
     }
 
