@@ -199,7 +199,12 @@ proofs = ["profile: allow transfer without a binding",
 requirements = [1, 2, 4, 5, 8, 9]
 paths = ["bridge/src/references*", "bridge/src/relay*", "bridge/src/catalog.rs",
          "bridge/src/channel.rs", "bridge/cordis/publisher.*", "bridge/cordis/references.*",
-         "bridge/tests/relay_grants.rs", "bridge/tests/references.rs",
+         "bridge/tests/relay_grants.rs", "bridge/tests/references.rs", "bridge/tests/support/*",
+         "bridge/python/bridge.py", "bridge/python/references.py", "bridge/go/bridge.go",
+         "bridge/go/references*.go", "bridge/go/cmd/references-worker/*",
+         "bridge/swift/Bridge.swift", "bridge/swift/References.swift",
+         "bridge/verification/SwiftReferences.swift", "bridge/verification/python_references.py",
+         "bridge/verification/references.sh",
          "bridge/verification/publisher.test.mjs", "bridge/verification/reference-publisher.mjs"]
 models = ["ReferenceGrants", "ReferenceReservations", "RelayReferenceGrants"]
 

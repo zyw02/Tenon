@@ -1,21 +1,37 @@
 use bridge::{Node, Result};
 use std::{process::Stdio, time::Duration};
+use tokio::process::Command;
 
 /// Give a fresh Cordis process a pair of private pipes. Repeating activation
 /// on one link checks that an earlier plugin did not retain its resources.
 pub async fn twice(node: &Node, peer: &str, script: &str) -> Result<()> {
-    exercise(node, peer, script, async |_| Ok(())).await
+    exercise(node, peer, cordis(script)?, async |_| Ok(())).await
+}
+
+pub fn cordis(script: &str) -> Result<Command> {
+    let mut cmd = Command::new(std::env::var("AIOS_NODE")?);
+    cmd.arg(script);
+    Ok(cmd)
 }
 
 pub async fn exercise(
     node: &Node,
     peer: &str,
-    script: &str,
+    mut cmd: Command,
     mut check: impl AsyncFnMut(bool) -> Result<()>,
 ) -> Result<()> {
-    let mut child = tokio::process::Command::new(std::env::var("AIOS_NODE")?)
-        .arg(script)
+    let mut child = cmd
         .env_clear()
+        .env("BRIDGE_ID", peer)
+        .env("BRIDGE_PEER", node.id())
+        .env(
+            "BRIDGE_SCOPE",
+            if peer == "origin" {
+                "source"
+            } else {
+                "consumer"
+            },
+        )
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .kill_on_drop(true)

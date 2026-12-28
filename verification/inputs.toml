@@ -9,7 +9,8 @@
 "bridge/examples" = ["assembly.json", "node.rs"]
 "bridge/examples/lang" = ["Worker.swift", "lookup.mjs", "lookup.py", "worker.mjs", "worker.py"]
 "bridge/examples/node" = ["burst.rs", "events.rs"]
-"bridge/go" = ["README.md", "bridge.go", "events.go", "go.mod"]
+"bridge/go" = ["README.md", "bridge.go", "events.go", "go.mod", "references.go", "references_test.go"]
+"bridge/go/cmd/references-worker" = ["main.go"]
 "bridge/go/cmd/events-worker" = ["main.go"]
 "bridge/go/cmd/worker" = ["main.go"]
 "bridge/plugins" = ["sources.txt"]
@@ -17,7 +18,7 @@
 "bridge/plugins/discovery-kubernetes" = [".gitignore", "Cargo.toml", "Cargo.lock"]
 "bridge/plugins/discovery-kubernetes/.sdk" = ["Cargo.toml", "build.rs", "lib.rs"]
 "bridge/plugins/discovery-kubernetes/src" = ["lib.rs", "client.rs", "selection.rs", "tests.rs"]
-"bridge/python" = ["bridge.py", "README.md"]
+"bridge/python" = ["bridge.py", "references.py", "README.md"]
 "bridge/src" = ["assembly.rs", "catalog.rs", "channel.rs", "events.rs", "lib.rs", "link.rs",
     "policy.rs", "product.rs", "protocol.rs", "references.rs", "relay.rs", "rules.rs", "sessions.rs", "transport.rs"]
 "bridge/src/bin" = ["bridge-node.rs", "bridge-worker.rs"]
@@ -32,16 +33,16 @@
 "bridge/src/routing/consumer" = ["inspect.rs"]
 "bridge/src/routing/source" = ["tests.rs"]
 "bridge/src/transport" = ["messages.rs", "websocket.rs"]
-"bridge/swift" = ["Bridge.swift", "MessageChannel.swift"]
+"bridge/swift" = ["Bridge.swift", "MessageChannel.swift", "References.swift"]
 "bridge/tests" = ["assembly.rs", "channel_faults.rs", "events.rs", "host.rs", "language_events.rs", "languages.rs", "message_channel.rs", "mesh_events.rs",
     "network.rs", "pressure.rs", "product.rs", "references.rs", "relay_grants.rs", "routing.rs", "sessions.rs", "synchronous.rs", "typed_values.rs", "websocket.rs"]
-"bridge/tests/support" = ["cordis.rs"]
+"bridge/tests/support" = ["worker.rs", "reference_network.rs"]
 "bridge/tests/routing" = ["affinity.rs", "application.rs", "cluster.rs", "fanout.rs", "ingress.rs",
     "inventory.rs", "membership.rs", "source.rs", "usage.rs"]
 "bridge/values" = ["Cargo.toml", "Cargo.lock"]
 "bridge/values/src" = ["lib.rs", "check.rs"]
 "bridge/values/tests" = ["contract.rs"]
-"bridge/verification" = ["SwiftChannel.swift", "SwiftEvents.swift", "approved-references.mjs", "approved-sessions.mjs", "approved-values.mjs", "cordis-bindings.test.mjs", "cordis-unload.test.mjs", "publisher.test.mjs", "reference-publisher.mjs", "references.test.mjs", "values.test.mjs", "go_events.sh", "python_events.py",
+"bridge/verification" = ["SwiftChannel.swift", "SwiftEvents.swift", "SwiftReferences.swift", "python_references.py", "references.sh", "approved-references.mjs", "approved-sessions.mjs", "approved-values.mjs", "cordis-bindings.test.mjs", "cordis-unload.test.mjs", "publisher.test.mjs", "reference-publisher.mjs", "references.test.mjs", "values.test.mjs", "go_events.sh", "python_events.py",
     "check.sh", "cordis-peer.mjs", "events.mjs", "events.test.mjs",
     "identities.sh", "languages.sh", "mesh-peer.mjs", "mutations.py", "processes.py", "routing.sh",
     "routing_cluster.py", "routing_guests.py", "routing_inventory.py", "routing_probe.py",

@@ -66,6 +66,9 @@ sh bridge/verification/check.sh --dsh
 # 已安装对应工具链的机器可按语言选择，省略列表时验证全部五种运行时
 sh bridge/verification/languages.sh python node bun go swift
 
+# Python、Go、Swift 与 Rust 双向传递引用，并在三种语言之间逐对转发
+sh bridge/verification/references.sh
+
 # 用标准宿主在独立进程中验证发现、弹缩、路由和亲和
 python3 -B verification/distributed-profile.py --static --transport wss
 ```
@@ -166,6 +169,16 @@ AIOS_NODE="$(command -v node)" cargo test --locked --manifest-path bridge/Cargo.
 | [Python](examples/lang/worker.py) | [asyncio](python/bridge.py) | 服务、反向调用、事件、配置切换及卸载。 |
 | [Go](go/cmd/worker/main.go) | [Go 模块](go/bridge.go) | 服务、反向调用、事件、配置切换及卸载。 |
 | [Swift](examples/lang/Worker.swift) | [Swift 6](swift/Bridge.swift) | 服务、反向调用、事件、配置切换及卸载。 |
+
+需要跨进程使用函数、对象或异步结果时，插件要声明引用权限。每条连接上，下面三种适配器各自只允许一个插件发布默认的 `bridge.references` 服务。插件决定对象开放哪些属性和方法。发布插件卸载或连接关闭后，旧引用失效。延时任务应响应取消。
+
+| 语言 | 发布引用 | 使用引用 |
+| --- | --- | --- |
+| [Python](verification/python_references.py) | 设置 `Plugin(..., reference_capacity=64)`，通过 `ctx.publisher` 发布 | 在 `inject` 中声明 `REFERENCE_GRANT`，通过 `Reference(ctx, handle)` 访问 |
+| [Go](go/cmd/references-worker/main.go) | 设置 `Plugin.ReferenceCapacity`，通过 `ctx.Publisher()` 发布 | 在 `Inject` 中声明 `ReferenceGrant()`，将句柄解码为 `Reference` |
+| [Swift](verification/SwiftReferences.swift) | 将 `swift/References.swift` 与 `swift/Bridge.swift` 一起编译，使用 `Plugin.publishingReferences` 取得 `ReferencePublisher` | 在 `inject` 中声明 `RemoteReference.dependency`，通过 `RemoteReference(ctx, handle: data)` 访问 |
+
+`sh bridge/verification/references.sh` 在 Linux 上启动独立的语言进程。只安装了部分工具链时，可指定 `python`、`go` 或 `swift` 运行对应的 Rust 双向测试。三种工具链齐全时，不带参数运行还会检查三种语言之间的六个方向。每次测试用临时证书连接本机的两个端点与中间的 Rust 节点。中间节点在两条连接上都显式允许转发引用。
 
 宿主可将同一组语言插件放到独立机器上。编译 `cargo build --offline --locked --manifest-path bridge/Cargo.toml --features process --bin bridge-worker`，启动 `bridge-worker worker.json`。配置含 id、peer、scope、address、tls 和 driver，tls.server 存在时主动拨号，否则监听。[示例](verification/worker.py)展示两种方向。身份验证后才启动本地程序。每条运行时连接使用一个进程，可运行多个已登记插件。
 

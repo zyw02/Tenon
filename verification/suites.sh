@@ -520,7 +520,12 @@ packages() (
         unpack "$scratch/native-src" "$scratch/native.sha256"
         test ! -e bridge/compat5
         test -f bridge/cordis/values.mjs
-        test -f bridge/tests/support/cordis.rs
+        test -f bridge/tests/support/worker.rs
+        test -f bridge/tests/support/reference_network.rs
+        test -f bridge/python/references.py
+        test -f bridge/go/references.go
+        test -f bridge/swift/References.swift
+        test -f bridge/verification/references.sh
         cargo metadata --locked --format-version 1 --manifest-path bridge/Cargo.toml >/dev/null
     )
     python3 -B verification/package-sdk.py "$scratch/kernel-src" --source-only --with-compat5 --with-dylib > "$scratch/kernel.sha256"

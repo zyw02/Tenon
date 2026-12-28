@@ -350,6 +350,14 @@ outer:
 		}
 		var lease uint64
 		if s.Key != "" {
+			count := uint64(1)
+			if plugin.ReferenceCapacity > 0 {
+				count++
+			}
+			if r.lease >= inboxLease-count {
+				h.Close()
+				return false, invalid
+			}
 			r.lease++
 			lease = r.lease
 		}
@@ -647,7 +655,7 @@ func (r *runtime) serve(m message, t ticket, size int) error {
 			slot, s, name, handler = i, i.plugin.Provide, i.offer.Key.Name, i.handler.Handle
 			break
 		}
-		if i.references.Lease == t.lease {
+		if i.publisher != nil && i.references.Lease == t.lease {
 			slot, s, handler = i, referenceOffer(), i.publisher.handle
 			break
 		}

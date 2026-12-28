@@ -66,7 +66,19 @@ impl Handles for Exports {
 type Last = Arc<Mutex<Option<Publisher>>>;
 
 async fn origin(peer: &str, last: Last) -> Result<Node> {
+    build_origin(peer, last, false).await
+}
+
+#[service(key = "test.check", version = "1.0", wire)]
+trait Check {
+    async fn verify(&self) -> Result<bool>;
+}
+
+async fn build_origin(peer: &str, last: Last, check: bool) -> Result<Node> {
     let mut b = NodeBuilder::new("origin", "source");
+    if check {
+        b.peer(peer).import::<CheckService>("check")?;
+    }
     let scope = b
         .peer(peer)
         .export::<HandlesService>()?
@@ -441,100 +453,187 @@ async fn child_grant_requires_receipt_and_cannot_survive_source_withdrawal() -> 
 async fn native_cordis_references_share_results_and_release_independent_grants() -> Result<()> {
     let node = origin("reader", Last::default()).await?;
     // Two passes through a three-slot publisher catch any leaked grants.
-    cordis::twice(&node, "reader", "verification/approved-references.mjs").await
+    worker::twice(&node, "reader", "verification/approved-references.mjs").await
 }
 
 #[cfg(feature = "process")]
-#[path = "support/cordis.rs"]
-mod cordis;
+#[path = "support/worker.rs"]
+mod worker;
 
 #[cfg(feature = "process")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires Node.js and the locked Cordis dependencies"]
 async fn native_cordis_publisher_cannot_reuse_a_grant_after_unmount() -> Result<()> {
+    check_publisher(worker::cordis("verification/reference-publisher.mjs")?).await
+}
+
+#[cfg(feature = "process")]
+async fn check_publisher(command: tokio::process::Command) -> Result<()> {
     let node = reader("origin").await?;
     let mut previous = None;
-    cordis::exercise(
-        &node,
-        "origin",
-        "verification/reference-publisher.mjs",
-        async |live| {
-            present(&node, "origin", live).await?;
-            if !live {
-                return Ok(());
-            }
-            let api = node
-                .kernel()
-                .service::<HandlesService>(node.scope())
-                .unwrap();
-            let service = node
-                .kernel()
-                .service::<ReferencesService>(node.scope())
-                .unwrap();
-            let handles = HandlesService::bind(&api);
-            let refs = ReferencesService::bind(&service);
-            if let Some(old) = previous.take() {
-                assert!(refs.invoke(old, Operation::Get("n".into())).await.is_err());
-            }
-            let callback = handles.callback("js".into()).await?;
-            let independent = refs.reserve(callback.clone()).await?;
-            assert!(
-                refs.invoke(independent.clone(), Operation::Call(json!([])))
-                    .await
-                    .is_err()
-            );
-            refs.claim(independent.clone()).await?;
-            refs.claim(independent.clone()).await?;
-            refs.release(callback.clone()).await?;
-            assert!(
-                refs.invoke(callback, Operation::Call(json!([])))
-                    .await
-                    .is_err()
-            );
+    worker::exercise(&node, "origin", command, async |live| {
+        present(&node, "origin", live).await?;
+        if !live {
+            return Ok(());
+        }
+        let api = node
+            .kernel()
+            .service::<HandlesService>(node.scope())
+            .unwrap();
+        let service = node
+            .kernel()
+            .service::<ReferencesService>(node.scope())
+            .unwrap();
+        let handles = HandlesService::bind(&api);
+        let refs = ReferencesService::bind(&service);
+        if let Some(old) = previous.take() {
+            assert!(refs.invoke(old, Operation::Get("n".into())).await.is_err());
+        }
+        let callback = handles.callback("blue".into()).await?;
+        assert!(
+            refs.invoke(callback.clone(), Operation::Get("n".into()))
+                .await
+                .is_err()
+        );
+        let cancelled = refs.reserve(callback.clone()).await?;
+        refs.release(cancelled.clone()).await?;
+        assert!(refs.claim(cancelled).await.is_err());
+        // Every fixture has four slots. A reservation consumes one slot
+        // but cannot be invoked. Releasing its parent must free it.
+        let independent = refs.reserve(callback.clone()).await?;
+        let abandoned = refs.reserve(callback.clone()).await?;
+        let spare = refs.retain(callback.clone()).await?;
+        assert!(refs.reserve(callback.clone()).await.is_err());
+        refs.release(spare).await?;
+        assert!(
+            refs.invoke(independent.clone(), Operation::Call(json!([])))
+                .await
+                .is_err()
+        );
+        refs.claim(independent.clone()).await?;
+        refs.claim(independent.clone()).await?;
+        refs.release(callback.clone()).await?;
+        assert!(refs.claim(abandoned).await.is_err());
+        assert!(
+            refs.invoke(callback, Operation::Call(json!([])))
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            refs.invoke(independent.clone(), Operation::Call(json!([4, "a"])))
+                .await?,
+            json!(["blue", [4, "a"]])
+        );
+        for arg in [Value::Null, json!(false), json!(0)] {
             assert_eq!(
-                refs.invoke(independent.clone(), Operation::Call(json!([4, "a"])))
+                refs.invoke(independent.clone(), Operation::Call(arg.clone()))
                     .await?,
-                json!(["js", [4, "a"]])
+                json!(["blue", arg])
             );
-            refs.release(independent).await?;
+        }
+        refs.release(independent).await?;
 
-            let counter = handles.object().await?;
-            let secondary = refs.retain(counter.clone()).await?;
-            assert_eq!(
-                refs.invoke(counter.clone(), Operation::Method("add".into(), json!([7])))
-                    .await?,
-                json!(7)
-            );
-            assert_eq!(
-                refs.invoke(secondary.clone(), Operation::Get("n".into()))
-                    .await?,
-                json!(7)
-            );
-            assert!(
-                refs.invoke(secondary.clone(), Operation::Get("denied".into()))
-                    .await
-                    .is_err()
-            );
-            handles.revoke(counter).await?;
-            assert!(
-                refs.invoke(secondary, Operation::Get("n".into()))
-                    .await
-                    .is_err()
-            );
+        let counter = handles.object().await?;
+        let secondary = refs.retain(counter.clone()).await?;
+        assert_eq!(
+            refs.invoke(counter.clone(), Operation::Method("add".into(), json!([7])))
+                .await?,
+            json!(7)
+        );
+        assert_eq!(
+            refs.invoke(secondary.clone(), Operation::Get("n".into()))
+                .await?,
+            json!(7)
+        );
+        assert!(
+            refs.invoke(secondary.clone(), Operation::Get("denied".into()))
+                .await
+                .is_err()
+        );
+        let unused = refs.reserve(counter.clone()).await?;
+        handles.revoke(counter).await?;
+        assert!(refs.claim(unused).await.is_err());
+        assert!(
+            refs.invoke(secondary, Operation::Get("n".into()))
+                .await
+                .is_err()
+        );
 
-            let pending = handles.deferred().await?;
-            let other = refs.retain(pending.clone()).await?;
-            let (a, b) = tokio::try_join!(
-                refs.invoke(pending.clone(), Operation::Await),
-                refs.invoke(other.clone(), Operation::Await)
-            )?;
-            assert_eq!((a, b), (json!(42), json!(42)));
-            refs.release(pending).await?;
-            refs.release(other).await?;
-            // Do not release this one: the activation itself must stop it.
-            previous = Some(handles.object().await?);
-            Ok(())
-        },
-    )
+        let pending = handles.deferred().await?;
+        let other = refs.retain(pending.clone()).await?;
+        let (a, b) = tokio::try_join!(
+            refs.invoke(pending.clone(), Operation::Await),
+            refs.invoke(other.clone(), Operation::Await)
+        )?;
+        assert_eq!((a, b), (json!(42), json!(42)));
+        refs.release(pending).await?;
+        assert_eq!(
+            refs.invoke(other.clone(), Operation::Await).await?,
+            json!(42)
+        );
+        refs.release(other).await?;
+        // Do not release this one: the activation itself must stop it.
+        previous = Some(handles.object().await?);
+        Ok(())
+    })
     .await
 }
+
+#[cfg(all(unix, feature = "process"))]
+mod languages {
+    use super::*;
+    use tokio::process::Command;
+
+    async fn check_reader(command: Command) -> Result<()> {
+        let node = build_origin("reader", Last::default(), true).await?;
+        worker::exercise(&node, "reader", command, async |live| {
+            let service = node.kernel().service::<CheckService>(node.scope());
+            assert_eq!(service.is_some(), live);
+            if let Some(check) = service {
+                assert!(CheckService::bind(&check).verify().await?);
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    async fn both_directions(make: impl Fn() -> Command) -> Result<()> {
+        tokio::time::timeout(Duration::from_secs(30), async {
+            let mut reader = make();
+            reader.arg("reader");
+            check_reader(reader).await?;
+            let mut publisher = make();
+            publisher.arg("origin");
+            check_publisher(publisher).await
+        })
+        .await?
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn python_references() -> Result<()> {
+        both_directions(|| {
+            let mut command = Command::new("/usr/bin/python3");
+            command.args(["-ISB", "verification/python_references.py"]);
+            command
+        })
+        .await
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "run sh bridge/verification/references.sh go"]
+    async fn go_references() -> Result<()> {
+        let bin = std::env::var_os("BRIDGE_GO_REFERENCES_BIN").ok_or("missing Go worker")?;
+        both_directions(|| Command::new(&bin)).await
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "run sh bridge/verification/references.sh swift"]
+    async fn swift_references() -> Result<()> {
+        let bin = std::env::var_os("BRIDGE_SWIFT_REFERENCES_BIN").ok_or("missing Swift worker")?;
+        both_directions(|| Command::new(&bin)).await
+    }
+}
+
+#[cfg(all(unix, feature = "process", feature = "websocket"))]
+#[path = "support/reference_network.rs"]
+mod network;

@@ -157,8 +157,8 @@ async fn provider(calls: &Arc<AtomicUsize>) -> Result<bridge::Node> {
 }
 
 #[cfg(feature = "process")]
-#[path = "support/cordis.rs"]
-mod cordis;
+#[path = "support/worker.rs"]
+mod worker;
 
 #[cfg(feature = "process")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -166,7 +166,7 @@ mod cordis;
 async fn native_cordis_values_round_trip_without_changing_plain_json() -> Result<()> {
     let calls = Arc::new(AtomicUsize::new(0));
     let node = provider(&calls).await?;
-    cordis::twice(&node, "client", "verification/approved-values.mjs").await?;
+    worker::twice(&node, "client", "verification/approved-values.mjs").await?;
     assert_eq!(calls.load(SeqCst), 2);
     Ok(())
 }

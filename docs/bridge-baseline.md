@@ -15,7 +15,7 @@
 | 让远端启动指定插件 | 正式宿主按具名对端核对 `start_plugins` 和 `allow_plugins`。另一端只能选择已安装、已批准的插件。本机决定镜像和配置。嵌入式宿主可用 `Node::deploy` 与 `unmount`。 | `--activation`、`--combined` |
 | 插件按需建立连接 | 嵌入式宿主用 `ProductBuilder::grant_sessions` 授予指定连接访问 `open`、`run`、`close` 的权限。插件选择已配置的连接和别名，不能改地址和证书。原连接撤回后，旧句柄不能控制新连接。 | [三进程启停](../bridge/tests/sessions.rs) |
 | 事件总线 | 原生 Rust 支持 `emit`、`parallel`、`serial`、`bail`，以及同步和异步 `waterfall`。Profile 按主题和方向授权。私有主题留在本机。 | `--events`、[语言运行时](../bridge/tests/language_events.rs) |
-| 复杂值、回调、对象与异步结果 | Rust 使用 `WireValue`，JS 使用 `values` 和 `readValue`，显式传递十种扩展值。插件可以授予函数或对象引用。多个等待者可共享一个异步结果。普通 JSON 不会自动变为可调用的对象。 | [值契约与连接上限](../bridge/tests/typed_values.rs)、[跨语言引用](../bridge/tests/references.rs)、[中继清理](../bridge/tests/relay_grants.rs) |
+| 复杂值、回调、对象与异步结果 | Rust 使用 `WireValue`，JS 使用 `values` 和 `readValue`，显式传递十种扩展值。Rust、JS、Python、Go、Swift 插件都可以发布和使用函数、对象及异步结果的引用。多个等待者可共享一个异步结果。普通 JSON 不会自动变为可调用的对象。 | [值契约与连接上限](../bridge/tests/typed_values.rs)、[跨语言引用](../bridge/tests/references.rs)、[三种语言互调](../bridge/verification/references.sh)、[中继清理](../bridge/tests/relay_grants.rs) |
 | 多语言插件与 Cordis | Node.js、Bun、Python、Go、Swift 可作为原生 Bridge 端点。Cordis 绑定生成器从 TypeScript 声明生成 Rust 服务契约，支持同步和异步方法、枚举、品牌类型、可选字段和显式空值。 | [语言测试](../bridge/verification/languages.sh)、[真实插件及生成代码](../bridge/verification/cordis-bindings.test.mjs)、[卸载顺序](../bridge/verification/cordis-unload.test.mjs) |
 | 失败、取消和回收 | 请求已经交给传输层后丢失结果，不能当作确定未执行。连接重建不重放写入。插件可显式传回 `ApplicationError`，内部异常和堆栈留在本机。 | [丢回执、半开连接和子进程回收](../bridge/tests/channel_faults.rs)、[错误格式](../sdk/src/channel/fault.rs) |
 
@@ -29,6 +29,8 @@
 ## 怎样验证两份底座能独立工作
 
 用正式的 `plugin-host` 启动两个进程，每份底座各自读取 Profile，各自加载插件。先检查本地调用，再让另一份底座发布同名服务，核对服务清单、按实例调用、双向事件和按权限启停插件。撤回连接后检查旧句柄失效，重新连接后核对实例身份。在完整仓库中运行 `python3 -B verification/distributed-profile.py --combined` 即可复测。
+
+在 Linux 上运行 `sh bridge/verification/references.sh` 可以核对跨语言引用。Python、Go、Swift 分别与 Rust 双向传递引用，然后三种语言再两两互调。发布引用的插件通过 TLS 连接中间节点，使用引用的插件通过 WSS 连接中间节点，两条连接都校验双方证书。每个方向都在原连接上卸载并重新启动插件，检查函数能否回调、多个引用看到的对象状态是否一致、两个等待者能否取得同一份异步结果。测试使用同一台机器上的独立进程。
 
 服务之间传递的普通数据、引用和权限各自有边界。例如，跨进程引用和按需建立连接由宿主授予，启用节点发现并不会自动开启它们。
 
