@@ -1313,6 +1313,27 @@ mod tests {
     }
 
     #[test]
+    fn cold_retry_requires_more_matching_clock_replies_than_the_initial_width() {
+        let now = Instant::now();
+        let mean = 10_000_000;
+        let base = 8;
+        for (peak, matched, retry) in [(9, 5, false), (9, 8, false), (11, 8, false), (11, 9, true)]
+        {
+            let mut ramp = Ramp::new(16, mean, now, Some(KEY), Stage::Clock);
+            for i in 0..peak {
+                let elapsed = if i < matched { mean } else { 3 * mean / 2 };
+                ramp.record(peak - i, elapsed, 1000, now, PollProfile::Clock);
+            }
+            assert_eq!(
+                ramp.can_retry_cold(base),
+                retry,
+                "peak={peak}, matched={matched}"
+            );
+            assert!(ramp.history(base).is_none());
+        }
+    }
+
+    #[test]
     fn late_clock_replies_retry_from_cpu_width_without_reusing_history() {
         let pool = cold_pool();
         let now = Instant::now();
