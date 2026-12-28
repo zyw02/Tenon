@@ -947,7 +947,8 @@ fn a_repolled_wait_moves_cancellation_to_the_latest_waker() {
     let mut builder = KernelBuilder::with_service_channels();
     builder
         .register(Manifest::new("p"), move |ctx| {
-            tx.send(ctx.task_scope()?)?;
+            let scope = ctx.task_scope().expect("create test scope");
+            tx.send(scope).expect("test receiver is still live");
             Ok(())
         })
         .unwrap();
