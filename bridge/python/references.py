@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 import inspect
 import json
 import secrets
-import time
+from time import monotonic
 
 from bridge import MAX_BYTES, MAX_PENDING, REFERENCE_GRANT, check, identifier
 
@@ -21,14 +21,20 @@ class Reference:
     """Use a received handle through this call's declared dependency."""
 
     def __init__(self, ctx, handle):
-        _key(handle)
-        self.ctx, self.handle = ctx, handle
+        self._identity, self._grant = _key(handle)
+        self.ctx = ctx
+
+    @property
+    def handle(self):
+        return dict(identity=list(self._identity), grant=list(self._grant))
 
     async def _send(self, method, *args):
         return await self.ctx.call(REFERENCE_GRANT.key, method, self.handle, *args)
 
     async def retain(self):
         child = Reference(self.ctx, await self._send("reserve"))
+        # An unrelated or aliased reply must never be confirmed or released.
+        check(child._identity == self._identity and child._grant != self._grant)
         try:
             await child._send("claim")
         except (Exception, asyncio.CancelledError):
@@ -91,7 +97,7 @@ class Publisher:
         if len(self.grants) + len(self.pending) >= self.capacity:
             # Reservations have a common TTL, hence insertion order is expiry order.
             first = next(iter(self.pending), None)
-            if first is None or time.monotonic() < self.pending[first][1]:
+            if first is None or monotonic() < self.pending[first][1]:
                 raise OverflowError("reference capacity exhausted")
             self._forget(first)
         grant = secrets.token_bytes(16)
@@ -101,7 +107,7 @@ class Publisher:
         if parent is None:
             self._activate(key)
         else:
-            self.pending[key] = parent, time.monotonic() + 30
+            self.pending[key] = parent, monotonic() + 30
             self.grants[parent].add(key)
         return dict(identity=list(identity), grant=list(grant))
 
@@ -218,7 +224,7 @@ class Publisher:
         if key in self.grants:
             return
         _, deadline = self.pending[key]
-        if time.monotonic() >= deadline:
+        if monotonic() >= deadline:
             self._forget(key)
             raise RuntimeError("expired reservation")
         self._forget(key, claiming=True)
@@ -233,7 +239,7 @@ class Publisher:
 
     async def reap_reservation(self, ctx, handle):
         key = _key(handle)
-        if key in self.pending and time.monotonic() >= self.pending[key][1]:
+        if key in self.pending and monotonic() >= self.pending[key][1]:
             self._forget(key)
         return key[1] not in self.tokens
 
