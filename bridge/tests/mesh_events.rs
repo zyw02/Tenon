@@ -1,4 +1,4 @@
-use aios_bridge::{Connection, Node, NodeBuilder, Result};
+use bridge::{Connection, Node, NodeBuilder, Result};
 use plugin_sdk::{
     host::{self, Target},
     prelude::*,

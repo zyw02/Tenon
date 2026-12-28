@@ -1,7 +1,7 @@
 #![cfg(all(feature = "cli", unix))]
 //! A Rust consumer, a CLI node with no business contracts, a Python
 //! formatter, and a second provider in an independent runtime.
-use aios_bridge::{NodeBuilder, Result};
+use bridge::{NodeBuilder, Result};
 use plugin_sdk::{host::Target, prelude::*};
 use serde_json::{Value, json};
 use std::{
@@ -29,12 +29,12 @@ impl Drop for Layout {
 
 async fn exercise(js: Option<PathBuf>) -> Result<()> {
     let root = Layout(std::env::temp_dir().join(format!(
-        "aios-host-test-{}-{}",
+        "host-test-{}-{}",
         std::process::id(),
         js.is_some()
     )));
     fs::DirBuilder::new().mode(0o700).create(&root.0)?;
-    let plan = root.0.join("aios.json");
+    let plan = root.0.join("assembly.json");
     let sock = root.0.join("control.sock");
     let uid = fs::metadata(&root.0)?.uid();
     let lang = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/lang");
@@ -45,9 +45,9 @@ async fn exercise(js: Option<PathBuf>) -> Result<()> {
     };
     let write = |prefix: Option<&str>| {
         let mut rows = vec![
-            json!({"id":"control","name":"aios-bridge/listen","config":{"address":"unix:control.sock","uid":uid,"transit":true}}),
-            json!({"id":"frontend","name":"aios-bridge/spawn","config":{"transit":true,"driver":python("worker.py")}}),
-            json!({"id":"database","name":"aios-bridge/spawn","config":{"transit":true,"driver":database}}),
+            json!({"id":"control","name":"bridge/listen","config":{"address":"unix:control.sock","uid":uid,"transit":true}}),
+            json!({"id":"frontend","name":"bridge/spawn","config":{"transit":true,"driver":python("worker.py")}}),
+            json!({"id":"database","name":"bridge/spawn","config":{"transit":true,"driver":database}}),
             json!({"id":"card","name":"frontend:format","config":"blue"}),
         ];
         if let Some(value) = prefix {
@@ -56,7 +56,7 @@ async fn exercise(js: Option<PathBuf>) -> Result<()> {
         fs::write(&plan, json!({"id":"router","rows":rows}).to_string())
     };
     write(None)?;
-    let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_aios-node"))
+    let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_bridge-node"))
         .env_clear()
         .kill_on_drop(true)
         .args(["run", plan.to_str().unwrap(), "--stdio"])
@@ -154,10 +154,10 @@ trait Check {
 #[tokio::test]
 #[ignore = "set AIOS_NODE to the absolute Node.js executable path"]
 async fn cordis_events_cross_untyped_relay_both_ways() -> Result<()> {
-    use aios_bridge::{NodeConfig, ProductBuilder};
+    use bridge::{NodeConfig, ProductBuilder};
     let program = PathBuf::from(std::env::var_os("AIOS_NODE").ok_or("missing node path")?);
     let worker = |id: &str| {
-        json!({"id":id,"name":"aios-bridge/spawn","config":{"transit":true,
+        json!({"id":id,"name":"bridge/spawn","config":{"transit":true,
         "driver":{"program":program,"args":["verification/mesh-peer.mjs"]}}})
     };
     let config = |color: &str| {
@@ -180,7 +180,7 @@ async fn cordis_events_cross_untyped_relay_both_ways() -> Result<()> {
     let node = app.node().clone();
     let mut state = node.watch("source")?;
     let get = || node.kernel().service::<CheckService>("router");
-    let wait = |s: &aios_bridge::Status, lease| {
+    let wait = |s: &bridge::Status, lease| {
         s.services
             .iter()
             .any(|o| o.key == "check" && o.lease > lease)

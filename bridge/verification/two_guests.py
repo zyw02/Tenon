@@ -55,10 +55,10 @@ def initrd(folder, role, binary, busybox, certs, dsh=None, burst=False, guest=No
         run = ("AIOS_DSH_ROOT=/ /node /bridge/verification/cordis-peer.mjs"
                " --device 192.0.2.1:17443 /cert")
     elif dsh is not None:
-        run = "AIOS_BRIDGE_JS_EVENTS=1 AIOS_BRIDGE_REQUIRE_SKILLS=1 " + run
+        run = "BRIDGE_JS_EVENTS=1 BRIDGE_REQUIRE_SKILLS=1 " + run
     if guest is not None and role == "edge":
         # Static Go service binary and the independently built AIOS TLS adapter.
-        binary = binary.parent.parent / "aios-worker"
+        binary = binary.parent.parent / "bridge-worker"
         shutil.copy(guest, tree / "guest")
         (tree / "worker.json").write_text(json.dumps({
             "id": "edge", "peer": "control", "scope": "device", "address": "tls://192.0.2.1:17443",
@@ -67,7 +67,7 @@ def initrd(folder, role, binary, busybox, certs, dsh=None, burst=False, guest=No
         }))
         run = "/node /worker.json --once && echo PASS edge"
     if burst:
-        run = "AIOS_BRIDGE_BURST=1 " + run
+        run = "BRIDGE_BURST=1 " + run
     shutil.copyfile(binary, tree / "node")
     (tree / "node").chmod(0o755)
     shutil.copy(busybox, tree / "bin/busybox")
@@ -155,8 +155,8 @@ if __name__ == "__main__":
     parser.add_argument("--timeout", type=int, default=140)
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--dsh", type=Path, help="Use a Node.js edge device with the locked DSH dependencies")
-    group.add_argument("--guest",type=Path,help="Use a statically linked AIOS/1 guest behind aios-worker")
+    group.add_argument("--guest",type=Path,help="Use a statically linked bridge/1 guest behind bridge-worker")
     parser.add_argument("--burst", action="store_true", help="verify 1000 concurrent requests and callbacks")
     args = parser.parse_args()
-    with tempfile.TemporaryDirectory(prefix="aios-guests-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="guests-") as tmp:
         demo(args, Path(tmp))

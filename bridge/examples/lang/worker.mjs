@@ -21,6 +21,6 @@ const format = {
     })
   },
 }
-const { AIOS_BRIDGE_ID: id, AIOS_BRIDGE_SCOPE: scope, AIOS_BRIDGE_PEER: peer } = process.env
+const { BRIDGE_ID: id, BRIDGE_SCOPE: scope, BRIDGE_PEER: peer } = process.env
 await serveCordisPeer(Duplex.from({ readable: process.stdin, writable: process.stdout }),
   { id, scope, peer, plugins: { format } })

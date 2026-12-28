@@ -1,6 +1,6 @@
 //! CLI options, the process-local executor, signals and standard output.
 use crate::{console, control};
-use plugin_host::{Host, HostStatus, PluginSource, Result};
+use plugin_host::{HostStartup, HostStatus, PluginSource, Result};
 use serde_json::{Value, json};
 use std::{ffi::OsString, io::Write};
 use tokio::signal::unix::{SignalKind, signal};
@@ -78,10 +78,28 @@ impl Mode {
     }
 
     pub(crate) fn run_with(self, start: impl FnOnce() -> Result<()>) -> Result<()> {
-        tokio::runtime::Builder::new_current_thread()
+        let (source, interactive, endpoint) = match self {
+            Mode::Serve(source) => (source, false, None),
+            Mode::Console(source) => (Some(source), true, None),
+            Mode::Managed(source, endpoint) => (Some(source), false, Some(endpoint)),
+        };
+        let startup = HostStartup::read(source)?;
+        // Synchronous event results can nest calls back into this process.
+        // Only a networked Profile needs workers that can keep polling I/O.
+        #[cfg(feature = "bridge")]
+        let mut runtime = if startup.uses_bridge() {
+            let mut builder = tokio::runtime::Builder::new_multi_thread();
+            builder.worker_threads(2);
+            builder
+        } else {
+            tokio::runtime::Builder::new_current_thread()
+        };
+        #[cfg(not(feature = "bridge"))]
+        let mut runtime = tokio::runtime::Builder::new_current_thread();
+        runtime
             .enable_all()
             .build()?
-            .block_on(serve(self, start))
+            .block_on(serve(startup, interactive, endpoint, start))
     }
 }
 
@@ -97,7 +115,12 @@ fn summary(state: &str, status: HostStatus) -> Value {
            "loaded": status.loaded, "unmapped": status.unmapped})
 }
 
-async fn serve(mode: Mode, start: impl FnOnce() -> Result<()>) -> Result<()> {
+async fn serve(
+    startup: HostStartup,
+    interactive: bool,
+    mut endpoint: Option<control::Endpoint>,
+    start: impl FnOnce() -> Result<()>,
+) -> Result<()> {
     // Install listeners before activation so a stop during startup cannot
     // interrupt a partially published assembly.
     let mut interrupt = signal(SignalKind::interrupt())?;
@@ -110,12 +133,7 @@ async fn serve(mode: Mode, start: impl FnOnce() -> Result<()>) -> Result<()> {
             _ = terminate.recv() => {},
         }
     };
-    let (source, interactive, mut endpoint) = match mode {
-        Mode::Serve(source) => (source, false, None),
-        Mode::Console(source) => (Some(source), true, None),
-        Mode::Managed(source, endpoint) => (Some(source), false, Some(endpoint)),
-    };
-    let mut host = Host::start(source).await?;
+    let mut host = startup.start().await?;
     let outcome = if interactive {
         console::serve(&mut host, stop).await
     } else {

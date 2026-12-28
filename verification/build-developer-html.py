@@ -21,6 +21,7 @@ BUNDLE = [
                  ("release-api", "内置构建与接口范围"),
                  ("dylib-api", "动态库构建与接口边界"))),
     ("专题参考", (("protocol", "跨进程服务调用与错误处理"),
+                 ("distributed-routing", "实例发现与定向调用"),
                  ("channels", "插件并发控制"),
                  ("compatibility", "Cordis 兼容范围"),
                  ("quickstart", "Rust 插件快速入门"),
@@ -78,10 +79,10 @@ def ctx_overview(source):
         raise ValueError("Missing ctx chapter index")
     overview = [
         '<a id="ctx-methods"></a>', '', '## ctx 方法总表', '',
-        f'内置插件和动态库插件共用 **{len(rows)} 个方法**。点击方法名查看签名、调用条件和示例。',
+        f'共列出 **{len(rows)} 个方法**。仅限常驻 Rust 插件的方法已单独标明。点击方法名查看签名、调用条件和示例。',
         '', '| 序号 | 方法 | 用途 | 分类 | 可用阶段 |', '|---|---|---|---|---|',
         *rows, '',
-        '按方法名统计，同一方法在多个阶段只计一次。`ctx.get` 由 `Get` 提供，'
+        '按方法名统计，同一方法在多个阶段只计一次。`ctx.get` 由 `Get` 提供，实例发现和定向调用由 `RoutingExt` 提供。'
         '服务契约生成的专用方法不计入总数。', '', marker,
     ]
     return source.replace(marker, "\n".join(overview))

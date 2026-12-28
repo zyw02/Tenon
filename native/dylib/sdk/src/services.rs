@@ -18,6 +18,51 @@ use std::{
 use tokio::sync::{mpsc, oneshot};
 
 pub type StartResult = Result<()>;
+
+// Keep the normal image Result<T, String> on .await. The same lazy future
+// can instead yield the owned failure by calling .classified() before await.
+// No per-client "last error", task-local state, extra box or second send.
+use crate::routing::{Classified, Failure, FailureKind};
+pub type ClassifiedPending<'a> = Pin<Box<dyn Future<Output = Classified<Value>> + Send + 'a>>;
+
+pin_project_lite::pin_project! {
+    #[must_use = "a service request does nothing until polled"]
+    pub struct Response<F> {
+        #[pin]
+        inner: F,
+    }
+}
+impl<F> Response<F> {
+    #[doc(hidden)]
+    pub fn new(inner: F) -> Self {
+        Self { inner }
+    }
+
+    /// Resolve this exact operation with a typed failure instead of a string.
+    pub fn classified(self) -> F {
+        self.inner
+    }
+}
+impl<T, F: Future<Output = Classified<T>>> Future for Response<F> {
+    type Output = Result<T>;
+    fn poll(
+        self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Self::Output> {
+        self.project().inner.poll(cx).map_err(String::from)
+    }
+}
+
+#[doc(hidden)]
+pub trait ReturnValue {
+    type Value;
+}
+impl<T> ReturnValue for Result<T> {
+    type Value = T;
+}
+#[doc(hidden)]
+pub type Detailed<R> = Classified<<R as ReturnValue>::Value>;
+
 pub type Pending<'a> = Pin<Box<dyn Future<Output = Result<Value>> + Send + 'a>>;
 #[doc(hidden)]
 pub fn encode(value: impl Serialize) -> Result<Value> {
@@ -35,6 +80,8 @@ pub struct Shape {
     pub version: String,
     pub methods: BTreeMap<String, u8>,
     pub signatures: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub affinity: BTreeSet<String>,
 }
 impl Shape {
     pub(crate) fn binding<S: Contract>(name: &'static str) -> Result<Self> {
@@ -47,6 +94,7 @@ impl Shape {
             key: S::KEY.into(),
             version: S::VERSION.into(),
             methods: S::METHODS.iter().map(|&(k, v)| (k.into(), v)).collect(),
+            affinity: S::AFFINITY_METHODS.iter().map(|m| (*m).into()).collect(),
             signatures: S::SIGNATURES
                 .iter()
                 .map(|&(k, v)| (k.into(), v.into()))
@@ -271,15 +319,44 @@ pub trait Dispatch: Send + Sync {
     -> Pending<'a>;
 }
 pub trait Contract {
+    // Author-defined traits already have their own retained section. An SDK
+    // trait is linked into an image only where its manifest names the type.
+    #[doc(hidden)]
+    const SHARED_RECORD: &'static str = "";
     const KEY: &'static str;
     const VERSION: &'static str;
     const METHODS: &'static [(&'static str, u8)];
+    const AFFINITY_METHODS: &'static [&'static str] = &[];
     const SIGNATURES: &'static [(&'static str, &'static str)];
     const SCOPED_MIXINS: &'static [&'static str] = &[];
     type Implementation;
     type Client<'a>;
     fn erase(value: Self::Implementation) -> Box<dyn Dispatch>;
     fn client(client: Client<'_>) -> Self::Client<'_>;
+}
+
+// Called only in a generated const initializer. PartialEq on string slices
+// is not const on the supported compiler. Compare the full encoded record,
+// so two incompatible shapes with the same key cannot hide each other.
+#[doc(hidden)]
+pub const fn shared_record(records: &[&'static str], index: usize) -> &'static str {
+    let record = records[index];
+    let bytes = record.as_bytes();
+    let mut i = 0;
+    while !bytes.is_empty() && i < index {
+        let prior = records[i].as_bytes();
+        if prior.len() == bytes.len() {
+            let mut j = 0;
+            while j < bytes.len() && prior[j] == bytes[j] {
+                j += 1;
+            }
+            if j == bytes.len() {
+                return "";
+            }
+        }
+        i += 1;
+    }
+    record
 }
 
 pub(crate) fn checked_dispatch<S: Contract>(value: S::Implementation) -> Result<Box<dyn Dispatch>> {
@@ -307,7 +384,7 @@ pub enum Invocation {
         service: String,
         method: Operation<String>,
         payload: Value,
-        result: oneshot::Sender<Result<Value>>,
+        result: oneshot::Sender<Classified<Value>>,
     },
     Mount {
         scopes: Scopes,
@@ -321,6 +398,8 @@ pub enum Invocation {
 pub enum Operation<T> {
     Typed(T),
     Member(T, usize),
+    Routed(T, crate::routing::Selection),
+    Route(crate::routing::Query),
     Describe,
     Call(T),
 }
@@ -329,6 +408,8 @@ impl Operation<&str> {
         match self {
             Self::Typed(method) => Operation::Typed(method.into()),
             Self::Member(method, index) => Operation::Member(method.into(), index),
+            Self::Routed(method, selection) => Operation::Routed(method.into(), selection),
+            Self::Route(query) => Operation::Route(query),
             Self::Describe => Operation::Describe,
             Self::Call(method) => Operation::Call(method.into()),
         }
@@ -506,7 +587,7 @@ impl Source<'_> {
         op: Operation<&'a str>,
         value: Value,
         alias: Option<&'static str>,
-    ) -> Pending<'a> {
+    ) -> ClassifiedPending<'a> {
         match self {
             Source::Call(ctx) => Box::pin(ctx.request(key, op, value, alias)),
             Source::Setup(ctx) => {
@@ -524,18 +605,26 @@ impl Source<'_> {
         }
     }
 }
-pub struct Client<'a>(Source<'a>, Cow<'static, str>, Option<usize>);
-impl Client<'_> {
+pub struct Client<'a>(
+    Source<'a>,
+    Cow<'static, str>,
+    Option<usize>,
+    Option<crate::routing::Selection>,
+);
+impl<'a> Client<'a> {
+    pub(crate) fn routed(
+        ctx: &'a Ctx<'_, Call>,
+        key: Cow<'static, str>,
+        selection: crate::routing::Selection,
+    ) -> Self {
+        Self(Source::Call(ctx), key, None, Some(selection))
+    }
     // Keep Tokio's TLS access and the channel future in the resident SDK.
     // Returning an opaque async fn here would move its poll code into each
     // optimised image, making it ineligible for a shared owner.
     #[doc(hidden)]
     #[inline(never)]
-    pub fn request(
-        &self,
-        method: &'static str,
-        payload: Value,
-    ) -> Pin<Box<dyn Future<Output = Result<Value>> + Send + '_>> {
+    pub fn request(&self, method: &'static str, payload: Value) -> ClassifiedPending<'_> {
         self.request_alias(method, payload, None)
     }
     #[doc(hidden)]
@@ -545,10 +634,11 @@ impl Client<'_> {
         method: &'static str,
         payload: Value,
         alias: Option<&'static str>,
-    ) -> Pending<'_> {
-        let op = match self.2 {
-            Some(index) => Operation::Member(method, index),
-            None => Operation::Typed(method),
+    ) -> ClassifiedPending<'_> {
+        let op = match (&self.3, self.2) {
+            (Some(selection), _) => Operation::Routed(method, selection.clone()),
+            (_, Some(index)) => Operation::Member(method, index),
+            _ => Operation::Typed(method),
         };
         self.0.request(&self.1, op, payload, alias)
     }
@@ -558,14 +648,18 @@ impl Client<'_> {
 pub struct NamedClient<'a>(Source<'a>, String);
 impl NamedClient<'_> {
     #[inline(never)]
-    pub fn describe(&self) -> Pending<'_> {
-        self.0
-            .request(&self.1, Operation::Describe, Value::Null, None)
+    pub fn describe(&self) -> Response<ClassifiedPending<'_>> {
+        Response::new(
+            self.0
+                .request(&self.1, Operation::Describe, Value::Null, None),
+        )
     }
     #[inline(never)]
-    pub fn call<'a>(&'a self, method: &'a str, payload: Value) -> Pending<'a> {
-        self.0
-            .request(&self.1, Operation::Call(method), payload, None)
+    pub fn call<'a>(&'a self, method: &'a str, payload: Value) -> Response<ClassifiedPending<'a>> {
+        Response::new(
+            self.0
+                .request(&self.1, Operation::Call(method), payload, None),
+        )
     }
 }
 
@@ -599,20 +693,43 @@ impl Ctx<'_, Call> {
         };
         Ok(present.then(|| NamedClient(Source::Call(self), key.to_owned())))
     }
-    async fn request(
+    pub(crate) async fn request(
         &self,
         key: &str,
         method: Operation<&str>,
         payload: Value,
         alias: Option<&str>,
-    ) -> Result<Value> {
+    ) -> Classified<Value> {
         let options = self.2.options(key, alias)?;
         let View::Owner(path, _, scopes) = &self.0 else {
             return self.portal()?.service(key, method, payload, options).await;
         };
-        if matches!(method, Operation::Typed(_)) && !path.visible(scopes, key)? {
-            return Err(format!("unavailable service {key}"));
+        if matches!(method, Operation::Typed(_) | Operation::Routed(..))
+            && !path.visible(scopes, key)?
+        {
+            return Err(format!("unavailable service {key}").into());
         }
+        // Losing a queue sender is a definite non-submission. Once sent,
+        // dropping the reply cannot establish that a mutation didn't run.
+        use crate::routing::Query;
+        let read_only = matches!(
+            method,
+            Operation::Describe
+                | Operation::Route(Query::Instances | Query::Watch | Query::Lookup | Query::State)
+        );
+        let interrupted = |submitted: bool| Failure {
+            kind: if crate::receipt::uncertain(submitted, read_only) {
+                FailureKind::OutcomeUnknown
+            } else {
+                FailureKind::Cancelled
+            },
+            message: if submitted {
+                "parent call ended"
+            } else {
+                "parent call cancelled"
+            }
+            .into(),
+        };
         let (result, rx) = oneshot::channel();
         path.tx
             .as_ref()
@@ -627,8 +744,8 @@ impl Ctx<'_, Call> {
                 result,
             })
             .await
-            .map_err(|_| "parent call cancelled")?;
-        rx.await.map_err(|_| "parent call ended")?
+            .map_err(|_| interrupted(false))?;
+        rx.await.map_err(|_| interrupted(true))?
     }
 }
 impl Ctx<'_, Call> {
@@ -642,7 +759,12 @@ impl Ctx<'_, Call> {
     }
     #[doc(hidden)]
     pub fn service<S: Contract>(&self) -> S::Client<'_> {
-        S::client(Client(Source::Call(self), Cow::Borrowed(S::KEY), None))
+        S::client(Client(
+            Source::Call(self),
+            Cow::Borrowed(S::KEY),
+            None,
+            None,
+        ))
     }
     pub fn get_named<S: Contract>(&self, name: &'static str) -> Result<Option<S::Client<'_>>> {
         let key = named(S::KEY, name)?;
@@ -650,7 +772,7 @@ impl Ctx<'_, Call> {
             View::Owner(path, _, scopes) => path.visible(scopes, &key)?,
             _ => self.portal()?.visible(&key)?,
         };
-        Ok(present.then(|| S::client(Client(Source::Call(self), Cow::Owned(key), None))))
+        Ok(present.then(|| S::client(Client(Source::Call(self), Cow::Owned(key), None, None))))
     }
     pub fn get_group<S: Contract>(&self, name: &'static str) -> Result<Vec<S::Client<'_>>> {
         let key = named(S::KEY, name)?;
@@ -670,7 +792,14 @@ impl Ctx<'_, Call> {
             _ => self.portal()?.group(&key)?,
         };
         Ok((0..count)
-            .map(|index| S::client(Client(Source::Call(self), Cow::Borrowed(key), Some(index))))
+            .map(|index| {
+                S::client(Client(
+                    Source::Call(self),
+                    Cow::Borrowed(key),
+                    Some(index),
+                    None,
+                ))
+            })
             .collect())
     }
 }
@@ -713,7 +842,12 @@ impl Ctx<'_, crate::Cleanup> {
     }
     #[doc(hidden)]
     pub fn service<S: Contract>(&self) -> S::Client<'_> {
-        S::client(Client(Source::Cleanup(self), Cow::Borrowed(S::KEY), None))
+        S::client(Client(
+            Source::Cleanup(self),
+            Cow::Borrowed(S::KEY),
+            None,
+            None,
+        ))
     }
     pub fn get_named<S: Contract>(&self, name: &'static str) -> Result<Option<S::Client<'_>>> {
         let key = named(S::KEY, name)?;
@@ -722,7 +856,7 @@ impl Ctx<'_, crate::Cleanup> {
         };
         Ok(path
             .visible(&vec![], &key)?
-            .then(|| S::client(Client(Source::Cleanup(self), Cow::Owned(key), None))))
+            .then(|| S::client(Client(Source::Cleanup(self), Cow::Owned(key), None, None))))
     }
     pub fn get_group<S: Contract>(&self, name: &'static str) -> Result<Vec<S::Client<'_>>> {
         let key = named(S::KEY, name)?;
@@ -741,6 +875,7 @@ impl Ctx<'_, crate::Cleanup> {
                     Source::Cleanup(self),
                     Cow::Borrowed(key),
                     Some(index),
+                    None,
                 ))
             })
             .collect())
@@ -780,7 +915,12 @@ impl Ctx<'_, Setup> {
     }
     #[doc(hidden)]
     pub fn service<S: Contract>(&self) -> S::Client<'_> {
-        S::client(Client(Source::Setup(self), Cow::Borrowed(S::KEY), None))
+        S::client(Client(
+            Source::Setup(self),
+            Cow::Borrowed(S::KEY),
+            None,
+            None,
+        ))
     }
     fn startup_visible(&self, key: &str) -> Result<bool> {
         if self.shadowed(key) {
@@ -817,7 +957,7 @@ impl Ctx<'_, Setup> {
         let key = named(S::KEY, name)?;
         let present = self.startup_path()?.visible(&vec![], &key)?;
         Ok((present && !self.shadowed(&key))
-            .then(|| S::client(Client(Source::Setup(self), Cow::Owned(key), None))))
+            .then(|| S::client(Client(Source::Setup(self), Cow::Owned(key), None, None))))
     }
     pub fn get_group<S: Contract>(&self, name: &'static str) -> Result<Vec<S::Client<'_>>> {
         let key = named(S::KEY, name)?;
@@ -832,7 +972,14 @@ impl Ctx<'_, Setup> {
             return Ok(Vec::new());
         }
         Ok((0..count)
-            .map(|index| S::client(Client(Source::Setup(self), Cow::Borrowed(key), Some(index))))
+            .map(|index| {
+                S::client(Client(
+                    Source::Setup(self),
+                    Cow::Borrowed(key),
+                    Some(index),
+                    None,
+                ))
+            })
             .collect())
     }
     pub fn config_text(&self) -> String {
@@ -1142,7 +1289,7 @@ macro_rules! export_services {
         #[used]
         #[unsafe(link_section = ".aios.contracts")]
         #[unsafe(no_mangle)]
-        pub static AIOS_SERVICE_CONTRACTS: [u8; 9] = *b"\0aios.v1\0";
+        pub static AIOS_SERVICE_CONTRACTS: [u8; 9] = *b"\0aios.v2\0";
         #[used]
         #[unsafe(link_section = ".aios.rustabi")]
         #[unsafe(no_mangle)]
@@ -1197,5 +1344,151 @@ mod tests {
         );
         assert_eq!(ConfigFormat::Text.decode::<usize>("123").unwrap(), 123);
         assert!(ConfigFormat::Text.decode::<Value>("broken").is_err());
+    }
+}
+
+#[cfg(test)]
+mod receipt_tests {
+    use super::*;
+    use crate::routing::{InstanceId, Query, Selection};
+    use std::task::{Context, Poll, Waker};
+
+    fn path(tx: mpsc::Sender<Invocation>) -> ReturnPath {
+        ReturnPath {
+            info: crate::view::CallInfo {
+                instance: crate::InstanceId {
+                    owner: "fixture",
+                    scope: "scope".into(),
+                    revision: 1,
+                    token: Arc::new(()),
+                },
+                caller: None,
+                request_id: None,
+                revision: None,
+                replica: 0,
+                deadline: None,
+                tags: None,
+                issuer: None,
+                principal: None,
+                binding: None,
+            },
+            tx: Some(tx),
+            bindings: vec![("data".into(), true)],
+            cancellation: None,
+            groups: vec![],
+            discovered: vec![],
+            control: None,
+        }
+    }
+
+    fn request_context(path: &ReturnPath) -> Ctx<'_, Call> {
+        Ctx(
+            View::Owner(path, None, vec![]),
+            std::marker::PhantomData,
+            Default::default(),
+        )
+    }
+
+    #[test]
+    fn failed_enqueue_and_dropped_receipt_have_distinct_meanings() {
+        let task = &mut Context::from_waker(Waker::noop());
+        for (operation, submitted, expected) in [
+            (
+                Operation::Route(Query::Claim),
+                false,
+                FailureKind::Cancelled,
+            ),
+            (
+                Operation::Route(Query::Claim),
+                true,
+                FailureKind::OutcomeUnknown,
+            ),
+            (
+                Operation::Route(Query::Release),
+                true,
+                FailureKind::OutcomeUnknown,
+            ),
+            (
+                Operation::Route(Query::Lookup),
+                true,
+                FailureKind::Cancelled,
+            ),
+            (Operation::Route(Query::Watch), true, FailureKind::Cancelled),
+            (Operation::Route(Query::State), true, FailureKind::Cancelled),
+            (
+                Operation::Route(Query::PrepareHandoff),
+                false,
+                FailureKind::Cancelled,
+            ),
+            (
+                Operation::Route(Query::CommitHandoff),
+                false,
+                FailureKind::Cancelled,
+            ),
+            (
+                Operation::Route(Query::PrepareHandoff),
+                true,
+                FailureKind::OutcomeUnknown,
+            ),
+            (
+                Operation::Route(Query::CommitHandoff),
+                true,
+                FailureKind::OutcomeUnknown,
+            ),
+            (Operation::Typed("write"), true, FailureKind::OutcomeUnknown),
+            (
+                Operation::Routed("write", Selection::At(InstanceId::from_host("old".into()))),
+                true,
+                FailureKind::OutcomeUnknown,
+            ),
+        ] {
+            let (tx, mut rx) = mpsc::channel(1);
+            let path = path(tx);
+            let view = request_context(&path);
+            let mut request = std::pin::pin!(view.request("data", operation, Value::Null, None));
+            if submitted {
+                assert!(request.as_mut().poll(task).is_pending());
+                drop(rx.try_recv().unwrap());
+            }
+            drop(rx);
+            let Poll::Ready(Err(failure)) = request.as_mut().poll(task) else {
+                panic!("missing interruption");
+            };
+            assert_eq!(failure.kind, expected);
+        }
+    }
+
+    #[test]
+    fn concurrent_requests_keep_their_own_tags_even_with_identical_messages() {
+        let (tx, mut rx) = mpsc::channel(2);
+        let path = path(tx);
+        let view = request_context(&path);
+        let mut a = std::pin::pin!(view.instances("data").classified());
+        let mut b = std::pin::pin!(view.instances("data").classified());
+        let task = &mut Context::from_waker(Waker::noop());
+        assert!(a.as_mut().poll(task).is_pending());
+        assert!(b.as_mut().poll(task).is_pending());
+        let [
+            Invocation::Request { result: first, .. },
+            Invocation::Request { result: second, .. },
+        ] = [rx.try_recv().unwrap(), rx.try_recv().unwrap()]
+        else {
+            panic!("missing calls");
+        };
+        let message = "remote execution outcome unknown";
+        second.send(Err(message.into())).unwrap();
+        first
+            .send(Err(Failure {
+                kind: FailureKind::OutcomeUnknown,
+                message: message.into(),
+            }))
+            .unwrap();
+        assert!(
+            matches!(a.as_mut().poll(task), Poll::Ready(Err(e)) if e.kind == FailureKind::OutcomeUnknown)
+        );
+        assert!(
+            matches!(b.as_mut().poll(task), Poll::Ready(Err(e)) if e.kind == FailureKind::Other)
+        );
+        assert!(rx.try_recv().is_err());
     }
 }

@@ -2,14 +2,14 @@
   "id": "router",
   "rows": [
     {
-      "id": "database", "name": "aios-bridge/spawn",
+      "id": "database", "name": "bridge/spawn",
       "config": {
         "transit": true,
         "driver": {"program": "/usr/bin/python3", "args": ["-ISB", "lang/lookup.py"]}
       }
     },
     {
-      "id": "frontend", "name": "aios-bridge/spawn",
+      "id": "frontend", "name": "bridge/spawn",
       "config": {
         "transit": true,
         "driver": {"program": "/usr/bin/python3", "args": ["-ISB", "lang/worker.py"]}

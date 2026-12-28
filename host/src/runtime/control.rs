@@ -179,7 +179,7 @@ impl Host {
         let maps = fs::read_to_string("/proc/self/maps")?;
         let inodes: BTreeSet<_> = maps
             .lines()
-            .filter(|line| line.contains("/memfd:aios-rust-"))
+            .filter(|line| line.contains("/memfd:plugin-rust-"))
             .filter_map(|line| line.split_whitespace().nth(4)?.parse::<u64>().ok())
             .collect();
         let mapped = stats
@@ -198,31 +198,43 @@ impl Host {
         let ProcessTasks { threads, children } = process_tasks(Path::new("/proc"))?;
         let shared_workers = threads
             .iter()
-            .filter(|name| name.starts_with("aios-dylib-"))
+            .filter(|name| name.starts_with("plugin-dylib-"))
             .count();
         let dedicated_workers = threads
             .iter()
             .filter(|name| {
-                name.strip_prefix("aios-rust-")
+                name.strip_prefix("plugin-rust-")
                     .is_some_and(|serial| serial.parse::<u64>().is_ok())
             })
             .count();
         let workers = shared_workers + dedicated_workers;
-        let status = json!({"pid":std::process::id(),"children":children,"children_scan_ok":children.is_some(),
+        let mut status = json!({"pid":std::process::id(),"children":children,"children_scan_ok":children.is_some(),
             "threads":threads,"workers":workers,"selected":selected,
             "shared_workers":shared_workers,"dedicated_workers":dedicated_workers,
             "mapped":mapped,"proc_inodes":inodes,"unmapped":stats.unmapped,"bytes":stats.bytes});
+        if let Some(resources) = self.kernel.execution_resources() {
+            let load = resources.load;
+            status["execution"] = json!({
+                "blockingWorkers": resources.blocking_limit,
+                "queueCapacity": resources.queue_capacity, "queueBytes": resources.queue_bytes,
+                "threads": load.blocking_threads, "peak": load.peak_blocking,
+                "active": load.active_blocking, "queued": load.queued_blocking,
+                "queuedBytes": resources.queued_blocking_bytes, "rejected": load.total.rejected,
+            });
+        }
         #[cfg(feature = "examples")]
-        let status = {
-            let mut value = status;
-            value["catalog"] = json!(
+        {
+            status["catalog"] = json!(
                 self.kernel
                     .service::<CatalogService>(self.scope())
                     .is_some()
             );
-            value["report"] = json!(self.kernel.service::<ReportService>(self.scope()).is_some());
-            value
-        };
+            status["report"] = json!(self.kernel.service::<ReportService>(self.scope()).is_some());
+        }
+        #[cfg(feature = "bridge")]
+        if let super::Engine::Network(running) = &self.kernel {
+            status["bridge"] = running.diagnostics();
+        }
         Ok(status)
     }
     /// Handle one trusted local control request without reading stdin or
@@ -244,6 +256,11 @@ impl Host {
         match cmd.split_whitespace().collect::<Vec<_>>().as_slice() {
             ["services"] => Ok(json!({"services":self.services()})),
             ["status"] => self.diagnostics(),
+            #[cfg(feature = "bridge")]
+            ["retire", pool, instance] => match &self.kernel {
+                super::Engine::Network(running) => running.retire(pool, instance).await,
+                _ => Err("retire requires a bridge export".into()),
+            },
             ["load", name] => {
                 let result = self.load(name).await?;
                 let mut reply = json!({"replaced":result.replaced, "selected":result.selected, "state":self.diagnostics()?});
@@ -261,7 +278,7 @@ impl Host {
                 let approval = approved(&source.directory, name)?;
                 let profile = Profile::read(&source.directory, &source.profile)?;
                 let id = profile.slot(&approval.description.name)?;
-                let grants = profile.0[id].grants(&approval);
+                let grants = profile.rows[id].grants(&approval);
                 self.contracts.preview(
                     id,
                     approval.description,
@@ -305,7 +322,7 @@ impl Host {
                 Ok(json!({"result":value}))
             }
             _ => Err(
-                "use status, services, call SERVICE METHOD JSON, manifest NAME, load NAME, remove PLUGIN or stop"
+                "use status, services, call SERVICE METHOD JSON, manifest NAME, load NAME, remove PLUGIN, retire POOL INSTANCE or stop"
                     .into(),
             ),
         }
@@ -320,7 +337,7 @@ mod tests {
     #[test]
     fn task_names_preserve_whitespace_and_tolerate_truncated_utf8() {
         assert_eq!(task_name(b"worker-\xe4\xb8\n"), "worker-\u{fffd}");
-        assert_eq!(task_name(b" aios-rust-1 \n"), " aios-rust-1 ");
+        assert_eq!(task_name(b" plugin-rust-1 \n"), " plugin-rust-1 ");
         assert_eq!(task_name(b"worker\n\n"), "worker\n");
     }
 
@@ -415,7 +432,7 @@ mod tests {
             fs::create_dir(&parent)?;
             let thread = parent.join("task").join(outer.to_string());
             fs::create_dir_all(&thread)?;
-            fs::write(thread.join("comm"), "aios-dylib-1\n")?;
+            fs::write(thread.join("comm"), "plugin-dylib-1\n")?;
             fs::write(parent.join("stat"), format!("{outer} (host) S 1 0"))?;
             symlink(outer.to_string(), root.join("self"))?;
             for (pid, parent) in [(outer + 1, outer), (outer + 2, local)] {
@@ -451,7 +468,7 @@ mod tests {
         );
         for incomplete in [filtered, masked, invalid] {
             assert!(incomplete.children.is_none());
-            assert_eq!(incomplete.threads, ["aios-dylib-1"]);
+            assert_eq!(incomplete.threads, ["plugin-dylib-1"]);
         }
         Ok(())
     }

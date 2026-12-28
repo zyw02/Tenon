@@ -137,7 +137,7 @@ fn real_arc_and_loader_reference_outlive_withdrawal_without_false_success() {
         .map(|e| e.path())
         .find(|p| {
             fs::metadata(p).is_ok_and(|m| m.ino() == inode)
-                && fs::read_link(p).is_ok_and(|s| s.to_string_lossy().contains("aios-rust-"))
+                && fs::read_link(p).is_ok_and(|s| s.to_string_lossy().contains("plugin-rust-"))
         })
         .unwrap();
     let file = CString::new(path.to_str().unwrap()).unwrap();

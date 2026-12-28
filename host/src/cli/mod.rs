@@ -29,6 +29,7 @@ Build in a trusted source workspace
   rebuild-host                           replace the executable only if the ABI matches
   sdk-id                                 print the local SDK compatibility ID
   build NAME [--src FILE] [--dist DIR]   compile a Rust file or Cargo.toml into dist/NAME
+  build NAME --standard [--dist DIR]     build the plugin shipped in the prepared kit
 
 Configure and install
   profile NAME [--file FILE]             show or import a profile for future loads
@@ -40,6 +41,7 @@ Run
   console                                run with commands on stdin
   status | services | manifest NAME      inspect the running process
   load NAME | remove ID                  activate, replace or withdraw a plugin
+  retire POOL INSTANCE                   seal one handoff-enabled export and report bindings
   call SERVICE METHOD JSON               invoke a service
   stop                                   shut down the running process
 
@@ -212,18 +214,17 @@ pub(crate) fn run() -> Result<()> {
         "dev" => return dev::run(&home, args.0),
         "build" => {
             let src = args.option("--src")?.map(PathBuf::from);
+            let standard = args.take("--standard");
             let dist = args.option("--dist")?.unwrap_or_else(|| "dist".into());
             let name = args.name()?;
             let _kit = ready_kit(&home)?;
-            return package::build(
-                &home,
-                name,
-                &match src {
-                    Some(src) => src,
-                    None => package::source(name)?,
-                },
-                Path::new(&dist),
-            );
+            let source = match (standard, src) {
+                (true, Some(_)) => return Err("--standard cannot be combined with --src".into()),
+                (true, None) => package::standard(&home, name)?,
+                (false, Some(src)) => src,
+                (false, None) => package::source(name)?,
+            };
+            return package::build(&home, name, &source, Path::new(&dist));
         }
         _ => (),
     }
@@ -272,13 +273,14 @@ pub(crate) fn run() -> Result<()> {
             let _kit = ready_kit(&home)?;
             process::Mode::from_profile(&directory, &selected, command == "console")?.run()
         }
-        "status" | "services" | "stop" | "manifest" | "load" | "remove" | "call" => {
+        "status" | "services" | "stop" | "manifest" | "load" | "remove" | "call" | "retire" => {
             let dev = args.take("--dev");
             if dev && (explicit_directory || explicit_profile) {
                 return Err("--dev cannot be combined with --plugins or --profile".into());
             }
             let n = match command.as_str() {
                 "load" | "manifest" | "remove" => 1,
+                "retire" => 2,
                 "call" => 3,
                 _ => 0,
             };

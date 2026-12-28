@@ -41,7 +41,25 @@ async fn configured_hosts_validate_admission_and_stop_independently() -> Result<
     assert!(Host::start(Some(open("test")?)).await.is_err());
     fs::write(&path, r#"[{"id":"a","name":"missing","disabled":true}]"#)?;
     let mut a = Host::start(Some(open("test")?)).await?;
+    assert!(a.diagnostics()?.get("execution").is_none());
+    // Host-wide limits are independent of Bridge and take effect only at startup.
+    fs::write(
+        &path,
+        r#"{"plugins":[],"execution":{"blockingWorkers":2,"queueCapacity":0,"queueBytes":12}}"#,
+    )?;
+    assert!(PluginSource::check_profile(&dir.0, "test").is_err());
+    fs::write(
+        &path,
+        r#"{"plugins":[{"id":"a","name":"missing","disabled":true}],
+        "execution":{"blockingWorkers":2,"queueCapacity":3,"queueBytes":4096}}"#,
+    )?;
     let mut b = Host::start(Some(open("test")?)).await?;
+    let budget = &b.diagnostics()?["execution"];
+    assert_eq!(budget["blockingWorkers"], 2);
+    assert_eq!(budget["queueCapacity"], 3);
+    assert_eq!(budget["queueBytes"], 4096);
+    assert_eq!(budget["threads"], 0);
+    assert!(a.diagnostics()?.get("execution").is_none());
     assert!(a.load("../missing").await.is_err());
     assert!(a.load("missing").await.is_err());
     a.shutdown().await?;
@@ -66,6 +84,51 @@ async fn configured_hosts_validate_admission_and_stop_independently() -> Result<
             .is_empty()
     );
     b.shutdown().await
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn diagnostics_observe_both_live_threads_and_children() -> Result<()> {
+    use std::process::{Command, Stdio};
+
+    let mut host = Host::start(None).await?;
+    let raw = fs::read("/proc/thread-self/comm")?;
+    let this_thread = String::from_utf8_lossy(raw.strip_suffix(b"\n").unwrap_or(&raw));
+    // Keep one real child alive until the snapshot is taken. Waiting closes
+    // our pipe so cat exits even if collecting the diagnostics failed.
+    let child = Command::new("cat")
+        .args(["/proc/self/stat", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let snapshot = host.diagnostics();
+    let output = child.wait_with_output()?;
+    assert!(output.status.success());
+    host.shutdown().await?;
+    let snapshot = snapshot?;
+    assert!(
+        snapshot["threads"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t == this_thread.as_ref())
+    );
+    // Child::id() can refer to a different PID namespace than this procfs.
+    // An incomplete scan has an explicit null result, never an empty list.
+    if snapshot["children_scan_ok"].as_bool().unwrap() {
+        let stat = String::from_utf8_lossy(&output.stdout);
+        let pid = stat.split_whitespace().next().unwrap();
+        assert!(
+            snapshot["children"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|p| p == pid)
+        );
+    } else {
+        assert!(snapshot["children"].is_null());
+    }
+    Ok(())
 }
 
 /// The driver compiles two SDK plugins and compares the linked ABI with the

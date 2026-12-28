@@ -10,7 +10,7 @@ HERE = Path(__file__).resolve().parent
 import lab
 
 
-def exercise(work):
+def build_test(work, name):
     sdk = lab.check_sdk()
     lab.require(sdk["contract"] is None, "run kernel prepare first")
     # An application must use its own matching build of the ABI. Never load a
@@ -29,14 +29,19 @@ def exercise(work):
     env.pop("CARGO_ENCODED_RUSTFLAGS", None)
     output = sp.check_output([
         "cargo", "test", "--locked", "--offline", "--release", "--no-run", "--message-format=json",
-        "-p", "plugin-host", "--test", "embedding",
+        "-p", "plugin-host", "--test", name,
     ], cwd=lab.ROOT, env=env, text=True)
     artifacts = [json.loads(line) for line in output.splitlines()]
     abi, = [Path(f) for row in artifacts for f in row.get("filenames", [])
             if Path(f).name == lab.ABI.name]
     lab.require(lab.sha(abi) == sdk["abi"], "different ABI build in the test executable")
     executable, = [row["executable"] for row in artifacts
-                   if row.get("executable") and row["target"]["name"] == "embedding"]
+                   if row.get("executable") and row["target"]["name"] == name]
+    return executable
+
+
+def exercise(work):
+    executable = build_test(work, "embedding")
     images = work / "plugins"
     lab.write_profile(images, [{"id": "site-provider", "name": "provider-v1", "disabled": True}], "embedded")
     for name in ("provider-v1", "provider-v2"):

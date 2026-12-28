@@ -17,6 +17,9 @@ from evidence import Report, slug
 ROOT = Path(__file__).resolve().parents[1]
 EFFECTS = "effects_are_private_until_commit_and_withdraw_only_their_own_contribution"
 BASE_CASES = [
+    ("1. finish cleanup without waking the waiting host", "runtime/reaper.rs",
+     "scope.event_waits.wake_retirement(&mut wakes);", "let _ = &mut wakes;",
+     "an_explicit_collector_waits_for_another_cleanup_owner_only_within_budget"),
     ("1. ignore a running collector", "runtime/reaper.rs",
      "&& !budget.is_zero() && state.owner != Some(me)", "&& budget.is_zero() && state.owner != Some(me)",
      "an_explicit_collector_waits_for_another_cleanup_owner_only_within_budget"),
@@ -46,6 +49,9 @@ BASE_CASES = [
 ]
 
 EXTENSION_CASES = [
+    ("7. publish a private activation after host permission is withdrawn", "runtime/composition.rs",
+     "request.admit(&report)?;\n            report.revision =", "report.revision =",
+     "a_withdrawn_host_edit_cannot_publish_a_private_activation_or_change_a_later_edit"),
     ("1. let a different owner dispose an effect", "effect.rs",
      "if !entry.owner.same_instance(ctx.plugin()) {", "if false {",
      "early_effect_disposal_is_instance_local_and_races_only_once"),
@@ -124,6 +130,13 @@ SCHEDULING_CASES = [
      "free && !state.waiting.contains(&flow) && job.ticket.try_activate()",
      "free && job.ticket.try_activate()",
      "removing_a_mixed_head_keeps_the_other_class_charged_and_in_order"),
+    ("9. skip authorization on queue observations", "service.rs",
+     "Result<Option<(crate::Load, crate::QueueWait)>, CallError> {\n        self.recheck()?;",
+     "Result<Option<(crate::Load, crate::QueueWait)>, CallError> {",
+     "queue_wait_is_measured_at_handoff_and_requires_a_live_handle"),
+    ("9. omit granted waiters from queue timing", "scheduling/service.rs",
+     "self.queue_wait.observe(node.enqueued.elapsed());", "let _ = node.enqueued;",
+     "queue_wait_is_measured_at_handoff_and_requires_a_live_handle"),
     ("9. omit direct handoffs from admission counts", "scheduling/service.rs",
      "self.load.admitted = self.load.admitted.saturating_add(1);", "self.load.admitted = self.load.admitted.saturating_add(0);",
      "every_reserved_slot_goes_to_the_selected_waiter_only_once"),
@@ -278,6 +291,15 @@ TASK_SCOPE_CASES = [
      "adapter_can_supply_a_missing_declaration_but_cannot_raise_an_existing_limit"),
 ]
 CTX_CASES = [
+    ("9. keep a revoked source handle current", "service.rs",
+     "self.recheck().is_ok()", "self.state.strong_count() > 0",
+     "checking_a_binding_does_not_pin_it_or_follow_a_reused_name"),
+    ("9. pair a named dependency with an unrelated provider", "rules.rs",
+     "!shadowed && same_name && same_provider", "!shadowed && same_name",
+     "paired_clients_require_the_same_named_provider_and_do_not_retarget_siblings"),
+    ("9. pair two service addresses on one provider", "rules.rs",
+     "!shadowed && same_name && same_provider", "!shadowed && same_provider",
+     "paired_clients_require_the_same_named_provider_and_do_not_retarget_siblings"),
     ("7. borrow imports using another plugin's activation", "service/scoped/provision.rs",
      "if !control.belongs_to(&owner.context) {", "if false {",
      "replacement_only_borrows_its_own_optional_imports_and_rejects_stale_values"),
@@ -404,27 +426,33 @@ def runtime_id(label):
 
 
 def run(report, key, directory, suite, expected, *, mutation=False):
-    command = ["cargo", "test", "--offline", "--locked", "--message-format=json", "--test", suite,
-               "--", "--test-threads=1", "--color", "never"]
+    command = ["cargo", "test", "--offline", "--locked", "--test", suite]
     feature = {"replica_routing": "scheduling", "task_scope": "scheduling", "dispatch": "transport",
                "joint_scheduling": "joint-scheduling"}.get(suite, suite)
-    if feature == "local_channel":
+    if suite == "scheduling":
+        command[2:2] = ["--features", "queue-metrics"]
+    elif feature == "local_channel":
         command[2:2] = ["--features", "ctx,scheduling,contract-metadata"]
     elif feature in ("ctx", "inline_events"):
         command[2:2] = ["--features", "ctx,scheduling"]
     elif feature in ("scheduling", "transport", "joint-scheduling"):
         command[2:2] = ["--features", feature]
+    options = dict(cwd=directory, env={**os.environ, "CARGO_TARGET_DIR": str(directory / "target"),
+                                       "CARGO_INCREMENTAL": "1", "CARGO_PROFILE_TEST_DEBUG": "0"})
+    report.run(key + ".build", [*command, "--no-run", "--message-format=json"], timeout=900,
+               kind="build", rebuild=True,
+               phase="mutation-build" if mutation else "baseline-build", **options)
+    command += ["--", "--test-threads=1", "--color", "never"]
     if mutation:
         command += ["--exact", expected]
-    report.run(key, command, cwd=directory, timeout=120, kind="rust", expected=expected, rebuild=True,
-               mutation=mutation, env={**os.environ, "CARGO_TARGET_DIR": str(directory / "target"),
-                                       "CARGO_INCREMENTAL": "1", "CARGO_PROFILE_TEST_DEBUG": "0"})
+    report.run(key, command, timeout=120, kind="rust", expected=expected,
+               mutation=mutation, **options)
 
 
 def check(selected=None, report=None) -> None:
     report = report or Report()
     covered = set()
-    with tempfile.TemporaryDirectory(prefix="aios-runtime-negative-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="runtime-negative-") as tmp:
         scratch = Path(tmp)
         for name in ("Cargo.toml", "Cargo.lock"):
             shutil.copyfile(ROOT / name, scratch / name)

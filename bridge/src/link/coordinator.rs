@@ -141,6 +141,13 @@ impl Coordinator<'_> {
         {
             self.core.refresh_catalogs();
         }
+        #[cfg(feature = "routing")]
+        crate::routing::update_grants(
+            self.core,
+            self.wire,
+            &message,
+            self.port.status.borrow().ready,
+        );
         self.offers = offers;
         if let Some(&n) = self.offers.keys().next_back() {
             self.highest_lease = self.highest_lease.max(n)
@@ -155,7 +162,7 @@ impl Coordinator<'_> {
             s.listeners = message
                 .topics
                 .iter()
-                .filter(|t| t.name != "aios.bridge.paths")
+                .filter(|t| t.name != "bridge.paths")
                 .map(|t| RemoteListener {
                     topic: t.name.clone(),
                     mode: t.mode.clone(),
@@ -223,6 +230,8 @@ impl Coordinator<'_> {
         if ack.accepted {
             *lock(&self.port.desired) = pending.rows
         }
+        #[cfg(feature = "routing")]
+        let opening = !self.port.status.borrow().ready;
         self.port.status.send_modify(|s| {
             s.ready = true;
             s.rejected = !ack.accepted;
@@ -232,6 +241,10 @@ impl Coordinator<'_> {
                 s.waiting = ack.waiting;
             }
         });
+        #[cfg(feature = "routing")]
+        if opening {
+            self.core.members.link_changed(self.wire, None);
+        }
         if let Some(reply) = pending.ack {
             let _ = reply.send(if ack.accepted {
                 Ok(self.port.status.borrow().clone())
@@ -268,7 +281,7 @@ pub(super) async fn coordinate(
     let mut coordinator = Coordinator {
         core,
         wire,
-        port,
+        port: &port,
         publisher: Publisher::new(),
         catalog: 0,
         highest_lease: 0,

@@ -27,7 +27,7 @@ fn images() -> BTreeSet<u64> {
     fs::read_to_string("/proc/self/maps")
         .unwrap()
         .lines()
-        .filter(|s| s.contains("/memfd:aios-rust-"))
+        .filter(|s| s.contains("/memfd:plugin-rust-"))
         .map(|s| s.split_whitespace().nth(4).unwrap().parse().unwrap())
         .collect()
 }
