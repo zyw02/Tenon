@@ -129,6 +129,9 @@ Conservation == waiting + running + completed = Requests
 Staged == [][(completed' = completed /\ width' > width) =>
              (staging /\ running = width /\ width' - width = 1 /\ goal' = goal)]_v
 TimerCredit == [][(timerOnly /\ completed' = completed /\ width' > width) => timerWait]_v
+\* Only Finish can increase completed. TimerBound limits a new Probe on
+\* that transition to 64 times the previous width. ColdProbe and Stage
+\* leave completed unchanged; ColdBound limits their cold goal to 256 * cpu.
 TimerBound == [][(completed' > completed /\ width' > width /\ goal' > Growth * width) =>
                  (timerOnly' /\ samples + 1 = width /\ goal' <= 64 * width)]_v
 Stopped == [][(staging /\ completed' > completed /\ staging') =>

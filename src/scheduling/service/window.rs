@@ -675,6 +675,11 @@ impl ServicePool {
             return;
         }
         if control.ramp.is_none() {
+            // The last qualifying wait owns this probe until it returns.
+            if control.checking_memory {
+                return;
+            }
+            control.checking_memory = true;
             let (started, delay) = (cold.started, cold.delay);
             let mean = delay.as_nanos();
             drop(state);
@@ -682,13 +687,14 @@ impl ServicePool {
             state = self.state.lock().expect("service queue");
             // Completion and cancellation both disarm this trial. This
             // permit is still live so a new burst cannot have started.
-            if self.ramping.load(Relaxed) != Stage::Cold as u8 {
-                return;
-            }
-            let target = Cold::target(base, self.policy.per_replica, room);
             let Some(control) = &mut state.feedback else {
                 return;
             };
+            control.checking_memory = false;
+            if self.ramping.load(Relaxed) != Stage::Cold as u8 || control.ramp.is_some() {
+                return;
+            }
+            let target = Cold::target(base, self.policy.per_replica, room);
             if target <= width || started.elapsed() >= delay {
                 control.memory_limited = room == 0;
                 self.stop_cold();
@@ -1054,6 +1060,30 @@ mod tests {
     }
 
     #[test]
+    fn only_one_cold_probe_can_check_memory_and_install_a_ramp() {
+        let pool = cold_pool();
+        let _a = pool.try_enter().unwrap();
+        let _b = pool.try_enter().unwrap();
+        let now = Instant::now();
+        let delay = Duration::from_millis(200);
+        pool.try_cold(Some(KEY), delay, Duration::ZERO, now, || unreachable!());
+        pool.try_cold(Some(KEY), delay, Duration::ZERO, now, || {
+            // Exercise the unlocked interval without relying on thread timing.
+            pool.try_cold(Some(KEY), delay, Duration::ZERO, now, || {
+                panic!("duplicate memory probe")
+            });
+            assert_eq!(pool.load().concurrency_limit, 2);
+            1
+        });
+        assert_eq!(pool.load().concurrency_limit, 3);
+        let state = pool.state.lock().unwrap();
+        let control = state.feedback.as_ref().unwrap();
+        assert!(!control.checking_memory);
+        let ramp = control.ramp.as_ref().unwrap();
+        assert_eq!((ramp.target, ramp.staged), (4, 1));
+    }
+
+    #[test]
     fn cancellation_during_the_memory_check_disarms_the_cold_probe() {
         let pool = cold_pool();
         let a = pool.try_enter().unwrap();
@@ -1067,6 +1097,16 @@ mod tests {
         });
         assert_eq!(pool.load().concurrency_limit, 2);
         assert_eq!(pool.ramping.load(Relaxed), Stage::Stopped as u8);
+        assert!(
+            !pool
+                .state
+                .lock()
+                .unwrap()
+                .feedback
+                .as_ref()
+                .unwrap()
+                .checking_memory
+        );
     }
 
     #[test]
