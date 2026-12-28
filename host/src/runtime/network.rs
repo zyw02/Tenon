@@ -660,3 +660,117 @@ pub(super) async fn start(
     runtime.active = images.active;
     Ok(runtime)
 }
+
+#[cfg(test)]
+mod discovery_tests {
+    use super::*;
+
+    fn profile() -> Profile {
+        Profile {
+            rows: BTreeMap::new(),
+            execution: None,
+            bridge: None,
+        }
+    }
+
+    fn spec() -> Value {
+        json!({
+            "id":"reader", "scope":"lab", "transport":"wss",
+            "tls":{"ca":"ca","certificate":"cert","key":"key"},
+            "discovery":{"kind":"static","nodes":[
+                {"id":"worker","incarnation":"v1","address":"127.0.0.1:7000"}
+            ]},
+            "peers":[{"id":"worker","server":"worker.test","certificate":"peer",
+                "start_plugins":["probe"]}]
+        })
+    }
+
+    #[test]
+    fn profile_permits_exactly_one_source_and_reserves_the_builtin_root() -> Result<()> {
+        let mut profile = profile();
+        let mut doc = spec();
+        let inline: Spec = serde_json::from_value(doc.clone())?;
+        inline.validate(&profile)?;
+        assert_eq!(inline.source_id(), Some(NodeDiscovery::ID));
+
+        profile
+            .rows
+            .insert("inventory".into(), profile::Row::default());
+        doc["source"] = json!("inventory");
+        let both: Spec = serde_json::from_value(doc.clone())?;
+        assert!(both.validate(&profile).is_err());
+        doc.as_object_mut().unwrap().remove("discovery");
+        let external: Spec = serde_json::from_value(doc.clone())?;
+        external.validate(&profile)?;
+        assert_eq!(external.source_id(), Some("inventory"));
+        doc.as_object_mut().unwrap().remove("source");
+        assert!(
+            serde_json::from_value::<Spec>(doc)?
+                .validate(&profile)
+                .is_err()
+        );
+
+        profile
+            .rows
+            .insert(NodeDiscovery::ID.into(), profile::Row::default());
+        assert!(inline.validate(&profile).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn kubernetes_requires_an_explicit_execution_budget_before_start() -> Result<()> {
+        let mut profile = profile();
+        let mut doc = spec();
+        doc["discovery"] = json!({
+            "kind":"kubernetes", "namespace":"lab", "service":"workers",
+            "port":"https", "cluster":{"kind":"in-cluster"}
+        });
+        let spec: Spec = serde_json::from_value(doc)?;
+        assert!(spec.validate(&profile).is_err());
+        profile.execution = Some(serde_json::from_value(json!({
+            "blockingWorkers":1,"queueCapacity":8,"queueBytes":8192
+        }))?);
+        spec.validate(&profile)
+    }
+
+    #[tokio::test]
+    async fn builtin_discovery_survives_reassembly_without_loading_an_image() -> Result<()> {
+        let profile = profile();
+        let spec: Spec = serde_json::from_value(spec())?;
+        spec.validate(&profile)?;
+        let source = PluginSource {
+            directory: Default::default(),
+            profile: "test".into(),
+        };
+        let grants = Grants::new(&spec, &source, &profile)?;
+        let mut image = Description::new("other");
+        image.provide.push(serde_json::from_value(json!({
+            "key":NodeSourceService::ID.name,"version":"1.0","methods":{},"signatures":{}
+        }))?);
+        assert!(
+            grants
+                .check("other", &profile::Row::default(), &image)
+                .is_err()
+        );
+
+        let mut builder = NodeBuilder::new(&spec.id, &spec.scope);
+        let roots = grants.register(&mut builder, &mut Contracts::new())?;
+        let images = BTreeMap::new();
+        let node = builder.start(roots.target(&images)?).await?;
+        let service = node
+            .kernel()
+            .service::<NodeSourceService>(node.scope())
+            .ok_or("missing built-in source")?;
+        let view = NodeSourceService::bind(&service)
+            .next(0)
+            .await?
+            .ok_or("empty view")?;
+        assert_eq!(view.nodes.len(), 1);
+        assert_eq!(view.nodes[0].id, "worker");
+        node.set_target(roots.target(&images)?).await?;
+        assert!(service.is_current());
+        node.set_target(Target::default()).await?;
+        assert!(!service.is_current());
+        Ok(())
+    }
+}
