@@ -5,7 +5,7 @@ members = ["interop", "ecosystems/dsh", "ecosystems/openclaw", "ecosystems/claud
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.98"
+rust-version = "1.97"
 publish = false
 
 [workspace.dependencies]

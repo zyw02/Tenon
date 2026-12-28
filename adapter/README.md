@@ -59,12 +59,12 @@ and scope.
 
 ## Verification
 
-Use Rust 1.98.1, Node 24.22.3, and the pinned DSH release. The default release
+Use the repository-pinned Rust toolchain (currently 1.97.1), Node 24.22.3, and
+the pinned DSH release. The default release
 path is `../dsh-releases/0.3.0-rc.4` relative to the unified-plugin-layer
 checkout. Override it with `AIOS_DSH_ROOT`; override Node with `AIOS_NODE`.
 
 ```sh
-export RUSTUP_TOOLCHAIN=1.98.1
 export AIOS_NODE=/home/10361094/.config/nvm/versions/node/v24.22.3/bin/node
 
 cargo clippy --manifest-path adapter/Cargo.toml --workspace --all-targets -- -D warnings
