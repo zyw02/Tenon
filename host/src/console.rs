@@ -14,7 +14,14 @@ pub(crate) async fn serve(host: &mut Host, stop: impl Future<Output = ()>) -> Re
         .spawn(move || -> std::io::Result<()> {
             for line in std::io::stdin().lines() {
                 let line = line?;
-                if line.trim() == "stop" || tx.blocking_send(line).is_err() {
+                if line.trim() == "stop" {
+                    let (reply, decision) = tokio::sync::oneshot::channel();
+                    if tx.blocking_send((line, Some(reply))).is_err()
+                        || decision.blocking_recv().unwrap_or(true)
+                    {
+                        break;
+                    }
+                } else if tx.blocking_send((line, None)).is_err() {
                     break;
                 }
             }
@@ -28,9 +35,18 @@ pub(crate) async fn serve(host: &mut Host, stop: impl Future<Output = ()>) -> Re
             _ = &mut stop => return Ok(()),
             cmd = commands.recv() => cmd,
         };
-        let Some(cmd) = cmd else {
+        let Some((cmd, stop_reply)) = cmd else {
             break;
         };
+        if let Some(reply) = stop_reply {
+            let result = host.prepare_planned_stop().await;
+            let _ = reply.send(result.is_ok());
+            match result {
+                Ok(()) => break,
+                Err(error) => send(json!({"error":error.to_string()}))?,
+            }
+            continue;
+        }
         match host.command(&cmd).await {
             Ok(data) => send(data)?,
             Err(e) => send(json!({"error":e.to_string()}))?,

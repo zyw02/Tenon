@@ -1,6 +1,8 @@
-# 节点装配协议 aios-bridge/1
+# 节点装配协议 bridge/1
 
 [宿主接入与示例](../../bridge/README.md) · [S3 信封 0.1](protocol.md) · [服务通道](channels.md) · [Rust 帧定义](../../bridge/src/protocol.rs) · [JS 帧实现](../../bridge/cordis/stream.mjs)
+
+[实例发现与定向调用](distributed-routing.md)通过具名服务公告协商。分开检查实例 ID、连接代次和服务授权号。S3 信封保持原有字段。节点握手与 TLS ALPN 统一使用 `bridge/1`，升级时需要同步更新两端。
 
 ## 1. 作用域与责任
 
@@ -29,8 +31,9 @@ report 等待依赖         ◀──────── 更新服务目录及装
 | --- | --- |
 | 本机子进程 | 本地配置确定程序与参数。通过专用标准输入输出管道交换二进制帧。诊断日志写标准错误。进程退出撤销该代次的授权，默认重启并重装已确认配置。 |
 | 同机 Unix Domain Socket | `listen_local` 和 `dial_local` 校验对端 UID。路径放在仅授权进程可访问的目录，退出后由宿主删除。共享同一 UID 的进程需要额外隔离时，使用双向 TLS 或宿主单独验证身份。 |
-| 跨设备 TCP | `listen_tls` 和 `dial_tls` 使用 TLS 1.3 双向证书认证，协商 ALPN `aios-bridge/1`。校验证书链和每个节点绑定的叶证书，拨号方再校验服务器名称。单个监听端可接受多个已登记的节点。 |
-| 已认证字节流 | `attach_authenticated`、`serveCordisPeer` 的调用方负责确认对端身份、数据完整性和机密性。禁止将公网明文套接字作为已认证连接。 |
+| 跨设备 TCP | `listen_tls` 和 `dial_tls` 使用 TLS 1.3 双向证书认证，协商 ALPN `bridge/1`。校验证书链和每个节点绑定的叶证书，拨号方再校验服务器名称。单个监听端可接受多个已登记的节点。 |
+| 原生 WebSocket | `listen_wss` 和 `dial_wss` 先完成双向 TLS 验证，再在 `/bridge` 上协商 `kernel.bridge.1`。单条二进制消息最多 16 KiB，一个协议帧可分成多条消息。 |
+| 已认证字节流 | 宿主用 `attach_authenticated` 接入一条连接，用 `dial_authenticated` 管理重连。已有消息通道可通过 `MessageStream` 接入。宿主和 `serveCordisPeer` 的集成代码负责确认对端身份、数据完整性和机密性。禁止将公网明文套接字作为已认证连接。 |
 
 认证后双方各发一次 Hello，校验节点标识、收件人、协议版本、作用域和连接代次。`expect_scope` 可固定远端产品作用域。每个对端同一时刻只能有一条有效连接。默认拒绝重复连接。若开启 takeover，新连接须先通过身份验证、完整握手和作用域校验，再等待旧连接撤权完成。握手之后先交换目录，再交换各自的初始目标。新连接使用新的代次，旧连接的目录、回执和断开通知不能更新新连接的状态。
 
@@ -112,7 +115,7 @@ length:u32 | tag:u8 | serial:u64 | lease:u64 | payload:[u8; length - 17]
 
 ## 6. 节点间事件与 Hook
 
-接收方在目录中声明名称、主次版本和模式，发送方只向本地允许且对端声明接收的节点转发。默认只直连。双方均在 topics 发布保留项 `aios.bridge.paths`（emit 1.0）后，才可发布 listeners 路径。路径按来源到发送方排列，最多包含 8 个互不重复的节点。中继的入站和出站连接均须启用 transit。进入目的地的本地 ctx 后排除所有桥接监听器。每个模式的配对示例见[事件测试](../../bridge/tests/events.rs)。
+接收方在目录中声明名称、主次版本和模式，发送方只向本地允许且对端声明接收的节点转发。默认只直连。双方均在 topics 发布保留项 `bridge.paths`（emit 1.0）后，才可发布 listeners 路径。路径按来源到发送方排列，最多包含 8 个互不重复的节点。中继的入站和出站连接均须启用 transit。进入目的地的本地 ctx 后排除所有桥接监听器。每个模式的配对示例见[事件测试](../../bridge/tests/events.rs)。
 
 | 模式 | 语义 |
 | --- | --- |
@@ -122,7 +125,7 @@ length:u32 | tag:u8 | serial:u64 | lease:u64 | payload:[u8; length - 17]
 | `bail` | 按顺序同步返回首个明确决定。Rust 可发起，Rust 和 Cordis 可接收。 |
 | `waterfall` | 通过与父调用绑定的一次性凭据执行下一步。远端可以不调用下一步并直接返回。 |
 
-需要结果的事件使用保留的内部服务 `aios.bridge.inbox` 和受管调用通道。没有接收者时，`serial` 可无决定返回，异步 waterfall 沿原链继续。强制授权、审计确认等必须有响应的动作应声明为必需服务依赖。Rust 同步服务、同步 bail 和同步 waterfall 要求桥接宿主采用 Tokio 多线程运行时。普通异步服务不受该约束。
+需要结果的事件使用保留的内部服务 `bridge.inbox` 和受管调用通道。没有接收者时，`serial` 可无决定返回，异步 waterfall 沿原链继续。强制授权、审计确认等必须有响应的动作应声明为必需服务依赖。Rust 同步服务、同步 bail 和同步 waterfall 要求桥接宿主采用 Tokio 多线程运行时。普通异步服务不受该约束。
 
 Cordis 适配器按每个插件工厂声明的 `sendEvents` 和 `receiveEvents` 授权，禁止转发 `internal/` 主题。每个主题使用一个 JSON 载荷，名称、版本和分发方式应与声明一致。跨端调用 `waterfall` 要使用异步监听器并等待 `next()`。JS 事件线程不能在等待同步返回的同时接收网络响应，因此适配器拒绝在 JS 侧发起跨端同步 bail。
 
@@ -141,7 +144,7 @@ Cordis 适配器按每个插件工厂声明的 `sendEvents` 和 `receiveEvents` 
 {
   "services": [],
   "plugins": [],
-  "topics": [{"name":"aios.bridge.paths","mode":"emit","major":1,"minor":0}],
+  "topics": [{"name":"bridge.paths","mode":"emit","major":1,"minor":0}],
   "listeners": [{
     "topic":{"name":"notice","mode":"emit","major":1,"minor":0},
     "path":["C","B"]

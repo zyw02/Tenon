@@ -55,7 +55,7 @@ impl Thread {
             .build()
             .map_err(|e| e.to_string())?;
         let worker = thread::Builder::new()
-            .name(format!("aios-dylib-{index}"))
+            .name(format!("plugin-dylib-{index}"))
             .spawn(move || {
                 let local = LocalSet::new();
                 local.block_on(&runtime, async move {

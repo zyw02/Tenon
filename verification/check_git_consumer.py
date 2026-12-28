@@ -13,7 +13,7 @@ import tomllib
 
 def check_consumer(git_url: str, revision: str) -> None:
     fixture = Path(__file__).resolve().with_name("native-composition")
-    with TemporaryDirectory(prefix="aios-git-consumer-") as directory:
+    with TemporaryDirectory(prefix="git-consumer-") as directory:
         scratch = Path(directory)
         consumer = scratch / "consumer"
         shutil.copytree(

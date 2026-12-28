@@ -35,7 +35,7 @@ def assemble(destination: Path, runtime: Path) -> None:
         deps.extend(runtime / "plugins" / (target + suffix)
                     for suffix in (".so", ".approved.json", ".plugin.json"))
     for p in (runtime / "metadata").iterdir():
-        if not re.fullmatch(r"libplugin_entry\.so|libplugin_author\.rlib|lib(?:plugin_macros|serde_derive|tokio_macros)-[0-9a-f]+\.so|lib(?:serde|serde_json|serde_core|tokio|pin_project_lite|itoa|zmij|memchr|bytes|libc|mio|signal_hook_registry|errno)-[0-9a-f]+\.rmeta", p.name):
+        if not re.fullmatch(r"libplugin_entry\.so|libplugin_author\.rlib|lib(?:plugin_macros|serde_derive|tokio_macros)-[0-9a-f]+\.so|lib(?:serde|serde_json|serde_core|tokio|pin_project_lite|itoa|zmij|memchr|bytes|libc|mio|signal_hook_registry|errno|socket2)-[0-9a-f]+\.rmeta", p.name):
             raise ValueError(f"unexpected dev metadata {p.name}")
         deps.append(p)
     for src in deps:
@@ -76,7 +76,7 @@ def main():
     for target in [dest, Path(str(dest)+".zip"), Path(str(dest)+".zip.sha256")]:
         if target.exists():
             raise FileExistsError(target)
-    with TemporaryDirectory(dir=dest.parent, prefix=".aios-kit-") as scratch:
+    with TemporaryDirectory(dir=dest.parent, prefix=".kit-") as scratch:
         staged = Path(scratch) / dest.name
         assemble(staged, args.runtime.resolve(strict=True))
         archive = Path(str(staged)+".zip")

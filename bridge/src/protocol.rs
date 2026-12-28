@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::OwnedSemaphorePermit;
 
-pub const VERSION: &str = "aios-bridge/1";
+pub const VERSION: &str = "bridge/1";
 pub const MAX_HOPS: usize = 8;
 pub const HEADER: usize = 17;
 pub const MAX_REVISION: u64 = 9_007_199_254_740_991;
@@ -177,7 +177,9 @@ impl Node {
     /// Locally assigned scope. A protocol without scopes must use this
     /// binding and never accept a namespace from a peer-supplied row.
     pub fn assigned_scope(&self, peer: &str) -> Result<&str> {
-        let p = &self.0.port(peer)?.policy;
+        // External codecs have only the host's fixed grants. Live routing
+        // members require a native authenticated Bridge connection.
+        let p = &self.0.peers.get(peer).ok_or("unknown bridge peer")?.policy;
         Ok(p.scope.as_deref().unwrap_or(&p.id))
     }
     /// Expose a safe diagnostic without copying foreign errors or credentials.

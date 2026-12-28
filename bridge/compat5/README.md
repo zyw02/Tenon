@@ -1,15 +1,15 @@
 # 可选的 Protocol 5 服务适配器
 
-AIOS 原生的跨进程及跨设备通信由 [aios-bridge](../README.md) 实现。两个节点均使用 AIOS 时，直接配置 aios-bridge/listen、aios-bridge/dial 或本机 aios-bridge/spawn 即可。
+AIOS 原生的跨进程及跨设备通信由 [bridge](../README.md) 实现。两个节点均使用 AIOS 时，直接配置 bridge/listen、bridge/dial 或本机 bridge/spawn 即可。
 
 本目录是独立的 Rust 源码项目。只有已经部署 Protocol 5 服务端、需要保持互通的产品才引入该驱动。驱动在 AIOS 宿主内完成 WebSocket 握手、协议转换、服务引用和调用回调管理。它不链接 Rutis，不加载外部框架的动态库，也不启动外部宿主。无需把对端程序装在本机。
 
 ## 接入
 
-在已有的 AIOS 宿主中引入本 crate，沿用宿主的 SDK 服务声明和工厂。配置文件中的连接行由下面的注册操作启用。默认的 aios-node 不编译这个驱动。
+在已有的 AIOS 宿主中引入本 crate，沿用宿主的 SDK 服务声明和工厂。配置文件中的连接行由下面的注册操作启用。默认的 bridge-node 不编译这个驱动。
 
 ```rust
-use aios_bridge_compat5::{bridge::{NodeConfig, Product, ProductBuilder, Result}, register};
+use bridge_compat5::{bridge::{NodeConfig, Product, ProductBuilder, Result}, register};
 
 async fn start(mut builder: ProductBuilder, path: &str) -> Result<Product> {
     register(&mut builder)?;
@@ -25,7 +25,7 @@ async fn start(mut builder: ProductBuilder, path: &str) -> Result<Product> {
   "rows": [
     {
       "id": "edge",
-      "name": "aios-compat5/dial",
+      "name": "compat5/dial",
       "config": {
         "driver": {
           "address": "wss://edge.test:7443/rutis",
@@ -40,7 +40,7 @@ async fn start(mut builder: ProductBuilder, path: &str) -> Result<Product> {
 }
 ```
 
-- 监听方使用 aios-compat5/listen，地址的主机部分填写绑定 IP。将 ca 换为 chain 证书路径数组及 key 私钥路径，均为 DER 文件。拨号方可用 server 明确预期的证书名，例如连接 IP 地址时校验 edge.test。
+- 监听方使用 compat5/listen，地址的主机部分填写绑定 IP。将 ca 换为 chain 证书路径数组及 key 私钥路径，均为 DER 文件。拨号方可用 server 明确预期的证书名，例如连接 IP 地址时校验 edge.test。
 - 每条连接独立配置本地凭据文件，限制文件读取权限。地址必须明确端口，禁止在地址中包含凭据或查询参数。ws 仅接受回环 IP。wss 使用 TLS 1.3 及 Bearer 认证，子协议为 rutis.5。原生 AIOS 的双向证书认证另见[节点协议](../../docs/ctx-sdk/node-link.md)。
 - 本地授权给对端的插件写在连接行 config.allow 中。driver.plugins 是本端可以请求对方运行的别名映射。两种权限各自配置。
 - 收到插件装配回执时，远端服务可能尚未注册。可用 Node::watch 等待目标服务出现，并按 epoch 和 lease 区分重连和替换。见[完整互调与撤回示例](tests/peer.rs)。

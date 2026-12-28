@@ -55,7 +55,21 @@ pub mod effects;
 #[cfg(feature = "services")]
 pub use effects::{EffectGroup, EffectInfo};
 #[cfg(feature = "services")]
+#[path = "../../../../sdk/src/affinity_rules.rs"]
+mod affinity_rules;
+#[cfg(feature = "services")]
+#[path = "../../../../sdk/src/affinity_values.rs"]
+mod affinity_values;
+#[cfg(feature = "services")]
 pub mod events;
+#[cfg(feature = "services")]
+mod receipt;
+#[cfg(feature = "services")]
+#[doc(hidden)]
+pub mod routing;
+#[cfg(feature = "services")]
+#[path = "../../../../sdk/src/routing_values.rs"]
+mod routing_values;
 #[cfg(feature = "services")]
 #[doc(hidden)]
 pub mod scope;
@@ -69,6 +83,9 @@ pub use events::{
 // the compiler facade should depend on the entry macro's Rust metadata.
 #[cfg(all(feature = "services", not(plugin_sdk_runtime)))]
 pub use plugin_entry::image_plugin as plugin;
+#[cfg(feature = "services")]
+#[doc(hidden)]
+pub use plugin_macros::image_shared_service as __shared_service;
 #[cfg(feature = "services")]
 pub use plugin_macros::{
     image_accessor as accessor, image_event as event, image_service as service,

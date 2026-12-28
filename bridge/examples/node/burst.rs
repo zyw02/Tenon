@@ -11,7 +11,7 @@ static RELEASE: Semaphore = Semaphore::const_new(0);
 static ARRIVED: Semaphore = Semaphore::const_new(0);
 
 fn enabled() -> bool {
-    std::env::var_os("AIOS_BRIDGE_BURST").is_some()
+    std::env::var_os("BRIDGE_BURST").is_some()
 }
 
 pub fn manifest(m: Manifest) -> Result<Manifest> {

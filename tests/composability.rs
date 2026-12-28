@@ -580,6 +580,13 @@ fn reloaded_equal_configuration_reuses_healthy_instances() {
 
 #[test]
 fn an_explicit_collector_waits_for_another_cleanup_owner_only_within_budget() {
+    use std::task::{Context, Wake, Waker};
+    struct Released(mpsc::Sender<()>);
+    impl Wake for Released {
+        fn wake(self: Arc<Self>) {
+            self.0.send(()).unwrap();
+        }
+    }
     let timeout = Duration::from_secs(5);
     let mut b = KernelBuilder::new();
     let (started, entered) = mpsc::channel();
@@ -603,6 +610,21 @@ fn an_explicit_collector_waits_for_another_cleanup_owner_only_within_budget() {
         let owner = threads.spawn(|| k.collect_retired(Duration::ZERO));
         entered.recv_timeout(timeout).unwrap();
         assert_eq!(k.collect_retired(Duration::ZERO).pending, 1);
+        let snapshot = k.registry("test").unwrap();
+        let (signal, received) = mpsc::channel();
+        let waker = Waker::from(Arc::new(Released(signal)));
+        let mut cx = Context::from_waker(&waker);
+        // Calls and tasks have drained, but another thread still owns cleanup.
+        let mut work = Box::pin(k.wait_retired_work(&snapshot));
+        assert_eq!(work.as_mut().poll(&mut cx), Poll::Ready(Ok(())));
+        let mut earlier = Box::pin(k.wait_reclaimed_at(&snapshot, 0));
+        assert_eq!(earlier.as_mut().poll(&mut cx), Poll::Ready(Ok(())));
+        let mut cancelled = Box::pin(k.wait_reclaimed_at(&snapshot, 1));
+        assert!(cancelled.as_mut().poll(&mut cx).is_pending());
+        drop(cancelled);
+        assert_eq!(k.scope_usage("test").unwrap().async_event_waits, 0);
+        let mut wait = Box::pin(k.wait_reclaimed_at(&snapshot, 1));
+        assert!(wait.as_mut().poll(&mut cx).is_pending());
         // No scheduling assumptions: the owner cannot finish before release.
         let budget = Duration::from_millis(15);
         let start = std::time::Instant::now();
@@ -613,7 +635,11 @@ fn an_explicit_collector_waits_for_another_cleanup_owner_only_within_budget() {
             result.recv_timeout(budget),
             Err(mpsc::RecvTimeoutError::Timeout)
         ));
+        assert_eq!(received.try_recv(), Err(mpsc::TryRecvError::Empty));
         release.send(()).unwrap();
+        received.recv_timeout(timeout).unwrap();
+        assert_eq!(wait.as_mut().poll(&mut cx), Poll::Ready(Ok(())));
+        assert_eq!(k.scope_usage("test").unwrap().async_event_waits, 0);
         let peer = result.recv_timeout(timeout).unwrap();
         assert_eq!(peer.pending, 0);
         assert!(peer.cleaned.is_empty());

@@ -36,7 +36,7 @@ def run(binary, mode, address, edge_arg, control_arg):
 
 if __name__ == "__main__":
     binary = Path(sys.argv[1]).resolve()
-    with tempfile.TemporaryDirectory(prefix="aios-node-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="bridge-node-") as tmp:
         root = Path(tmp)
         if os.name == "posix":
             run(binary, "local", str(root / "ipc.sock"), os.getuid(), os.getuid())

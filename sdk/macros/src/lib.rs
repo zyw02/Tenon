@@ -11,12 +11,14 @@ mod image;
 // The backend only selects the host or image implementation.
 struct Backend {
     image: bool,
+    shared_record: bool,
     sdk: Ident,
 }
 impl Backend {
     fn new(image: bool) -> Self {
         Self {
             image,
+            shared_record: false,
             sdk: format_ident!("plugin_sdk"),
         }
     }
@@ -38,6 +40,16 @@ macro_rules! entries {
 }
 entries!(service, event, false);
 entries!(image_service, image_event, true);
+
+// Shared SDK declarations travel in an rlib imported by every author.
+// Their records belong to the declaring plugin, not the whole library.
+#[doc(hidden)]
+#[proc_macro_attribute]
+pub fn image_shared_service(args: TokenStream, item: TokenStream) -> TokenStream {
+    let mut target = Backend::new(true);
+    target.shared_record = true;
+    parse_service(args, item, target)
+}
 
 // Only the Rust spelling changes. Keep all namespace components so that
 // "site.labels" and "user.labels" do not both introduce ctx.labels().
@@ -116,7 +128,11 @@ fn expand(
     camel: bool,
     target: Backend,
 ) -> syn::Result<Tokens> {
-    let Backend { image, sdk } = target;
+    let Backend {
+        image,
+        sdk,
+        shared_record,
+    } = target;
     // Private to the resident service adapter. Images cannot define how
     // names in a host namespace are interpreted.
     let mut slots = Tokens::new();
@@ -175,6 +191,8 @@ fn expand(
     let mut arities = Vec::new();
     let mut routes = Vec::new();
     let mut outgoing = Vec::new();
+    let mut proxy_dispatch = Vec::new();
+    let mut affinity_methods = Vec::new();
     let mut synchronous = Vec::new();
     // This must include non-wire methods, before async fn is lowered to
     // fn -> impl Future. The shape of apply() says nothing about services.
@@ -200,9 +218,12 @@ fn expand(
         let mut external = None;
         let mut mixin = None;
         let mut scoped = false;
+        let mut affinity = false;
         for attr in method.attrs.iter().filter(|a| a.path().is_ident("method")) {
             attr.parse_nested_meta(|meta| {
-                if meta.path.is_ident("name") && external.is_none() {
+                if meta.path.is_ident("affinity") && !affinity {
+                    affinity = true;
+                } else if meta.path.is_ident("name") && external.is_none() {
                     external = Some(meta.value()?.parse::<LitStr>()?);
                 } else if (meta.path.is_ident("mixin") || meta.path.is_ident("scoped_mixin"))
                     && mixin.is_none()
@@ -220,7 +241,7 @@ fn expand(
                 }
                 Ok(())
             })?;
-            if external.is_none() && mixin.is_none() {
+            if external.is_none() && mixin.is_none() && !affinity {
                 return Err(Error::new_spanned(
                     attr,
                     "missing external method name or mixin",
@@ -245,6 +266,15 @@ fn expand(
             }
             LitStr::new(&name, id.span())
         });
+        if affinity {
+            if !wire || !async_only {
+                return Err(Error::new_spanned(
+                    sig,
+                    "affinity requires an async wire service",
+                ));
+            }
+            affinity_methods.push(external.clone());
+        }
         let text = external.value();
         if text.len() > 128
             || !text.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
@@ -388,22 +418,45 @@ fn expand(
                     quote! {(#(#vars,)*)},
                 )
             };
+            if async_only {
+                let call = quote! {fn #op<'__call>(&'__call self, __plugin_ctx: ::#sdk::__private::CallContext<'__call>, #(#args),*) -> ::#sdk::__private::ServiceFuture<'__call,#output>};
+                proxy_dispatch.push(quote! {
+                    #call {
+                        ::std::boxed::Box::pin(async move {
+                            let __plugin_source = ::#sdk::Ctx::from_invocation(__plugin_ctx);
+                            let __plugin_value = ::#sdk::__private::serde_json::to_value(#encoded)?;
+                            let __plugin_reply = self.request(#external, __plugin_value, Some(&__plugin_source)).await?;
+                            Ok(::#sdk::__private::serde_json::from_value(__plugin_reply)?)
+                        })
+                    }
+                });
+            }
             let ctx_arg_wire =
                 has_ctx.then(|| quote! {__plugin_source: &::#sdk::Ctx<'_,::#sdk::Call>,});
-            let wait = sig.asyncness.is_some().then(|| quote! { .await });
+            let declared = if sig.asyncness.is_some() {
+                quote! {
+                    ::#sdk::channel::invoke_dependency(
+                        Some(__plugin_ctx), &__plugin_client.0, #bytes,
+                        move |__plugin_api,__plugin_ctx| #invoke,
+                    ).await
+                }
+            } else {
+                quote! { __plugin_client.#id(#(#vars),*) }
+            };
             local_signatures.push(quote! {(#external,stringify!(#types -> #output))});
             local_routes.push(quote!{
                 #external => {
                     let #pattern:#types = ::#sdk::__private::serde_json::from_value(__plugin_payload)?;
                     #(#borrows)*
-                    let __plugin_result=__plugin_ctx.#accessor().#id(#(#vars),*)#wait?;
+                    let __plugin_result=#declared?;
                     Ok(::#sdk::__private::serde_json::to_value(__plugin_result)?)
                 }
             });
             if image {
                 let count = arity.to_string();
+                let admission = if affinity { "affinity" } else { "ordinary" };
                 image_methods.metadata.push(quote! {
-                    #external, "\0", #count, "\0", stringify!(#types -> #output), "\0",
+                    #external, "\0", #count, "\0", stringify!(#types -> #output), "\0", #admission, "\0",
                 });
                 // Crossing the image boundary is always awaitable, including
                 // admission and cancellation. A short synchronous provider
@@ -421,11 +474,20 @@ fn expand(
                 } else {
                     quote! {}
                 };
+                let admission = affinity.then(|| {
+                    quote! {
+                        if __plugin_ctx.binding().is_none() || __plugin_ctx.principal().is_none() {
+                            return Err("affinity: Denied".into());
+                        }
+                    }
+                });
                 let borrowed_ctx = has_ctx.then(|| quote! {__plugin_ctx,});
                 image_methods.uses_ctx |= has_ctx;
+                let wait = sig.asyncness.is_some().then(|| quote! { .await });
                 image_methods.receive.push(quote! {
                     #external => {
                         #check
+                        #admission
                         let #pattern:#types = ::#sdk::services::decode(__plugin_payload)?;
                         #(#borrows)*
                         let value = <T as #name>::#id(&self.0,#borrowed_ctx #(#vars),*)#wait?;
@@ -433,9 +495,14 @@ fn expand(
                     }
                 });
                 image_methods.send.push(quote! {
-                    pub async fn #id(&self,#(#args),*) -> #output {
-                        let input=::#sdk::services::encode(#encoded)?;
-                        ::#sdk::services::decode(self.0.request(#external,input).await?)
+                    pub fn #id(&self,#(#args),*) -> ::#sdk::services::Response<
+                        impl ::core::future::Future<Output=::#sdk::services::Detailed<#output>> + Send
+                    > {
+                        ::#sdk::services::Response::new(async move {
+                            let input=::#sdk::services::encode(#encoded)?;
+                            let value=self.0.request(#external,input).await?;
+                            Ok(::#sdk::services::decode(value)?)
+                        })
                     }
                 });
             }
@@ -578,18 +645,42 @@ fn expand(
                 mixins.push(body);
             }
         }
-        methods.push(external);
+        methods.push(external.clone());
         if sig.asyncness.take().is_some() {
+            let host_call = if wire {
+                quote! {
+                    ::#sdk::channel::call_wire_handle(self.0,self.1.at_least_bytes(#bytes),move |__plugin_api,__plugin_ctx| #invoke).await
+                }
+            } else {
+                quote! { self.0.call_async_with(self.1.at_least_bytes(#bytes),move |__plugin_api,__plugin_ctx| #invoke).await? }
+            };
             host_calls.push(quote! {pub async fn #id(&self,#(#args),*) -> #output {
-                self.0.call_async_with(self.1.at_least_bytes(#bytes),move |__plugin_api,__plugin_ctx| #invoke).await?
+                #host_call
             }});
             let call = quote! {fn #op<'__call>(&'__call self, __plugin_ctx: ::#sdk::__private::CallContext<'__call>, #(#args),*) -> ::#sdk::__private::ServiceFuture<'__call,#output>};
             signatures.push(quote! {#call;});
-            implementations
-                .push(quote! {#call { ::std::boxed::Box::pin(async move { #logic.await }) }});
+            let guard = affinity.then(|| {
+                quote! {
+                    ::#sdk::affinity::require_binding(
+                        &__plugin_ctx, <#marker as ::#sdk::__private::Service>::ID, #external
+                    )?;
+                }
+            });
+            implementations.push(quote! {
+                #call { ::std::boxed::Box::pin(async move { #guard #logic.await }) }
+            });
+            let send = if wire {
+                quote! {
+                    ::#sdk::channel::invoke_dependency(
+                        None, &self.0, #bytes, move |__plugin_api,__plugin_ctx| #invoke,
+                    ).await
+                }
+            } else {
+                quote! { self.0.invoke_charged_async(#bytes,move |__plugin_api,__plugin_ctx| #invoke).await? }
+            };
             clients.push(
                 quote! {#(#docs)* pub async fn #id(&self,#(#args),*) -> #output {
-                    self.0.invoke_charged_async(#bytes,move |__plugin_api,__plugin_ctx| #invoke).await?
+                    #send
                 }},
             );
             sig.output =
@@ -607,6 +698,8 @@ fn expand(
         }
     }
     if image {
+        image_methods.shared_record = shared_record;
+        image_methods.affinity = affinity_methods;
         return Ok(image_methods.expand(
             &input,
             &accessor,
@@ -618,11 +711,23 @@ fn expand(
     }
     input.items.extend(inherited);
     let local_dispatch = (wire && synchronous.is_empty()).then(|| {
-        quote! {
-            impl #name for ::#sdk::channel::LocalProxy<#marker> {
-                #(#outgoing)*
+        let proxy = if affinity_methods.is_empty() {
+            quote! { impl #name for ::#sdk::channel::LocalProxy<#marker> { #(#outgoing)* } }
+        } else {
+            quote! {
+                impl #dispatch for ::#sdk::channel::LocalProxy<#marker> { #(#proxy_dispatch)* }
+                impl ::core::convert::From<::#sdk::channel::LocalProxy<#marker>>
+                    for ::std::boxed::Box<dyn #dispatch> {
+                    fn from(value: ::#sdk::channel::LocalProxy<#marker>) -> Self {
+                        ::std::boxed::Box::new(value)
+                    }
+                }
             }
+        };
+        quote! {
+            #proxy
             impl ::#sdk::channel::LocalService for #marker {
+                const AFFINITY_METHODS: &'static [&'static str] = &[#(#affinity_methods),*];
                 const SIGNATURES:&'static [(&'static str,&'static str)] =
                     <Self as ::#sdk::channel::WireService>::LOOKUP_SIGNATURES;
                 fn call_dependency<'a>(
@@ -633,11 +738,43 @@ fn expand(
                         __plugin_ctx, __plugin_method, __plugin_payload
                     )
                 }
+                fn call_selected<'a>(
+                    __plugin_ctx:&'a ::#sdk::Ctx<'_,::#sdk::Call>,
+                    target: ::#sdk::channel::LocalTarget<'a>,
+                    __plugin_method:&'a str, __plugin_payload: ::#sdk::envelope::Value,
+                )->::#sdk::ServiceFuture<'a,::#sdk::Result<::#sdk::envelope::Value>>{
+                    ::std::boxed::Box::pin(async move {
+                        use ::#sdk::channel::LocalTarget;
+                        let client = match target {
+                            LocalTarget::Default => __plugin_ctx.#accessor(),
+                            LocalTarget::Named(name) => __plugin_ctx
+                                .get_named::<Self>(name)?.ok_or("named service unavailable")?,
+                            LocalTarget::At(name, id) =>
+                                ::#sdk::routing::RoutingExt::at::<Self>(__plugin_ctx, name, id)?,
+                            LocalTarget::Bound(name, binding) =>
+                                ::#sdk::affinity::bound_client::<Self>(__plugin_ctx, name, binding)?,
+                        };
+                        Self::__plugin_dispatch_client(__plugin_ctx, &client, __plugin_method, __plugin_payload).await
+                    })
+                }
             }
         }
     });
     let adapter = wire.then(|| {
         quote! {
+            impl #marker {
+                async fn __plugin_dispatch_client(
+                    __plugin_ctx:&::#sdk::Ctx<'_,::#sdk::Call>,
+                    __plugin_client: &#client<'_>,
+                    __plugin_method:&str,
+                    __plugin_payload: ::#sdk::envelope::Value,
+                ) -> ::#sdk::Result<::#sdk::envelope::Value> {
+                    match __plugin_method {
+                        #(#local_routes,)*
+                        _ => Err("unknown dependency method".into()),
+                    }
+                }
+            }
             impl ::#sdk::channel::WireService for #marker {
                 const ARITIES: &'static [(&'static str, u8)] = &[#(#arities),*];
                 const SYNC_METHODS: &'static [&'static str] = &[#(#synchronous),*];
@@ -647,10 +784,8 @@ fn expand(
                     __plugin_method:&'a str, __plugin_payload: ::#sdk::envelope::Value,
                 )->::#sdk::ServiceFuture<'a,::#sdk::Result<::#sdk::envelope::Value>>{
                     ::std::boxed::Box::pin(async move {
-                        match __plugin_method {
-                            #(#local_routes,)*
-                            _ => Err("unknown dependency method".into()),
-                        }
+                        let client = __plugin_ctx.#accessor();
+                        Self::__plugin_dispatch_client(__plugin_ctx, &client, __plugin_method, __plugin_payload).await
                     })
                 }
                 fn dispatch<'a>(
@@ -762,7 +897,7 @@ fn parse_version(version: &LitStr) -> syn::Result<(u16, u16)> {
 }
 
 fn parse_event(args: TokenStream, item: TokenStream, target: Backend) -> TokenStream {
-    let Backend { image, sdk } = target;
+    let Backend { image, sdk, .. } = target;
     let mut topic = None;
     let mut version = None;
     let mut dispatch = None;
@@ -928,7 +1063,7 @@ pub fn image_accessor(args: TokenStream, item: TokenStream) -> TokenStream {
     parse_accessor(args, item, Backend::new(true))
 }
 fn parse_accessor(args: TokenStream, item: TokenStream, backend: Backend) -> TokenStream {
-    let Backend { image, sdk } = backend;
+    let Backend { image, sdk, .. } = backend;
     let mut key = None;
     let mut version = None;
     let mut alias = None;
@@ -990,9 +1125,10 @@ fn parse_accessor(args: TokenStream, item: TokenStream, backend: Backend) -> Tok
         if image {
             let get_sig = quote!(stringify!(() -> Result<#value>));
             let set_sig = quote!(stringify!(#value -> Result<()>));
-            let mut metadata = vec![quote!("get", "\0", "0", "\0", #get_sig, "\0",)];
+            let mut metadata =
+                vec![quote!("get", "\0", "0", "\0", #get_sig, "\0", "ordinary", "\0",)];
             if writable {
-                metadata.push(quote!("set", "\0", "1", "\0", #set_sig, "\0",));
+                metadata.push(quote!("set", "\0", "1", "\0", #set_sig, "\0", "ordinary", "\0",));
             }
             let record = image::contract_record(&key, &version, &metadata);
             let set = writable.then(|| quote! {("set",1),});

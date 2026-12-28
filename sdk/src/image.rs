@@ -26,3 +26,18 @@ pub use plugin_abi::{
 pub use plugin_abi::{ChildReport, ChildSlot};
 pub use plugin_abi::{Load, TaskContext, TaskScope, TaskScopeStatus, TaskSignal};
 pub use services::Value;
+
+pub mod routing {
+    pub use super::infrastructure::{NodeSource, NodeSourceClient, NodeSourceExt, NodeSourceService};
+
+    pub use plugin_abi::routing::{
+        Candidate, Classified, ExecutionCertainty, Failure, FailureKind, InstanceId, NodeRecord,
+        NodeSnapshot, RouteError, Snapshot, SnapshotCoverage, SnapshotObservation, TerminationReason,
+    };
+}
+pub mod affinity {
+    pub use plugin_abi::routing::affinity::*;
+    pub use super::infrastructure::{BindingStore, BindingStoreClient, BindingStoreExt, BindingStoreService};
+    pub use super::infrastructure::{BindingHandoff, BindingHandoffClient, BindingHandoffExt, BindingHandoffService};
+    pub use super::infrastructure::{BindingRecovery, BindingRecoveryClient, BindingRecoveryExt, BindingRecoveryService};
+}

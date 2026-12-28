@@ -14,6 +14,8 @@ pub use timer::{Scheduled, Ticks, Timer};
 pub mod events;
 pub use events::{Event, EventOptions};
 #[cfg(feature = "wire")]
+pub mod affinity;
+#[cfg(feature = "wire")]
 pub mod channel;
 #[cfg(feature = "wire")]
 pub mod envelope;
@@ -22,7 +24,11 @@ mod manifest;
 #[cfg(feature = "wire")]
 pub mod policy;
 #[cfg(feature = "wire")]
+pub mod routing;
+#[cfg(feature = "wire")]
 pub use manifest::{HookMode, ManifestExt, Scope, plugin_json};
+#[cfg(feature = "wire")]
+pub use routing::RoutingExt;
 
 /// The external names from the shared service contract. No Rust accessor
 /// names or implementation types are used on the wire.
@@ -79,9 +85,9 @@ pub mod host {
     pub use crate::registration::{PluginBatch, PluginRegistry};
     pub use kernel::{
         AssemblyError, BlockingLimits, CallOptions, ChannelLimits, ComponentSelection,
-        ExecutionLoad, ExecutionResources, Kernel, KernelBuilder, Load, QueueLimits,
-        ReconcileError, RouteGrant, Service, ServiceHandle, ServiceSchedule, Target, TargetReport,
-        UnregisterError,
+        ComponentState, ExecutionLoad, ExecutionResources, InvocationGrant, Kernel, KernelBuilder,
+        Load, PrepareError, QueueLimits, ReconcileError, RouteGrant, Service, ServiceHandle,
+        ServiceSchedule, Target, TargetReport, UnregisterError,
     };
 
     /// Used by a resident image adapter. Never carried in the guest ABI.

@@ -79,9 +79,12 @@ def inventory():
         add(models.model_id(*case), "model." + case[0])
     for suite, cases in runtime.SUITES.items():
         baseline = "runtime.baseline." + suite
-        add(baseline)
+        add(baseline + ".build")
+        add(baseline, baseline + ".build")
         for label, *_ in cases:
-            add(runtime.runtime_id(label), baseline)
+            key = runtime.runtime_id(label)
+            add(key + ".build", baseline)
+            add(key, key + ".build")
     for group in dylib.BASELINES:
         if group != "dylib.proof":
             add(group, "tlc.java")

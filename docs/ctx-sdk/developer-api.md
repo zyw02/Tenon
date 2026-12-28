@@ -11,7 +11,7 @@
 | 通知、裁决和包裹调用 | ctx.on、ctx.once、ctx.emit、ctx.parallel、ctx.serial、ctx.bail、ctx.waterfall | [事件与-hook](#3-事件与-hook) |
 | 登记和释放资源 | ctx.effect、ctx.fiber、ctx.logger、可选 timer 服务 | [生命周期与资源清理](#4-生命周期与资源清理) |
 | 编写原生插件 | Plugin、Ctx、Fiber、服务客户端、事件与 Hook 类型 | [Rust SDK](#5-rust-sdk) |
-| 使用附加能力 | 只读调用信息、具名服务、工厂、清理和主题订阅 | [AIOS 可选扩展](#6-aios-可选扩展) |
+| 使用附加能力 | 只读调用信息、具名服务、工厂、清理和主题订阅 | [AIOS 可选扩展](#6-可选扩展) |
 
 第 1 至 4 节规定 DSH 插件侧的接口。第 5、6 节说明 Rust 对应写法和可选扩展。实际发布的 Rust 方法及签名见 [SDK 0.4.0 接口规范](release-api.md)。静态声明与运行时操作的关系见 [Rust SDK 与 manifest 接口基线](rust-sdk.md)。插件通过扩展 Context 声明服务，通过扩展 Events 声明事件。ctx.tools、ctx.agents、ctx.agentLoop、ctx.llm 等服务按需装配，各自的方法和事件由对应契约包定义。
 

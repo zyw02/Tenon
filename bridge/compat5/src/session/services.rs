@@ -169,7 +169,7 @@ impl State {
             functions.insert(m.clone(), grant(self.refs));
         }
         let fields = json!({
-            "name":data(json!(name)),"plugin":data(json!(format!("aios-{}",offer.lease))),
+            "name":data(json!(name)),"plugin":data(json!(format!("peer-{}",offer.lease))),
             "shape":data(json!(methods)),"version":data(json!(offer.lease*2)),
             "service":{"type":"record","value":functions},
         });

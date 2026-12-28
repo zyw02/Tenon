@@ -26,7 +26,7 @@ fn direct_rustc_keeps_unused_contracts_with_linker_gc() {
                 mod unused {{
                     use super::*;
                     #[service(key = "cache", version = "1.0", wire)]
-                    pub trait Cache {{ {methods} }}
+                    pub trait Cache {{ #[method(affinity)] {methods} }}
                     #[accessor(key = "flag", version = "2.0", value = bool)]
                     pub struct Flag;
                 }}
@@ -61,6 +61,8 @@ fn direct_rustc_keeps_unused_contracts_with_linker_gc() {
     assert_eq!(records.len(), 4);
     assert_eq!(records[0].key, "cache");
     assert_eq!(records[0].methods["read0"], 0);
+    assert_eq!(records[0].affinity.iter().collect::<Vec<_>>(), ["read0"]);
+    assert!(records[1..].iter().all(|s| s.affinity.is_empty()));
     assert_eq!(records[1].key, "flag");
     assert_eq!(records[1].methods["get"], 0);
     assert_eq!(records[2].key, "local.left");
