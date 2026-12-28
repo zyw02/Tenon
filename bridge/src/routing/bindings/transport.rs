@@ -117,12 +117,17 @@ fn tls(config: &Config) -> Result<ClientConfig> {
         .map_err(|_| "invalid etcd client certificate")?;
     let key = PrivateKeyDer::from_pem_slice(&credential(&config.key_file)?)
         .map_err(|_| "invalid etcd client key")?;
-    Ok(
-        ClientConfig::builder_with_provider(rustls::crypto::ring::default_provider().into())
-            .with_safe_default_protocol_versions()?
-            .with_root_certificates(roots)
-            .with_client_auth_cert(chain, key)?,
-    )
+    #[allow(
+        deprecated,
+        reason = "same fallback as Bridge TLS when the host has no configured provider"
+    )]
+    let provider = rustls::crypto::CryptoProvider::get_default()
+        .cloned()
+        .unwrap_or_else(|| Arc::new(rustls::crypto::ring::default_provider()));
+    Ok(ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()?
+        .with_root_certificates(roots)
+        .with_client_auth_cert(chain, key)?)
 }
 
 fn remaining(deadline: Instant) -> io::Result<Duration> {
@@ -257,4 +262,74 @@ fn response(stream: impl Read) -> Result<Value> {
         return Err("etcd rejected the operation".into());
     }
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn validates_store_identity_and_transport_before_activation() -> Result<()> {
+        let doc = json!({
+            "endpoint":"https://[::1]:2379",
+            "ca_file":"/etc/bindings/ca.pem", "certificate_file":"/etc/bindings/client.pem",
+            "key_file":"/etc/bindings/key.pem", "cluster_id":"13083430910100337901",
+            "prefix":"/org/example-v1"
+        });
+        let config: Config = serde_json::from_value(doc.clone())?;
+        config.validate()?;
+        assert_eq!(config.timeout_ms, 1500);
+        assert!(Client::new(&config, Instant::now()).is_err());
+        for (field, value) in [
+            ("endpoint", json!("http://127.0.0.1:2379")),
+            ("endpoint", json!("https://127.0.0.1:2379/extra")),
+            ("endpoint", json!("https://127.0.0.1:0")),
+            ("key_file", json!("relative.pem")),
+            ("server_name", json!("not a host")),
+            ("cluster_id", json!("0")),
+            ("cluster_id", json!("+1")),
+            ("prefix", json!("/")),
+            ("prefix", json!("/shared/../scope")),
+            ("prefix", json!("/shared/")),
+            ("timeout_ms", json!(0)),
+        ] {
+            let mut changed = doc.clone();
+            changed[field] = value;
+            assert!(
+                serde_json::from_value::<Config>(changed)?
+                    .validate()
+                    .is_err(),
+                "{field}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn only_accept_complete_framed_gateway_responses() -> Result<()> {
+        fn read(raw: &str) -> Result<Value> {
+            response(raw.as_bytes())
+        }
+        for frame in [
+            "Content-Length: 2\r\n\r\n{}",
+            "Transfer-Encoding: chunked\r\n\r\n2\r\n{}\r\n0\r\n\r\n",
+        ] {
+            assert_eq!(read(&format!("HTTP/1.1 200 OK\r\n{frame}"))?, json!({}));
+        }
+        for frame in [
+            "Content-Length: 3\r\n\r\n{}",
+            "Content-Length: 2\r\nContent-Length: 2\r\n\r\n{}",
+            "Content-Length: 2\r\nTransfer-Encoding: chunked\r\n\r\n{}",
+            "Transfer-Encoding: chunked\r\n\r\n2\r\n{}\r\n",
+            "Transfer-Encoding: chunked\r\n\r\n8\r\n{}",
+            "Content-Encoding: gzip\r\nContent-Length: 2\r\n\r\n{}",
+            "Content-Type: application/json\r\n\r\n{}",
+            "Content-Length: 12\r\n\r\n{\"code\":123}",
+        ] {
+            assert!(read(&format!("HTTP/1.1 200 OK\r\n{frame}")).is_err());
+        }
+        assert!(read("HTTP/1.1 307 Redirect\r\nContent-Length: 2\r\n\r\n{}").is_err());
+        Ok(())
+    }
 }
