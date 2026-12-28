@@ -35,6 +35,8 @@ pub(crate) struct DispatchSlot {
     borrowed: std::sync::atomic::AtomicBool,
     // Local evidence for the automatic controller, never an admission right.
     clock_waits: std::sync::atomic::AtomicUsize,
+    // Only the first unambiguous finite wait may seed a cold probe.
+    clock_micros: std::sync::atomic::AtomicU32,
     waitable: bool,
     // Physical accounting only. Continuations borrow the original permit.
     stripe: Option<u8>,

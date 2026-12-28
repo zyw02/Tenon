@@ -59,16 +59,21 @@ def exercise(work, count, rounds, compare, fixed=()):
             if len(policies) > 2:
                 shift = (r // 2) % len(policies)
                 policies = policies[shift:] + policies[:shift]
-            cases.extend((r, k, limit) for limit in (policies[::-1] if r % 2 else policies))
+            cases.extend((r, k, limit, 10) for limit in (policies[::-1] if r % 2 else policies))
     if controls:
         # Product override controls. These numbers are deliberately unrelated
         # to detected CPU count and are never used as defaults.
-        cases.extend([(0, 1, 3), (0, len(chips), 1)])
-    for index, (r, size, override) in enumerate(cases):
+        cases.extend([(0, 1, 3, 10), (0, len(chips), 1, 10)])
+        # Short waits must still start at the CPU window even when the
+        # identical plugin can pipeline longer waits before its first reply.
+        cases.extend((0, k, None, 1) for k in sizes)
+    for index, (r, size, override, delay) in enumerate(cases):
         allowed = set(chips[:size])
         cpus = cpu[size]
         app = Session(work / str(index))
         rows = [dict(id=name, name=name, disabled=True) for name in artifacts]
+        if delay != 10:
+            rows[1]["config"] = dict(delay_ms=delay)
         if override is not None:
             budget = 0 if comparing else 1
             rows[1]["scheduling"] = dict(maxInFlight=override, queueCapacity=budget,
@@ -112,10 +117,10 @@ def exercise(work, count, rounds, compare, fixed=()):
                 quantiles = {f"p{k}_ms": times[(k*count + 99)//100 - 1]/1000
                              for k in (50, 95, 99, 100)}
                 done, first, peak, running = client.send("call probe count null")["result"]
-                expected = min(override or cpus, count)
+                expected = min(override or (cpus if delay == 1 else 256 * cpus), count)
                 assert (done, running) == (count, 0), (done, running)
                 assert 0 < first <= expected and first <= peak <= count, (first, expected, peak)
-                if controls and override is None and expected > 1:
+                if controls and override is None and cpus > 1:
                     # Both plugins omit scheduling. A serial worker behind the
                     # host's permits must not make a green test with peak == 1.
                     assert peak > 1, (cpus, first, peak)
@@ -124,7 +129,7 @@ def exercise(work, count, rounds, compare, fixed=()):
                     if controls:
                         assert peak == expected, (peak, expected)
                 print("METRIC", json.dumps(dict(round=r, cpus=cpus, maxInFlight=override,
-                    n=count, ok=done, first=first, peak=peak, running=running,
+                    n=count, ok=done, delay_ms=delay, first=first, peak=peak, running=running,
                     batch_ms=round(elapsed, 3), idle_kib=idle["VmRSS"], rss_kib=after["VmRSS"],
                     hwm_kib=after["VmHWM"], threads=after["Threads"], **quantiles)), flush=True)
                 client.send("remove caller")

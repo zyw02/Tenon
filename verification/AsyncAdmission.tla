@@ -7,18 +7,19 @@ EXTENDS Naturals
 \* evidence are nondeterministic. Include a longer cold burst for a second
 \* successful expansion. A smaller window never evicts running handlers.
 VARIABLES kind, cpu, cap, history, width, goal, prior, staging, samples, waiting, running, completed,
-          timerOnly, timerWait, timerGrants
+          timerOnly, timerWait, timerGrants, votes, room
 v == <<kind,cpu,cap,history,width,goal,prior,staging,samples,waiting,running,completed,
-       timerOnly,timerWait,timerGrants>>
+       timerOnly,timerWait,timerGrants,votes,room>>
 Min(a,b) == IF a < b THEN a ELSE b
 Max(a,b) == IF a > b THEN a ELSE b
 Requests == IF kind = "async" /\ cpu = 1 /\ cap = 0 /\ history = 0 THEN 24 ELSE 6
-\* A provider can allow more calls than are offered. Exercise the 64x target
-\* at width one without expanding the entire request population to 65.
-Ceiling == IF kind = "mixed" /\ cpu = 1 /\ cap = 0 /\ history = 0 THEN 65 ELSE Requests
+\* Exercise the 256x cold and 64x subsequent target bounds without offering
+\* hundreds of requests. The longer 24-request scenario covers ordinary probes.
+Ceiling == IF kind = "mixed" /\ cpu = 1 /\ cap = 0 /\ history = 0 THEN 257 ELSE Requests
 Safe(k) == IF k \in {"async","mixed","listener","hook"} THEN Ceiling
            ELSE IF k = "limited" THEN 3 ELSE 1
 Initial == Min(Safe(kind), IF cap = 0 THEN cpu ELSE cap)
+Cold == cap = 0 /\ history = 0 /\ completed = 0 /\ Requests = 6
 
 Init ==
     /\ kind \in {"async","limited","single","mixed","unknown","listener","hook","sync"}
@@ -30,14 +31,29 @@ Init ==
     /\ staging = (history > 0)
     /\ timerOnly \in (IF staging THEN BOOLEAN ELSE {FALSE})
     /\ timerWait = FALSE /\ timerGrants = 0
+    /\ votes = 0 /\ room = 0
     /\ waiting = Requests /\ running = 0 /\ completed = 0
 
 Admit ==
     /\ waiting > 0 /\ running < width
     /\ waiting' = waiting - 1 /\ running' = running + 1
+    \* Abstract the first finite wait of each distinct call. A vote requires
+    \* a short poll, the same service and a similar remaining wait.
+    /\ votes' \in (IF Cold /\ ~timerOnly THEN {votes, votes + 1} ELSE {votes})
+    /\ UNCHANGED room
     \* Distinguish a finite wait observed by the host from an opaque Pending.
     /\ timerWait' \in (IF timerOnly /\ running' = width THEN BOOLEAN ELSE {FALSE})
     /\ UNCHANGED <<kind,cpu,cap,history,width,goal,prior,staging,samples,completed,timerOnly,timerGrants>>
+
+ColdProbe ==
+    /\ Cold /\ ~timerOnly /\ running = width /\ votes = cpu
+    \* room is the total width allowed by visible memory and CPU cost.
+    \* No room, or a first completion during the check, gives no approval.
+    /\ room' \in (IF Ceiling > Requests THEN {0, cpu + 1, Ceiling} ELSE 0..Ceiling)
+    /\ goal' = Min(256 * cpu, Min(room', Safe(kind)))
+    /\ goal' > width
+    /\ staging' = TRUE /\ timerOnly' = TRUE /\ timerWait' = TRUE
+    /\ UNCHANGED <<kind,cpu,cap,history,width,prior,samples,waiting,running,completed,timerGrants,votes>>
 
 \* A short first Pending releases one slot at saturation. Another admission
 \* is necessary to reach saturation again. No queued waiter is needed.
@@ -48,7 +64,7 @@ Stage ==
     /\ timerGrants' = IF timerOnly THEN timerGrants + 1 ELSE timerGrants
     /\ width' = width + 1
     /\ staging' = (width' < goal)
-    /\ UNCHANGED <<kind,cpu,cap,history,goal,prior,samples,waiting,running,completed,timerOnly>>
+    /\ UNCHANGED <<kind,cpu,cap,history,goal,prior,samples,waiting,running,completed,timerOnly,votes,room>>
 
 \* Every ordinary probe can double. A completed doubling can allow fourfold
 \* growth, and a completed larger probe can allow up to eightfold growth.
@@ -90,19 +106,22 @@ Finish ==
     /\ running > 0
     /\ running' = running - 1 /\ completed' = completed + 1
     /\ timerWait' = FALSE
+    /\ votes' = 0 /\ room' = 0
     /\ IF running = 1 /\ waiting = 0
           THEN Reset(Initial)
           ELSE IF cap = 0 /\ running = width /\ waiting > 0
                THEN Hold \/ Sample \/ Probe \/ Rollback \/ TimerRollback
                ELSE Hold \/ Rollback \/ TimerRollback
     /\ UNCHANGED <<kind,cpu,cap,history,waiting>>
-Next == Admit \/ Stage \/ Finish
+Next == Admit \/ ColdProbe \/ Stage \/ Finish
 Spec == Init /\ [][Next]_v /\ WF_v(Admit) /\ WF_v(Finish)
 
 Serial == kind \in {"single","unknown","sync"} => width = 1
 Configured == cap > 0 => width = Initial /\ goal = Initial
 DefaultWidth == kind \in {"async","mixed","listener","hook"} /\ cap = 0
-                /\ completed = 0 /\ history = 0 => width = cpu /\ goal = cpu
+                /\ completed = 0 /\ history = 0 /\ ~timerOnly => width = cpu /\ goal = cpu
+ColdBound == history = 0 /\ completed = 0 /\ timerOnly =>
+             (cap = 0 /\ votes = cpu /\ goal <= room /\ goal <= 256 * cpu)
 WarmBound == history > 0 /\ completed = 0 => goal <= 2 * history
 Bound == /\ prior \in Initial..width /\ width \in Initial..goal /\ goal <= Safe(kind)
          /\ running <= Safe(kind) /\ (cap > 0 => running <= cap)
