@@ -36,7 +36,7 @@ def build(dist):
     return {name: lab.build(name, src, dist) for name, src in sources.items()}
 
 
-def ports(workers=WORKERS):
+def ports(workers=WORKERS, *, builtin=False):
     # Profiles carry host:port strings. UDP and TCP can share the same number,
     # which would make a registry look like a preconfigured worker endpoint.
     with ExitStack() as stack:
@@ -45,9 +45,9 @@ def ports(workers=WORKERS):
             s.bind(("127.0.0.1", 0))
             return "127.0.0.1:" + str(s.getsockname()[1])
 
-        registry = reserve(socket.SOCK_DGRAM)
-        result = {"registry": registry}
-        for name in ("p1", *workers):
+        registry = None if builtin else reserve(socket.SOCK_DGRAM)
+        result = {} if builtin else {"registry": registry}
+        for name in (workers if builtin else ("p1", *workers)):
             endpoint = reserve(socket.SOCK_STREAM)
             # Keep the colliding TCP socket bound until every choice is made.
             if endpoint == registry:
@@ -60,7 +60,7 @@ def row(name, **settings):
     return dict(id=name, name=name, **settings)
 
 
-def profile(name, addresses, volume, identities, *, fronts=FRONTS):
+def profile(name, addresses, volume, identities, *, fronts=FRONTS, builtin=False):
     if name == "registry":
         return [row("registry", config=addresses[name])]
 
@@ -78,16 +78,22 @@ def profile(name, addresses, volume, identities, *, fronts=FRONTS):
         return dict(plugins=[row("store", config=str(volume))], bridge=bridge, execution=EXECUTION)
 
     front = name in fronts
-    # Workload identity survives a plugin reload. A replacement workload
-    # receives a new incarnation even when the node name is reused.
-    source = dict(registry=addresses["registry"], id=name, incarnation=token_hex(12),
-                  role="front" if front else "worker", address=addresses.get(name))
-    scheduling = dict(maxInFlight=3, queueCapacity=32, queueBytes=1048576, timeoutMs=3000,
-                      replicas=dict(min=1, max=1), scaling="fixed")
-    plugins = [row("inventory", config=source, scheduling=scheduling)]
-    bridge["source"] = "inventory"
-    bridge["directory"] = dict(kind="connect", **peer("p1"), server="p1.test",
-                               address=addresses["p1"])
+    if builtin:
+        # Bridge reads an operator-provisioned volume. The scenario supplies
+        # bridge.discovery before importing the Profile.
+        bridge["bindings"] = dict(kind="shared-file", path=str(volume.resolve()))
+        plugins = []
+    else:
+        # Workload identity survives a plugin reload. A replacement workload
+        # receives a new incarnation even when the node name is reused.
+        source = dict(registry=addresses["registry"], id=name, incarnation=token_hex(12),
+                      role="front" if front else "worker", address=addresses.get(name))
+        scheduling = dict(maxInFlight=3, queueCapacity=32, queueBytes=1048576, timeoutMs=3000,
+                          replicas=dict(min=1, max=1), scaling="fixed")
+        plugins = [row("inventory", config=source, scheduling=scheduling)]
+        bridge["source"] = "inventory"
+        bridge["directory"] = dict(kind="connect", **peer("p1"), server="p1.test",
+                                   address=addresses["p1"])
     permission = dict(callers=["controller"]) if front else dict(provider="agent")
     pools = {"agents": "tenant", "other-agents": "tenant-b"}
     bridge["pools"] = [
@@ -107,7 +113,10 @@ def profile(name, addresses, volume, identities, *, fronts=FRONTS):
         bridge["listen"] = addresses[name]
         bridge["peers"] = [dict(**peer(n), exports=list(pools), retain_bound_calls=True)
                            for n in fronts]
-    return dict(plugins=plugins, bridge=bridge)
+    config = dict(plugins=plugins, bridge=bridge)
+    if builtin:
+        config["execution"] = EXECUTION
+    return config
 
 
 def until(read, ready, description, seconds=12):
