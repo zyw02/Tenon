@@ -391,6 +391,7 @@ async fn check_incremental_families(scoped: bool) {
     handle
         .call_async(move |_, raw| {
             Box::pin(async move {
+                use plugin_sdk::discovery::request_named;
                 let outer = Ctx::from_invocation(raw);
                 let local = outer.isolate_keys(&scope);
                 assert_eq!(keys(&local).unwrap(), ["demo.named.extra", "memory"]);
@@ -399,6 +400,38 @@ async fn check_incremental_families(scoped: bool) {
                 assert_eq!(
                     explicit.request("id".into(), Value::Null).await.unwrap(),
                     "private"
+                );
+                // An immediate image request has the same named authority as
+                // get_named. A discovery grant alone cannot select this route.
+                assert_eq!(
+                    request_named(&local, |_, _| Ok("demo.named2"), "id", Value::Null)
+                        .await
+                        .unwrap(),
+                    "private"
+                );
+                let public_named = outer.get_named::<Slot>("demo.named2").unwrap().unwrap();
+                let public_value = public_named
+                    .request("id".into(), Value::Null)
+                    .await
+                    .unwrap();
+                assert_eq!(public_value, "demo.named2");
+                assert_eq!(
+                    request_named(&outer, |_, _| Ok("demo.named2"), "id", Value::Null)
+                        .await
+                        .unwrap(),
+                    public_value
+                );
+                assert!(
+                    request_named(&outer, |_, _| Ok("demo.host-policy"), "id", Value::Null)
+                        .await
+                        .is_err()
+                );
+                assert_eq!(
+                    request_named(&outer, |_, _| Ok("demo.both#private"), "id", Value::Null)
+                        .await
+                        .unwrap_err()
+                        .to_string(),
+                    "incremental dependency unavailable"
                 );
                 let public = outer.get("demo.named2").unwrap().unwrap();
                 assert_eq!(public.call("id", Value::Null).await.unwrap(), "demo.named2");

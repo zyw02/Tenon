@@ -37,7 +37,7 @@ mod task;
 pub(super) use effects::prepare_group;
 use plugin_abi::provision::{Check, Edit};
 use std::{
-    borrow::Cow,
+    borrow::{Borrow, Cow},
     collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex, Weak},
 };
@@ -1159,7 +1159,7 @@ impl LocalDispatch for Proxy {
         method: &'static str,
         payload: Value,
     ) -> ServiceFuture<'a, Result<Value>> {
-        self.invoke_request(ctx, service, Cow::Borrowed(method), payload)
+        self.invoke_request(ctx, service, move |_| Ok(Cow::Borrowed(method)), payload)
     }
 }
 impl Proxy {
@@ -1234,22 +1234,26 @@ impl Proxy {
         }
     }
 
-    fn invoke_request<'a>(
+    fn invoke_request<'a, 'c: 'a>(
         &'a self,
-        ctx: &'a Ctx<'_, Call>,
+        ctx: impl Borrow<Ctx<'c, Call>> + Send + Sync + 'a,
         service: &'static str,
-        method: Cow<'static, str>,
+        method: impl FnOnce(&Value) -> Result<Cow<'static, str>> + Send + 'a,
         payload: Value,
     ) -> ServiceFuture<'a, Result<Value>> {
+        // Capture the view in its final frame instead of retaining both a
+        // context and a frame borrowing that context across suspension.
+        // Frame construction is inert. Only the first poll enters the image.
         // Private overrides run inline: they may be called from the
         // same owner's current operation. A new public value inherits
         // the original scheduling path, including after ctx.set().
         if let Some(implementation) = &self.implementation
             && (self.scope.direct() || self.imports.contains_key(service))
         {
+            let frame = events::Frame::new(self, ctx);
             return Box::pin(async move {
-                let _flight = self.instance.enter_image(false)?;
-                let frame = events::Frame::new(self, ctx);
+                let method = method(&payload)?;
+                let _flight = frame.owner.instance.enter_image(false)?;
                 Ok(plugin_abi::services::Routes::invoke_local(
                     implementation.as_ref(),
                     &frame,
@@ -1260,15 +1264,18 @@ impl Proxy {
             });
         }
         if self.scope.direct() {
+            let frame = events::Frame::new(self, ctx);
             return Box::pin(async move {
-                let _flight = self.instance.enter_image(false)?;
-                let routes = self.routes.upgrade().ok_or("retired plugin image")?;
-                let frame = events::Frame::new(self, ctx);
+                let method = method(&payload)?;
+                let _flight = frame.owner.instance.enter_image(false)?;
+                let routes = frame.owner.routes.upgrade().ok_or("retired plugin image")?;
                 Ok(routes.invoke(&frame, service, &method, payload).await?)
             });
         }
         // Keep owner-thread state out of every directly dispatched future.
         Box::pin(async move {
+            let method = method(&payload)?;
+            let ctx = ctx.borrow();
             let mut bindings = Vec::with_capacity(self.imports.len());
             let mut groups = Vec::new();
             for (&id, dep) in &*self.imports {
