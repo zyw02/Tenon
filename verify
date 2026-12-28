@@ -34,7 +34,7 @@ case "$#:${1:-}" in
 esac
 case "${VERIFY_OFFLINE:-0}" in
     0) ;;
-    1) export CARGO_NET_OFFLINE=true npm_config_offline=true ;;
+    1) export RUSTUP_AUTO_INSTALL=0 CARGO_NET_OFFLINE=true npm_config_offline=true ;;
     *) echo "VERIFY_OFFLINE must be 0 or 1" >&2; exit 2 ;;
 esac
 export PYTHONDONTWRITEBYTECODE=1
@@ -124,6 +124,19 @@ if [[ $1 == formal ]]; then
         fi
     done
 fi
+case "$1" in
+    fetch|check|adapter|dylib|interop|all)
+        # A CI runner may have installed only the minimal profile. The explicit
+        # RUSTUP_TOOLCHAIN override skips rust-toolchain.toml's components.
+        if ! rustup which cargo-fmt >/dev/null 2>&1 || ! rustup which cargo-clippy >/dev/null 2>&1; then
+            if [[ ${VERIFY_OFFLINE:-0} == 1 ]]; then
+                echo "Missing rustfmt or clippy for Rust $RUSTUP_TOOLCHAIN. Run ./verify fetch online first." >&2
+                exit 1
+            fi
+            rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt,clippy --no-self-update
+        fi
+        ;;
+esac
 # Validate all inputs before the first Cargo command, including a build-only run.
 python3 -IB verification/check_layout.py
 if [[ $1 == build ]]; then

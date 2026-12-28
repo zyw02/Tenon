@@ -19,7 +19,8 @@ pub(super) const CONTRACT: &str = "libplugin_contracts.rlib";
 const ENTRY: &str = "metadata/libplugin_entry.so";
 const AUTHOR: &str = "metadata/libplugin_author.rlib";
 pub(super) const OPTIMIZE: &str = "-Copt-level=3";
-pub(super) const TOOLCHAIN: &str = env!("CARGO_PKG_RUST_VERSION");
+// The dynamic ABI needs an exact compiler, independent of Cargo's minimum version.
+pub(super) const TOOLCHAIN: &str = "1.97.1";
 const REMAP: &str = "PLUGIN_BUILD_REMAP";
 const BIND: &str = "PLUGIN_BUILD_BIND_SDK";
 
