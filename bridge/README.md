@@ -1,18 +1,50 @@
 # 跨进程与跨设备动态装配
 
-`aios-bridge` 是宿主按需引入的节点模块。每个节点管理一个产品作用域。宿主决定哪些服务能被对端使用、哪些插件可由对端启停。插件仍在本地通过 `ctx` 声明依赖和调用服务。服务上线、换版、撤回或连接中断时，内核重新装配受影响的依赖分支。
+`bridge` 是宿主按需引入的节点模块。每个节点管理一个产品作用域。宿主决定哪些服务能被对端使用、哪些插件可由对端启停。插件仍在本地通过 `ctx` 声明依赖和调用服务。服务上线、换版、撤回或连接中断时，内核重新装配受影响的依赖分支。
 
-例如，设备上有格式化插件，控制端有查询服务。控制端可以远程启用该插件，设备在执行过程中又能回调控制端的查询服务。控制端停用插件后，依赖格式化服务的本地组件自动进入等待。控制端的查询服务继续运行。
+在标准动态库宿主中，Profile 决定是否启用 Bridge。单机运行可以省去 `bridge` 配置。跨节点运行时，在 `bridge.discovery` 中选择固定清单或 Kubernetes。Bridge 通过 `ctx` 读取节点清单，按本机批准的身份、服务和事件建立连接。插件开发者无需编写发现逻辑。
 
-[可运行的 Rust 示例](examples/node.rs) · [Cordis 与 DSH 示例](verification/cordis-peer.mjs) · [节点协议与异常处理](../docs/ctx-sdk/node-link.md) · [原有 ctx 信封](../docs/ctx-sdk/protocol.md)
+Bridge 可按需管理实例绑定。跨机器部署在 `bridge.bindings` 中配置独立的 etcd v3 服务，单机开发可用内存模式。业务底座不参与存储集群投票，无需为绑定单独运行底座或装载动态库。首次分配按键原子写入，后续请求在目标底座核对实例和版本。普通服务调用不访问绑定存储。部署要求见[绑定管理](../docs/ctx-sdk/distributed-routing.md#bridge-内置绑定管理)。
+
+插件通过 `ctx.instances` 查看可用实例，用 `ctx.at` 调用选定的实例。需要跟踪增减时使用 `ctx.watch_instances`。新实例不会接管已有绑定。选择哪一个实例、哪些工作需要绑定、何时可以交接，由插件决定。
+
+[Profile 与节点发现](../docs/ctx-sdk/distributed-routing.md#bridge-如何发现节点和服务实例) · [Rust 示例](examples/node.rs) · [Cordis 与 DSH](verification/cordis-peer.mjs) · [节点协议](../docs/ctx-sdk/node-link.md) · [Rutis 能力对照](../docs/bridge-baseline.md)
+
+本版的 Rust 包名为 `bridge`，可执行文件为 `bridge-node` 和 `bridge-worker`。配置使用 `bridge/spawn`、`bridge/listen`、`bridge/dial`。子进程接收 `BRIDGE_ID`、`BRIDGE_SCOPE`、`BRIDGE_PEER`。Python 入口为 `bridge.py`，Swift 类型为 `Bridge`，Go 模块为 `bridge.local/bridge`。节点 Hello 与 TLS ALPN 使用 `bridge/1`。从带项目前缀的版本迁移时，应同步更新通信两端、启动脚本、配置和各语言适配器。握手标识不匹配会拒绝连接。SDK 的 [S3 服务调用信封](../sdk/src/envelope.rs)仍使用 `protocolVersion = "0.1"`，原生动态库入口符号保持原样。
+
+## 宿主入口
+
+| 入口 | 装配与授权 | 传输 |
+| --- | --- | --- |
+| Rust `NodeBuilder` / `Node` | 嵌入宿主登记本地工厂和业务契约，为每个 peer 显式选择服务、事件及可由其启停的别名。 | Unix Socket、双向 TLS，或启用 `websocket` 后使用 `listen_wss` / `dial_wss`。宿主也可交入自己已认证的流。 |
+| Rust `ProductBuilder` 或 `bridge-node` | 由 `NodeConfig` 的连接行和插件行描述产品。对端可请求启停本机预先批准的工厂别名。 | 支持本机管道、Unix Socket、双向 TLS、原生 WSS 及本地注册的连接驱动。 |
+| `kernel serve --profile NAME` | 标准动态库宿主按本机批准的 Profile 选择插件、来源、证书、池和目录。`NodeSourceService` 提供节点清单，本地策略决定许可。 | 发现得到的节点默认使用双向 TLS。设置 `bridge.transport` 为 `wss` 后，这组节点使用原生 WSS。独立配置的亲和目录链路使用双向 TLS。 |
+
+原生 WSS 使用 `/bridge` 和 `kernel.bridge.1` 子协议，两端仍校验证书链和配置的对端叶证书。标准宿主的默认 Bridge 构建包含 WSS，关闭宿主的 Bridge 特性时不引入它。
+
+当一组节点需要两两相连时，可以在各自的 Profile 中设置 `bridge.peer_group.mesh`，提供监听地址和服务名后缀。每对节点中 ID 字典序较小的一端发起连接，双方可以在这条连接上按权限收发请求。若所有节点都需要互连，`n` 个节点需要 `n × (n - 1) / 2` 条连接。按角色分组部署时可以只授权真正需要互访的节点。
+
+标准宿主配置见[按 Profile 启动](../docs/ctx-sdk/distributed-routing.md#用标准宿主按-profile-启动)。下面的运行配置用于可选的 Bridge 工具。
+
+## 宿主如何接入已有连接
+
+应用已验证对端身份后，Rust 宿主可把有序字节流交给 `Node::attach_authenticated`。如需断线后重新建立连接，用 `Node::dial_authenticated` 注册一个每次都返回新连接的异步函数。它沿用内置连接的并发上限、超时、暂停和重连规则。底座只重建连接，不重放业务请求。
+
+按消息收发的应用可实现 [`MessageChannel`](src/transport/messages.rs)，再用 `MessageStream::new` 转为字节流。消息可以跨越帧边界，每条至少 1 字节，最多 16 KiB。接收时应在分配缓冲区前限制大小。发送队列满时等待可用空间，取消连接时释放手中的资源。[单消息容量的内存通道](tests/message_channel.rs)展示了背压、生效前取消和连接重建。
+
+## 谁能要求远端启动插件
+
+- 正式宿主在本机 Profile 的具名对端中核对 `allow_plugins` 和 `start_plugins`。对端只能选择本机已经批准的插件。本机保留对镜像和配置的决定权。按连接启动的插件随该连接撤回。
+- 嵌入式宿主可用 `ProductBuilder::grant_sessions` 对指定插件所在的连接开放 [`open`、`run`、`close`](src/sessions.rs)。插件只传预先登记的方案名和别名。目标地址、证书和可用参数由宿主确定。断开后旧句柄失效。
+- 两种方式均需单独授权。能发现一个服务，不代表可以启停插件。
 
 ## 直接运行配置
 
-AIOS 自带的 [aios-node](src/bin/aios-node.rs) 可以编排多个运行时。以下示例只用本机管道、Rust 工具链及 /usr/bin/python3（3.11 以上）。从仓库或扩展版离线包根目录执行。
+仓库中的 [bridge-node](src/bin/bridge-node.rs) 可以编排多个运行时。以下示例只用本机管道、Rust 工具链及 /usr/bin/python3（3.11 以上）。从仓库或扩展版离线包根目录执行。
 
 ```sh
 cargo run --offline --locked --manifest-path bridge/Cargo.toml --no-default-features \
-  --features cli --bin aios-node -- run bridge/examples/assembly.json --stdio
+  --features cli --bin bridge-node -- run bridge/examples/assembly.json --stdio
 ```
 
 [示例配置](examples/assembly.json) 启动两个独立的 Python 进程。database 运行 store 并提供 lookup 服务。frontend 的 format 插件依赖 lookup，满足依赖后才会发布 render 服务。中继进程无需链接任一业务插件。新接入的运行时由本机配置指定可执行文件，网络对端只能选择已开放的插件别名。
@@ -35,6 +67,12 @@ sh bridge/verification/check.sh --dsh
 
 # 已安装对应工具链的机器可按语言选择，省略列表时验证全部五种运行时
 sh bridge/verification/languages.sh python node bun go swift
+
+# Python、Go、Swift 与 Rust 双向传递引用，并在三种语言之间逐对转发
+sh bridge/verification/references.sh
+
+# 用标准宿主在独立进程中验证发现、弹缩、路由和亲和
+python3 -B verification/distributed-profile.py --static --transport wss
 ```
 
 直接使用源码时，先准备锁文件列出的依赖。纯 Rust 场景跳过两条 npm 命令。
@@ -64,6 +102,31 @@ trait Lookup {
 
 现有 Rust 同步接口也可标注 `wire`。使用同步远程方法、同步 bail 或同步 waterfall 时，桥接宿主需运行 Tokio 多线程运行时。宿主在调用栈内推进反向调用，单线程运行时在发包前拒绝同步远程请求。同步嵌套上限为 16 层。[同步与异步混合测试](tests/synchronous.rs)覆盖一条连接上的嵌套回调、换版和撤回。
 
+### 哪些值能跨进程传递
+
+普通 JSON 按原样传递。精确小数、大整数、日期时间、二进制等数据需要两边选择同一个契约。Rust 在服务参数或返回值中使用 [`bridge_values::WireValue`](values/src/lib.rs)。JS 可用 [`values`](cordis/values.mjs) 显式构造，用 `readValue` 取回。只有标明这种类型的服务才解释其中的类型标记。
+
+~~~js
+import { values, readValue } from './bridge/cordis/values.mjs'
+
+const item = values.record({
+  serial: values.bigint(9007199254740993n),
+  price: values.decimal('12.3400'),
+  bytes: values.bytes(new Uint8Array([1, 2, 3])),
+})
+const reply = readValue(await echo.typed(item))
+~~~
+
+这里的 `echo` 由插件从 `ctx` 取得。精确小数保留字符串和小数位数，二进制数据解码为 `Uint8Array`。数据量仍须满足两边协商的消息上限。参见[Rust 测试](tests/typed_values.rs)和[JS 插件](verification/approved-values.mjs)。
+
+### 什么时候需要显式引用
+
+函数、对象或异步计算留在原进程。需要另一端访问时，嵌入式宿主启用 Rust 的 `references` 特性，向指定节点授予 `share_references`，并配置最多能持有多少份授权。插件在激活时通过 `scope.provide(ctx)` 取得 `Publisher`，随后用 `function`、`object` 或 `future` 发布它允许的操作。JS 插件显式注入 `referenceGrant`，并用 [`references`](cordis/references.mjs) 访问已取得的引用。JS 插件也可以发布，先在批准的插件配置中列出 `referenceOffer`，再通过 [`publishReferences(ctx, signal)`](cordis/publisher.mjs) 绑定当前激活。卸载时该激活的引用全部失效。Bridge 不会把这些权限随节点发现一起开放。
+
+复制句柄仍然共享同一份授权。另一个插件需要独立释放时，先申请再确认。Rust 使用 `reserve` 和 `claim`，JS 辅助函数 `retain()` 已将这两步连在一起。调用结束后显式 `release()`。确认失败且释放也失败时，JS 的 `ReferenceCleanupError.release()` 可再次尝试释放同一个句柄。不要把句柄写入日志或持久化为重启后的服务地址。
+
+多跳传递需要在对应的连接上显式授权 `transit_references`。中继只对记录在原连接、原服务上的子授权执行清理，断开一条支路不会撤销其他支路的授权。名额满时，中继可请发布端核对过期的预留，确认句柄未启用或已经释放后再腾出名额。Rust 单步 `retain` 的成功回执如果永久丢失，就无法通过回执找回新句柄。跨不稳定连接时推荐两步方法。参见[跨进程使用](verification/approved-references.mjs)和[中继断开测试](tests/relay_grants.rs)。
+
 ## 产品配置与运行时
 
 已有产品可用 `ProductBuilder::from_kernel(builder)` 引入插件工厂，用 `configured` 登记配置解码逻辑。通过 `NodeConfig::read` 读取配置，调用 `start` 启动。运行中用 `Product::apply` 或 `reload` 更新目标。相同配置复用已有选择。启动失败恢复上次本地目标。各对端分别确认，跨设备更新不具备分布式事务语义。
@@ -72,8 +135,8 @@ trait Lookup {
 | --- | --- |
 | id、scope、isolate | 节点标识、产品作用域、禁止跨连接共享的本地服务键。未指定 scope 时使用 id。 |
 | rows[].id、name、config、disabled | 唯一行标识、插件或连接名称、参数和禁用标记。插件名可写本地工厂名或 `连接行标识:远端别名`。同一别名在同一条连接上只有一份配置。 |
-| aios-bridge/spawn | 受监督的本机进程。driver 中的 program、args、cwd、env 均来自本机。相对路径以配置文件目录为准。默认清空继承环境、故障后重启，可用 restart 关闭重启。 |
-| aios-bridge/listen 与 aios-bridge/dial | 同机 Unix 套接字使用 address 为 `unix:app.sock` 和对端 uid。跨设备使用 `tls://主机:端口`，tls 包含 ca、chain 数组、key、peer 四项 DER 路径，拨号方另配 server 证书名。 |
+| bridge/spawn | 受监督的本机进程。driver 中的 program、args、cwd、env 均来自本机。相对路径以配置文件目录为准。默认清空继承环境、故障后重启，可用 restart 关闭重启。 |
+| bridge/listen 与 bridge/dial | 同机 Unix 套接字使用 address 为 `unix:app.sock` 和对端 uid。跨设备使用 `tls://主机:端口`，tls 包含 ca、chain 数组、key、peer 四项 DER 路径，拨号方另配 server 证书名。 |
 | discover、private | 产品连接行默认启用发现。本地已登记的 wire 契约按名称、版本和方法匹配。private 可排除指定服务或事件。直接使用 NodeBuilder 时默认仅开放显式授权项，由 `Peer::discover()` 开启发现。 |
 | allow、transit、takeover | 分别控制对端可启停的本地工厂、是否允许中继、同名连接能否接管。默认均关闭。两侧均允许中继时才自动转发。接管前先完成身份及作用域验证，再撤销旧代次。 |
 
@@ -83,34 +146,61 @@ trait Lookup {
 
 Rust 宿主也可用 `node.set_peer_enabled("database", false).await?` 临时停用一条连接，用 true 恢复。产品下一次重载时以配置文件为准。拨号器和进程监督者在停用期间不发起新的重试。自定义驱动可监听 `Node::watch` 的 suspended 字段暂停自己的工作。所有驱动的连接在进入节点时都必须通过同一项准入检查。
 
+托管拨号通过 `Status::dial_failure` 报告 `transport`、`authentication` 或 `protocol`。标准宿主的节点状态也提供这一字段。断线、拒绝连接和超时采用配置的指数退避。明确的证书、身份或协议拒绝进入 30–35 秒的探测间隔，修正远端后可在同一代次自行恢复。临时关闭再启用固定 peer，或使动态发现应用一个新的成员连接代次，可立即重新发起拨号。`ReconnectPolicy::ONCE` 把结果交给宿主，宿主可重新启动拨号器。业务服务热更新通过已建立链接的服务目录同步。
+
+### 插件打开批准的会话
+
+嵌入 Product 的宿主可用 `ProductBuilder::grant_sessions` 注册一个具名的 `bridge.sessions` 服务，明确指定唯一的请求者连接和可选计划。每份 `SessionPlan` 指向预先配置的专用 TLS 拨号行，并保存远端别名对应的本地批准配置。将该拨号行的 `config.deferred` 设为 `true`，同时在本地选择服务提供组件。请求者沿用普通的具名服务依赖和方法授权。
+
+`open(plan)` 建立该计划的会话并返回代次句柄，`run(handle, alias)` 请求远端按批准配置装配，返回值说明该行是否已经就绪。`close(handle)` 等待本机撤回连接并清空该会话的期望配置。请求者连接撤回时宿主也执行清理，旧句柄不能操作新会话。被宿主停用的目标会拒绝打开。已在线的会话由当前请求者连接代次拥有，多个插件共用一个外部运行时连接时，应由该运行时按照自己的行授权投影该服务。
+
+请求参数只携带计划名、句柄和别名。目标地址、证书和配置从本地产品策略读取，远端宿主仍检查自己的工厂授权。会话服务只发布给显式授权的请求者。默认的服务发现与中继不发布该接口。
+
+用独立 Cordis 进程和目标节点复测，先安装本页列出的 Cordis 依赖。
+
+~~~sh
+AIOS_NODE="$(command -v node)" cargo test --locked --manifest-path bridge/Cargo.toml \
+  --test sessions approved_runtime_opens_runs_and_cleans_up_three_process_sessions -- --ignored
+~~~
+
 ### 非 Rust 运行时
 
 | 端点 | 接入方式 | 范围 |
 | --- | --- | --- |
-| [Node.js 或 Bun](examples/lang/worker.mjs) | [Cordis 适配器](cordis/index.mjs) | 服务、回调、事件及异步 Hook。可接入 DSH 的 Cordis 实现。 |
-| [Python](examples/lang/worker.py) | [asyncio](python/aios_bridge.py) | 服务、反向调用、配置切换及卸载。 |
-| [Go](go/cmd/worker/main.go) | [Go 模块](go/bridge.go) | 服务、反向调用、配置切换及卸载。 |
-| [Swift](examples/lang/Worker.swift) | [Swift 6](swift/AIOSBridge.swift) | 服务、反向调用、配置切换及卸载。 |
+| [Node.js 或 Bun](examples/lang/worker.mjs) | [Cordis 适配器](cordis/index.mjs) | 服务、回调、事件及异步 Hook。可接入 DSH 的 Cordis 实现，也可[从已安装包生成 Rust 绑定](cordis/BINDINGS.md)。 |
+| [Python](examples/lang/worker.py) | [asyncio](python/bridge.py) | 服务、反向调用、事件、配置切换及卸载。 |
+| [Go](go/cmd/worker/main.go) | [Go 模块](go/bridge.go) | 服务、反向调用、事件、配置切换及卸载。 |
+| [Swift](examples/lang/Worker.swift) | [Swift 6](swift/Bridge.swift) | 服务、反向调用、事件、配置切换及卸载。 |
 
-后三种语言的示例使用各自的标准库，提供服务级接入。事件总线接口适用于 Rust 和 Cordis。宿主可将同一组语言插件放到独立机器上。编译 `cargo build --offline --locked --manifest-path bridge/Cargo.toml --features process --bin aios-worker`，启动 `aios-worker worker.json`。配置含 id、peer、scope、address、tls 和 driver，tls.server 存在时主动拨号，否则监听。[示例](verification/worker.py)展示两种方向。身份验证后才启动本地程序。每条运行时连接使用一个进程，可运行多个已登记插件。
+需要跨进程使用函数、对象或异步结果时，插件要声明引用权限。每条连接上，下面三种适配器各自只允许一个插件发布默认的 `bridge.references` 服务。插件决定对象开放哪些属性和方法。发布插件卸载或连接关闭后，旧引用失效。延时任务应响应取消。
+
+| 语言 | 发布引用 | 使用引用 |
+| --- | --- | --- |
+| [Python](verification/python_references.py) | 设置 `Plugin(..., reference_capacity=64)`，通过 `ctx.publisher` 发布 | 在 `inject` 中声明 `REFERENCE_GRANT`，通过 `Reference(ctx, handle)` 访问 |
+| [Go](go/cmd/references-worker/main.go) | 设置 `Plugin.ReferenceCapacity`，通过 `ctx.Publisher()` 发布 | 在 `Inject` 中声明 `ReferenceGrant()`，将句柄解码为 `Reference` |
+| [Swift](verification/SwiftReferences.swift) | 将 `swift/References.swift` 与 `swift/Bridge.swift` 一起编译，使用 `Plugin.publishingReferences` 取得 `ReferencePublisher` | 在 `inject` 中声明 `RemoteReference.dependency`，通过 `RemoteReference(ctx, handle: data)` 访问 |
+
+`sh bridge/verification/references.sh` 在 Linux 上启动独立的语言进程。只安装了部分工具链时，可指定 `python`、`go` 或 `swift` 运行对应的 Rust 双向测试。三种工具链齐全时，不带参数运行还会检查三种语言之间的六个方向。每次测试用临时证书连接本机的两个端点与中间的 Rust 节点。中间节点在两条连接上都显式允许转发引用。
+
+宿主可将同一组语言插件放到独立机器上。编译 `cargo build --offline --locked --manifest-path bridge/Cargo.toml --features process --bin bridge-worker`，启动 `bridge-worker worker.json`。配置含 id、peer、scope、address、tls 和 driver，tls.server 存在时主动拨号，否则监听。[示例](verification/worker.py)展示两种方向。身份验证后才启动本地程序。每条运行时连接使用一个进程，可运行多个已登记插件。
 
 ## Rust 宿主接入
 
-宿主依赖 `aios-bridge`。只用内核和 SDK 的产品无需依赖本模块。下例默认启用跨设备通信，假设底座源码目录为 `../kernel`。请按实际位置调整两处 `path`。应用的 `tls` 特性显式传递给节点模块，确保[完整示例](examples/node.rs)中的条件编译和依赖一致。本机通信可使用 `cargo build --no-default-features` 排除 TLS。
+宿主依赖 `bridge`。只用内核和 SDK 的产品无需依赖本模块。以下配置适用于与 `kernel` 同级的应用，默认启用跨设备通信。应用的 `tls` 特性显式传递给节点模块，确保[完整示例](examples/node.rs)中的条件编译和依赖一致。本机通信可使用 `cargo build --no-default-features` 排除 TLS。
 
 ```toml
 [features]
 default = ["tls"]
-tls = ["aios-bridge/tls"]
+tls = ["bridge/tls"]
 
 [dependencies]
-aios-bridge = { path = "../kernel/bridge", default-features = false }
+bridge = { path = "../kernel/bridge", default-features = false }
 plugin-sdk = { path = "../kernel/sdk", features = ["wire"] }
 tokio = { version = "1", features = ["macros", "rt", "time", "net"] }
 serde_json = "1"
 ```
 
-如需在独立项目中原样运行示例，将 `bridge/examples/node.rs` 复制为 `src/main.rs`，并将 `bridge/examples/node/` 整个目录复制到 `src/node/`。使用带离线依赖的源码包时，从解压目录执行 `cargo build --offline --manifest-path ../应用目录/Cargo.toml`，使 Cargo 可以读取包内的依赖来源配置。以下片段仅展示关键设置。
+如需在独立项目中原样运行示例，将 `bridge/examples/node.rs` 复制为 `src/main.rs`，并将 `bridge/examples/node/` 整个目录复制到 `src/node/`。离线使用时将解压后的 SDK 根目录命名为 `kernel`，并从 SDK 根目录调用 `cargo build --offline --manifest-path ../应用目录/Cargo.toml`，使 Cargo 可以读取包内的依赖来源配置。以下片段仅展示关键设置。
 
 **控制端**本地选用 `lookup` 和 `report`。`report` 依赖 `render`，服务未出现时由内核等待。
 
@@ -197,6 +287,8 @@ client.close().await?;
 
 [示例](verification/cordis-peer.mjs)在设备端加载官方 `@deepseek-ai/dsh-skill`，控制端直接调用 `skills.get`，设备端的格式化插件反向调用 Rust 的 `lookup.label`。配置变更时先检查候选，原实例在已接纳的调用结束后释放。JS 端接受 Rust 侧装配请求，支持双向服务与事件。多跳服务与事件由 Rust 节点中继。JS 叶节点会按来源选择一条最短监听路径。JS 端可以接收同步 bail，主动发送只支持 emit、parallel、serial 和异步 waterfall。
 
+显式卸载先撤下服务和入站监听，等已接纳的工作结束后运行应用清理。清理可等待获准的出站事件，卸载确认后该激活的句柄失效。Cordis 用本地日志记录应用清理回调的异常，公开的 `Fiber.dispose()` 只报告清理已经结束。Bridge 回执可报告通道和清理接口实际返回的错误。
+
 宿主可用下列声明为一个 Cordis 根作用域授权事件。JS 发送的 `notice` 需在 Rust 侧配置 `receive_event`，JS 接收的 `policy` 需在 Rust 侧配置 `send_waterfall`。同一主题只允许一个接收根，根内可以有多个监听插件。沿用 Cordis 的 `ctx.on`、`ctx.emit` 等接口，异步 waterfall 监听器要等待 `next()` 的结果。对应[接口声明](cordis/index.d.mts)和[双向事件示例](verification/events.mjs)。
 
 ```ts
@@ -208,6 +300,6 @@ const topics = {
 
 ## 设计依据与范围
 
-参考 Rutis 源码提交 f2bc17c7 的[节点方案](https://github.com/arcships/rutis/blob/f2bc17c7a5303a72f8644dda4f812452f0e228a7/docs/guide/nodes.md)、[服务发布和撤回](https://github.com/arcships/rutis/blob/f2bc17c7a5303a72f8644dda4f812452f0e228a7/crates/rutis-bridge/src/session/plugin/services.rs)及[远端装配](https://github.com/arcships/rutis/blob/f2bc17c7a5303a72f8644dda4f812452f0e228a7/crates/rutis-bridge/src/session/plugin/rows.rs)。沿用以连接管理远程服务与装配关系的思路，在 AIOS 内核中将远程依赖注册为受管服务。AIOS 采用独立的 `aios-bridge/1` 传输协议，保留 SDK 0.4.0 和 S3 0.1 的字段。构建和运行均无需安装 Rutis。独立的 Protocol 5 适配器仅用于对接外部服务，不参与上述原生功能。
+[能力对照与分布式扩展](../docs/bridge-baseline.md)列出了参考的公开设计、Kernel 对应的接口和验证方法。两份底座通过自己的 `bridge/1` 协议交换服务、事件和装配请求。开发、构建和运行都不需要 Rutis。
 
-此版本覆盖已知节点和已登记插件。节点地址、受信身份、工厂和授权由宿主提供。自动发现设备、跨节点事务、离线消息持久化、插件包下发以及证书自动轮换均在范围之外。
+Bridge 从 Profile 读取固定清单，或按配置查询 Kubernetes 的 EndpointSlice。节点清单只给出连接位置，服务能否跨节点使用还取决于双方的配置。跨节点事务、离线消息持久化、插件包下发和证书自动轮换由部署环境或插件处理。

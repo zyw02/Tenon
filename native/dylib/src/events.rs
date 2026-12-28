@@ -82,6 +82,19 @@ pub(super) struct Grants {
 mod incremental;
 
 impl Contracts {
+    /// Resolve only an already approved incremental topic. A network
+    /// announcement cannot allocate a name, choose a mode or load an image.
+    pub fn incremental_event_codec(
+        &self,
+        name: &str,
+    ) -> Result<plugin_sdk::channel::events::NamedEventCodec> {
+        self.1
+            .incremental
+            .as_ref()
+            .ok_or("incremental events disabled")?
+            .wire_codec(name)
+    }
+
     /// Accept event and Hook contracts from product-approved dylibs. Typed
     /// registrations remain authoritative; dispatch still uses kernel scopes.
     pub fn with_incremental_events(mut self) -> Self {
@@ -370,6 +383,8 @@ pub(super) struct Frame<'a, 'c, C> {
     // view used to resolve service calls. The normal path allocates nothing.
     scopes: Option<Arc<plugin_abi::scope::Scopes>>,
     call: PhantomData<&'c ()>,
+    principal: std::sync::OnceLock<Option<plugin_abi::routing::affinity::Principal>>,
+    binding: std::sync::OnceLock<Option<plugin_abi::routing::affinity::Binding>>,
 }
 impl<'a, 'c, C: Borrow<CallCtx<'c>>> Frame<'a, 'c, C> {
     pub(super) fn new(owner: &'a Proxy, ctx: C) -> Self {
@@ -378,6 +393,8 @@ impl<'a, 'c, C: Borrow<CallCtx<'c>>> Frame<'a, 'c, C> {
             source: ctx,
             scopes: None,
             call: PhantomData,
+            principal: Default::default(),
+            binding: Default::default(),
         }
     }
     pub(super) fn view(&self) -> &CallCtx<'c> {
@@ -491,6 +508,23 @@ impl Predicate {
     }
 }
 impl<'c, C: Borrow<CallCtx<'c>> + Send + Sync> Portal for Frame<'_, 'c, C> {
+    fn issuer(&self) -> Option<&str> {
+        self.owner
+            .scope
+            .issuer
+            .as_ref()
+            .map(|issuer| issuer.name.as_str())
+    }
+    fn principal(&self) -> Option<&plugin_abi::routing::affinity::Principal> {
+        self.principal
+            .get_or_init(|| self.view().principal().map(super::routing::identity))
+            .as_ref()
+    }
+    fn binding(&self) -> Option<&plugin_abi::routing::affinity::Binding> {
+        self.binding
+            .get_or_init(|| self.view().binding().map(super::routing::binding))
+            .as_ref()
+    }
     fn instance_id(&self) -> plugin_abi::InstanceId {
         super::request::identity(self.view().plugin_instance())
     }
@@ -618,16 +652,17 @@ impl<'c, C: Borrow<CallCtx<'c>> + Send + Sync> Portal for Frame<'_, 'c, C> {
         method: Operation<&'a str>,
         payload: Value,
         options: plugin_abi::view::Options,
-    ) -> ServiceFuture<'a, Guest<Value>> {
+    ) -> ServiceFuture<'a, plugin_abi::routing::Classified<Value>> {
         let call = Proxy::import_request(
             &self.owner.imports,
+            self.owner.scope.issuer.as_deref(),
             self.view(),
             key,
             method,
             payload,
             options,
         );
-        Box::pin(call.map_err(err))
+        Box::pin(call.map_err(super::classify::classify))
     }
     fn endpoint(&self, spec: &EventShape) -> Guest<Box<dyn Endpoint + '_>> {
         let d = self.contract(spec)?;

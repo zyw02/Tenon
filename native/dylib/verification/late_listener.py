@@ -126,5 +126,5 @@ def run(folder):
 
 
 if __name__ == "__main__":
-    with tempfile.TemporaryDirectory(prefix="aios-late-listener-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="late-listener-") as tmp:
         run(Path(tmp))

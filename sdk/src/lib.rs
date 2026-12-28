@@ -15,8 +15,10 @@
 //! }
 //! ```
 
-#[cfg(all(not(plugin_image), feature = "wire"))]
+#[cfg(any(plugin_image, feature = "wire"))]
 extern crate self as plugin_sdk;
+#[cfg(any(plugin_image, feature = "wire"))]
+mod infrastructure;
 
 // The dylib build intentionally has no dependency on the kernel. The build
 // driver links the pinned ABI privately while the plugin imports plugin_sdk.
@@ -24,6 +26,13 @@ extern crate self as plugin_sdk;
 include!("image.rs");
 #[cfg(not(plugin_image))]
 include!("resident.rs");
+
+#[cfg(all(not(plugin_image), feature = "wire"))]
+mod affinity_rules;
+#[cfg(all(not(plugin_image), feature = "wire"))]
+mod affinity_values;
+#[cfg(all(not(plugin_image), feature = "wire"))]
+mod routing_values;
 
 mod lookup;
 pub use lookup::Get;
@@ -59,6 +68,8 @@ pub mod prelude {
     };
     #[cfg(all(not(plugin_image), feature = "wire"))]
     pub use crate::{ManifestExt, Scope};
+    #[cfg(all(not(plugin_image), feature = "wire"))]
+    pub use crate::{RoutingExt, routing::Classify};
 }
 
 #[cfg(not(plugin_image))]

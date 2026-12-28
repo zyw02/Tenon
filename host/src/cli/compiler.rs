@@ -198,6 +198,9 @@ fn compile_host(examples: bool, portable: bool) -> Result<Build> {
         .env("RUSTFLAGS", "-Cprefer-dynamic")
         .env("PLUGIN_PORTABLE_HOST", "1")
         .env_remove("CARGO_ENCODED_RUSTFLAGS");
+    if !cfg!(feature = "bridge") {
+        cargo.arg("--no-default-features");
+    }
     if examples {
         cargo.args(["--features", "plugin-host/examples"]);
     }
@@ -279,6 +282,26 @@ fn copy_profiles(from: &Path, to: &Path) -> Result<()> {
     write_json(&to.join("default/profile.json"), &json!([]))
 }
 
+/// Ship audited source with the author kit. Preparing a kit must not build
+/// optional plugin dependencies or install, authorize or start a plugin.
+#[cfg(feature = "bridge")]
+fn standard_sources(root: &Path, home: &Path) -> Result<()> {
+    use std::path::Component;
+    let source = root.join("bridge/plugins");
+    let dest = home.join("standard");
+    for line in fs::read_to_string(source.join("sources.txt"))?.lines() {
+        let file = Path::new(line);
+        if line.is_empty() || !file.components().all(|c| matches!(c, Component::Normal(_))) {
+            return Err("invalid standard plugin source path".into());
+        }
+        let to = dest.join(file);
+        fs::create_dir_all(to.parent().unwrap())?;
+        let mut output = fs::File::create_new(to)?;
+        std::io::copy(&mut files::regular(&source.join(file))?, &mut output)?;
+    }
+    Ok(())
+}
+
 fn rustc(home: &Path, dep: &str, path: &str) -> Command {
     let mut cmd = Command::new("rustc");
     cmd.env("RUSTUP_TOOLCHAIN", TOOLCHAIN)
@@ -336,6 +359,7 @@ fn compile_kit(home: &Path, examples: bool) -> Result<()> {
                     "libzmij-",
                     "libmemchr-",
                     "libmio-",
+                    "libsocket2-",
                     "libsignal_hook_registry-",
                     "liblibc-",
                     "liberrno-",
@@ -398,6 +422,8 @@ fn compile_kit(home: &Path, examples: bool) -> Result<()> {
         &root.join("sdk/interop/profiles"),
         &home.join("plugins/profiles"),
     )?;
+    #[cfg(feature = "bridge")]
+    standard_sources(&root, home)?;
     Ok(())
 }
 

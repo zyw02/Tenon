@@ -1,5 +1,5 @@
 [package]
-name = "aios-bridge"
+name = "bridge"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.97.1"
@@ -7,36 +7,53 @@ publish = false
 description = "Optional AIOS host plugin for authenticated node-to-node assembly"
 
 [workspace]
+exclude = ["values"]
 
 [[bin]]
-name = "aios-worker"
-path = "src/bin/aios-worker.rs"
+name = "bridge-worker"
+path = "src/bin/bridge-worker.rs"
 required-features = ["tls", "process"]
 
 [[bin]]
-name = "aios-node"
-path = "src/bin/aios-node.rs"
+name = "bridge-node"
+path = "src/bin/bridge-node.rs"
 required-features = ["cli"]
 
 [features]
 default = ["tls"]
 tls = ["dep:tokio-rustls"]
+websocket = ["tls", "dep:tokio-tungstenite", "futures-util/sink"]
 process = ["tokio/process"]
 cli = ["process", "tokio/signal", "tokio/io-std"]
 frame-codec = []
+references = ["dep:getrandom"]
+etcd = ["routing", "dep:base64", "dep:rustls", "rustls/std", "dep:pem", "dep:httparse", "dep:chunked_transfer"]
+discovery = ["routing", "dep:k8s-openapi", "dep:rustls", "dep:httparse", "dep:percent-encoding", "dep:chunked_transfer", "dep:pem"]
+routing = ["dep:getrandom", "dep:siphasher", "kernel/queue-metrics"]
 
 [dependencies]
+base64 = { version = "0.22", optional = true }
+k8s-openapi = { version = "0.29.0", features = ["v1_35"], optional = true }
+rustls = { version = "0.23", default-features = false, features = ["ring", "tls12"], optional = true }
+httparse = { version = "1.10", optional = true }
+percent-encoding = { version = "2", optional = true }
+chunked_transfer = { version = "1.5", optional = true }
+pem = { version = "4", optional = true }
+getrandom = { version = "0.2", optional = true, features = ["std"] }
+siphasher = { version = "1", optional = true }
 kernel = { path = "..", features = ["scheduling", "ctx", "contract-metadata"] }
 plugin-sdk = { path = "../sdk", features = ["wire"] }
 tokio = { version = "1", features = ["io-util", "net", "time", "rt-multi-thread", "sync", "macros"] }
 tokio-util = { version = "0.7", features = ["rt"] }
 tokio-rustls = { version = "0.26", optional = true, default-features = false, features = ["ring"] }
+tokio-tungstenite = { version = "0.30", optional = true, default-features = false, features = ["handshake"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
 [dev-dependencies]
-tokio = { version = "1", features = ["rt-multi-thread", "test-util"] }
+bridge-values = { path = "values" }
+tokio = { version = "1", features = ["rt-multi-thread", "test-util", "io-std"] }
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(verus_keep_ghost)'] }

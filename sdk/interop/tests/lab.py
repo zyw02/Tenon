@@ -85,7 +85,8 @@ def profile_file(directory, name="lab"):
 def allowed_plugins(directory, name="lab"):
     profile = profile_file(directory, name)
     if name != "lab" or profile.exists():
-        return {row["id"] for row in read(profile)}
+        data = read(profile)
+        return {row["id"] for row in (data["plugins"] if isinstance(data, dict) else data)}
     return read(directory / "allowed-plugins.json")
 
 def write_profile(directory, rows, name="lab"):
@@ -318,7 +319,7 @@ def probe(repeat, late_build=False):
                 threads = row["state"]["threads"]
                 require(threads.count("plugin-stdin") == 1, row)
                 require(all(t in (PROGRAM.name, "plugin-stdin") or
-                            t.startswith(("aios-dylib-", "aios-rust-join")) for t in threads), row)
+                            t.startswith(("plugin-dylib-", "plugin-join")) for t in threads), row)
                 require(live["directory"]["inode"] != previous["directory"]["inode"], "old library remained mapped")
                 require(run("render 42")["result"] == answer and run("source")["result"] == "AIOS", "after replacement")
                 if n == 0:

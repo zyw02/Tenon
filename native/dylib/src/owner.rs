@@ -456,6 +456,7 @@ async fn run(
                     Err("call cancelled".into())
                 } else if let Some(table) = plugin.value.services() {
                     let crate::services::Delivery {
+                        binding_hold,
                         service,
                         implementation,
                         method,
@@ -482,6 +483,9 @@ async fn run(
                     })
                     .await;
                     drop(fut);
+                    // Cancellation of the waiting host future does not
+                    // imply that an in-progress image poll has returned.
+                    drop(binding_hold);
                     let _ = reply.send(answer);
                     Ok(None)
                 } else {

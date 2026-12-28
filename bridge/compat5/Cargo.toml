@@ -1,5 +1,5 @@
 [package]
-name = "aios-bridge-compat5"
+name = "bridge-compat5"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.97.1"
@@ -9,7 +9,7 @@ description = "Optional AIOS host driver for external protocol-5 service peers"
 [workspace]
 
 [dependencies]
-aios-bridge = { path = "..", default-features = false, features = ["frame-codec"] }
+bridge = { path = "..", default-features = false, features = ["frame-codec"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["io-util", "rt-multi-thread", "sync", "time", "net", "macros"] }

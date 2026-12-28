@@ -30,6 +30,7 @@ fn service<S: LocalService + WireService>() -> Shape {
         key: S::ID.name.into(),
         version: format!("{}.{}", S::ID.major, S::MINOR),
         methods: S::ARITIES.iter().map(|&(key, n)| (key.into(), n)).collect(),
+        affinity: S::AFFINITY_METHODS.iter().map(|m| (*m).into()).collect(),
         signatures: S::SIGNATURES
             .iter()
             .map(|&(key, s)| (key.into(), s.into()))

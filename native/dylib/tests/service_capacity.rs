@@ -9,6 +9,7 @@ fn preview_checks_remaining_capacity_without_reserving_names() {
         let mut d = Description::new("reader");
         for key in keys {
             d.optional.push(Shape {
+                affinity: Default::default(),
                 key: format!("cap.item{key}"),
                 version: "1.0".into(),
                 methods: [("read".into(), 0)].into(),

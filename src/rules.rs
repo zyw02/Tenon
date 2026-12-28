@@ -205,6 +205,16 @@ pub(crate) fn visible_group_size(configured: usize, isolated: bool) -> usize {
     if isolated { 0 } else { configured }
 }
 
+/// One-hop paired clients require two co-located named imports.
+/// A private shadow is not part of the installed pair.
+#[cfg(any(feature = "ctx", verus_keep_ghost))]
+#[cfg_attr(verus_keep_ghost, verus_spec(ok =>
+    ensures ok <==> same_name && !shadowed && same_provider,
+))]
+pub(crate) fn paired_imports(same_name: bool, shadowed: bool, same_provider: bool) -> bool {
+    !shadowed && same_name && same_provider
+}
+
 /// An optional runtime lookup is not a general fallback for a failed import.
 /// In particular it cannot turn a group member into a standalone import.
 #[cfg(any(feature = "ctx", verus_keep_ghost))]

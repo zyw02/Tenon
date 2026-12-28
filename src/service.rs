@@ -147,6 +147,8 @@ mod client;
 mod imports;
 pub(crate) use imports::ImportIndex;
 #[cfg(all(feature = "ctx", feature = "scheduling"))]
+mod certified;
+#[cfg(all(feature = "ctx", feature = "scheduling"))]
 pub(crate) mod dispatch;
 #[cfg(all(feature = "scheduling", feature = "contract-metadata"))]
 pub(crate) mod local;
@@ -154,6 +156,8 @@ pub(crate) mod local;
 mod replicas;
 #[cfg(feature = "ctx")]
 pub(crate) mod scoped;
+#[cfg(all(feature = "ctx", feature = "scheduling"))]
+pub use certified::InvocationGrant;
 pub use client::{ClientService, ServiceProxy};
 
 enum ApiRef<'a, T: ?Sized> {
@@ -1608,6 +1612,27 @@ impl<S: Service> ServiceHandle<S> {
             .as_ref()
             .and_then(Weak::upgrade)
             .map(|pool| pool.load()))
+    }
+
+    /// The provider's load and cumulative completed queue waits. Both are
+    /// sampled under the same queue lock, across aliases of this pool.
+    #[cfg(feature = "queue-metrics")]
+    pub fn load_with_queue_wait(
+        &self,
+    ) -> Result<Option<(crate::Load, crate::QueueWait)>, CallError> {
+        self.recheck()?;
+        Ok(self
+            .pool
+            .as_ref()
+            .and_then(Weak::upgrade)
+            .map(|pool| pool.load_with_queue_wait()))
+    }
+
+    /// Check the exact binding and its continuous grant without making a
+    /// service call or acquiring a slot. The observation reserves no rights.
+    #[cfg(feature = "scheduling")]
+    pub fn is_current(&self) -> bool {
+        self.recheck().is_ok()
     }
 
     #[cfg(feature = "scheduling")]

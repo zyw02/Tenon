@@ -33,7 +33,10 @@ export async function disposeAll(fibers) {
 }
 
 export function createHostWith(Context) {
-  const ctx = new Context()
+  return createHostAt(new Context())
+}
+
+export function createHostAt(ctx) {
   let closing
   function open() {
     if (closing) throw new Error('plugin host is closed')

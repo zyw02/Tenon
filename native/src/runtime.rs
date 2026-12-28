@@ -189,7 +189,7 @@ impl Loader {
         let (sender, requests) = mpsc::sync_channel(1);
         let (ready, started) = mpsc::sync_channel(1);
         let worker = match thread::Builder::new()
-            .name(format!("aios-native-{serial}"))
+            .name(format!("native-{serial}"))
             .spawn(move || {
                 // Only this thread may enter the image, including its constructors.
                 // SAFETY: the caller approved exactly the bytes verified by Image::copy.
@@ -403,7 +403,7 @@ fn finish(worker: JoinHandle<End>, image: &Arc<Image>, timeout: Duration) -> Res
     let (permit, close) = mpsc::sync_channel::<(Handle, Arc<Image>)>(1);
     let (ack, closed) = mpsc::sync_channel(1);
     thread::Builder::new()
-        .name("aios-native-join".into())
+        .name("native-join".into())
         .spawn(move || {
             let joined = worker.join().map_err(|_| "native execution thread failed");
             if tx.send(joined).is_ok()

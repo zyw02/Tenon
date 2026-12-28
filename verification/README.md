@@ -12,6 +12,7 @@
 | `./verify adapter` | 单独构建和测试可选的插件适配层，覆盖进程通信、DSH、OpenClaw 和 Claude Code |
 | `./verify dylib` | 用 Rust 插件验证热替换、卸载、回退、服务、事件、Hook 和独立交付 |
 | `./verify interop` | 在 dylib 基础上增加与原版 Cordis 的行为对照 |
+| `./verify distributed` | 临时构建配套 SDK，运行正式宿主的跨进程故障和非等比扩缩容测试 |
 | `./verify benchmark` | 在同一进程内通过两个动态库插件发起 1,000 次服务调用 |
 | `./verify formal` | Verus 证明、Z3 检查、TLC 模型、内核和动态库的违规改动检出 |
 | `./verify all` | 顺序运行 check、interop、formal 和 benchmark，任一失败即退出 |
@@ -196,6 +197,23 @@ uri=$(python3 -c 'from pathlib import Path; print(Path.cwd().as_uri())')
 python3 -B verification/check_git_consumer.py "$uri" "$(git rev-parse HEAD)"
 ```
 
+## 按 Profile 验证跨进程装配
+
+运行 `./verify distributed` 时，每份 Profile 对应一个正式宿主进程。脚本分别验证连接故障、两组插件独立扩缩容、固定清单上的 TLS 与 WSS、跨节点事件、按授权启动插件、共用一条连接处理多种请求、计划交接和意外退出后的恢复。该专项独立于 `./verify all`。
+
+也可以在新的 `PLUGIN_SDK_HOME` 中执行 `kernel prepare`，然后分别运行下列命令。只需要 Linux x86_64、回环网络、OpenSSL 和本地测试依赖。
+
+~~~sh
+python3 -B verification/distributed-profile.py --standard --repeat 3 --report target/profile-tests
+python3 -B verification/distributed-profile.py --combined --report target/profile-combined
+python3 -B verification/distributed-profile.py --static --transport wss --report target/profile-wss
+python3 -B verification/distributed-profile.py --static-plugin --report target/profile-legacy
+~~~
+
+固定清单加 `--etcd-bin /path/to/etcd` 可测试独立的网络存储。Kubernetes 实验另需本机控制面二进制文件。`kubernetes.py` 按角色分开部署，加 `--mesh` 后同时部署混合节点和单一角色节点。两种实验都由 Bridge 读取 EndpointSlice。每组实验单独启动一个存储绑定的 etcd 进程，与控制面隔离。分开部署最多五份底座，混部最多四份底座，均无独立目录进程。测试进程仍运行在本机。环境、拓扑和断言见[实验说明](distributed-profile/README.md)。`--standard-guests` 使用六个独立的 Linux 内核。
+
+[Profile 模型](StandardProfile.tla)检查首次定向、授权、替换和完成。[本地信任模型](ProfileTrust.tla)检查撤权与恢复。[连接预算](DialBudget.tla)、[重试](DialRetry.tla)和[连接暂停](LinkSuspend.tla)检查并发开销、失败重连和旧握手失效。[实例混部](MixedPool.tla)检查本地和远端看到同一实例时的身份与退出状态。
+
 ## 可组合性与可靠性
 
 ```sh
@@ -205,6 +223,10 @@ python3 -B verification/runtime_mutations.py
 python3 -B native/dylib/verification/check.py --mutations
 python3 -B native/dylib/verification/runtime_mutations.py
 ```
+
+[计划内交接](AffinityHandoff.tla)检查旧调用延迟、等待者取消、同实例恢复和竞争提交。[退役封存](RetireSeal.tla)检查封存前发出的初次分配与交接请求在封存后的处理。[计划下线](PlannedDecommission.tla)检查直接卸载和依赖变化对导出激活的影响，覆盖旧视图、故障换代和未排空调用。目录事务判定直接调用[共享规则](../sdk/src/affinity_rules.rs)。源码反例与模型反例分别由 `sh verification/prove.sh --mutations` 和 `sh verification/check.sh --mutations` 执行。另运行 `python3 -B bridge/verification/mutations.py --affinity`，要求取消等待、跳过登记等违规改动先通过编译，再被指定的行为测试检出。三种检查的范围见[可靠性说明](../docs/reliability.md#计划内交接和实例退役)。
+
+[节点发现插件](NodeSource.tla)检查来源激活、迟到响应、撤销和重新收敛。[业务实例发现](InstanceDiscovery.tla)检查定向选择、授权与排空。订阅实现的正向检查可运行 `sh bridge/verification/routing.sh`。另用 `python3 -B bridge/verification/mutations.py` 检查跨节点实现的可编译反例。容器、网络故障和独立 Linux 内核的运行条件见[复测说明](../docs/ctx-sdk/distributed-routing.md#复测)。
 
 源码级证明、有限状态模型和真实运行时测试分别提供证据。工具依赖、假设与覆盖范围见[可靠性说明](../docs/reliability.md#形式化检查及范围)。实现与测试的对应关系见[十一项验收要求](../docs/composability-status.md)。
 

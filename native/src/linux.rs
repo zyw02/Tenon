@@ -71,7 +71,7 @@ pub(super) struct Image {
 
 impl Image {
     pub fn copy(mut source: File, length: u64, hash: &str, serial: u64) -> Result<Self> {
-        let name = std::ffi::CString::new(format!("aios-native-{serial}")).unwrap();
+        let name = std::ffi::CString::new(format!("native-{serial}")).unwrap();
         // SAFETY: the C string lives through the syscall. Take ownership of a
         // successful descriptor exactly once.
         let fd = unsafe {

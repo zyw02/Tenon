@@ -224,6 +224,7 @@ fn admission_respects_discovery_grants_and_legacy_allowlists() {
     let profile = work.0.join("profiles/lab");
     fs::create_dir_all(&profile).unwrap();
     let shape = |version: &str| ServiceDescription {
+        affinity: Default::default(),
         key: "memory".into(),
         version: version.into(),
         methods: [("search".into(), 1)].into(),
@@ -321,6 +322,325 @@ async fn reloading_a_legacy_approval_cannot_silently_grant_discovery() -> plugin
     fs::write(&record, approval.to_string())?;
     assert!(host.command("manifest reader").await.is_err());
     host.shutdown().await
+}
+
+#[test]
+#[ignore = "requires PLUGIN_SDK_HOME from kernel prepare and rustc on PATH"]
+fn linked_sdk_contracts_follow_the_manifest_even_with_type_aliases() {
+    let work =
+        Workspace(std::env::temp_dir().join(format!("kernel records {}", std::process::id())));
+    let dir = &work.0;
+    fs::create_dir(dir).unwrap();
+    // Build through the stock SDK, including linker collection. Looking at the
+    // public JSON alone would miss stray records retained in the shared rlib.
+    for (fields, expected) in [
+        ("", vec![]),
+        ("provide(Source)", vec!["ctx.node-source"]),
+        (
+            "provide(Store, plugin_sdk::affinity::BindingHandoffService)",
+            vec!["ctx.binding-handoff", "ctx.binding-store"],
+        ),
+        (
+            "optional(plugin_sdk::affinity::BindingStoreService)",
+            vec!["ctx.binding-store"],
+        ),
+        (
+            r#"inject_named(Source, "first"), inject_named(plugin_sdk::routing::NodeSourceService, "second")"#,
+            vec!["ctx.node-source"],
+        ),
+        (
+            "provide(Source, Store)",
+            vec!["ctx.binding-store", "ctx.node-source"],
+        ),
+    ] {
+        let source = format!(
+            r#"
+            use plugin_sdk::prelude::*;
+            type Source = plugin_sdk::routing::NodeSourceService;
+            type Store = plugin_sdk::affinity::BindingStoreService;
+            #[plugin(name = "records", {fields})]
+            pub fn apply(_ctx: &mut Ctx<'_, Setup>) -> StartResult {{ Ok(()) }}
+        "#
+        );
+        fs::write(dir.join("records.rs"), source).unwrap();
+        let output = prepared_kernel()
+            .current_dir(dir)
+            .args(["build", "records", "--src", "records.rs"])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{fields}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let file = fs::File::open(dir.join("dist/records/records.so")).unwrap();
+        let mut shapes = dylib_loader::services::read_contracts(&file).unwrap();
+        shapes.sort_by(|a, b| a.key.cmp(&b.key));
+        assert_eq!(
+            shapes.iter().map(|s| s.key.as_str()).collect::<Vec<_>>(),
+            expected,
+            "{fields}"
+        );
+        for shape in shapes {
+            let methods = match shape.key.as_str() {
+                "ctx.node-source" => vec![("next", 1)],
+                "ctx.binding-store" => vec![("claim", 2), ("close", 1), ("lookup", 1)],
+                "ctx.binding-handoff" => vec![("advance", 2), ("seal", 1)],
+                _ => unreachable!(),
+            };
+            assert_eq!(
+                shape
+                    .methods
+                    .iter()
+                    .map(|(k, v)| (k.as_str(), *v))
+                    .collect::<Vec<_>>(),
+                methods
+            );
+            assert!(shape.affinity.is_empty());
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires PLUGIN_SDK_HOME from kernel prepare and rustc on PATH"]
+fn admission_checks_the_locked_profile_and_preserves_compiled_contracts() {
+    let work =
+        Workspace(std::env::temp_dir().join(format!("kernel admission {}", std::process::id())));
+    let dir = &work.0;
+    fs::create_dir(dir).unwrap();
+    const PROFILE: &str = "admission";
+    let profile = |grants: &[&str]| {
+        let rows = serde_json::json!([{"id":"reader","name":"reader","discover":grants}]);
+        fs::write(dir.join("profile.json"), rows.to_string()).unwrap();
+        run(dir, &["profile", PROFILE, "--file", "profile.json"]);
+    };
+    let execute = |args: &[&str]| {
+        prepared_kernel()
+            .current_dir(dir)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let build = |source: &str| {
+        fs::write(dir.join("reader.rs"), source).unwrap();
+        let output = execute(&["build", "reader", "--src", "reader.rs"]);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let bytes = fs::read(dir.join("dist/reader/plugin.json")).unwrap();
+        let doc: Value = serde_json::from_slice(&bytes).unwrap();
+        doc["dylib"]["sha256"].as_str().unwrap().to_owned()
+    };
+    let admit = |action: &str, sha: &str| {
+        execute(&[
+            action,
+            "reader",
+            "--profile",
+            PROFILE,
+            "--plugins",
+            ".",
+            "--sha256",
+            sha,
+        ])
+    };
+    let source = r#"
+        use plugin_sdk::prelude::*;
+        #[service(key = "memory", version = "1.0", wire)]
+        pub trait Memory { async fn search(&self, query: String) -> Result<String>; }
+        #[service(key = "cache", version = "1.0", wire)]
+        pub trait Cache { async fn clear(&self) -> Result<()>; }
+        #[accessor(key = "enabled", version = "2.0", value = bool, writable)]
+        pub struct Enabled;
+        #[accessor(key = "fixed", version = "1.0", value = bool)]
+        pub struct Fixed;
+        #[plugin(name = "reader", optional(MemoryService))]
+        pub fn apply(_ctx: &mut Ctx<'_, Setup>) -> StartResult {
+            std::fs::write("reader-started", "ready").unwrap();
+            Ok(())
+        }
+    "#;
+    profile(&["cache"]);
+    let digest = build(source);
+    let package = || {
+        ["reader.so", "plugin.json"]
+            .map(|name| fs::read(dir.join("dist/reader").join(name)).unwrap())
+    };
+    let good = package();
+    let reject_build = |candidate: String, expected: &str| {
+        fs::write(dir.join("reader.rs"), candidate).unwrap();
+        let rejected = execute(&["build", "reader", "--src", "reader.rs"]);
+        let err = String::from_utf8_lossy(&rejected.stderr);
+        assert!(
+            !rejected.status.success() && err.contains(expected),
+            "{err}"
+        );
+        assert!(package() == good);
+    };
+    reject_build(
+        source.replace(
+            "Ok(())",
+            r#"
+        thread_local! { static SLOT: std::cell::Cell<u8> = const { std::cell::Cell::new(0) }; }
+        SLOT.with(|p| std::hint::black_box(p).set(1));
+        Ok(())"#,
+        ),
+        "plugin TLS",
+    );
+    // Unused contracts still count toward the method limit.
+    let methods: String = (0..129)
+        .map(|n| format!("async fn read{n}(&self) -> Result<()>;\n"))
+        .collect();
+    reject_build(
+        format!(
+            r#"{source}
+        #[service(key = "unused", version = "1.0", wire)]
+        pub trait Unused {{ {methods} }}"#
+        ),
+        "unused exceeds 128 methods",
+    );
+    let reader = fs::File::open(dir).unwrap();
+    reader.try_lock().unwrap();
+    for action in ["check", "install"] {
+        let rejected = admit(action, &digest);
+        let err = String::from_utf8_lossy(&rejected.stderr);
+        assert!(
+            !rejected.status.success() && err.contains("busy"),
+            "{action}: {err}"
+        );
+    }
+    reader.unlock().unwrap();
+    reader.try_lock_shared().unwrap();
+    assert!(admit("check", &digest).status.success());
+    assert!(!admit("install", &digest).status.success());
+    assert!(!dir.join("reader.approved.json").exists());
+    drop(reader);
+    let ok = admit("install", &digest);
+    assert!(
+        ok.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
+    let read = || {
+        ["reader.so", "reader.plugin.json", "reader.approved.json"]
+            .map(|name| fs::read(dir.join(name)).unwrap())
+    };
+    let original = read();
+    // Linker collection must preserve even unused contracts.
+    let file = fs::File::open(dir.join("reader.so")).unwrap();
+    let compiled = dylib_loader::services::read_contracts(&file).unwrap();
+    let mut keys: Vec<_> = compiled.iter().map(|shape| shape.key.as_str()).collect();
+    keys.sort_unstable();
+    assert_eq!(keys, ["cache", "enabled", "fixed", "memory"]);
+    let property = |key: &str| compiled.iter().find(|s| s.key == key).unwrap();
+    assert_eq!(property("enabled").version, "2.0");
+    assert_eq!(property("enabled").methods["set"], 1);
+    assert_eq!(property("fixed").methods["get"], 0);
+    assert!(!property("fixed").methods.contains_key("set"));
+
+    let empty = build(
+        r#"use plugin_sdk::prelude::*;
+        #[plugin(name = "reader")]
+        pub fn apply(_ctx: &mut Ctx<'_, Setup>) -> StartResult { Ok(()) }"#,
+    );
+    assert!(admit("check", &empty).status.success());
+    let unchanged = |sha: &str, expected: &str| {
+        for action in ["check", "install"] {
+            let output = admit(action, sha);
+            let error = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                !output.status.success() && error.contains(expected),
+                "{action}: {error}"
+            );
+            assert!(read() == original, "{action} changed the approved package");
+        }
+    };
+    // Directly deployed profiles bypass the CLI's import validation.
+    fs::write(
+        dir.join("profiles").join(PROFILE).join("profile.json"),
+        r#"[{"id":"reader","name":"reader","discover":["*"]}]"#,
+    )
+    .unwrap();
+    unchanged(&empty, "expected an exact service name");
+    profile(&["cache"]);
+
+    // Load directly, independently of the installed package.
+    let direct = dir.join("direct");
+    let settings = Path::new("profiles").join(PROFILE).join("profile.json");
+    fs::create_dir_all(direct.join(&settings).parent().unwrap()).unwrap();
+    fs::copy(dir.join(&settings), direct.join(&settings)).unwrap();
+    let load = |bytes: &[u8], sha: &str| {
+        let mut approval: Value = serde_json::from_slice(&original[2]).unwrap();
+        approval["digest"] = serde_json::json!(sha);
+        fs::write(direct.join("reader.approved.json"), approval.to_string()).unwrap();
+        fs::write(direct.join("reader.so"), bytes).unwrap();
+        prepared_kernel()
+            .current_dir(&direct)
+            .args(["console", "--profile", PROFILE, "--plugins", "."])
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    };
+    let started = direct.join("reader-started");
+    use object::{Object, ObjectSection, ObjectSymbol, read::elf::ElfFile64};
+    use ring::digest;
+    let [image, manifest] = good;
+    let elf = ElfFile64::<object::LittleEndian, _>::parse(&image[..]).unwrap();
+    let section = elf.section_by_name(".aios.contracts").unwrap();
+    let change = |field: &[u8], byte: u8, error: &str| {
+        let offset = field.as_ptr() as usize - image.as_ptr() as usize;
+        let mut changed = image.clone();
+        changed[offset] = byte;
+        let sha = digest::digest(&digest::SHA256, &changed)
+            .as_ref()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
+        let mut doc: Value = serde_json::from_slice(&manifest).unwrap();
+        doc["dylib"]["sha256"] = serde_json::json!(sha);
+        fs::write(dir.join("dist/reader/reader.so"), &changed).unwrap();
+        fs::write(dir.join("dist/reader/plugin.json"), doc.to_string()).unwrap();
+        unchanged(&sha, error);
+        let output = load(&changed, &sha);
+        let err = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success() && err.contains(error), "{err}");
+        assert!(!started.exists());
+    };
+    let entry = elf
+        .dynamic_symbols()
+        .find(|s| s.name().ok() == Some("aios_describe_v1"))
+        .unwrap();
+    change(
+        entry.name_bytes().unwrap(),
+        b'_',
+        "expected a service image",
+    );
+    change(
+        section.name_bytes().unwrap(),
+        b'_',
+        "missing service contract section",
+    );
+    let clear = section
+        .data()
+        .unwrap()
+        .windows(6)
+        .find(|s| *s == b"clear\0")
+        .unwrap();
+    change(clear, 0, "invalid compiled service contract cache");
+    let output = load(&image, &digest);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(fs::read_to_string(started).unwrap(), "ready");
+
+    // A local grant authorizes a lookup, not a portable dependency.
+    let public: Value = serde_json::from_slice(&original[1]).unwrap();
+    let imports = public["contracts"]["inject"].as_array().unwrap();
+    assert_eq!(imports.len(), 1);
+    assert_eq!(imports[0]["key"], "memory");
 }
 
 #[test]
@@ -1302,6 +1622,7 @@ async fn preview_does_not_reserve_service_names() -> plugin_host::Result<()> {
     let spec = json!({"name":"reader","inject":[],"optional":[],"provide":[]});
     let record = work.0.join("reader.approved.json");
     let shape = |n| ServiceDescription {
+        affinity: Default::default(),
         key: format!("demo.item{n}"),
         version: "1.0".into(),
         methods: [("read".into(), 0)].into(),

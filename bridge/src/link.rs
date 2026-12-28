@@ -42,6 +42,8 @@ pub struct Status {
     /// Last confirmed activation sequence number on this connection.
     pub revision: u64,
     pub error: Option<String>,
+    /// Last classified failure of a managed outbound connection.
+    pub dial_failure: Option<DialFailureKind>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -99,6 +101,12 @@ pub(crate) struct Port {
     attaching: tokio::sync::Mutex<()>,
 }
 impl Port {
+    pub(crate) fn snapshot(&self) -> Status {
+        self.status.borrow().clone()
+    }
+    pub(crate) fn watch(&self) -> watch::Receiver<Status> {
+        self.status.subscribe()
+    }
     pub fn new(mut policy: Peer) -> Self {
         let desired = Mutex::new(std::mem::take(&mut policy.desired));
         Self {
@@ -110,10 +118,43 @@ impl Port {
             attaching: Default::default(),
         }
     }
+    #[cfg(feature = "routing")]
+    pub(crate) async fn wait_for_route(&self) {
+        let mut status = self.status.subscribe();
+        let _ = status
+            .wait_for(|s| s.connected && s.ready && !s.suspended)
+            .await;
+    }
+
+    #[cfg(feature = "routing")]
+    pub(crate) fn route_wire(&self) -> Option<Arc<Wire>> {
+        let wire = lock(&self.current).upgrade()?;
+        let status = self.status.borrow();
+        (status.ready
+            && status.connected
+            && !status.suspended
+            && status.epoch == wire.local.epoch
+            && !wire.stop.is_cancelled()
+            && !wire.finish.is_cancelled())
+        .then_some(wire)
+    }
+
+    #[cfg(feature = "routing")]
+    pub(crate) fn revoke(&self) {
+        if let Some(wire) = lock(&self.current).upgrade() {
+            wire.stop.cancel();
+        }
+    }
+
     fn open(&self, wire: &Arc<Wire>) -> mpsc::Receiver<Edit> {
         let (tx, rx) = mpsc::channel(1);
         *lock(&self.current) = Arc::downgrade(wire);
-        *lock(&self.commands) = Some(tx);
+        #[cfg(feature = "references")]
+        if let Some(scope) = &self.policy.references {
+            scope.connected(wire);
+        }
+        let mut commands = lock(&self.commands);
+        *commands = Some(tx);
         self.status.send_modify(|s| {
             *s = Status {
                 activation: s.activation,
@@ -126,16 +167,39 @@ impl Port {
         rx
     }
     pub fn failure(&self, error: String) {
+        self.record_failure(None, error, None);
+    }
+
+    pub(crate) fn failure_at(&self, activation: u64, error: String, kind: DialFailureKind) {
+        self.record_failure(Some(activation), error, Some(kind));
+    }
+
+    fn record_failure(
+        &self,
+        activation: Option<u64>,
+        error: String,
+        kind: Option<DialFailureKind>,
+    ) {
         self.status.send_if_modified(|s| {
-            if s.connected || s.suspended || s.error.as_ref() == Some(&error) {
+            if activation.is_some_and(|activation| activation != s.activation)
+                || s.connected
+                || s.suspended
+                || (s.error.as_ref() == Some(&error) && s.dial_failure == kind)
+            {
                 return false;
             }
             s.error = Some(error);
+            s.dial_failure = kind;
             true
         });
     }
     fn close(&self, wire: &Wire) {
-        *lock(&self.commands) = None;
+        #[cfg(feature = "references")]
+        if let Some(scope) = &self.policy.references {
+            scope.disconnected(wire);
+        }
+        let mut commands = lock(&self.commands);
+        *commands = None;
         self.status.send_modify(|s| {
             *s = Status {
                 activation: s.activation,
@@ -145,7 +209,7 @@ impl Port {
             }
         });
     }
-    fn begin(&self) -> Result<u64> {
+    pub(crate) fn begin(&self) -> Result<u64> {
         let status = self.status.borrow();
         if status.suspended {
             return Err("peer suspended by host".into());
@@ -200,7 +264,7 @@ impl Connection {
 }
 
 impl Node {
-    /// Only names from the local configuration. No paths or credentials.
+    /// Only fixed peers from the local configuration. Dynamic members are separate.
     pub fn peers(&self) -> impl Iterator<Item = &str> {
         self.0.peers.keys().map(String::as_str)
     }
@@ -210,12 +274,12 @@ impl Node {
         Ok(lock(&self.0.port(id)?.current).upgrade().map(|w| w.load()))
     }
     pub fn status(&self, id: &str) -> Result<Status> {
-        Ok(self.0.port(id)?.status.borrow().clone())
+        Ok(self.0.port(id)?.snapshot())
     }
     /// Observe the latest peer state without polling. Slow receivers see
     /// the latest snapshot. There is no per-update message backlog.
     pub fn watch(&self, id: &str) -> Result<watch::Receiver<Status>> {
-        Ok(self.0.port(id)?.status.subscribe())
+        Ok(self.0.port(id)?.watch())
     }
     pub async fn wait_ready(&self, id: &str) -> Result<Status> {
         let mut rx = self.0.port(id)?.status.subscribe();
@@ -234,6 +298,14 @@ impl Node {
     /// desired remote selection; never replay application calls on resume.
     /// Repeating the same operation also waits for a prior retirement.
     pub async fn set_peer_enabled(&self, id: &str, enabled: bool) -> Result<()> {
+        #[cfg(feature = "routing")]
+        if !self.0.peers.contains_key(id) {
+            return Err("update the membership snapshot for a routing member".into());
+        }
+        self.toggle_peer(id, enabled).await
+    }
+
+    pub(crate) async fn toggle_peer(&self, id: &str, enabled: bool) -> Result<()> {
         let port = self.0.port(id)?;
         let _guard = timeout(self.limits().handshake, port.attaching.lock()).await?;
         let suspended = port.status.borrow().suspended;
@@ -254,6 +326,7 @@ impl Node {
                 s.activation = next;
                 s.suspended = !enabled;
                 s.error = None;
+                s.dial_failure = None;
             });
         }
         if !enabled {
@@ -268,16 +341,27 @@ impl Node {
     /// Activate or update one authorized component under its remote alias.
     /// Successful requests become the new desired state for future connections.
     pub async fn deploy(&self, id: &str, alias: &str, config: Value) -> Result<Status> {
+        self.deploy_at(id, alias, config, None).await
+    }
+
+    pub(crate) async fn deploy_at(
+        &self,
+        id: &str,
+        alias: &str,
+        config: Value,
+        epoch: Option<u64>,
+    ) -> Result<Status> {
         if !valid(alias) || !self.fits(&config)? {
             return Err("invalid deployment request".into());
         }
-        self.change(id, Change::Put(alias.into(), config)).await
+        self.change(id, Change::Put(alias.into(), config), epoch)
+            .await
     }
     pub async fn unmount(&self, id: &str, alias: &str) -> Result<Status> {
         if !valid(alias) {
             return Err("invalid deployment alias".into());
         }
-        self.change(id, Change::Remove(alias.into())).await
+        self.change(id, Change::Remove(alias.into()), None).await
     }
     /// Replace one peer's entire selection with a single target commit.
     /// No filesystem paths or plugin binaries are accepted as factories.
@@ -289,7 +373,7 @@ impl Node {
         if rows.keys().any(|key| !valid(key)) || !self.fits(&rows)? {
             return Err("invalid remote target".into());
         }
-        self.change(id, Change::Replace(rows)).await
+        self.change(id, Change::Replace(rows), None).await
     }
     fn fits(&self, value: &impl serde::Serialize) -> Result<bool> {
         Ok(rules::room(
@@ -317,12 +401,34 @@ impl Node {
                 return Ok(None);
             }
         }
-        self.change(id, Change::Reconcile(rows)).await.map(Some)
+        self.change(id, Change::Reconcile(rows), None)
+            .await
+            .map(Some)
     }
-    async fn change(&self, id: &str, change: Change) -> Result<Status> {
+
+    /// A dedicated session resets only the desired selection for the exact
+    /// connection it just retired. A newer connection owns its own target.
+    #[cfg(feature = "tls")]
+    pub(crate) fn clear_closed_target(&self, id: &str, epoch: u64) -> Result<()> {
+        let port = self.0.port(id)?;
+        let commands = lock(&port.commands);
+        if commands.is_some() || port.status.borrow().epoch != epoch {
+            return Err("connection changed while clearing its retired selection".into());
+        }
+        lock(&port.desired).clear();
+        Ok(())
+    }
+
+    async fn change(&self, id: &str, change: Change, epoch: Option<u64>) -> Result<Status> {
         let port = self.0.port(id)?;
         port.begin()?;
-        let sender = lock(&port.commands).clone().ok_or("peer disconnected")?;
+        let sender = {
+            let commands = lock(&port.commands);
+            if epoch.is_some_and(|epoch| epoch != port.status.borrow().epoch) {
+                return Err("connection changed before deployment".into());
+            }
+            commands.clone().ok_or("peer disconnected")?
+        };
         let (tx, rx) = oneshot::channel();
         let edit = Edit { change, reply: tx };
         timeout(self.limits().timeout, async {
@@ -339,8 +445,29 @@ impl Node {
     where
         T: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     {
-        let port = self.0.port(id)?;
+        self.attach_port(self.0.port(id)?, stream).await
+    }
+
+    pub(crate) async fn attach_port<T>(&self, port: Arc<Port>, stream: T) -> Result<Connection>
+    where
+        T: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    {
+        self.attach_port_at(port, stream, None).await
+    }
+
+    pub(crate) async fn attach_port_at<T>(
+        &self,
+        port: Arc<Port>,
+        stream: T,
+        expected_activation: Option<u64>,
+    ) -> Result<Connection>
+    where
+        T: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    {
         let activation = port.begin()?;
+        if expected_activation.is_some_and(|expected| expected != activation) {
+            return Err("peer changed during handshake".into());
+        }
         let id = port.policy.id.clone();
         let mut limits = self.limits();
         static NEXT: AtomicU64 = AtomicU64::new(1);
@@ -368,29 +495,43 @@ impl Node {
         )?;
         let (mut rx, mut tx) = tokio::io::split(stream);
         let ((), first) = timeout(limits.handshake, async {
-            tokio::try_join!(
-                hello.write(&mut tx, limits.max_frame),
+            tokio::try_join!(hello.write(&mut tx, limits.max_frame), async {
                 Frame::read(&mut rx, limits.max_frame.min(4096))
-            )
+                    .await
+                    .map_err(|error| {
+                        if error.is::<std::io::Error>() {
+                            error
+                        } else {
+                            DialFailureKind::Protocol.handshake(error)
+                        }
+                    })
+            })
         })
         .await??;
         if first.tag != Tag::Hello || first.serial != 0 {
-            return Err("missing bridge handshake".into());
+            return Err(DialFailureKind::Protocol.handshake("missing bridge handshake"));
         }
-        let remote: Hello = first.parse()?;
+        let remote: Hello = first
+            .parse()
+            .map_err(|error| DialFailureKind::Protocol.handshake(error))?;
+        if remote.protocol != VERSION
+            || !valid(&remote.scope)
+            || !(1..=MAX_REVISION).contains(&remote.epoch)
+            || remote.max_frame < 1024
+        {
+            return Err(DialFailureKind::Protocol.handshake("incompatible bridge handshake"));
+        }
         if remote.sender != id
             || remote.recipient != local.id
-            || remote.protocol != VERSION
-            || !valid(&remote.scope)
             || port
                 .policy
                 .scope
                 .as_ref()
                 .is_some_and(|scope| *scope != remote.scope)
-            || !(1..=MAX_REVISION).contains(&remote.epoch)
-            || remote.max_frame < 1024
         {
-            return Err("incompatible bridge handshake".into());
+            return Err(
+                DialFailureKind::Authentication.handshake("unexpected Bridge peer or scope")
+            );
         }
         limits.max_frame = limits.max_frame.min(remote.max_frame as usize);
         let peer = Address {
@@ -398,11 +539,21 @@ impl Node {
             scope: remote.scope,
             epoch: remote.epoch,
         };
-        let (wire, frames) = Wire::new(local, peer, limits);
+        let (wire, frames) = Wire::new(local, peer, limits, self.0.deadline_clock_skew);
+        #[cfg(feature = "routing")]
+        if !self.0.peers.contains_key(&id) {
+            wire.membership
+                .set(crate::routing::MemberPermit::new(self, &port))
+                .map_err(|_| "duplicate wire grant")?;
+        }
         // Check the authenticated identity, scope and complete hello before
         // letting a replacement displace a live session. Serialize admission
         // per peer so two simultaneous reconnects cannot both publish.
         let _opening = timeout(limits.handshake, port.attaching.lock()).await?;
+        #[cfg(feature = "routing")]
+        if !Arc::ptr_eq(&port, &self.0.port(&id)?) || !self.0.members.admitting(&id) {
+            return Err("peer withdrawn during handshake".into());
+        }
         {
             let current = port.status.borrow();
             if !rules::admit_link(activation, current.activation, current.suspended) {
@@ -421,6 +572,10 @@ impl Node {
         }
         timeout(limits.handshake, self.0.join(&wire)).await??;
         let changes = port.open(&wire);
+        #[cfg(feature = "routing")]
+        if !wire.admitting() {
+            wire.stop.cancel();
+        }
         let status = port.status.subscribe();
         let stop = wire.stop.clone();
         let finish = wire.finish.clone();
@@ -439,6 +594,8 @@ impl Node {
             }
             let port = node.0.port(&id)?;
             port.close(&wire);
+            #[cfg(feature = "routing")]
+            node.0.members.link_changed(&wire, None);
             let cleanup = node.0.withdraw(&wire).await;
             let result = cleanup.and(result);
             if let Err(e) = &result {
@@ -596,6 +753,11 @@ async fn reader(
             // Frames already on the wire may precede the close acknowledgement.
             // Never admit new work or write another reply after our marker.
             continue;
+        }
+        // Stop admitting new work as soon as the source is withdrawn.
+        // Responses, cancellation and link shutdown still have to drain.
+        if matches!(f.tag, Tag::Request | Tag::Notify | Tag::Desired) && !wire.admitting() {
+            return Err("routing source withdrawn".into());
         }
         match f.tag {
             Tag::Request => {

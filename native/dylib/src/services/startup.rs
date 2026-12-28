@@ -82,13 +82,17 @@ impl<'ctx, 'imports> Bootstrap<'ctx, 'imports> {
             let _ = result.send(Err("undeclared or unbound lifecycle dependency".into()));
             return;
         }
+        if options.principal.is_some() {
+            let _ = result.send(Err("cannot issue identity during setup".into()));
+            return;
+        }
         let scoped = ctx.with_transport_start(sent_at);
         let op = super::returns::borrowed(&method);
         tokio::select! {
             biased;
             _=result.closed()=>(),
-            answer=Proxy::import_request(imports,&scoped,&service,op,payload,options)=>{
-                let _=result.send(answer.map_err(|e|e.to_string()));
+            answer=Proxy::import_request(imports,None,&scoped,&service,op,payload,options)=>{
+                let _=result.send(answer.map_err(super::classify::classify));
             }
         }
     }
