@@ -23,7 +23,7 @@ pub(crate) struct ServicePool {
     pub(crate) policy: ServiceSchedule,
     state: Mutex<State>,
     // Hint only. The controller rechecks eligibility under the queue lock.
-    ramping: std::sync::atomic::AtomicBool,
+    ramping: std::sync::atomic::AtomicU8,
     ready: ready::Ready,
 }
 
