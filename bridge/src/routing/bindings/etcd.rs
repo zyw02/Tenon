@@ -15,7 +15,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::time::Instant;
 
-const AUTHORITY: &[u8] = b"bridge-bindings-v1";
 const INVALID: &str = "invalid etcd transaction reply";
 const INCONSISTENT: &str = "inconsistent binding inventory";
 
@@ -190,7 +189,13 @@ impl<'a> Etcd<'a> {
         }
         let reading = compare.is_empty();
         let guard = STANDARD.encode(format!("{}/authority", self.config.prefix));
-        compare.push(json!({"key":guard, "target":"VALUE", "result":"EQUAL", "value":STANDARD.encode(AUTHORITY)}));
+        // Check the expected deployment on the server as well. A service VIP
+        // may connect the read and the write to different etcd endpoints.
+        let authority = format!("bridge-bindings-v1:{}", self.config.cluster_id);
+        compare.push(json!({
+            "key": guard, "target": "VALUE", "result": "EQUAL",
+            "value": STANDARD.encode(&authority)
+        }));
         let body = json!({"compare":compare, "success":success, "failure":[{"request_range":{"key":guard}}]});
         let reply = self.client.post("/v3/kv/txn", &body)?;
         if reply["header"]["cluster_id"] != self.config.cluster_id || reply.get("error").is_some() {
@@ -204,7 +209,7 @@ impl<'a> Etcd<'a> {
             Some(Value::Bool(true)) if replies.len() == success.len() => (),
             None | Some(Value::Bool(false)) if !reading && replies.len() == 1 => {
                 let witness = Record::parse(guard, &replies[0], at)?;
-                return if witness.data.as_deref() == Some(AUTHORITY) {
+                return if witness.data.as_deref() == Some(authority.as_bytes()) {
                     Ok(None)
                 } else {
                     Err("missing binding authority".into())
@@ -343,5 +348,81 @@ impl<'a> Etcd<'a> {
             }
             Ok((inventory.counts, writes))
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key() -> BindingKey {
+        BindingKey {
+            isolation: "tenant".into(),
+            service: "docs@1".into(),
+            target: "room".into(),
+            key: "shared/key".into(),
+        }
+    }
+
+    #[test]
+    fn only_a_confirmed_empty_range_can_represent_vacancy() -> Result<()> {
+        let empty = json!({"response_range":{"header":{"revision":"7"}}});
+        let vacant = Record::parse("key".into(), &empty, 7)?;
+        assert_eq!(vacant.state(&key())?, BindingState::Vacant);
+        assert_eq!(vacant.unchanged()["mod_revision"], "0");
+        for malformed in [
+            json!({}),
+            json!({"response_range":{"header":{"revision":"6"}}}),
+            json!({"response_range":{"header":{"revision":"7"},"more":true}}),
+            json!({"response_range":{"header":{"revision":"7"},"count":"1"}}),
+            json!({"response_range":{"header":{"revision":"7"},"kvs":null}}),
+        ] {
+            assert!(Record::parse("key".into(), &malformed, 7).is_err());
+        }
+        let mut reply = json!({"response_range":{
+            "header":{"revision":"7"},"count":"1",
+            "kvs":[{"key":"key","value":STANDARD.encode(b"\"Closed\""),"mod_revision":"4"}]
+        }});
+        let closed = Record::parse("key".into(), &reply, 7)?;
+        assert_eq!(closed.state(&key())?, BindingState::Closed);
+        assert_eq!(closed.unchanged()["mod_revision"], "4");
+        assert!(Record::parse("other".into(), &reply, 7).is_err());
+        reply["response_range"]["kvs"][0]["lease"] = json!("1");
+        assert!(Record::parse("key".into(), &reply, 7).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn binding_and_retirement_records_cannot_cross_keys_or_underflow() -> Result<()> {
+        let x = InstanceId::from_host("x".to_owned());
+        let y = InstanceId::from_host("y".to_owned());
+        let active = BindingState::Active(Binding {
+            key: key(),
+            instance: x.clone(),
+            generation: std::num::NonZeroU64::MIN,
+        });
+        let mut row = Record {
+            key: "key".into(),
+            revision: 0,
+            data: None,
+        };
+        let mut counts = row.inventory(&x)?;
+        assert!(counts.adjust(&active, -1).is_err());
+        counts.adjust(&active, 1)?;
+        assert_eq!(counts.counts.active, 1);
+        row.data = Some(serde_json::to_vec(&counts)?);
+        assert!(row.inventory(&y).is_err());
+        row.data = Some(serde_json::to_vec(&active)?);
+        assert_eq!(row.state(&key())?, active);
+        assert!(
+            row.state(&BindingKey {
+                isolation: "other".into(),
+                ..key()
+            })
+            .is_err()
+        );
+        row.data = Some(serde_json::to_vec(&BindingState::Vacant)?);
+        assert!(row.state(&key()).is_err());
+        Ok(())
     }
 }
