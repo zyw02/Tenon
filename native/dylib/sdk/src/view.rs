@@ -75,14 +75,21 @@ impl<'call> Ctx<'call, Call> {
     }
     #[inline(never)]
     fn wait_for(&self, until: Instant) -> crate::ServiceFuture<'_, StartResult> {
-        Box::pin(async move {
-            if self.cancelled() {
-                return Err("call cancelled or deadline exceeded".into());
-            }
-            let deadline = self.deadline();
-            let View::Owner(path, ..) = &self.0 else {
-                return self.portal()?.wait_until(until, deadline).await;
+        // Both callers are async and invoke this helper on poll. Keep the
+        // channel state in the resident SDK, only for owner-thread waits.
+        if self.cancelled() {
+            return Box::pin(std::future::ready(Err(
+                "call cancelled or deadline exceeded".into(),
+            )));
+        }
+        let deadline = self.deadline();
+        let View::Owner(path, ..) = &self.0 else {
+            return match self.portal() {
+                Ok(portal) => portal.wait_until(until, deadline),
+                Err(error) => Box::pin(std::future::ready(Err(error))),
             };
+        };
+        Box::pin(async move {
             let (result, rx) = tokio::sync::oneshot::channel();
             path.tx
                 .as_ref()
@@ -146,6 +153,9 @@ struct Layer(Entry, Layers);
 #[derive(Clone, Default)]
 pub struct Layers(Option<Arc<Layer>>);
 impl Layers {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_none()
+    }
     fn append(&self, item: Entry) -> Self {
         Self(Some(Arc::new(Layer(item, self.clone()))))
     }

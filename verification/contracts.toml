@@ -92,6 +92,9 @@ suites = ["ctx", "inline_events", "extension_contract"]
 # and allow both increasing sequences to append without tree insertions.
 # The matched immutable export supplies the service ID. Routed calls must
 # preserve the original import name and caller policies across parent scopes.
+# The image SDK may reuse a host future for a plain borrowed typed call.
+# addons exercises both owner and direct dispatch. Unpolled writes must not
+# mutate, expired waits must fail and dropped waits must not block teardown.
 # A finite first poll registers once. A repoll can migrate to another task.
 # Named delivery reuses the selected binding only within one request. The
 # final admission check must still reject withdrawal during a queued call.
