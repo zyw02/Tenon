@@ -24,7 +24,7 @@ from lab import require
 import standard as std
 import control_plane as plane
 
-SOURCE = "discovery-kubernetes"
+SERVICE_ACCOUNT = "bridge-endpoints"
 NODES = (*std.FRONTS, *std.WORKERS)
 SERVICE = "agents"
 PORT = "bridge"
@@ -39,10 +39,10 @@ def deployment(kubectl, addresses, ca, port, nodes=NODES):
     create("Service", SERVICE, dict(spec=dict(selector={"app": SERVICE}, ports=[
         dict(name=PORT, port=8443, targetPort=PORT, protocol="TCP")
     ])))
-    create("ServiceAccount", SOURCE, {})
-    kubectl("create", "rolebinding", SOURCE, "-n", "lab",
-            "--role=endpoint-reader", f"--serviceaccount=lab:{SOURCE}")
-    reader = f"system:serviceaccount:lab:{SOURCE}"
+    create("ServiceAccount", SERVICE_ACCOUNT, {})
+    kubectl("create", "rolebinding", SERVICE_ACCOUNT, "-n", "lab",
+            "--role=endpoint-reader", f"--serviceaccount=lab:{SERVICE_ACCOUNT}")
+    reader = f"system:serviceaccount:lab:{SERVICE_ACCOUNT}"
     permissions = {}
     for verb, resource, namespace, allowed in (
             ("list", "endpointslices.discovery.k8s.io", "lab", "yes"),
@@ -54,7 +54,7 @@ def deployment(kubectl, addresses, ca, port, nodes=NODES):
         require(can == allowed, (verb, resource, namespace, can))
         permissions[f"{verb} {resource} in {namespace}"] = can == "yes"
     token = ca.with_name("bridge-token")
-    token.write_text(kubectl("create", "token", SOURCE, "-n", "lab", "--duration=1h").stdout)
+    token.write_text(kubectl("create", "token", SERVICE_ACCOUNT, "-n", "lab", "--duration=1h").stdout)
     cluster = dict(kind="explicit", server=f"https://127.0.0.1:{port}",
                    ca_file=str(ca), token_file=str(token))
     uids = {}
@@ -99,6 +99,26 @@ def reserve(address, nodes=NODES):
     return ports
 
 
+def configure_discovery(config, cluster):
+    # Replace the lease fixture entirely. Only Bridge reads EndpointSlice.
+    require(config["plugins"].pop(0)["id"] == "inventory", "unexpected discovery row")
+    network = config["bridge"]
+    require(network.pop("source") == "inventory", "unexpected discovery source")
+    network["discovery"] = dict(kind="kubernetes", namespace="lab", service=SERVICE,
+                                port=PORT, family="ipv4", poll_ms=500, request_timeout_ms=1000,
+                                cluster=cluster)
+    return network
+
+
+def check_images(host, roles, info):
+    # Host.start also matches the mapped library inodes to the selected rows.
+    expected = roles | ({"ingress"} if "controller" in roles else set())
+    selected = host.status()["selected"]
+    require(set(selected) == host.boots[-1]["images"].keys() == expected, selected)
+    require(info["source"]["plugin"] == "bridge.discovery", info["source"])
+    return selected
+
+
 def hosts(work, dist, images, addresses, cluster, uids):
     certs = work / "identity"
     subprocess.run(["sh", REPO / "bridge/verification/identities.sh", certs, "p1", *NODES],
@@ -110,15 +130,12 @@ def hosts(work, dist, images, addresses, cluster, uids):
     for name in NODES:
         config = std.profile(name, addresses, volume, certs)
         config["execution"] = std.EXECUTION
-        config["plugins"][0] = std.row(SOURCE, config=dict(namespace="lab", service=SERVICE,
-            port=PORT, local=name, family="ipv4", poll_ms=500, request_timeout_ms=1000,
-            cluster=cluster))
-        network = config["bridge"]
+        network = configure_discovery(config, cluster)
         grant = network.pop("peers")[0]
         group = {k: v for k, v in grant.items() if k in ("imports", "exports", "retain_bound_calls")}
         pins = work / f"{name}-trust"
         pins.mkdir()
-        network.update(source=SOURCE, timeout_ms=8000,
+        network.update(timeout_ms=8000,
                        peer_group=dict(**group, pins=str(pins), capacity=8))
         if name in std.FRONTS:
             network["peer_group"]["server_suffix"] = "test"
@@ -164,11 +181,8 @@ def exercise(work, dist, images, kubectl, address, ca, port):
             info = host.ready(*opposite)
             require(info["links"].keys() == {"p1", *opposite}
                     and all(info["links"][n]["incarnation"] == kube[n]["uid"] for n in opposite), info)
-            status = host.status()
-            roles = {"controller", "agent"} & set(status["selected"])
-            require(roles == ({"controller"} if name in entries else {"agent"})
-                    and SOURCE in status["selected"], status["selected"])
-            processes[name] = dict(boot=host.boots[-1], selected=status["selected"],
+            selected = check_images(host, {"controller"} if name in entries else {"agent"}, info)
+            processes[name] = dict(boot=host.boots[-1], selected=selected,
                                    source=info["source"], peers=list(opposite))
         stages.append(dict(controllers=entries, agents=providers, endpoints=kube, hosts=processes))
         print(f"{len(entries)}C{len(providers)}A", flush=True)
@@ -216,7 +230,7 @@ def exercise(work, dist, images, kubectl, address, ca, port):
         require(std.count(b, expanded["w1"]) == 4 and std.count(b, expanded["w3"]) == 1, expanded)
         for host in (a, b, x, z, nodes["p1"]):
             host.stop()
-        return dict(stages=stages, confirmed_empty=empty, initial_instances=first,
+        return dict(directory=nodes["p1"].boots[-1], stages=stages, confirmed_empty=empty, initial_instances=first,
                     expanded_instances=expanded, bindings=dict(session=old, new=new),
                     role_edits={"w1": 4, "w3": 1}, expanded_watch=growth, withdrawn_watch=removal,
                     role_permissions=permissions)
@@ -247,10 +261,7 @@ def mesh_hosts(work, dist, images, addresses, cluster, uids):
     for name in MESH_NODES:
         config = std.profile(name, addresses, volume, certs, fronts=("c1",))
         config["execution"] = std.EXECUTION
-        config["plugins"][0] = std.row(SOURCE, config=dict(namespace="lab", service=SERVICE,
-            port=PORT, local=name, family="ipv4", poll_ms=500, request_timeout_ms=1000,
-            cluster=cluster))
-        network = config["bridge"]
+        network = configure_discovery(config, cluster)
         if name == "w1":
             config["plugins"].extend([std.row("controller", discover=["fixture.*"]), std.row("ingress")])
             network["issuers"] = [dict(plugin="ingress", service="fixture.ingress", issuer="fixture")]
@@ -260,7 +271,7 @@ def mesh_hosts(work, dist, images, addresses, cluster, uids):
         del network["peers"]
         pins = work / f"{name}-trust"
         pins.mkdir()
-        network.update(source=SOURCE, listen=addresses[name], timeout_ms=8000,
+        network.update(listen=addresses[name], timeout_ms=8000,
                        peer_group=dict(mesh=True, pins=str(pins), capacity=8, server_suffix="test",
                            imports=pools if name in MESH_CONTROLLERS else [],
                            exports=pools if name in MESH_AGENTS else [], retain_bound_calls=True))
@@ -329,12 +340,8 @@ def exercise_mesh(work, dist, images, kubectl, address, ca, port):
 
             info = std.until(host.network, connected, f"{name} to establish its mesh links")
             roles = ({"controller"} if name in controllers else set()) | ({"agent"} if name in agents else set())
-            boot = host.boots[-1]
-            require((boot["images"].keys() & {"controller", "agent"}) == roles
-                    and SOURCE in boot["images"], boot)
-            selected = host.status()["selected"]
-            require((selected.keys() & {"controller", "agent"}) == roles, selected)
-            hosts[name] = dict(boot=boot, selected=selected, source=info["source"],
+            selected = check_images(host, roles, info)
+            hosts[name] = dict(boot=host.boots[-1], selected=selected, source=info["source"],
                                peers={n: info["links"][n] for n in sorted(peers)})
         require(len({h["boot"]["pid"] for h in hosts.values()}) == len(active), hosts)
         pairs = list(combinations(sorted(active), 2))
@@ -423,7 +430,7 @@ def exercise_mesh(work, dist, images, kubectl, address, ca, port):
         require(counts == {"w1": 3, "w3": 2}, counts)
         for host in (initial_peer, observer, mixed, added_peer, nodes["p1"]):
             host.stop()
-        return dict(mode="mesh", stages=stages, local_only=local_only,
+        return dict(mode="mesh", directory=nodes["p1"].boots[-1], stages=stages, local_only=local_only,
                     trust_revision=dict(before=before, discovered=seen, approved=after),
                     bindings=dict(local=local, remote=remote, new=new),
                     expanded_watch=growth, withdrawn_watch=shrink, rejected_old=rejected, role_edits=counts,
@@ -439,26 +446,12 @@ def exercise_mesh(work, dist, images, kubectl, address, ca, port):
             host.kill()
 
 
-def build_source(manifest, dist):
-    # Resolve and compile the external Cargo graph through the released CLI.
-    # A cold compilation can exceed the single-file fixture helper's deadline.
-    source = ["--src", manifest.resolve()] if manifest else ["--standard"]
-    subprocess.run([lab.PROGRAM, "build", SOURCE, *source, "--dist", dist],
-                   env=dict(os.environ, PLUGIN_SDK_HOME=str(lab.HOME)), check=True, timeout=1800)
-    image, _ = lab.package_files(dist, SOURCE)
-    digest = lab.sha(image)
-    require(lab.package_manifest(dist, SOURCE)["dylib"]["sha256"] == digest, SOURCE)
-    return digest
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bin-dir", type=Path, required=True,
                         help="directory with etcd, kube-apiserver, kube-controller-manager and kubectl")
     parser.add_argument("--address", type=IPv4Address, required=True,
                         help="non-loopback IPv4 assigned to this machine for host listeners")
-    parser.add_argument("--plugin", type=Path,
-                        help="optional explicit Cargo.toml for a development build")
     parser.add_argument("--mesh", action="store_true",
                         help="also place a controller and an Agent on one mesh member")
     parser.add_argument("--report", type=Path, required=True)
@@ -469,8 +462,6 @@ def main():
     for name in ("etcd", "kube-apiserver", "kube-controller-manager", "kubectl"):
         if not os.access(binaries / name, os.X_OK):
             parser.error(f"missing executable {name} in --bin-dir")
-    if args.plugin and not args.plugin.is_file():
-        parser.error("provide an existing --plugin Cargo.toml")
     require(not args.report.exists(), "choose a new report path")
 
     os.umask(0o077)
@@ -482,7 +473,6 @@ def main():
         work.mkdir()
         images = {name: lab.build(name, std.SOURCES / f"{name}.rs", dist)
                   for name in ("controller", "ingress", "agent", "store")}
-        images[SOURCE] = build_source(args.plugin, dist)
         ports = plane.ports(4)
         plane.certs(api, ports[2])
         with plane.services(api, binaries) as (run, kubectl, processes):
@@ -490,6 +480,10 @@ def main():
                         failed=lambda: any(p.poll() is not None for p in processes.values()))
             run_exercise = exercise_mesh if args.mesh else exercise
             data = run_exercise(work, dist, images, kubectl, str(args.address), api / "ca.crt", ports[2])
+            directory = data["directory"]
+            require(directory["images"].keys() == {"store"}
+                    and all(directory["pid"] != host["boot"]["pid"]
+                            for stage in data["stages"] for host in stage["hosts"].values()), directory)
             data["control_plane"] = {name: child.pid for name, child in processes.items()}
     lab.write_json(args.report, dict(kernel=lab.sha(lab.PROGRAM), sdk=sdk, images=images, **data))
 
