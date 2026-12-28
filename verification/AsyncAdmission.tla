@@ -3,7 +3,8 @@ EXTENDS Naturals
 
 \* One burst on a shared service, listener or Hook. A nonzero history models
 \* a stable width confirmed before the previous drain and still fresh on this
-\* instance and service. Absent, stale or vetoed history start cold. Timing and memory
+\* instance and service. Zero history includes a completed clock wave whose late
+\* replies require fresh cold evidence. Timing and memory
 \* evidence are nondeterministic. Include a longer cold burst for a second
 \* successful expansion. A smaller window never evicts running handlers.
 VARIABLES kind, cpu, cap, history, width, goal, prior, staging, samples, waiting, running, completed,

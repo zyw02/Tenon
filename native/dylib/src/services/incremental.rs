@@ -342,10 +342,9 @@ impl Contract {
         payload: Value,
     ) -> Result<Value> {
         self.method(method, &payload)?;
-        ctx.with_payload_floor(request_charge(method, &payload)?)
-            .group_member::<IncrementalServiceService>(self.name, index)?
-            .request(method.to_owned(), payload)
-            .await
+        let charged = ctx.with_payload_floor(request_charge(method, &payload)?);
+        let client = charged.group_member::<IncrementalServiceService>(self.name, index)?;
+        client.request(method.to_owned(), payload).await
     }
 
     pub(super) async fn invoke(
@@ -356,11 +355,12 @@ impl Contract {
     ) -> Result<Value> {
         self.method(method, &payload)?;
         let charged = ctx.with_payload_floor(request_charge(method, &payload)?);
-        charged
+        // Finish both fallible lookups before awaiting. Otherwise the
+        // suspended request also stores the intermediate client results.
+        let client = charged
             .get_named::<IncrementalServiceService>(self.name)?
-            .ok_or("incremental dependency unavailable")?
-            .request(method.to_owned(), payload)
-            .await
+            .ok_or("incremental dependency unavailable")?;
+        client.request(method.to_owned(), payload).await
     }
 
     fn method(&self, name: &str, payload: &Value) -> Result<()> {
