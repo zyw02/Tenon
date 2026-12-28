@@ -17,12 +17,38 @@ export class ReferenceCleanupError extends AggregateError {
   }
 }
 
+// Keep the exact bytes checked here through claim, cleanup and any later retry.
+function snapshotToken(bytes) {
+  if (!Array.isArray(bytes) || bytes.length !== 16) throw new Error('invalid reference token')
+  const copy = []
+  for (let i = 0; i < 16; i++) {
+    const byte = bytes[i]
+    if (!Number.isInteger(byte) || byte < 0 || byte > 255) throw new Error('invalid reference token')
+    copy.push(byte)
+  }
+  return Object.freeze(copy)
+}
+
+function snapshotHandle(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value) ||
+      Object.keys(value).length !== 2 || !Object.hasOwn(value, 'identity') || !Object.hasOwn(value, 'grant')) {
+    throw new Error('invalid reference handle')
+  }
+  return Object.freeze({ identity: snapshotToken(value.identity), grant: snapshotToken(value.grant) })
+}
+
+const sameToken = (a, b) => a.every((byte, i) => byte === b[i])
+
 export function references(operations) {
   const bind = (handle, kind) => {
     const invoke = operation => operations.invoke(handle, operation)
     const retain = async () => {
       // A reply lost before claim leaves only a bounded, expiring token.
-      const child = await operations.reserve(handle)
+      const child = snapshotHandle(await operations.reserve(handle))
+      // An invalid receipt grants no right to claim or release anything.
+      if (!sameToken(child.identity, handle.identity) || sameToken(child.grant, handle.grant)) {
+        throw new Error('invalid reference reservation')
+      }
       try {
         await operations.claim(child)
         return bind(child, kind)
@@ -50,8 +76,8 @@ export function references(operations) {
     })
   }
   return Object.freeze({
-    callback: handle => bind(handle, 'function'),
-    object: handle => bind(handle, 'object'),
-    future: handle => bind(handle, 'future'),
+    callback: handle => bind(snapshotHandle(handle), 'function'),
+    object: handle => bind(snapshotHandle(handle), 'object'),
+    future: handle => bind(snapshotHandle(handle), 'future'),
   })
 }

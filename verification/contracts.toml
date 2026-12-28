@@ -223,7 +223,7 @@ paths = ["bridge/src/references*", "bridge/src/relay*", "bridge/src/catalog.rs",
          "bridge/go/references*.go", "bridge/go/cmd/references-worker/*",
          "bridge/swift/Bridge.swift", "bridge/swift/References.swift",
          "bridge/verification/SwiftReferences.swift", "bridge/verification/python_references.py",
-         "bridge/verification/references.sh",
+         "bridge/verification/references.sh", "bridge/verification/references.test.mjs",
          "bridge/verification/publisher.test.mjs", "bridge/verification/reference-publisher.mjs"]
 models = ["ReferenceGrants", "ReferenceReservations", "RelayReferenceGrants"]
 
