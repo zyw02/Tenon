@@ -60,10 +60,17 @@ export interface ChannelOptions {
   send?: (message: Request | Cancel) => Promise<Response | boolean | void>
 }
 export interface ServiceChannel {
-  receive(frame: Request): Promise<Response>
+  /** With a provider's original Cordis object, admit only that published instance. */
+  receive(frame: Request, expectedProvider?: unknown): Promise<Response>
   receive(frame: Cancel): Promise<boolean>
   receive(frame: Request | Cancel): Promise<Response | boolean>
   close(): Promise<void>
+}
+/** Explicitly public business data. Ordinary exceptions stay local. */
+export class ApplicationError extends Error {
+  readonly code: string
+  readonly data: Json
+  constructor(name: string, code: string, message: string, data?: Json)
 }
 export class ChannelError extends Error {
   readonly failure: Readonly<Failure>

@@ -36,6 +36,23 @@ formal() (
     python3 -IB verification/acceptance.py "$root" "$targets" "$@"
 )
 
+distributed() (
+    echo '==> Standard Profile hosts and independent plugin scaling'
+    export PLUGIN_SDK_HOME="$scratch/distributed"
+    cargo fetch --locked
+    cargo run --locked --bin kernel -- prepare
+    python3 -B verification/distributed-profile.py --standard
+    python3 -B verification/distributed-profile.py --asymmetric
+    python3 -B verification/distributed-profile.py --static
+    python3 -B verification/distributed-profile.py --static-plugin
+    python3 -B verification/distributed-profile.py --static --transport wss
+    python3 -B verification/distributed-profile.py --events
+    python3 -B verification/distributed-profile.py --activation
+    python3 -B verification/distributed-profile.py --combined
+    python3 -B verification/distributed-profile.py --handoff
+    python3 -B verification/distributed-profile.py --recovery
+)
+
 benchmark() (
     echo '==> Two Rust plugins, 1,000 service calls'
     export PLUGIN_SDK_HOME="$scratch/pressure"
@@ -532,7 +549,27 @@ unpack() {
 packages() (
     echo '==> Source and offline SDK packages'
     local fixtures="$PWD/verification/concurrency/cordis-sdk"
-    python3 -B verification/package-sdk.py "$scratch/rust-src" --source-only --with-dylib
+    python3 -B verification/package-sdk.py "$scratch/rust-src" --source-only --with-dylib > "$scratch/rust.sha256"
+    (
+        unpack "$scratch/rust-src" "$scratch/rust.sha256"
+        # Resolve the nested manifest too. Root metadata does not check its dev-dependencies.
+        cargo metadata --locked --format-version 1 --manifest-path bridge/Cargo.toml >/dev/null
+        cargo metadata --locked --format-version 1 --manifest-path bridge/plugins/discovery-kubernetes/Cargo.toml >/dev/null
+        test -f bridge/plugins/discovery-static/src/lib.rs
+    )
+    python3 -B verification/package-sdk.py "$scratch/native-src" --source-only --with-bridge --with-dylib > "$scratch/native.sha256"
+    (
+        unpack "$scratch/native-src" "$scratch/native.sha256"
+        test ! -e bridge/compat5
+        test -f bridge/cordis/values.mjs
+        test -f bridge/tests/support/worker.rs
+        test -f bridge/tests/support/reference_network.rs
+        test -f bridge/python/references.py
+        test -f bridge/go/references.go
+        test -f bridge/swift/References.swift
+        test -f bridge/verification/references.sh
+        cargo metadata --locked --format-version 1 --manifest-path bridge/Cargo.toml >/dev/null
+    )
     python3 -B verification/package-sdk.py "$scratch/kernel-src" --source-only --with-compat5 --with-dylib > "$scratch/kernel.sha256"
     (
         unpack "$scratch/kernel-src" "$scratch/kernel.sha256"

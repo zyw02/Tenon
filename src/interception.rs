@@ -490,8 +490,8 @@ impl PolicyRules {
 
 #[derive(Clone, Copy)]
 pub(crate) struct Invocation<'a> {
-    pub(crate) caller: Option<(&'a Context, ServiceKey)>,
-    pub(crate) key: ServiceKey,
+    pub(crate) caller: Option<(&'a Context, Option<&'static str>)>,
+    pub(crate) export: &'a crate::Export,
     pub(crate) policies: Option<&'a Policies>,
     #[cfg(feature = "ctx")]
     pub(crate) derived: Option<&'a crate::service::scoped::Labels>,
@@ -507,26 +507,32 @@ impl CallContext<'_> {
     /// uses the calling scope before traversing into an inherited provider.
     pub fn interception<P: ServicePolicy>(&self) -> Result<P::Value, CallError> {
         let call = self.invocation.as_ref().ok_or(CallError::OutsideService)?;
-        if !self
-            .owner
-            .exports
-            .iter()
-            .any(|e| e.matches::<P::Service>(call.key))
-        {
+        let key = call.export.key();
+        if !call.export.matches::<P::Service>(key) {
             return Err(CallError::InterfaceMismatch(P::Service::ID));
         }
+        // Routing can change the slot name, never the service interface.
+        let caller = call.caller.map(|(ctx, name)| {
+            (
+                ctx,
+                ServiceKey {
+                    service: key.service,
+                    name,
+                },
+            )
+        });
         let layers = call
             .policies
-            .and_then(|p| match call.caller {
-                None => p.offered.get(&call.key),
+            .and_then(|p| match caller {
+                None => p.offered.get(&key),
                 // Reading the provider's own export has no import edge.
                 Some((caller, requested))
-                    if caller.same_instance(self.origin) && requested == call.key =>
+                    if caller.same_instance(self.origin) && requested == key =>
                 {
-                    p.offered.get(&call.key)
+                    p.offered.get(&key)
                 }
                 Some((caller, requested)) => {
-                    p.imports(caller.component())?.0.get(&(requested, call.key))
+                    p.imports(caller.component())?.0.get(&(requested, key))
                 }
             })
             .and_then(|v| v.get(&TypeId::of::<P>()))
@@ -536,7 +542,7 @@ impl CallContext<'_> {
         // It hides only the manifest's injection for this import. Ordinary
         // child plugins and all intercept layers keep their inherited view.
         #[cfg(feature = "ctx")]
-        let redeclared = matches!((call.derived, call.caller),
+        let redeclared = matches!((call.derived, caller),
             (Some(labels), Some((_, requested))) if labels.shadows_injection(requested));
         #[cfg(feature = "ctx")]
         let layers =

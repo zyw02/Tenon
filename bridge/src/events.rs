@@ -13,7 +13,7 @@ use plugin_sdk::{
     Call, Ctx, Event, Manifest, ServiceFuture,
     channel::{
         Endpoint, Remote,
-        events::{AsyncNext, EventCodec, EventPort, Next, Reply, Resume},
+        events::{AsyncNext, EventCodec, EventPort, NamedEventCodec, Next, Reply, Resume},
     },
     envelope::{Body, Envelope},
     events::{AsyncWaterfall, Bail, Emit, Parallel, Serial, Waterfall},
@@ -21,7 +21,7 @@ use plugin_sdk::{
 };
 use serde::{Serialize, de::DeserializeOwned};
 
-pub(crate) const HUB: Id = "aios.bridge.events";
+pub(crate) const HUB: Id = "bridge.events";
 pub(crate) const INBOX: u64 = u64::MAX;
 
 #[derive(Serialize, serde::Deserialize)]
@@ -35,11 +35,61 @@ enum Decision {
     Continue,
     Stop(Value),
 }
+#[derive(Clone, Copy)]
+enum Codec {
+    Static(EventCodec),
+    #[cfg_attr(not(feature = "routing"), allow(dead_code))]
+    Named(NamedEventCodec),
+}
+
+impl Codec {
+    fn marker(self) -> std::any::TypeId {
+        match self {
+            Self::Static(c) => c.marker,
+            Self::Named(c) => c.marker,
+        }
+    }
+    fn id(self) -> kernel::TopicId {
+        match self {
+            Self::Static(c) => kernel::TopicId {
+                name: c.topic,
+                major: c.major,
+            },
+            Self::Named(c) => c.contract.id(),
+        }
+    }
+    fn declare(self, m: Manifest, send: bool) -> Manifest {
+        match self {
+            Self::Static(c) => (c.declare)(m, send, !send),
+            Self::Named(c) if send => m.observes_contract(c.contract),
+            Self::Named(c) => m.emits_contract(c.contract),
+        }
+    }
+    fn attach(self, ctx: &mut Ctx<'_, plugin_sdk::Setup>, port: Arc<dyn EventPort>) -> Result<()> {
+        match self {
+            Self::Static(c) => (c.attach)(ctx, port),
+            Self::Named(c) => c.attach(ctx, port),
+        }
+    }
+    fn invoke<'a>(
+        self,
+        ctx: &'a Ctx<'a, Call>,
+        value: Value,
+        next: Option<&'a dyn Resume>,
+    ) -> ServiceFuture<'a, Reply> {
+        match self {
+            Self::Static(c) => (c.invoke)(ctx, value, next),
+            Self::Named(c) => c.invoke(ctx, value, next),
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct Definition {
     topic: Topic,
-    codec: EventCodec,
+    codec: Codec,
 }
+
 impl Definition {
     fn new(codec: EventCodec) -> Self {
         Self {
@@ -49,7 +99,20 @@ impl Definition {
                 minor: codec.minor,
                 mode: codec.mode.into(),
             },
-            codec,
+            codec: Codec::Static(codec),
+        }
+    }
+
+    #[cfg(feature = "routing")]
+    pub(crate) fn named(name: &str, codec: NamedEventCodec) -> Self {
+        Self {
+            topic: Topic {
+                name: name.to_owned(),
+                major: codec.contract.id().major,
+                minor: codec.minor,
+                mode: codec.mode.into(),
+            },
+            codec: Codec::Named(codec),
         }
     }
 }
@@ -81,7 +144,7 @@ impl Peer {
         }
         Ok(())
     }
-    fn event(&mut self, def: Definition, send: bool) -> Result<&mut Self> {
+    pub(crate) fn event(&mut self, def: Definition, send: bool) -> Result<&mut Self> {
         if !valid(&def.topic.name) || def.topic.name == paths::marker().name {
             return Err("invalid or reserved event name".into());
         }
@@ -178,12 +241,7 @@ impl Peer {
     }
 }
 
-#[plugin_sdk::service(
-    key = "aios.bridge.inbox",
-    version = "1.0",
-    accessor = "bridge_inbox",
-    wire
-)]
+#[plugin_sdk::service(key = "bridge.inbox", version = "1.0", accessor = "bridge_inbox", wire)]
 trait Inbox {
     async fn deliver(&self, ctx: &Ctx<'_, Call>, message: Value) -> Result<Value>;
     async fn proceed(&self, ticket: String) -> Result<Value>;
@@ -201,16 +259,16 @@ impl Resume for Caller {
 
 struct Listener {
     bus: Bus,
-    peer: String,
+    slot: Id,
     allowed: BTreeMap<String, Definition>,
 }
 impl Inbox for Listener {
     async fn proceed(&self, ticket: String) -> Result<Value> {
-        let wire = self.bus.live(&self.peer)?;
+        let wire = self.bus.live(self.slot)?;
         wire.steps.proceed(ticket).await
     }
     async fn deliver(&self, ctx: &Ctx<'_, Call>, message: Value) -> Result<Value> {
-        let wire = self.bus.live(&self.peer)?;
+        let wire = self.bus.live(self.slot)?;
         let (msg, route) = split(message)?;
         wire.peer.check(&msg)?;
         let (major, minor) = msg.contract_version()?;
@@ -248,9 +306,9 @@ impl Inbox for Listener {
         };
         let resume = ticket
             .filter(|_| t.mode == "waterfall")
-            .map(|id| Caller(wire, id));
+            .map(|id| Caller(wire.clone(), id));
         if !route.is_empty() {
-            let dest = lock(&self.bus.table).forward(&self.peer, &t, route)?;
+            let dest = lock(&self.bus.table).forward(&wire.peer.id, &t, route)?;
             return match t.mode.as_str() {
                 "emit" => {
                     notify(dest, &t, payload)?;
@@ -277,12 +335,14 @@ impl Inbox for Listener {
             .ok_or("ungranted event")?;
         let exclude = self.bus.senders.clone();
         let receiver = ctx.filter(move |c| !exclude.contains(c.component()));
-        let result = (def.codec.invoke)(
-            &receiver,
-            payload,
-            resume.as_ref().map(|r| r as &dyn Resume),
-        )
-        .await?;
+        let result = def
+            .codec
+            .invoke(
+                &receiver,
+                payload,
+                resume.as_ref().map(|r| r as &dyn Resume),
+            )
+            .await?;
         match t.mode.as_str() {
             "serial" | "bail" => Ok(serde_json::to_value(match result {
                 Some(value) => Decision::Stop(serde_json::to_value(value)?),
@@ -487,6 +547,7 @@ pub(crate) struct Bus {
 }
 #[derive(Eq, PartialEq)]
 struct Active {
+    peer: String,
     epoch: u64,
     topics: BTreeSet<Topic>,
 }
@@ -503,18 +564,14 @@ impl Node {
     }
 }
 impl Bus {
-    pub fn install(
-        b: &mut KernelBuilder,
-        peers: &BTreeMap<String, Peer>,
-        limits: Limits,
-    ) -> Result<Option<Self>> {
-        if !peers.values().any(|p| p.transit || !p.topics.is_empty()) {
+    pub fn install(b: &mut KernelBuilder, peers: &[&Peer], limits: Limits) -> Result<Option<Self>> {
+        if !peers.iter().any(|p| p.transit || !p.topics.is_empty()) {
             return Ok(None);
         }
         let bus = Self {
             senders: Arc::new(
                 peers
-                    .values()
+                    .iter()
                     .filter(|p| !p.send.is_empty())
                     .map(|p| p.inbox)
                     .collect(),
@@ -534,12 +591,12 @@ impl Bus {
         let mut defs = BTreeMap::new();
         let mut inbound = BTreeMap::new();
         let mut m = Manifest::new(HUB).scheduled(limits.schedule()?);
-        for (id, p) in peers {
+        for p in peers {
             let mut send = BTreeMap::new();
             let mut receive = BTreeMap::new();
             for def in &p.topics {
                 let d = defs.entry(def.topic.name.clone()).or_insert(def.clone());
-                if d.codec.marker != def.codec.marker {
+                if d.codec.marker() != def.codec.marker() || d.codec.id() != def.codec.id() {
                     return Err("incompatible event types with same name".into());
                 }
                 if p.send.contains(&def.topic) {
@@ -551,36 +608,35 @@ impl Bus {
             }
             if p.transit || !receive.is_empty() || p.send.iter().any(|t| t.mode == "waterfall") {
                 m = m.provide_named::<InboxService>(p.inbox, 0);
-                inbound.insert(p.inbox, (id.clone(), receive));
+                inbound.insert(p.inbox, receive);
             }
             if !send.is_empty() {
                 let mut sender = Manifest::new(p.inbox).scheduled(limits.schedule()?);
                 for codec in send.values() {
-                    sender = (codec.declare)(sender, true, false);
+                    sender = codec.declare(sender, true);
                 }
                 let owner = bus.clone();
-                let peer = id.clone();
                 host::register_with::<Active>(b, sender, move |c, active| {
                     for topic in &active.topics {
                         let codec = send.get(topic).ok_or("undeclared sender")?;
                         let endpoint = Forwarder {
                             bus: owner.clone(),
-                            peer: peer.clone(),
+                            peer: active.peer.clone(),
                             epoch: active.epoch,
                             topic: topic.clone(),
                         };
-                        (codec.attach)(c, Arc::new(endpoint))?;
+                        codec.attach(c, Arc::new(endpoint))?;
                     }
                     Ok(())
                 })?;
             }
         }
         for def in defs.values() {
-            if peers.values().any(|p| p.receive.contains(&def.topic)) {
-                m = (def.codec.declare)(m, false, true);
+            if peers.iter().any(|p| p.receive.contains(&def.topic)) {
+                m = def.codec.declare(m, false);
             }
         }
-        let transit = peers.values().any(|p| p.transit);
+        let transit = peers.iter().any(|p| p.transit);
         if transit {
             m = m.provide::<crate::relay::TransitService>(0);
         }
@@ -589,12 +645,12 @@ impl Bus {
             if transit {
                 c.provide::<crate::relay::TransitService>(owner.clone())?;
             }
-            for (&slot, (peer, allowed)) in &inbound {
+            for (&slot, allowed) in &inbound {
                 c.provide_named::<InboxService>(
                     slot,
                     Listener {
                         bus: owner.clone(),
-                        peer: peer.clone(),
+                        slot,
                         allowed: allowed.clone(),
                     },
                 )?;
@@ -637,9 +693,9 @@ impl Bus {
     pub fn approved(&self, peer: &str, epoch: u64, lease: u64) -> Result<Arc<Wire>> {
         lock(&self.table).approved(peer, epoch, lease)
     }
-    fn live(&self, id: &str) -> Result<Arc<Wire>> {
+    fn live(&self, slot: Id) -> Result<Arc<Wire>> {
         lock(&self.table)
-            .live(id)
+            .live_slot(slot)
             .ok_or_else(|| "event sender offline".into())
     }
     pub fn select(p: &Peer, c: &Catalog) -> BTreeSet<Topic> {
@@ -654,10 +710,16 @@ impl Bus {
             .cloned()
             .collect()
     }
-    pub fn selection(id: Id, epoch: u64, topics: &BTreeSet<Topic>) -> ComponentSelection<'static> {
+    pub fn selection(
+        id: Id,
+        peer: &str,
+        epoch: u64,
+        topics: &BTreeSet<Topic>,
+    ) -> ComponentSelection<'static> {
         ComponentSelection::configured_value(
             id,
             Active {
+                peer: peer.to_owned(),
                 epoch,
                 topics: topics.clone(),
             },
@@ -673,11 +735,8 @@ impl Bus {
         let waker = std::task::Waker::from(self.changes.clone());
         for def in &p.topics {
             if p.receive.contains(&def.topic) && !local.contains(&def.topic) {
-                let id = kernel::TopicId {
-                    name: def.codec.topic,
-                    major: def.codec.major,
-                };
-                if !p.discover
+                let id = def.codec.id();
+                if (!p.discover && matches!(def.codec, Codec::Static(_)))
                     || core
                         .kernel
                         .watch_listener_components_at(view, id, Some(&waker))?
@@ -695,6 +754,10 @@ impl Bus {
         Ok((local.into_iter().collect(), paths))
     }
     pub async fn deliver(&self, node: &Node, wire: &Wire, frame: Frame) -> Result<()> {
+        // Notifications can wait in a bounded queue after frame admission.
+        if !wire.admitting() {
+            return Err("event source withdrawn".into());
+        }
         let raw: Value = serde_json::from_slice(&frame.data)?;
         let (msg, _) = split(raw.clone())?;
         wire.peer.check(&msg)?;

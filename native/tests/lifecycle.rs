@@ -1,6 +1,6 @@
 #![cfg(all(target_os = "linux", target_env = "gnu"))]
 
-use aios_native::{Instance, Loader, Result};
+use native::{Instance, Loader, Result};
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -99,7 +99,7 @@ fn is_mapped(inode: u64) -> bool {
         .unwrap()
         .lines()
         .any(|l| {
-            l.contains("/memfd:aios-native-")
+            l.contains("/memfd:native-")
                 && l.split_whitespace().nth(4).unwrap().parse::<u64>().unwrap() == inode
         })
 }
@@ -338,7 +338,7 @@ fn a_second_loader_reference_is_detected_even_when_dlclose_returns_success() {
         .find(|p| {
             p.metadata().is_ok_and(|m| m.ino() == inode)
                 && fs::read_link(p)
-                    .is_ok_and(|target| target.to_string_lossy().contains("memfd:aios-native-"))
+                    .is_ok_and(|target| target.to_string_lossy().contains("memfd:native-"))
         })
         .unwrap();
     let name = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).unwrap();

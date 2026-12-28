@@ -1,6 +1,8 @@
 //! A bounded duplex multiplexer. A callback is polled by the originating
 //! exchange, so it can borrow the real SDK Parent. A peer cannot synthesize it.
 use super::*;
+#[cfg(feature = "references")]
+use crate::relay::grants::{Budget, Cleanup, Observation};
 use crate::{
     catalog::Inbound,
     protocol::{Frame, Tag},
@@ -12,7 +14,11 @@ use plugin_sdk::{
     channel::{Exchange, Identity, Parent},
     envelope::{Body, Envelope, Failure, Outcome, PROTOCOL_VERSION, ReceivedEnvelope, Stage},
 };
-use std::{collections::VecDeque, sync::Weak, time::Instant};
+use std::{
+    collections::VecDeque,
+    sync::Weak,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
 
 tokio::task_local! {
@@ -77,11 +83,26 @@ struct Slot {
     response: oneshot::Sender<(Envelope, OwnedSemaphorePermit)>,
     callbacks: Arc<Callbacks>,
     cancelled: bool,
+    #[cfg(feature = "references")]
+    observe: Option<Observation>,
+    #[cfg(feature = "references")]
+    maintenance: bool,
+}
+#[cfg(feature = "references")]
+struct Orphan {
+    seq: u64,
+    lease: u64,
+    version: String,
+    observe: Observation,
 }
 #[derive(Default)]
 struct Pending {
     seq: u64,
     calls: BTreeMap<String, Slot>,
+    #[cfg(feature = "references")]
+    orphans: BTreeMap<String, Orphan>,
+    #[cfg(feature = "references")]
+    maintenance: bool,
 }
 
 #[derive(Clone)]
@@ -105,10 +126,19 @@ pub struct LinkLoad {
     pub outbound_bytes: usize,
 }
 pub(crate) struct Wire {
+    #[cfg(feature = "references")]
+    pub(crate) relay_grants: Arc<Budget>,
+    #[cfg(feature = "references")]
+    pub(crate) reference_cleanup: Cleanup,
+    #[cfg(feature = "routing")]
+    pub membership: std::sync::OnceLock<crate::routing::MemberPermit>,
+    #[cfg(feature = "routing")]
+    pub routes: Mutex<BTreeMap<String, crate::routing::GatewayOffer>>,
     driver: Option<tokio::runtime::Handle>,
     pub local: Address,
     pub peer: Address,
     pub limits: Limits,
+    deadline_clock_skew: Duration,
     pub stop: CancellationToken,
     pub finish: CancellationToken,
     pub retired: CancellationToken,
@@ -129,20 +159,37 @@ pub(crate) struct Wire {
     pub(crate) delivered: std::sync::OnceLock<tokio::sync::watch::Sender<u64>>,
 }
 impl Wire {
+    pub(crate) fn admitting(&self) -> bool {
+        #[cfg(feature = "routing")]
+        if let Some(permit) = self.membership.get() {
+            return permit.current(&self.peer.id);
+        }
+        true
+    }
     pub fn new(
         local: Address,
         peer: Address,
         limits: Limits,
+        deadline_clock_skew: Duration,
     ) -> (Arc<Self>, mpsc::Receiver<Frame>) {
         // Only requests and fire-and-forget notifications consume the normal
         // write allowance. Reserve room for replies, revocations and cancels.
         let (tx, rx) = mpsc::channel(limits.pending * 2 + 16);
         (
             Arc::new(Self {
+                #[cfg(feature = "references")]
+                relay_grants: Arc::new(Budget::new(limits.pending)),
+                #[cfg(feature = "references")]
+                reference_cleanup: Cleanup::default(),
+                #[cfg(feature = "routing")]
+                routes: Default::default(),
+                #[cfg(feature = "routing")]
+                membership: Default::default(),
                 driver: tokio::runtime::Handle::try_current().ok(),
                 local,
                 peer,
                 limits,
+                deadline_clock_skew,
                 stop: CancellationToken::new(),
                 finish: CancellationToken::new(),
                 retired: CancellationToken::new(),
@@ -188,8 +235,17 @@ impl Wire {
     }
     pub fn shutdown(&self) {
         self.stop.cancel();
-        let pending = std::mem::take(&mut lock(&self.pending).calls);
+        let mut pending = lock(&self.pending);
+        let calls = std::mem::take(&mut pending.calls);
+        #[cfg(feature = "references")]
+        let orphans = {
+            pending.maintenance = false;
+            std::mem::take(&mut pending.orphans)
+        };
         drop(pending);
+        drop(calls);
+        #[cfg(feature = "references")]
+        drop(orphans);
         if let Some(inbox) = lock(&self.inbox).take() {
             inbox.shutdown();
         }
@@ -297,6 +353,32 @@ impl Wire {
             let Some(call) = outgoing.calls.get_mut(id) else {
                 return;
             };
+            #[cfg(feature = "references")]
+            if call
+                .observe
+                .as_ref()
+                .is_some_and(Observation::creates_grant)
+            {
+                // Once submitted, observe the independent grant's receipt
+                // even when its waiter has gone. Keep ordinary call capacity
+                // available and never queue callbacks to an abandoned waiter.
+                call.cancelled = true;
+                if remove {
+                    let mut call = outgoing.calls.remove(id).expect("occupied");
+                    outgoing.orphans.insert(
+                        id.into(),
+                        Orphan {
+                            seq: call.seq,
+                            lease: call.lease,
+                            version: std::mem::take(&mut call.version),
+                            observe: call.observe.take().expect("reference observation"),
+                        },
+                    );
+                    drop(outgoing);
+                    drop(call);
+                }
+                return;
+            }
             let cancel = (!std::mem::replace(&mut call.cancelled, true))
                 .then(|| (call.seq, call.lease, call.version.clone()));
             let old = if remove {
@@ -304,6 +386,10 @@ impl Wire {
             } else {
                 None
             };
+            #[cfg(feature = "references")]
+            if old.as_ref().is_some_and(|slot| slot.maintenance) {
+                outgoing.maintenance = false;
+            }
             drop(outgoing);
             drop(old);
             cancel
@@ -342,17 +428,46 @@ impl Wire {
                 return Err("wrong response binding".into());
             }
             let slot = pending.calls.remove(request_id).expect("occupied");
+            #[cfg(feature = "references")]
+            if slot.maintenance {
+                pending.maintenance = false;
+            }
             drop(pending);
             // Hold the receive charge until the caller consumes the result.
             // On saturation release only this waiter as outcome-unknown.
-            if let Ok(charge) = self
+            let charge = self
                 .rx_reply
                 .clone()
-                .try_acquire_many_owned(u32::try_from(frame.size())?)
-            {
+                .try_acquire_many_owned(u32::try_from(frame.size())?);
+            #[cfg(feature = "references")]
+            if let Some(observe) = slot.observe {
+                let deliver = !slot.cancelled && !slot.response.is_closed() && charge.is_ok();
+                let discarded = observe.creates_grant()
+                    && !deliver
+                    && matches!(msg.body, Body::Response(Outcome::Ok { .. }));
+                if observe.receive(&msg.body, deliver).is_err() || discarded {
+                    return Ok(());
+                }
+            }
+            if let Ok(charge) = charge {
                 let _ = slot.response.send((msg, charge));
             }
-        } // Late replies to a dropped future never enter another request.
+            return Ok(());
+        }
+        #[cfg(feature = "references")]
+        if let Some(orphan) = pending.orphans.get(request_id) {
+            if !rules::matches_grant(
+                orphan.lease,
+                frame.lease,
+                orphan.seq == frame.serial && orphan.version == msg.version,
+            ) {
+                return Err("wrong orphan response binding".into());
+            }
+            let orphan = pending.orphans.remove(request_id).expect("occupied");
+            drop(pending);
+            let _ = orphan.observe.receive(&msg.body, false);
+        }
+        // Late replies to a dropped future never enter another request.
         Ok(())
     }
     pub fn cancel(&self, frame: Frame) -> Result<()> {
@@ -391,12 +506,14 @@ impl Wire {
         self.required(Frame::new(Tag::Response, seq, lease, e.encode()?))
     }
     pub fn accept(self: &Arc<Self>, mut f: Frame, previous_notice: u64) -> Result<Option<Job>> {
+        let accepted = Instant::now();
         let msg = ReceivedEnvelope::decode(&f.data)?;
         self.peer.check(msg.message())?;
         let Body::Request {
             request_id,
             parent_request_id,
             method,
+            deadline,
             payload,
             ..
         } = &msg.message().body
@@ -411,6 +528,17 @@ impl Wire {
         let seq = f.serial;
         let lease = f.lease;
         let reject = |code: &str| self.reject(seq, lease, &version, &id, code).map(|_| None);
+        let mut end = accepted + self.limits.timeout;
+        if let Some(remote) = deadline {
+            let now = Instant::now();
+            let wall = SystemTime::now().duration_since(UNIX_EPOCH)?;
+            let Some(remaining) =
+                remote_budget(*remote, wall, self.deadline_clock_skew, self.limits.timeout)
+            else {
+                return reject("deadline_exceeded");
+            };
+            end = end.min(now + remaining);
+        }
         // Ordered notifications have only one ingress. A caller cannot use
         // the asynchronous inbox to skip the stream sequence check.
         if lease == events::INBOX && method == "deliver" && payload.get("sequence").is_some() {
@@ -473,7 +601,7 @@ impl Wire {
             grant,
             id: id.clone(),
             msg: Some(msg),
-            deadline: Instant::now() + self.limits.timeout,
+            deadline: end,
             _permit: f.charge.take(),
         };
         if let Some(cb) = parent {
@@ -485,16 +613,7 @@ impl Wire {
     }
 }
 
-/// An error after handing a request to the writer cannot establish whether
-/// the peer committed side effects. Retrying requires application knowledge.
-#[derive(Debug)]
-pub struct OutcomeUnknown;
-impl std::fmt::Display for OutcomeUnknown {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("remote execution outcome unknown")
-    }
-}
-impl std::error::Error for OutcomeUnknown {}
+pub use plugin_sdk::channel::OutcomeUnknown;
 
 struct Guard<'a> {
     wire: &'a Wire,
@@ -550,9 +669,19 @@ impl Job {
         if g.cancelled.is_cancelled() {
             return wire.reject(g.seq, g.lease, &g.version, &self.id, "cancelled");
         }
-        let mut response =
-            g.endpoint
-                .run(self.msg.take().expect("first poll"), parent, self.deadline);
+        if self.deadline <= Instant::now() {
+            return wire.reject(g.seq, g.lease, &g.version, &self.id, "deadline_exceeded");
+        }
+        let message = self.msg.take().expect("first poll");
+        #[cfg(feature = "tls")]
+        let session_request = matches!(
+            &message.message().body,
+            Body::Request { key, .. } if key == crate::sessions::KEY
+        );
+        let response = g.endpoint.run(message, parent, self.deadline);
+        #[cfg(feature = "tls")]
+        let response = crate::sessions::with_caller(session_request, &wire, response);
+        tokio::pin!(response);
         let reply = tokio::select! {biased;
             result=&mut response=>result?,
             _=g.cancelled.cancelled()=>{
@@ -587,6 +716,53 @@ impl Exchange for Outgoing {
         req: Envelope,
         parent: Parent<'a>,
     ) -> ServiceFuture<'a, Result<Envelope>> {
+        self.observed(
+            req,
+            parent,
+            #[cfg(feature = "references")]
+            None,
+        )
+    }
+    fn cancel(&self, frame: Envelope) {
+        if let Body::Cancel { request_id } = frame.body {
+            self.wire.send_cancel(&request_id, false);
+        }
+    }
+}
+
+impl Outgoing {
+    #[cfg(feature = "references")]
+    pub(crate) fn cleanup<'a>(
+        &'a self,
+        req: Envelope,
+        parent: Parent<'a>,
+    ) -> ServiceFuture<'a, Result<Envelope>> {
+        self.exchange_kind(req, parent, None, true)
+    }
+
+    pub(crate) fn observed<'a>(
+        &'a self,
+        req: Envelope,
+        parent: Parent<'a>,
+        #[cfg(feature = "references")] observe: Option<Observation>,
+    ) -> ServiceFuture<'a, Result<Envelope>> {
+        self.exchange_kind(
+            req,
+            parent,
+            #[cfg(feature = "references")]
+            observe,
+            #[cfg(feature = "references")]
+            false,
+        )
+    }
+
+    fn exchange_kind<'a>(
+        &'a self,
+        req: Envelope,
+        parent: Parent<'a>,
+        #[cfg(feature = "references")] observe: Option<Observation>,
+        #[cfg(feature = "references")] maintenance: bool,
+    ) -> ServiceFuture<'a, Result<Envelope>> {
         Box::pin(async move {
             self.wire.local.check(&req)?;
             let Body::Request {
@@ -610,18 +786,40 @@ impl Exchange for Outgoing {
             let callbacks = Arc::new(Callbacks::default());
             {
                 let mut outgoing = lock(&wire.pending);
-                if !rules::room(outgoing.calls.len(), 1, wire.limits.pending) {
+                let used = outgoing.calls.len();
+                #[cfg(feature = "references")]
+                let used = used - usize::from(outgoing.maintenance);
+                let room = rules::room(used, 1, wire.limits.pending);
+                #[cfg(feature = "references")]
+                let room = if maintenance {
+                    !outgoing.maintenance
+                } else {
+                    room
+                };
+                if !room {
                     return Err(ScheduleError::QueueFull.into());
                 }
                 if outgoing.calls.contains_key(request_id) {
+                    return Err("duplicate local request".into());
+                }
+                #[cfg(feature = "references")]
+                if outgoing.orphans.contains_key(request_id) {
                     return Err("duplicate local request".into());
                 }
                 let seq = outgoing
                     .seq
                     .checked_add(1)
                     .ok_or("request number exhausted")?;
+                if parent.deadline().is_some_and(|end| end <= Instant::now()) {
+                    return Err(ScheduleError::DeadlineExceeded.into());
+                }
                 wire.transmit(Frame::new(Tag::Request, seq, self.lease, bytes))?;
+                parent.mark_submitted();
                 outgoing.seq = seq;
+                #[cfg(feature = "references")]
+                if maintenance {
+                    outgoing.maintenance = true;
+                }
                 outgoing.calls.insert(
                     request_id.clone(),
                     Slot {
@@ -631,6 +829,10 @@ impl Exchange for Outgoing {
                         response: tx,
                         callbacks: callbacks.clone(),
                         cancelled: false,
+                        #[cfg(feature = "references")]
+                        observe,
+                        #[cfg(feature = "references")]
+                        maintenance,
                     },
                 );
             }
@@ -638,7 +840,11 @@ impl Exchange for Outgoing {
                 wire,
                 id: request_id.clone(),
             };
-            let timeout = tokio::time::sleep(wire.limits.timeout);
+            let wait = parent.deadline().map_or(wire.limits.timeout, |end| {
+                end.saturating_duration_since(Instant::now())
+                    .min(wire.limits.timeout)
+            });
+            let timeout = tokio::time::sleep(wait);
             tokio::pin!(timeout);
             let first = tokio::select! {
                 _=wire.stop.cancelled()=>return Err(OutcomeUnknown.into()),
@@ -659,16 +865,80 @@ impl Exchange for Outgoing {
             }
         })
     }
-    fn cancel(&self, frame: Envelope) {
-        if let Body::Cancel { request_id } = frame.body {
-            self.wire.send_cancel(&request_id, false)
-        }
-    }
+}
+
+fn remote_budget(
+    deadline_ms: u64,
+    wall: Duration,
+    clock_skew: Duration,
+    local_limit: Duration,
+) -> Option<Duration> {
+    Duration::from_millis(deadline_ms)
+        .checked_sub(wall)?
+        .checked_sub(clock_skew)
+        .filter(|remaining| !remaining.is_zero())
+        .map(|remaining| remaining.min(local_limit))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clock_margin_bounds_the_remote_deadline_on_either_skew() {
+        let ms = Duration::from_millis;
+        for (clock, expected) in [(975, 100), (1000, 75), (1025, 50)] {
+            assert_eq!(
+                remote_budget(1100, ms(clock), ms(25), ms(500)),
+                Some(ms(expected))
+            );
+            assert!(clock + 25 + expected <= 1100);
+        }
+        assert_eq!(remote_budget(1100, ms(1075), ms(25), ms(500)), None);
+        assert_eq!(remote_budget(1100, ms(1200), ms(25), ms(500)), None);
+        assert_eq!(remote_budget(1100, ms(1000), ms(0), ms(500)), Some(ms(100)));
+        assert_eq!(remote_budget(1100, ms(1000), ms(0), ms(15)), Some(ms(15)));
+    }
+
+    #[tokio::test]
+    async fn expired_remote_budget_returns_negative_admission_receipt() -> Result<()> {
+        let addr = |id: Id| Address {
+            id: id.into(),
+            scope: id.into(),
+            epoch: 1,
+        };
+        let (wire, mut output) = Wire::new(
+            addr("X"),
+            addr("Y"),
+            Limits::default(),
+            Duration::from_secs(10),
+        );
+        let deadline = u64::try_from(
+            (SystemTime::now().duration_since(UNIX_EPOCH)? + Duration::from_secs(5)).as_millis(),
+        )?;
+        let request = wire.peer.message(
+            "1.0".into(),
+            Body::Request {
+                request_id: "test".into(),
+                parent_request_id: None,
+                key: "example.service".into(),
+                method: "call".into(),
+                name: None,
+                deadline: Some(deadline),
+                payload: Value::Null,
+            },
+        );
+        assert!(
+            wire.accept(Frame::new(Tag::Request, 1, 91, request.encode()?), 0)?
+                .is_none()
+        );
+        let response = output.try_recv()?;
+        assert!(matches!(Envelope::decode(&response.data)?.body,
+            Body::Response(Outcome::Error{error,..})
+            if error.code == "deadline_exceeded" && error.stage == Stage::Admission && error.started == Some(false)));
+        assert_eq!(wire.load().incoming, 0);
+        Ok(())
+    }
 
     #[tokio::test]
     async fn blocked_reply_queue_charges_bytes_or_sends_an_explicit_error() -> Result<()> {
@@ -683,7 +953,7 @@ mod tests {
             scope: id.into(),
             epoch: 1,
         };
-        let (wire, mut output) = Wire::new(addr("X"), addr("Y"), limits);
+        let (wire, mut output) = Wire::new(addr("X"), addr("Y"), limits, Duration::ZERO);
         let frame = |seq| Frame::new(Tag::Response, seq, 91, vec![0u8; 900]);
         wire.reply(frame(1), "A", "1.0").await?;
         wire.reply(frame(2), "B", "1.0").await?;

@@ -27,7 +27,7 @@ impl CommandSpec {
             || spec
                 .env
                 .keys()
-                .any(|k| !name(k) || k.contains('=') || k.starts_with("AIOS_BRIDGE_"))
+                .any(|k| !name(k) || k.contains('=') || k.starts_with("BRIDGE_"))
         {
             return Err("invalid child command".into());
         }
@@ -78,9 +78,9 @@ impl CommandSpec {
             .current_dir(&self.cwd)
             .env_clear()
             .envs(&self.env)
-            .env("AIOS_BRIDGE_ID", id)
-            .env("AIOS_BRIDGE_PEER", peer)
-            .env("AIOS_BRIDGE_SCOPE", scope)
+            .env("BRIDGE_ID", id)
+            .env("BRIDGE_PEER", peer)
+            .env("BRIDGE_SCOPE", scope)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())

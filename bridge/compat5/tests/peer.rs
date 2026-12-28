@@ -1,7 +1,7 @@
 //! The normal test uses two independently configured AIOS endpoints and
 //! temporary credentials. No external host, package, or network is needed.
-use aios_bridge::{Node, NodeConfig, Product, ProductBuilder, Result};
-use aios_bridge_compat5::{DIAL, LISTEN, register};
+use bridge::{Node, NodeConfig, Product, ProductBuilder, Result};
+use bridge_compat5::{DIAL, LISTEN, register};
 use plugin_sdk::{host, prelude::*};
 use serde_json::{Value, json};
 use std::{
@@ -116,7 +116,7 @@ async fn run(n: &Node, bad_config: bool) -> Result<()> {
         .await??;
         assert_eq!(call(41).await?, "blue/item-41");
     }
-    let generation = |s: &aios_bridge::Status| {
+    let generation = |s: &bridge::Status| {
         s.services
             .iter()
             .find(|o| o.key == "render")
@@ -161,7 +161,7 @@ fn temporary() -> Result<Secret> {
         .fill(&mut bytes)
         .map_err(|_| "no random")?;
     let path = std::env::temp_dir().join(format!(
-        "aios-compat5-{}-{:x}",
+        "compat5-{}-{:x}",
         std::process::id(),
         u64::from_ne_bytes(bytes[..8].try_into()?)
     ));

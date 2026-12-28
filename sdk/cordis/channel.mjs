@@ -1,6 +1,7 @@
 // S3 is a transport boundary. Local Cordis calls do not serialize, and the
 // bridge never creates a second queue or translates a Hook into an event.
 import { AsyncLocalStorage } from 'node:async_hooks'
+import { Buffer } from 'node:buffer'
 import { randomUUID } from 'node:crypto'
 import { Context, getTraceable, symbols } from '@deepseek-ai/cordis'
 import { activate } from './host.mjs'
@@ -229,6 +230,51 @@ class Delivery {
   }
 }
 
+// The v0.1 failure envelope stays unchanged. Only a deliberate application
+// rejection may disclose business data; ordinary Error objects stay local.
+export class ApplicationError extends Error {
+  constructor(name, code, message, data = null) {
+    super(message)
+    this.name = name
+    this.code = code
+    this.data = data
+  }
+}
+
+const failureId = value => typeof value === 'string' && /^[A-Za-z0-9_.-]{1,128}$/u.test(value)
+
+function publicFailure(error) {
+  try {
+    if (!(error instanceof ApplicationError)) return
+    const { name, code, message, data } = error
+    if (!failureId(name) || !failureId(code) || !id(message)) return
+    checkJson(data)
+    const encoded = JSON.stringify({ name, code, message, data })
+    if (Buffer.byteLength(encoded) <= 8192) {
+      return { code: 'application_error', message: encoded, stage: 'execution', started: true }
+    }
+  } catch {
+    // Unrepresentable error data uses the normal redacted execution error.
+  }
+}
+
+function remoteFailure(failure) {
+  if (failure.code === 'application_error' && failure.stage === 'execution'
+      && failure.started === true && Buffer.byteLength(failure.message) <= 8192) {
+    try {
+      const body = JSON.parse(failure.message)
+      exact(body, ['name', 'code', 'message', 'data'])
+      if (failureId(body.name) && failureId(body.code) && id(body.message)) {
+        checkJson(body.data)
+        return new ApplicationError(body.name, body.code, body.message, body.data)
+      }
+    } catch {
+      // Preserve the original receipt if its public detail is unrecognized.
+    }
+  }
+  return new ChannelError(failure)
+}
+
 export class ChannelError extends Error {
   constructor(failure) {
     super(failure.message)
@@ -254,7 +300,7 @@ export async function routeServices(ctx, options) {
   for (const { local } of bindings.values()) scoped = scoped.isolate(local)
   let channel
   const owner = await activate(scoped, {
-    name: 'aios-service-route',
+    name: 'service-route',
     apply(child) {
       channel = bindServices(child, ctx, options)
     },
@@ -284,7 +330,7 @@ export async function routeLocalServices(ctx, options) {
   }
   let channel, scoped, closing
   const owner = await activate(ctx, {
-    name: 'aios-local-route',
+    name: 'local-route',
     inject: [...bindings.values()].map((b) => b.key),
     apply(provider) {
       scoped = provider
@@ -443,7 +489,7 @@ async function delegateServices(ctx, options) {
   })
   try {
     owner = await activate(ctx, {
-      name: 'aios-local-channel',
+      name: 'local-channel',
       inject: [binding.key],
       apply(provider) {
         if (draining) return
@@ -547,7 +593,7 @@ function bindServices(ctx, provider, options, native) {
   function reject(req, code, stage, started) {
     return reply(req, { status: 'error', error: { code, message: code, stage, started } })
   }
-  async function receive(frame) {
+  async function receive(frame, expectedProvider) {
     const req = validateEnvelope(frame)
     ensure(same(req, peer), 'unexpected channel peer or revision')
     if (req.kind === 'cancel') {
@@ -610,13 +656,17 @@ function bindServices(ctx, provider, options, native) {
         return reject(current, 'invalid_payload', 'admission', false)
       const args = n === 0 ? [] : n === 1 ? [req.payload] : req.payload
       const service = provider.get(binding.local)
+      if (expectedProvider !== undefined && (service?.[symbols.original] ?? service) !== expectedProvider)
+        return reject(current, 'revoked', 'admission', false)
       const fn = service?.[req.method]
       if (typeof fn !== 'function') return reject(current, 'unavailable', 'admission', false)
       started = true
       const payload = await calls.run(current, () => Reflect.apply(fn, service, args))
       if (current.aborted) return reject(current, 'cancelled', 'execution', true)
       return reply(current, { status: 'ok', payload: payload === undefined ? null : payload })
-    } catch {
+    } catch (error) {
+      const detail = started && !current.aborted && publicFailure(error)
+      if (detail) return reply(current, { status: 'error', error: detail })
       return reject(
         current,
         current.aborted ? 'cancelled' : 'service_error',
@@ -688,7 +738,7 @@ function bindServices(ctx, provider, options, native) {
           response.version === binding.contract,
         'response mismatch'
       )
-      if (response.status === 'error') throw new ChannelError(response.error)
+      if (response.status === 'error') throw remoteFailure(response.error)
       if (cancellation.aborted) cancellation.signal.throwIfAborted()
       return response.payload
     } finally {

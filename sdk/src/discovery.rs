@@ -219,6 +219,21 @@ pub trait IncrementalService {
     async fn describe(&self) -> Result<Value>;
 }
 
+#[cfg(not(plugin_image))]
+impl IncrementalServiceClient<'_> {
+    /// The local adapter is deliberately not an automatically exportable wire
+    /// service. An explicit route still needs the wire client's cancellation
+    /// and post-admission outcome semantics.
+    #[doc(hidden)]
+    pub async fn routed_request(&self, method: String, payload: Value) -> Result<Value> {
+        let charge = request_charge(&method, &payload)?;
+        crate::channel::invoke_dependency(None, &self.0, charge, move |api, ctx| {
+            api.__plugin_request(ctx, method, payload)
+        })
+        .await
+    }
+}
+
 /// Account for the full JSON body without constructing a second copy.
 #[cfg(not(plugin_image))]
 #[doc(hidden)]
@@ -236,4 +251,30 @@ pub fn request_charge(method: &str, payload: &Value) -> Result<usize> {
     let mut bytes = Counter(method.len());
     serde_json::to_writer(&mut bytes, payload)?;
     Ok(bytes.0)
+}
+
+/// Resident transport only. Validate the declared method on first poll, then
+/// resolve its name under the caller's original view. Keep both the wire
+/// charge and the generated client's argument floor.
+#[cfg(not(plugin_image))]
+#[doc(hidden)]
+pub async fn request_named(
+    ctx: &Ctx<'_, Call>,
+    validate: impl FnOnce(&str, &Value) -> Result<&'static str>,
+    method: &str,
+    mut payload: Value,
+) -> Result<Value> {
+    let name = validate(method, &payload)?;
+    let bytes = request_charge(method, &payload)?
+        .max(method.len().saturating_add(std::mem::size_of_val(&payload)));
+    ctx.0
+        .invoke_named_charged_async::<IncrementalServiceService, _>(
+            name,
+            bytes,
+            // The one-shot dispatch borrows its inputs while queued. Move the
+            // payload into the provider only after admission.
+            |api, call| api.__plugin_request(call, method.to_owned(), payload.take()),
+        )
+        .await?
+        .ok_or("incremental dependency unavailable")?
 }

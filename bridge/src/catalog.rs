@@ -82,7 +82,7 @@ impl Catalog {
             || self.listeners.len() > 4096
             || (!self.listeners.is_empty() && !self.topics.contains(&events::marker()))
             || self.topics.iter().any(|t| {
-                (t.name == "aios.bridge.paths" && *t != events::marker())
+                (t.name == "bridge.paths" && *t != events::marker())
                     || !matches!(
                         t.mode.as_str(),
                         "emit" | "parallel" | "serial" | "bail" | "waterfall"
@@ -195,8 +195,18 @@ impl Peer {
     ) -> Result<()> {
         for (&local, &codec) in codecs {
             let key = Key::local(local);
-            if matches!(key.service.as_str(), "aios.bridge.inbox" | "aios.admission")
-                || self.private.contains(&key.service)
+            if matches!(
+                key.service.as_str(),
+                "bridge.inbox"
+                    | "aios.admission"
+                    | "bridge.routing"
+                    | "bridge.references"
+                    | "bridge.sessions"
+                    | "ctx.node-source"
+                    | "ctx.binding-store"
+                    | "ctx.binding-handoff"
+                    | "ctx.binding-recovery"
+            ) || self.private.contains(&key.service)
             {
                 continue;
             }
@@ -253,10 +263,14 @@ pub(crate) struct Published {
     origin: Provider,
     pub offer: Offer,
     pub endpoint: Arc<dyn Inbound>,
+    #[cfg(feature = "references")]
+    relay_grants: Option<Arc<crate::relay::grants::Ledger>>,
 }
 
 pub(crate) struct Publisher {
     previous: BTreeMap<Key, Published>,
+    #[cfg(feature = "routing")]
+    draining: BTreeSet<Key>,
     events: (Vec<Topic>, Vec<ListenerRoute>),
     serial: u64,
     lease: u64,
@@ -265,6 +279,8 @@ impl Publisher {
     pub fn new() -> Self {
         Self {
             previous: BTreeMap::new(),
+            #[cfg(feature = "routing")]
+            draining: BTreeSet::new(),
             events: Default::default(),
             serial: 0,
             lease: 0,
@@ -333,6 +349,25 @@ impl Publisher {
                 &wire.local.identity()?,
                 &wire.peer.identity()?,
             )?;
+            #[cfg(feature = "references")]
+            let endpoint = match peer.references.as_ref() {
+                Some(scope)
+                    if key.service == crate::references::ReferencesService::KEY
+                        && key.major == 1
+                        && key.name.as_deref() == scope.name()
+                        && offer.path.len() == 1 =>
+                {
+                    if let Some(maintenance) = scope.maintenance(wire, endpoint.clone()) {
+                        offer
+                            .methods
+                            .insert(crate::references::REAP_RESERVATION.into(), 1);
+                        maintenance
+                    } else {
+                        endpoint
+                    }
+                }
+                _ => endpoint,
+            };
             self.lease = self
                 .lease
                 .checked_add(1)
@@ -345,6 +380,8 @@ impl Publisher {
                     origin: Provider::Local(svc.origin.clone()),
                     offer,
                     endpoint,
+                    #[cfg(feature = "references")]
+                    relay_grants: None,
                 },
             );
         }
@@ -354,6 +391,7 @@ impl Publisher {
             for (upstream, epoch) in bus.relay_offers(&peer.id) {
                 let key = upstream.key.clone();
                 if offers.contains_key(&key)
+                    || !peer.permits_relay(&key.service)
                     || peer.private.contains(&key.service)
                     || snapshot
                         .services
@@ -370,9 +408,25 @@ impl Publisher {
                     offers.insert(key, previous.clone());
                     continue;
                 }
-                let mut offer = upstream.clone();
+                let mut offer = upstream;
+                #[cfg(feature = "references")]
+                if offer.key.service == crate::references::ReferencesService::KEY
+                    && offer.key.major == 1
+                    && offer.methods.get("release") != Some(&1)
+                {
+                    // The relay must have authority to retire each child.
+                    offer.methods.remove("retain");
+                    offer.methods.remove("reserve");
+                    if offer.methods.is_empty() {
+                        continue;
+                    }
+                }
                 let endpoint = Arc::new(crate::relay::Granted::bind(
-                    node, wire, snapshot, upstream, epoch,
+                    node,
+                    wire,
+                    snapshot,
+                    offer.clone(),
+                    epoch,
                 )?);
                 self.lease = self
                     .lease
@@ -386,6 +440,8 @@ impl Publisher {
                     Published {
                         origin,
                         offer,
+                        #[cfg(feature = "references")]
+                        relay_grants: endpoint.grants.clone(),
                         endpoint,
                     },
                 );
@@ -395,7 +451,24 @@ impl Publisher {
             Some(bus) => bus.catalog(node, peer, snapshot)?,
             None => Default::default(),
         };
+        // A gateway can stop accepting new bindings without being replaced.
+        // Republish its authorized catalog once, preserving each lease and
+        // endpoint. Old peers can ignore this hint and continue to inspect.
+        #[cfg(feature = "routing")]
+        let refreshed = {
+            let draining = offers
+                .keys()
+                .filter(|key| node.members.draining(key))
+                .cloned()
+                .collect();
+            let changed = self.draining != draining;
+            self.draining = draining;
+            changed
+        };
+        #[cfg(not(feature = "routing"))]
+        let refreshed = false;
         if self.serial != 0
+            && !refreshed
             && events == self.events
             && offers.len() == self.previous.len()
             && offers.iter().all(|(key, value)| {
@@ -422,6 +495,16 @@ impl Publisher {
             .values()
             .map(|v| (v.offer.lease, v.endpoint.clone()))
             .collect();
+        #[cfg(feature = "references")]
+        for (key, retired) in &self.previous {
+            if let Some(grants) = &retired.relay_grants
+                && offers
+                    .get(key)
+                    .is_none_or(|offer| offer.offer.lease != retired.offer.lease)
+            {
+                grants.close();
+            }
+        }
         self.previous = offers;
         wire.control(protocol::Tag::Catalog, self.serial, &catalog)
     }

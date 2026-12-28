@@ -163,6 +163,7 @@ impl Kernel {
             task_failures,
             omitted_task_failures,
         };
+        let mut wakes = super::WakeBatch::default();
         let mut state = self.core.state.lock().expect("kernel state");
         let scope = state
             .scopes
@@ -178,12 +179,14 @@ impl Kernel {
         scope
             .retired
             .retain(|candidate| !Arc::ptr_eq(&candidate.generation, generation));
+        scope.event_waits.wake_retirement(&mut wakes);
         let ready = state.capacity_recoveries();
         drop(state);
         // Signal only after the retired revision has disappeared from the
         // registry. Peer collectors must not observe an incomplete handoff.
         retired.cleanup.state.lock().expect("pending cleanup").owner = None;
         retired.cleanup.changed.notify_all();
+        drop(wakes);
         for recovery in ready {
             recovery.run();
         }

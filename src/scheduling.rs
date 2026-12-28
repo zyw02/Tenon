@@ -46,6 +46,10 @@ pub(crate) struct DispatchSlot {
 }
 
 impl DispatchSlot {
+    // A single finite wait reached its deadline. Subsequent waits
+    // invalidate the observation.
+    const CLOCK_FINISHED: u32 = u32::MAX - 1;
+
     fn new(waitable: bool) -> Self {
         Self {
             waitable,
@@ -743,6 +747,28 @@ pub struct ExecutionResources {
     pub blocking_limit: usize,
     pub queue_capacity: usize,
     pub queue_bytes: usize,
+}
+
+/// Service-queue waits completed by handing a reservation to a waiter.
+/// Counts buffered and backpressured senders. Excludes time waiting on a
+/// separate host/scope quota, immediate calls and withdrawals before grant.
+/// A handoff is counted even if the caller later drops the reservation.
+#[cfg(feature = "queue-metrics")]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[non_exhaustive]
+pub struct QueueWait {
+    pub handoffs: u64,
+    pub total: Duration,
+    pub longest: Duration,
+}
+
+#[cfg(feature = "queue-metrics")]
+impl QueueWait {
+    fn observe(&mut self, elapsed: Duration) {
+        self.handoffs = self.handoffs.saturating_add(1);
+        self.total = self.total.saturating_add(elapsed);
+        self.longest = self.longest.max(elapsed);
+    }
 }
 
 /// Simultaneous reservations and monotonic counters for one pool. A

@@ -10,6 +10,8 @@ pub(super) fn borrowed(method: &Operation<String>) -> Operation<&str> {
         Operation::Typed(name) => Operation::Typed(name),
         Operation::Member(name, index) => Operation::Member(name, *index),
         Operation::Call(name) => Operation::Call(name),
+        Operation::Routed(name, selection) => Operation::Routed(name, selection.clone()),
+        Operation::Route(query) => Operation::Route(*query),
         Operation::Describe => Operation::Describe,
     }
 }
@@ -116,7 +118,7 @@ impl Proxy {
                 let keys = match self.scope.keys(&scopes) {
                     Ok(keys) => keys,
                     Err(error) => {
-                        let _ = result.send(Err(error.to_string()));
+                        let _ = result.send(Err(error.to_string().into()));
                         return;
                     }
                 };
@@ -129,9 +131,9 @@ impl Proxy {
                     biased;
                     _ = result.closed() => (),
                     value = Self::import_request(
-                        &self.imports, &scoped, &service, borrowed(&method), payload, options,
+                        &self.imports, self.scope.issuer.as_deref(), &scoped, &service, borrowed(&method), payload, options,
                     ) => {
-                        let _ = result.send(value.map_err(|e| e.to_string()));
+                        let _ = result.send(value.map_err(super::classify::classify));
                     }
                 }
             }

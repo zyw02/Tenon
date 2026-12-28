@@ -75,14 +75,21 @@ impl<'call> Ctx<'call, Call> {
     }
     #[inline(never)]
     fn wait_for(&self, until: Instant) -> crate::ServiceFuture<'_, StartResult> {
-        Box::pin(async move {
-            if self.cancelled() {
-                return Err("call cancelled or deadline exceeded".into());
-            }
-            let deadline = self.deadline();
-            let View::Owner(path, ..) = &self.0 else {
-                return self.portal()?.wait_until(until, deadline).await;
+        // Both callers are async and invoke this helper on poll. Keep the
+        // channel state in the resident SDK, only for owner-thread waits.
+        if self.cancelled() {
+            return Box::pin(std::future::ready(Err(
+                "call cancelled or deadline exceeded".into(),
+            )));
+        }
+        let deadline = self.deadline();
+        let View::Owner(path, ..) = &self.0 else {
+            return match self.portal() {
+                Ok(portal) => portal.wait_until(until, deadline),
+                Err(error) => Box::pin(std::future::ready(Err(error))),
             };
+        };
+        Box::pin(async move {
             let (result, rx) = tokio::sync::oneshot::channel();
             path.tx
                 .as_ref()
@@ -106,6 +113,9 @@ pub struct CallInfo {
     pub replica: usize,
     pub deadline: Option<Instant>,
     pub tags: Option<Arc<Tags>>,
+    pub issuer: Option<String>,
+    pub principal: Option<crate::routing::affinity::Principal>,
+    pub binding: Option<crate::routing::affinity::Binding>,
 }
 
 pub trait Setting: 'static {
@@ -133,10 +143,12 @@ pub struct Tags {
 #[derive(Default)]
 pub struct Options {
     pub deadline: Option<Instant>,
+    pub principal: Option<Arc<crate::routing::affinity::Principal>>,
     pub bytes: Option<usize>,
     pub tags: Option<Arc<Tags>>,
 }
 enum Entry {
+    Principal(Arc<crate::routing::affinity::Principal>),
     Metadata(Box<dyn Any + Send + Sync>),
     Policy(&'static str, &'static str, Result<Value>),
     Deadline(Instant),
@@ -146,6 +158,9 @@ struct Layer(Entry, Layers);
 #[derive(Clone, Default)]
 pub struct Layers(Option<Arc<Layer>>);
 impl Layers {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_none()
+    }
     fn append(&self, item: Entry) -> Self {
         Self(Some(Arc::new(Layer(item, self.clone()))))
     }
@@ -161,6 +176,15 @@ impl Layers {
             policy_key::<P>(),
             crate::services::encode(value),
         ))
+    }
+    pub(crate) fn issued(&self) -> Option<&crate::routing::affinity::Principal> {
+        self.iter().find_map(|entry| match entry {
+            Entry::Principal(value) => Some(value.as_ref()),
+            _ => None,
+        })
+    }
+    pub(crate) fn issue(&self, value: crate::routing::affinity::Principal) -> Self {
+        self.append(Entry::Principal(Arc::new(value)))
     }
     fn due(&self) -> Option<Instant> {
         self.iter()
@@ -188,6 +212,7 @@ impl Layers {
                 Entry::Deadline(d) => {
                     result.deadline = Some(result.deadline.map_or(*d, |prev| prev.min(*d)))
                 }
+                Entry::Principal(value) => result.principal = Some(value.clone()),
                 Entry::Charge(n) if result.bytes.is_none() => result.bytes = Some(*n),
                 _ => {}
             }

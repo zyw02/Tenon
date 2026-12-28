@@ -1,5 +1,8 @@
 //! Host extensions of a product target must keep the original restrictions.
-use kernel::{ComponentSelection, KernelBuilder, Manifest, Service, ServiceId, ServiceKey, Target};
+use kernel::{
+    ComponentSelection, KernelBuilder, Manifest, PrepareError, ReconcileError, Service, ServiceId,
+    ServiceKey, Target,
+};
 
 struct Data;
 impl Service for Data {
@@ -8,6 +11,60 @@ impl Service for Data {
         major: 1,
     };
     type Api = usize;
+}
+
+#[test]
+fn planned_edit_cannot_indirectly_withdraw_an_exact_retained_activation() {
+    fn ready<T>(future: impl std::future::Future<Output = T>) -> T {
+        use std::task::{Context, Poll, Waker};
+        let Poll::Ready(result) =
+            std::pin::pin!(future).poll(&mut Context::from_waker(Waker::noop()))
+        else {
+            panic!("synchronous factories suspended target edit");
+        };
+        result
+    }
+    let mut builder = KernelBuilder::new();
+    builder
+        .register(Manifest::new("data").provides::<Data>(0), |ctx| {
+            ctx.publish::<Data>(Box::new(7))
+        })
+        .unwrap();
+    builder
+        .register(Manifest::new("export").requires::<Data>(0), |_| Ok(()))
+        .unwrap();
+    builder
+        .register(Manifest::new("other"), |_| Ok(()))
+        .unwrap();
+    let kernel = builder.build();
+    kernel
+        .set_target("app", Target::from_ids(&["data", "export", "other"]))
+        .unwrap();
+    let initial = kernel.registry("app").unwrap();
+    let changes = Target::from_ids(&["export", "other"]);
+    assert!(matches!(
+        ready(kernel.set_target_retaining_at(&initial, changes.clone(), &["export"])),
+        Err(ReconcileError::Prepare(PrepareError::RetentionRequired(
+            "export"
+        )))
+    ));
+    assert_eq!(kernel.status("app").revision, initial.revision());
+    assert!(kernel.service::<Data>("app").is_some());
+
+    ready(kernel.set_target_retaining_at(
+        &initial,
+        Target::from_ids(&["data", "export"]),
+        &["export"],
+    ))
+    .unwrap();
+    assert!(matches!(
+        ready(kernel.set_target_retaining_at(&initial, changes, &[])),
+        Err(ReconcileError::Prepare(PrepareError::StaleRegistry))
+    ));
+    let current = kernel.registry("app").unwrap();
+    kernel.revoke_components_at(&current, &["data"]).unwrap();
+    ready(kernel.set_target_async("app", Target::from_ids(&["export"]))).unwrap();
+    assert!(kernel.status("app").components.is_empty());
 }
 
 #[test]

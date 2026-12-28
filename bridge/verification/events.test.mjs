@@ -17,7 +17,7 @@ test('the host grants only unambiguous public topics and refuses to block the JS
   for (const changes of [{ mode: 'raw' }, { name: 'internal/service' }, { version: '1.a' }]) {
     assert.throws(() => new Events({}, policy([{ ...emit, ...changes }])), /invalid public/)
   }
-  assert.throws(() => new Events({}, new Map([['app', { inject: [{ key: 'aios.bridge.inbox' }] }]])),
+  assert.throws(() => new Events({}, new Map([['app', { inject: [{ key: 'bridge.inbox' }] }]])),
     /reserved/)
 })
 
@@ -40,17 +40,16 @@ test('ordered deliveries do not reflect, survive a late frame and reject identit
       assert.throws(() => deliver(1, fields), /identity mismatch|ungranted/)
     }
     assert.throws(() => deliver(2), /out of order/)
-    assert.equal(bus.resolve({ key: 'aios.bridge.inbox', method: 'deliver',
+    assert.equal(bus.resolve({ key: 'bridge.inbox', method: 'deliver',
       name: peer.source, payload: note(1) }), undefined)
-    deliver(1)
+    await deliver(1).dispatch()
     assert.throws(() => deliver(1), /out of order/)
     assert.deepEqual(seen, ['value'])
     assert.equal(writes.length, 0)
     plugin.host.ctx.emit(emit.name, 'here')
     assert.deepEqual(writes[0].slice(0, 3), [tag.notify, 1, 0])
     bus.publish(new Map())
-    plugin.retired = true
-    deliver(2)
+    assert.equal(deliver(2), undefined)
     assert.deepEqual(seen, ['value', 'here'])
     assert.equal(writes.length, 1)
   } finally {
@@ -67,10 +66,10 @@ test('waterfall control cannot resume using a made-up ticket or another pending 
     const binding = bus.bind(plugin, row)
     let payload
     const done = Promise.withResolvers()
-    binding.ctx.provide('aios.bridge.inbox', {
+    binding.ctx.provide('bridge.inbox', {
       deliver(packet) {
         payload = packet
-        bus.lease(plugin, { key: 'aios.bridge.inbox', method: 'deliver', requestId: 'outer', payload })
+        bus.lease(plugin, { key: 'bridge.inbox', method: 'deliver', requestId: 'outer', payload })
         return done.promise
       },
     })
@@ -79,12 +78,12 @@ test('waterfall control cannot resume using a made-up ticket or another pending 
     bus.catalog([{ name: item.name, major: 1, minor: 0, mode: item.mode }])
     let terminals = 0
     const work = plugin.host.ctx.waterfall(item.name, 'value', () => ++terminals)
-    const call = { method: 'proceed', name: peer.source, key: 'aios.bridge.inbox',
+    const call = { method: 'proceed', name: peer.source, key: 'bridge.inbox',
       payload: payload.requestId, parentRequestId: 'outer' }
     assert.equal(bus.resolve({ ...call, payload: 'forged' }), undefined)
     assert.equal(bus.resolve({ ...call, parentRequestId: 'other' }), undefined)
     assert.equal(bus.resolve(call), plugin)
-    const handler = binding.ctx.get('aios.bridge.inbox')
+    const handler = binding.ctx.get('bridge.inbox')
     assert.equal(handler.proceed(payload.requestId), 1)
     assert.throws(() => handler.proceed(payload.requestId), /already used/)
     assert.equal(bus.resolve(call), undefined)
@@ -103,7 +102,7 @@ test('Cordis selects one shortest path per origin, switches on withdrawal and re
     new Map([['app', row]]))
   const plugin = { host: createHost() }
   const topic = { name: 'updates', mode: 'emit', major: 1, minor: 0 }
-  const marker = { ...topic, name: 'aios.bridge.paths' }
+  const marker = { ...topic, name: 'bridge.paths' }
   const via = (...nodes) => ({ topic, path: [...nodes, peer.source] })
   try {
     bus.bind(plugin, row).install()

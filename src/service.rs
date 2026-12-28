@@ -147,6 +147,8 @@ mod client;
 mod imports;
 pub(crate) use imports::ImportIndex;
 #[cfg(all(feature = "ctx", feature = "scheduling"))]
+mod certified;
+#[cfg(all(feature = "ctx", feature = "scheduling"))]
 pub(crate) mod dispatch;
 #[cfg(all(feature = "scheduling", feature = "contract-metadata"))]
 pub(crate) mod local;
@@ -154,6 +156,8 @@ pub(crate) mod local;
 mod replicas;
 #[cfg(feature = "ctx")]
 pub(crate) mod scoped;
+#[cfg(all(feature = "ctx", feature = "scheduling"))]
+pub use certified::InvocationGrant;
 pub use client::{ClientService, ServiceProxy};
 
 enum ApiRef<'a, T: ?Sized> {
@@ -228,7 +232,7 @@ impl Binding {
         bindings: &'call Bindings,
         access: ServiceAccess<'call>,
         key: ServiceKey,
-        caller: Option<(&crate::Context, ServiceKey)>,
+        caller: Option<&crate::Context>,
     ) -> Result<(&'call Bindings, ServiceAccess<'call>), CallError> {
         #[cfg(feature = "ctx")]
         if self.branch.as_ref().is_some_and(scoped::Fiber::revoked) {
@@ -250,7 +254,7 @@ impl Binding {
         }
         // Preserve the provider's fault as the primary cause. A withdrawn
         // consumer also loses the right to enter still-healthy dependencies.
-        if let (ServiceAccess::Committed(view), Some((consumer, _))) = (caller_view, caller) {
+        if let (ServiceAccess::Committed(view), Some(consumer)) = (caller_view, caller) {
             view.provider_available(consumer.component())?;
         }
         Ok((bindings, access))
@@ -266,15 +270,18 @@ impl Binding {
     ) -> Result<(ApiRef<'call, S::Api>, CallContext<'call>), CallError> {
         // All dependency paths carry the requested key and its labels together.
         // Only host entry has no member. Capture before crossing into a parent.
-        let caller = member.map(|m| (m.consumer, m.requested()));
+        let policies = bindings.policies.as_deref();
+        let (bindings, access) =
+            self.checked_view::<S>(bindings, access, key, member.map(|m| m.consumer))?;
+        // checked_view matched this exact export against S and the target.
+        // The pinned binding keeps the immutable declaration alive.
         let invocation = crate::interception::Invocation {
-            caller,
-            key,
-            policies: bindings.policies.as_deref(),
+            caller: member.map(|m| (m.consumer, m.requested_name)),
+            export: &self.owner.exports[self.export],
+            policies,
             #[cfg(feature = "ctx")]
             derived: member.map(|m| &m.layers),
         };
-        let (bindings, access) = self.checked_view::<S>(bindings, access, key, caller)?;
         let api = self
             .service
             .downcast_ref::<Box<S::Api>>()
@@ -1282,13 +1289,6 @@ impl Drop for ScopedLoan<'_> {
 }
 
 impl<S: Service> DependencyMember<'_, S> {
-    fn requested(&self) -> ServiceKey {
-        ServiceKey {
-            service: S::ID,
-            name: self.requested_name,
-        }
-    }
-
     /// Enter a synchronous around-hook with normal admission. The continuation
     /// stays in the driver, never in a plugin, wire envelope, or task.
     #[doc(hidden)]
@@ -1412,11 +1412,28 @@ impl<S: Service> DependencyMember<'_, S> {
     }
 
     #[doc(hidden)]
-    pub async fn call_operation<R>(
+    pub fn call_operation<R>(
         &self,
         run: impl ServiceOperation<S, R>,
+    ) -> impl Future<Output = Result<R, CallError>> {
+        self.call_resolved(run, None)
+    }
+
+    // Only the immediate named call can supply the binding it just checked.
+    // A retained member still resolves on first poll. Both paths recheck
+    // the selected provider and caller in invocation() after admission.
+    async fn call_resolved<R>(
+        &self,
+        run: impl ServiceOperation<S, R>,
+        resolved: Option<Arc<Binding>>,
     ) -> Result<R, CallError> {
-        let binding = self.binding()?;
+        let binding = match resolved {
+            // Local overrides may be revoked independently before queueing.
+            #[cfg(feature = "ctx")]
+            Some(_) if self.local_binding.is_some() => self.binding()?,
+            Some(binding) => binding,
+            None => self.binding()?,
+        };
         #[cfg(all(feature = "ctx", feature = "scheduling"))]
         let loan = self.scoped_loan(&binding)?;
         #[cfg(all(feature = "ctx", feature = "scheduling"))]
@@ -1440,32 +1457,41 @@ impl<S: Service> DependencyMember<'_, S> {
         #[cfg(feature = "scheduling")]
         let caller = self.request.caller(self.consumer);
         #[cfg(feature = "scheduling")]
-        let mut request = self.request.through(&caller);
-        #[cfg(feature = "scheduling")]
-        if binding.pool().is_some() || request.options.deadline.is_some() {
+        if binding.pool().is_some() || self.request.options.deadline.is_some() {
             let pool = binding.pool();
-            request.options = request.options.bounded(pool.and_then(|p| p.policy.timeout));
-            let scope = self.channel_scope();
-            let check = || {
-                if request.signal.is_some_and(|s| s.cancelled()) {
-                    return Err(ScheduleError::Cancelled.into());
-                }
-                if let ServiceAccess::Committed(caller) = self.access {
-                    caller.provider_available(self.consumer.component())?;
-                }
-                let (_, access) = self.bindings.origin(self.target, &binding, self.access);
-                if let ServiceAccess::Committed(generation) = access {
-                    generation.provider_available(binding.component())?;
-                }
-                Ok(())
-            };
+            // Only the deadline may change while bounding this hop. Borrow
+            // the remaining request fields from the member across admission.
+            let deadline = self
+                .request
+                .options
+                .bounded(pool.and_then(|p| p.policy.timeout))
+                .deadline;
             let work = std::pin::pin!(async {
+                let scope = self.channel_scope();
+                let check = || {
+                    if self.request.signal.is_some_and(|s| s.cancelled()) {
+                        return Err(ScheduleError::Cancelled.into());
+                    }
+                    if let ServiceAccess::Committed(caller) = self.access {
+                        caller.provider_available(self.consumer.component())?;
+                    }
+                    let (_, access) = self.bindings.origin(self.target, &binding, self.access);
+                    if let ServiceAccess::Committed(generation) = access {
+                        generation.provider_available(binding.component())?;
+                    }
+                    Ok(())
+                };
+                let request = || {
+                    let mut hop = self.request.through(&caller);
+                    hop.options.deadline = deadline;
+                    hop
+                };
                 let permit = match pool {
                     // Optional dependencies can form a runtime callback path.
                     // Let it use a spare slot, never wait behind its own caller.
-                    Some(pool) if request.holds(&binding.instance.context) => {
+                    Some(pool) if request().holds(&binding.instance.context) => {
                         check()?;
-                        Some(pool.try_call(|| scope, &request.options).map_err(|e| {
+                        Some(pool.try_call(|| scope, &request().options).map_err(|e| {
                             if e == ScheduleError::Busy {
                                 ScheduleError::WouldDeadlock
                             } else {
@@ -1477,8 +1503,8 @@ impl<S: Service> DependencyMember<'_, S> {
                         pool.enter(
                             scope,
                             self.consumer.component(),
-                            request.options,
-                            request.callers,
+                            request().options,
+                            request().callers,
                             check,
                         )
                         .await?,
@@ -1490,11 +1516,11 @@ impl<S: Service> DependencyMember<'_, S> {
                     self.access,
                     self.target,
                     Some(self),
-                    request.enter(permit.as_ref()),
+                    request().enter(permit.as_ref()),
                 )?;
                 let result = crate::scheduling::Permit::run(
                     permit.as_ref(),
-                    Some(self.target),
+                    Some(&self.target),
                     run.invoke(api.as_ref(), context),
                 )
                 .await;
@@ -1502,11 +1528,7 @@ impl<S: Service> DependencyMember<'_, S> {
                 crate::scheduling::Permit::complete(permit);
                 Ok(result)
             });
-            return binding
-                .instance
-                .clock
-                .until(request.options.deadline, work)
-                .await;
+            return binding.instance.clock.until(deadline, work).await;
         }
         let (api, context) = binding.invocation::<S>(
             self.bindings,
@@ -1514,7 +1536,7 @@ impl<S: Service> DependencyMember<'_, S> {
             self.target,
             Some(self),
             #[cfg(feature = "scheduling")]
-            request.enter(None),
+            self.request.through(&caller).enter(None),
         )?;
         Ok(run.invoke(api.as_ref(), context).await)
     }
@@ -1608,6 +1630,27 @@ impl<S: Service> ServiceHandle<S> {
             .as_ref()
             .and_then(Weak::upgrade)
             .map(|pool| pool.load()))
+    }
+
+    /// The provider's load and cumulative completed queue waits. Both are
+    /// sampled under the same queue lock, across aliases of this pool.
+    #[cfg(feature = "queue-metrics")]
+    pub fn load_with_queue_wait(
+        &self,
+    ) -> Result<Option<(crate::Load, crate::QueueWait)>, CallError> {
+        self.recheck()?;
+        Ok(self
+            .pool
+            .as_ref()
+            .and_then(Weak::upgrade)
+            .map(|pool| pool.load_with_queue_wait()))
+    }
+
+    /// Check the exact binding and its continuous grant without making a
+    /// service call or acquiring a slot. The observation reserves no rights.
+    #[cfg(feature = "scheduling")]
+    pub fn is_current(&self) -> bool {
+        self.recheck().is_ok()
     }
 
     #[cfg(feature = "scheduling")]
@@ -1794,7 +1837,7 @@ impl<S: Service> ServiceHandle<S> {
         )?;
         let task = run(api.as_ref(), context);
         #[cfg(feature = "scheduling")]
-        return Ok(crate::scheduling::Permit::run(permit, Some(self.key), task).await);
+        return Ok(crate::scheduling::Permit::run(permit, Some(&self.key), task).await);
         #[cfg(not(feature = "scheduling"))]
         Ok(task.await)
     }

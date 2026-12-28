@@ -25,6 +25,7 @@ mod reader_contract {
 fn spec() -> Description {
     let mut d = Description::new("text-provider");
     d.provide.push(Shape {
+        affinity: Default::default(),
         key: TextService::KEY.into(),
         version: TextService::VERSION.into(),
         methods: TextService::ARITIES
@@ -606,6 +607,10 @@ async fn typed_get_uses_the_compiled_contract_without_an_image_import() {
     use reader_contract::ReaderService;
     let mut reader = Description::new("typed-reader");
     reader.provide.push(Shape {
+        affinity: ReaderService::AFFINITY_METHODS
+            .iter()
+            .map(|method| (*method).into())
+            .collect(),
         key: ReaderService::KEY.into(),
         version: ReaderService::VERSION.into(),
         methods: ReaderService::ARITIES

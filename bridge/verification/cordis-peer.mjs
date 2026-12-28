@@ -19,7 +19,7 @@ import { grants, probe } from './events.mjs'
 const [binary, listenAddr, certRoot] = process.argv.slice(2)
 const device = binary === '--device'
 assert(binary, 'provide the path to the built node example')
-const root = await mkdtemp(join(tmpdir(), 'aios-interop-'))
+const root = await mkdtemp(join(tmpdir(), 'interop-'))
 const mode = device || process.argv.includes('--tls') ? 'tls' : 'local'
 const dsh = process.env.AIOS_DSH_ROOT && createRequire(resolve(process.env.AIOS_DSH_ROOT, 'package.json'))
 const Registry = dsh && dsh('@deepseek-ai/dsh-skill').default
@@ -79,7 +79,7 @@ try {
       key: createPrivateKey({ key: read('edge.key.der'), type: 'pkcs8', format: 'der' })
         .export({ type: 'pkcs8', format: 'pem' }),
       minVersion: 'TLSv1.3', requestCert: true, rejectUnauthorized: true,
-      ALPNProtocols: ['aios-bridge/1'],
+      ALPNProtocols: ['bridge/1'],
     }).listen(Number(port), ip)
     credential = join(root, 'tls/control')
   } else {
@@ -95,8 +95,8 @@ try {
   } else {
     child = spawn(binary, ['control', mode, address, credential],
       { stdio: ['ignore', 'inherit', 'inherit'], timeout: 30000,
-        env: { ...process.env, AIOS_BRIDGE_JS_EVENTS: '1',
-          ...(Registry ? { AIOS_BRIDGE_REQUIRE_SKILLS: '1' } : {}) } })
+        env: { ...process.env, BRIDGE_JS_EVENTS: '1',
+          ...(Registry ? { BRIDGE_REQUIRE_SKILLS: '1' } : {}) } })
     exited = once(child, 'exit')
     socket = (await Promise.race([accepted, exited.then(() => [null])]))[0]
   }
@@ -104,7 +104,7 @@ try {
   server.close()
   if (pin) {
     assert(socket.authorized && socket.getPeerCertificate().raw.equals(pin))
-    assert.equal(socket.alpnProtocol, 'aios-bridge/1')
+    assert.equal(socket.alpnProtocol, 'bridge/1')
   }
   await serveCordisPeer(socket, {
     id: 'edge', scope: 'device', peer: 'control', peerScope: 'control-app',

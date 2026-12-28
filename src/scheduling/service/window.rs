@@ -120,6 +120,8 @@ struct Ramp {
     peak: usize,
     matched: usize,
     missed: usize,
+    completed_clocks: usize,
+    delayed_polls: usize,
     unsuitable_reply: bool,
     mean: u128,
     end: Instant,
@@ -136,6 +138,8 @@ impl Ramp {
             peak: 0,
             matched: 0,
             missed: 0,
+            completed_clocks: 0,
+            delayed_polls: 0,
             unsuitable_reply: false,
             mean,
             end,
@@ -153,7 +157,7 @@ impl Ramp {
         self.peak = self.peak.max(running);
         self.end = end;
         let matches = match self.stage {
-            Stage::Clock => poll == PollProfile::Clock && active <= elapsed / 32,
+            Stage::Clock => poll.uses_clock() && active <= elapsed / 32,
             _ => poll == PollProfile::Light && active <= elapsed / 128,
         };
         if matches && elapsed.abs_diff(self.mean) <= self.mean / 4 {
@@ -163,18 +167,35 @@ impl Ramp {
             self.unsuitable_reply |=
                 !matches || elapsed < self.mean || elapsed >= self.mean.saturating_mul(2);
         }
+        if let PollProfile::SingleClock(micros) | PollProfile::DelayedClock(micros) = poll {
+            let expected = u128::from(micros) * 1_000;
+            if expected.abs_diff(self.mean) <= self.mean / 4 && active <= expected / 32 {
+                self.completed_clocks = self.completed_clocks.saturating_add(1);
+                if matches!(poll, PollProfile::DelayedClock(_)) {
+                    self.delayed_polls = self.delayed_polls.saturating_add(1);
+                }
+            }
+        }
     }
 
     fn can_retry_cold(&self, base: usize) -> bool {
-        // Delayed timer replies can invalidate a replay even with no
-        // signal of a refusal or expensive work. Require a complete
-        // wave with at least half its replies within the expected range.
+        // Recheck at CPU width after a complete clock wave with either
+        // bounded reply times or directly observed matching waits.
+        let replies = self.matched.saturating_add(self.missed);
         self.stage == Stage::Clock
             && self.key.is_some()
-            && self.matched > base
-            && self.matched >= self.peak.div_ceil(2)
-            && !self.unsuitable_reply
-            && self.matched.saturating_add(self.missed) >= self.peak
+            && replies >= self.peak
+            && ((self.matched > base
+                && self.matched >= self.peak.div_ceil(2)
+                && !self.unsuitable_reply)
+                // Every handler completed a single matching clock wait.
+                // Late polling can still discard the recorded width.
+                // Allow at most one delayed poll per 32 simultaneous
+                // handlers. These replies never seed a history or promote
+                // a sample. Re-probe from CPU width with fresh memory checks.
+                || (self.peak > base
+                    && self.completed_clocks == replies
+                    && self.delayed_polls <= self.peak / 32))
     }
 
     fn history(self, base: usize) -> Option<History> {
@@ -199,7 +220,15 @@ enum PollProfile {
     Ready,
     Light,
     Clock,
+    SingleClock(u32),
+    DelayedClock(u32),
     Other,
+}
+
+impl PollProfile {
+    fn uses_clock(self) -> bool {
+        matches!(self, Self::Clock | Self::SingleClock(_))
+    }
 }
 
 enum Outcome {
@@ -372,7 +401,7 @@ impl Feedback {
             self.shortest = self.shortest.min(elapsed);
             self.longest = self.longest.max(elapsed);
         }
-        self.clock_samples += usize::from(poll == PollProfile::Clock);
+        self.clock_samples += usize::from(poll.uses_clock());
         self.light_samples += usize::from(poll == PollProfile::Light);
         if let Some(Trial::Growth(probe)) = &mut self.trial
             && probe.confirming
@@ -526,30 +555,45 @@ impl Feedback {
 // Manual budgets and non-reentrant services skip timing entirely. Borrow the
 // existing service or guarded listener future. An aborted future never supplies a sample.
 impl Permit<'_> {
-    pub(crate) async fn run<T>(
+    pub(crate) fn run<T>(
         permit: Option<&Self>,
-        key: Option<ServiceKey>,
+        key: Option<&ServiceKey>,
         mut work: impl std::future::Future<Output = T> + Unpin,
-    ) -> T {
-        let Some(permit) = permit.filter(|p| p.pool.policy.automatic) else {
-            return work.await;
-        };
-        let start = Instant::now();
+    ) -> impl std::future::Future<Output = T> {
+        let mut started = None;
         let mut active = Duration::ZERO;
         let mut longest_poll = Duration::ZERO;
         let mut suspended = false;
         let mut timed = false;
         let mut staged = false;
         let mut cold = false;
-        let (result, end) = std::future::poll_fn(|cx| {
-            let begin = if suspended { Instant::now() } else { start };
+        let mut single_clock = 0;
+        std::future::poll_fn(move |cx| {
+            let Some(permit) = permit.filter(|p| p.pool.policy.automatic) else {
+                return std::pin::Pin::new(&mut work).poll(cx);
+            };
+            let key = key.copied();
+            let begin = Instant::now();
+            let start = *started.get_or_insert(begin);
             let answer = std::pin::Pin::new(&mut work).poll(cx);
             let end = Instant::now();
             let spent = end.saturating_duration_since(begin);
             active = active.saturating_add(spent);
             longest_poll = longest_poll.max(spent);
             if answer.is_pending() {
-                if cold && permit.inline.clock_micros.load(Relaxed) == u32::MAX {
+                use crate::scheduling::DispatchSlot;
+                let clock = !timed && permit.inline.clock_waits.load(Relaxed) != 0;
+                let micros = if clock || cold || single_clock != 0 {
+                    permit.inline.clock_micros.load(Relaxed)
+                } else {
+                    0
+                };
+                if !suspended && (1..DispatchSlot::CLOCK_FINISHED).contains(&micros) {
+                    single_clock = micros;
+                } else if single_clock != micros {
+                    single_clock = 0;
+                }
+                if cold && micros >= DispatchSlot::CLOCK_FINISHED {
                     // A losing timer branch must not fund another admission.
                     if permit.pool.ramping.load(Relaxed) == Stage::Cold as u8 {
                         let _guard = permit.pool.state.lock().expect("service queue");
@@ -557,12 +601,10 @@ impl Permit<'_> {
                     }
                     cold = false;
                 }
-                let clock = !timed && permit.inline.clock_waits.load(Relaxed) != 0;
                 if !staged && (!suspended || clock) {
                     let hint = permit.pool.ramping.load(Relaxed);
                     if clock && hint == Stage::Cold as u8 {
                         cold = true;
-                        let micros = permit.inline.clock_micros.load(Relaxed);
                         permit.pool.cold_wait(
                             key,
                             Duration::from_micros(micros.into()),
@@ -580,27 +622,38 @@ impl Permit<'_> {
                 }
                 timed |= clock;
                 suspended = true;
+                return answer;
             }
-            answer.map(|value| (value, end))
+            let elapsed = end.saturating_duration_since(start);
+            permit.pool.observe(
+                key,
+                elapsed.as_nanos(),
+                active.as_nanos(),
+                end,
+                if !suspended {
+                    PollProfile::Ready
+                } else if timed
+                    && single_clock != 0
+                    && permit.inline.clock_micros.load(Relaxed)
+                        == crate::scheduling::DispatchSlot::CLOCK_FINISHED
+                {
+                    if longest_poll <= MAX_CLOCK_POLL {
+                        PollProfile::SingleClock(single_clock)
+                    } else if longest_poll <= Duration::from_millis(1) {
+                        PollProfile::DelayedClock(single_clock)
+                    } else {
+                        PollProfile::Other
+                    }
+                } else if timed && longest_poll <= MAX_CLOCK_POLL {
+                    PollProfile::Clock
+                } else if longest_poll <= MAX_LIGHT_POLL {
+                    PollProfile::Light
+                } else {
+                    PollProfile::Other
+                },
+            );
+            answer
         })
-        .await;
-        let elapsed = end.saturating_duration_since(start);
-        permit.pool.observe(
-            key,
-            elapsed.as_nanos(),
-            active.as_nanos(),
-            end,
-            if !suspended {
-                PollProfile::Ready
-            } else if timed && longest_poll <= MAX_CLOCK_POLL {
-                PollProfile::Clock
-            } else if longest_poll <= MAX_LIGHT_POLL {
-                PollProfile::Light
-            } else {
-                PollProfile::Other
-            },
-        );
-        result
     }
 }
 
@@ -978,7 +1031,7 @@ mod tests {
         a.inline.clock_micros.store(10_000, Relaxed);
         let mut task = std::pin::pin!(Permit::run(
             Some(&a),
-            Some(KEY),
+            Some(&KEY),
             std::future::poll_fn(|_| Poll::<()>::Pending)
         ));
         let mut cx = Context::from_waker(Waker::noop());
@@ -1366,6 +1419,62 @@ mod tests {
             assert_eq!(pool.ramping.load(Relaxed), expected as u8);
             assert_eq!(pool.load().concurrency_limit, 2);
         }
+    }
+
+    #[test]
+    fn a_clock_wave_delayed_after_the_wait_can_retry_when_every_wait_is_known() {
+        let pool = cold_pool();
+        let now = Instant::now();
+        for (count, last, active, expected) in [
+            (8, PollProfile::SingleClock(10_000), 1_000, Stage::Cold),
+            (7, PollProfile::SingleClock(10_000), 1_000, Stage::Stopped),
+            (8, PollProfile::Clock, 1_000, Stage::Stopped),
+            (8, PollProfile::SingleClock(19_000), 1_000, Stage::Stopped),
+            (8, PollProfile::SingleClock(10_000), 400_000, Stage::Stopped),
+        ] {
+            let mut ramp = Ramp::new(10, 10_000_000, now, Some(KEY), Stage::Clock);
+            for index in 0..count {
+                let profile = if index == count - 1 {
+                    last
+                } else {
+                    PollProfile::SingleClock(10_000)
+                };
+                ramp.record(8 - index, 25_000_000, active, now, profile);
+            }
+            let mut feedback = Feedback {
+                ramp: Some(ramp),
+                ..Feedback::default()
+            };
+            pool.reset_feedback(&mut feedback);
+            assert_eq!(pool.ramping.load(Relaxed), expected as u8);
+            assert!(feedback.history.is_none());
+        }
+    }
+
+    #[test]
+    fn isolated_delayed_clock_polls_can_only_restart_from_cpu_width() {
+        let now = Instant::now();
+        let mean = 10_000_000;
+        for (peak, delayed, active, retry) in [
+            (31, 1, 200_000, false),
+            (32, 1, 200_000, true),
+            (32, 2, 200_000, false),
+            (64, 2, 200_000, true),
+            (32, 1, 312_501, false),
+        ] {
+            let mut ramp = Ramp::new(128, mean, now, Some(KEY), Stage::Clock);
+            for i in 0..peak {
+                let (poll, spent) = if i < delayed {
+                    (PollProfile::DelayedClock(10_000), active)
+                } else {
+                    (PollProfile::SingleClock(10_000), 1000)
+                };
+                ramp.record(peak - i, 3 * mean, spent, now, poll);
+            }
+            assert_eq!(ramp.can_retry_cold(4), retry);
+            assert!(ramp.history(4).is_none());
+        }
+        assert!(!PollProfile::DelayedClock(10_000).uses_clock());
     }
 
     #[test]

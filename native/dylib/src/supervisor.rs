@@ -78,7 +78,7 @@ pub(super) fn retire(lane: Lane, timeout: Duration) -> Result<bool> {
     let (release, permission) = mpsc::sync_channel::<ClosePermit>(1);
     let (done, closed) = mpsc::sync_channel(1);
     thread::Builder::new()
-        .name("aios-rust-join".into())
+        .name("plugin-join".into())
         .spawn(move || {
             // is_finished() can be true before TLS destructors complete.
             let status = worker.join();

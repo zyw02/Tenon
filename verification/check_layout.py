@@ -17,6 +17,12 @@ ROOT = Path(__file__).resolve().parents[1]
 ENTRY = "host/src/main.rs"
 LOCAL_FILES = {"credentials", "credentials.toml", "npmrc", ".npmrc"}
 HIDDEN_INPUTS = {".gitignore", "native/dylib/.gitignore", "native/dylib/.cargo/config.toml"}
+HIDDEN_INPUTS.update({
+    "bridge/plugins/discovery-kubernetes/.gitignore",
+    "bridge/plugins/discovery-kubernetes/.sdk/Cargo.toml",
+    "bridge/plugins/discovery-kubernetes/.sdk/build.rs",
+    "bridge/plugins/discovery-kubernetes/.sdk/lib.rs",
+})
 INPUTS = "verification/inputs.toml"
 BOOTSTRAP = {INPUTS, "verify", "verification/check_layout.py", "verification/suites.sh",
              "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ENTRY, "src/lib.rs"} | HIDDEN_INPUTS
@@ -87,12 +93,13 @@ def generated_dir(path):
         return True
     if path.name == "target":
         return parent in {".", "adapter", "host", "sdk", "sdk/consumer", "native", "native/dylib",
-                          "bridge", "bridge/compat5", "verification/concurrency",
+                          "bridge", "bridge/compat5", "bridge/values",
+                          "bridge/plugins/discovery-kubernetes", "verification/concurrency",
                           "verification/native-composition"} or bool(re.fullmatch("sdk/interop/[^/]+", parent))
     if path.name == "node_modules":
         return parent in {"sdk/cordis", "verification/concurrency/cordis-sdk"}
     if path.name == "__pycache__":
-        return parent in {"verification", "verification/concurrency", "tools"} or any(
+        return parent in {"verification", "verification/concurrency", "verification/distributed-profile", "tools"} or any(
             path.is_relative_to(prefix) for prefix in ("bridge", "sdk/interop", "native/dylib")
         )
     return False
@@ -302,9 +309,11 @@ def export_source(roots):
                         if blob.hexdigest() != oid or entry.mode != (0o755 if executable else 0o644):
                             raise SystemExit(f"archive differs from commit: {entry.name}")
                         name = entry.name.removeprefix("kernel/")
+                        with archive.extractfile(entry) as data:
+                            content = data.read()
+                        check_component_name(name, content)
                         if is_manual(name):
-                            with archive.extractfile(entry) as data:
-                                check_manual(name, data.read().decode("utf-8"))
+                            check_manual(name, content.decode("utf-8"))
                 if expected:
                     raise SystemExit(f"missing archive entry: {min(expected)}")
                 stream.seek(0)
@@ -326,6 +335,12 @@ def check_names(files):
         raise SystemExit(f"expected only {ENTRY}, found {entries}")
 
 
+def check_component_name(name, data):
+    forbidden = rb"aios(?:-|_bridge|_kernel|bridge|_native\b)"
+    if re.search(forbidden, os.fsencode(name), re.I) or re.search(forbidden, data, re.I):
+        raise SystemExit(f"obsolete component prefix in {name}")
+
+
 def is_manual(name):
     path = Path(name)
     return path.name == "README.md" or (
@@ -344,8 +359,10 @@ def main() -> None:
     # Cargo auto-discovers tests. Check the inventory before missing tests can silently disappear.
     check_inputs(files, (), (ROOT / INPUTS).read_bytes)
     for name in files:
+        content = (ROOT / name).read_bytes()
+        check_component_name(name, content)
         if is_manual(name):
-            check_manual(name, (ROOT / name).read_text(encoding="utf-8"))
+            check_manual(name, content.decode("utf-8"))
 
     root = metadata("Cargo.toml")
     packages = {p["name"]: p for p in root["packages"]}
@@ -391,7 +408,9 @@ def main() -> None:
     for workspace in workspaces:
         for p in workspace["packages"]:
             manifest = Path(p["manifest_path"])
-            if "agent" in p["features"] or any(d["name"] == "aios-agent" for d in p["dependencies"]):
+            if "agent" in p["features"] or any(
+                d["name"].split("-") in (["agent"], ["aios", "agent"]) for d in p["dependencies"]
+            ):
                 raise SystemExit(f"application dependency in {manifest}")
             binaries = [
                 (target["name"], str(Path(target["src_path"]).relative_to(ROOT)))
@@ -400,6 +419,15 @@ def main() -> None:
             expected = [("kernel", ENTRY)] if p["id"] == host["id"] else []
             if binaries != expected:
                 raise SystemExit(f"{manifest}: expected {expected}, found {binaries}")
+    for location, expected in [
+        ("native", "native"), ("bridge", "bridge"), ("bridge/compat5", "bridge-compat5"),
+        ("bridge/values", "bridge-values"),
+        ("bridge/plugins/discovery-kubernetes", "discovery-kubernetes")
+    ]:
+        data = metadata(f"{location}/Cargo.toml")
+        root_package = str(ROOT / location / "Cargo.toml")
+        if not any(p["manifest_path"] == root_package and p["name"] == expected for p in data["packages"]):
+            raise SystemExit(f"expected {expected} in {location}")
     print(f"Workspace: {', '.join(sorted(packages))}. Only binary: kernel ({ENTRY}).")
 
 

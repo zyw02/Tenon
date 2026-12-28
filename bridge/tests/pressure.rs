@@ -1,4 +1,4 @@
-use aios_bridge::{Connection, Limits, Node, NodeBuilder, Result};
+use bridge::{Connection, Limits, Node, NodeBuilder, Result};
 use plugin_sdk::{
     channel::RemoteError,
     host::{self, QueueLimits, ServiceSchedule, Target},

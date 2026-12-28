@@ -20,7 +20,7 @@ pub struct Lab(pub PathBuf);
 impl Lab {
     pub fn new() -> Self {
         let dir = env::temp_dir().join(format!(
-            "aios-rust-dylib-{}-{}",
+            "plugin-rust-dylib-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
@@ -148,7 +148,7 @@ pub fn mapped(inode: u64) -> bool {
         .unwrap()
         .lines()
         .any(|s| {
-            s.contains("/memfd:aios-rust-")
+            s.contains("/memfd:plugin-rust-")
                 && s.split_whitespace()
                     .nth(4)
                     .is_some_and(|x| x.parse::<u64>() == Ok(inode))
