@@ -355,11 +355,13 @@ fn long_deadlines_leave_room_for_ordered_sleeps_across_bursts() {
 #[test]
 fn cancellations_between_live_timers_release_wakers_and_bound_storage() {
     use std::task::Wake;
-    struct Note;
+    struct Note(AtomicU64);
     impl Wake for Note {
-        fn wake(self: Arc<Self>) {}
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Relaxed);
+        }
     }
-    let note = Arc::new(Note);
+    let note = Arc::new(Note(AtomicU64::new(0)));
     let mut queue = Queue::default();
     let now = Instant::now();
     let key = |id| (now, id);
@@ -380,6 +382,7 @@ fn cancellations_between_live_timers_release_wakers_and_bound_storage() {
     assert!(queue.remove(&key(4095)).is_some());
     assert!(queue.is_empty());
     assert_eq!(Arc::strong_count(&note), 1);
+    assert_eq!(note.0.load(Relaxed), 0, "cancellation woke a timer");
 }
 
 #[cfg(test)]
