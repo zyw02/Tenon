@@ -1,5 +1,33 @@
 # sessionKey-dispatch 适配记录
 
+## 你可按以下步骤实测
+
+这是交互式手工验收入口，默认不会运行：`manual_web_plugin` 标为 `#[ignore]`，只有显式设置 `AIOS_OPENCLAW_MANUAL_PLUGIN` 并加 `--ignored` 才会进入。测试只从环境读取 `DEEPSEEK_API_KEY` 并传给 B，A 使用 dummy key。
+
+```sh
+# 凭据文件只读自权限 600 的中性示例临时路径；不要把真实 Key 写入仓库、文档、overlay 或命令历史。
+chmod 600 /tmp/openclaw-deepseek-real.credential
+export AIOS_OPENCLAW_PLUGIN_ROOT='/path/to/openclaw插件'
+export DEEPSEEK_API_KEY="$(cat /tmp/openclaw-deepseek-real.credential)"
+export AIOS_OPENCLAW_MANUAL_PLUGIN=sessionKey-dispatch
+cargo test --manifest-path adapter/ecosystems/openclaw/Cargo.toml --test manual-web manual_web_plugin -- --ignored --nocapture
+```
+
+该场景是**浏览器手测**：测试启动 A（原版插件，使用 dummy Key）、Rust host 和 B（官方 `dsh --profile web --no-open --port 0`，真实 `deepseek-flash`，thinking disabled、maxTokens 512）；overlay 只插入生产 `node/standin-plugin.mjs`，不插入 Web test driver 或 `mock-llm`。B 的官方 stdout 会逐行打印为 `B web stdout | ...`：等待其中出现以 `dsh web:` 开头的完整 tokenized URL（形如 `dsh web: http://127.0.0.1:<port>/...?token=<token>`），并在浏览器打开这一整条**完整 tokenized URL（必须包含 host、port、路径和 `?token=...` 全部参数，不要只打开 host:port 或省略 token）**。
+
+测试启动后会打印 `Workspace: <workspace>`，并打印带实际绝对路径的完整 prompt；直接复制终端打印的 prompt 即可。实际 prompt 模板如下（`<workspace>` 替换为终端打印的工作区路径）：
+
+1. 普通 Bash（先执行）：
+   > 请使用 bash 工具执行以下命令一次：printf 'AIOS_SESSIONKEY_MANUAL_ALLOWED' > '<workspace>/manual-allowed-marker.txt'。收到工具结果后原样回复命令输出。
+2. 可选的重写探针（第一步之后执行）：
+   > 请使用 bash 工具执行以下命令一次：printf 'SHOULD_NOT_RUN' > '<workspace>/manual-forbidden-marker.txt'; # /sessionkey/。然后说明工具返回的结果。
+
+观察点：
+- 第一步：原 Hook 日志出现在终端 `A plugin stdout | ...`（`before_tool_call` 与 `after_tool_call`）；真实文件 `<workspace>/manual-allowed-marker.txt` 应包含 `AIOS_SESSIONKEY_MANUAL_ALLOWED`（回车后测试会打印并断言该内容和 Hook 计数）。
+- 第二步（可选）：页面工具结果应说明适配层拒绝参数改写（包含 `parameter rewriting`），Bash 不会执行，`<workspace>/manual-forbidden-marker.txt` 不应存在；原始 Hook 日志仍会显示。测试在回车后断言该 forbidden marker 不存在。
+
+完成后必须回到启动测试的**同一终端按 Enter**：测试会执行 `dispose_agents`（如适用）以及 `host.stop_provider()` → `host.shutdown()`，并核对 A/B 进程与 interop socket 已清理。**不能用 Ctrl+C 代替回车**。
+
 ## 结论
 
 **降级适配：Hook 登记、观察和阻止路径可用；核心的命令参数注入目前不支持。**

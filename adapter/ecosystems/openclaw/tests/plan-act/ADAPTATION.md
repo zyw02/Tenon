@@ -1,8 +1,10 @@
 # plan-act 适配记录
 
+**大白话：插件需要真实宿主的 plugins/Gateway 配置才能启动，当前宿主没有 `api.config`，不能编一份配置让它继续。**
+
 ## 结论
 
-**SDK 导出迁移已适配；当前明确失败于缺少真实 api.config.plugins 宿主配置，插件能力仍未运行。**
+**SDK 导出迁移门面已生效；当前版本/当前宿主缺少真实的 `api.config.plugins` 宿主配置，插件能力仍未运行。**
 
 共同前提：通过 `AIOS_OPENCLAW_PLUGIN_ROOT` 读取外部原版插件，不修改原源码、不复制插件。
 

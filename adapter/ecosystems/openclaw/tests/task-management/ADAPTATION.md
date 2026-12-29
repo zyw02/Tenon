@@ -1,8 +1,10 @@
 # task-management 适配记录
 
+**大白话：插件的 17 个 `tm.*` 方法是 Gateway RPC，当前宿主没有注册和调用入口，所以它们无法使用。**
+
 ## 结论
 
-**依赖可部分回退，仅验证到未实现的 Gateway 方法契约；不能宣称已适配或兼容。**
+**依赖可部分回退，但当前版本缺少 `registerGatewayMethod` 对应的 Gateway RPC 注册/调用入口，17 个 `tm.*` 方法均未适配；不能宣称已适配或兼容。**
 
 共同前提：通过 `AIOS_OPENCLAW_PLUGIN_ROOT` 读取外部原版插件，不修改原源码、不复制插件。
 

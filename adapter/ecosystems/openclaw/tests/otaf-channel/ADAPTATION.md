@@ -1,10 +1,12 @@
 # otaf-channel 适配记录
 
+**大白话：插件要接入完整的 OpenClaw Channel 消息宿主，当前 DSH Web 没有 `registerChannel` 和配套 runtime，不是只缺一个函数。**
+
 插件 id：`otaf_channel`。
 
 ## 结论
 
-**依赖、Channel 入口和完整注册模式已能加载；当前明确失败于未实现的 registerChannel，Channel 能力未适配、未验证。**
+**依赖、Channel 入口和完整注册模式已能加载；当前版本/当前宿主明确缺少并失败于未实现的 `registerChannel` 与配套 Channel runtime，Channel 能力未适配、未验证。**
 
 共同前提：通过 `AIOS_OPENCLAW_PLUGIN_ROOT` 读取外部原版插件，不修改原源码、不复制插件。
 
@@ -12,7 +14,7 @@
 
 - SDK core 映射已生效。
 - `channel-lifecycle` -> `channel-outbound` 的真实 `waitUntilAbort` 别名已生效。
-- `ws` 通过 Node 同步 resolver 的 import 条件从 pinned release 加载，不再误用 CommonJS 的 require 条件。
+- `ws` 以 ESM import 条件通过 Node 同步 resolver 从 pinned release 加载，不再误用 CommonJS 的 require 条件。
 - `defineChannelPluginEntry` 返回的真实 `register` 已执行；`registerFull` 读取的 `registrationMode` 明确为 `full`。
 - 测试 `otaf_channel_registration_is_not_faked` 实际运行，观察到的预期失败为未实现 `registerChannel`，且失败后 interop socket 已清理。
 

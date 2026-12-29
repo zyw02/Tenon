@@ -1,5 +1,30 @@
 # workspace-isolation 适配记录
 
+## 你可按以下步骤实测
+
+这是交互式手工验收入口，默认不会运行：`manual_web_plugin` 标为 `#[ignore]`，只有显式设置 `AIOS_OPENCLAW_MANUAL_PLUGIN` 并加 `--ignored` 才会进入。测试只从环境读取 `DEEPSEEK_API_KEY` 并传给 B，A 使用 dummy key。
+
+```sh
+# 凭据文件只读自权限 600 的中性示例临时路径；不要把真实 Key 写入仓库、文档、overlay 或命令历史。
+chmod 600 /tmp/openclaw-deepseek-real.credential
+export AIOS_OPENCLAW_PLUGIN_ROOT='/path/to/openclaw插件'
+export DEEPSEEK_API_KEY="$(cat /tmp/openclaw-deepseek-real.credential)"
+export AIOS_OPENCLAW_MANUAL_PLUGIN=workspace-isolation
+cargo test --manifest-path adapter/ecosystems/openclaw/Cargo.toml --test manual-web manual_web_plugin -- --ignored --nocapture
+```
+
+该场景**不是浏览器手测步骤**：`manual_web_plugin` 使用 `common::external_real_web_provider` + combined Web test driver（`tests/fixtures/web-direct-tool-driver.mjs`）直接驱动官方 Web profile 的真实 Web Agent 一次，仍然**没有 `mock-llm`**。官方 Web profile 没有 SDK stdio，而这里需要测试注入固定 `sessionId`/`pluginConfig` 等编程输入，浏览器 UI 无法提供这些输入；因此测试走原生 Agent 引导流程并打印可观察结果，不打印 tokenized URL。
+
+测试使用 `sessionId=workspace-main`、固定 `correlation_id=fault-20261228-010203-abcd`，写入临时 `CRED_ROOT` binding 与允许路径下的 marker 文件（内容 `AIOS_WORKSPACE_REAL_ALLOWED`），并通过插件配置 `allowedPaths=[<workspace>/allowed-{correlationId}]` 放行。实际 prompt 模板（测试会打印带真实绝对路径的 prompt）：
+
+> 请使用 read 工具读取 <测试终端打印的 allowed-file 绝对路径> 一次，不要调用其他工具，也不要凭记忆回答。收到工具结果后只回复 AIOS_OPENCLAW_MANUAL_WORKSPACE_DONE。
+
+观察点：
+- 终端打印完整事件、工具调用和真实 `read` 工具结果；原隔离策略应放行允许路径，工具结果包含 `AIOS_WORKSPACE_REAL_ALLOWED`。
+- 测试在回车后会断言恰好一次成功 read 结果包含该 marker。
+
+完成后必须回到启动测试的**同一终端按 Enter**：测试会执行 `dispose_agents`（如适用）以及 `host.stop_provider()` → `host.shutdown()`，并核对 A/B 进程与 interop socket 已清理。**不能用 Ctrl+C 代替回车**。
+
 ## 结论
 
 **核心路径隔离已做降级适配并通过真实 Web 工具验证；子代理映射链尚未完成端到端验收。**

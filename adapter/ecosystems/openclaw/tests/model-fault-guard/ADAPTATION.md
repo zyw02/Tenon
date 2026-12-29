@@ -1,8 +1,10 @@
 # model-fault-guard 适配记录
 
+**大白话：插件要在模型最终消息里注入工具调用，但当前 DSH 传递的是另一种 StreamChunk 流，没有同样的 `push(done)` 入口。**
+
 ## 结论
 
-**当前无法适配核心 Provider 包装能力；已验证为显式失败。**
+**当前版本尚未适配核心 Provider 包装能力：当前宿主缺少 OpenClaw AssistantMessageEventStream 到 DSH StreamChunk 的等价转换和 `push(done)` 注入契约；已验证为显式失败。**
 
 ## 原插件真正依赖的语义
 
@@ -29,7 +31,7 @@ DSH 确有同步 `llm/stream` waterfall，但它传递的是 `AsyncIterable<Stre
 
 ## 实际验证
 
-外部原插件会先探测 runtime/config；两者不可用时按缺省处理。执行到 `api.registerProvider?.(...)` 时，适配器明确拒绝未实现的 `registerProvider`，启动失败并清理 socket。
+外部原插件会先探测 runtime/config；两者不可用时按缺省处理。执行到 `api.registerProvider?.(...)` 时，适配器明确拒绝未实现的 `registerProvider`，启动失败并清理 socket。测试通过仅表示观察到了预期失败且 socket 清理完成，不表示插件可用或功能通过。
 
 ```sh
 export AIOS_OPENCLAW_PLUGIN_ROOT='/path/to/openclaw插件'

@@ -1,5 +1,30 @@
 # correlation-id-generator 的 OpenClaw 直接工具适配说明
 
+## 你可按以下步骤实测
+
+这是交互式手工验收入口，默认不会运行：`manual_web_plugin` 标为 `#[ignore]`，只有显式设置 `AIOS_OPENCLAW_MANUAL_PLUGIN` 并加 `--ignored` 才会进入。测试只从环境读取 `DEEPSEEK_API_KEY` 并传给 B，A 使用 dummy key。
+
+```sh
+# 凭据文件只读自权限 600 的中性示例临时路径；不要把真实 Key 写入仓库、文档、overlay 或命令历史。
+chmod 600 /tmp/openclaw-deepseek-real.credential
+export AIOS_OPENCLAW_PLUGIN_ROOT='/path/to/openclaw插件'
+export DEEPSEEK_API_KEY="$(cat /tmp/openclaw-deepseek-real.credential)"
+export AIOS_OPENCLAW_MANUAL_PLUGIN=correlation-id-generator
+cargo test --manifest-path adapter/ecosystems/openclaw/Cargo.toml --test manual-web manual_web_plugin -- --ignored --nocapture
+```
+
+该场景是**浏览器手测**：测试启动 A（原版插件，使用 dummy Key）、Rust host 和 B（官方 `dsh --profile web --no-open --port 0`，真实 `deepseek-flash`，thinking disabled、maxTokens 512）；overlay 只插入生产 `node/standin-plugin.mjs`，不插入 Web test driver 或 `mock-llm`。B 的官方 stdout 会逐行打印为 `B web stdout | ...`：等待其中出现以 `dsh web:` 开头的完整 tokenized URL（形如 `dsh web: http://127.0.0.1:<port>/...?token=<token>`），并在浏览器打开这一整条**完整 tokenized URL（必须包含 host、port、路径和 `?token=...` 全部参数，不要只打开 host:port 或省略 token）**。
+
+实际 prompt（粘贴到 Web 页面）：
+
+> 请调用 generate_correlation_id 工具两次（每次单独调用），然后把生成的两个 fault- 开头的 ID 原样返回给我。
+
+观察点：
+- 页面应出现两次 `generate_correlation_id` 工具调用结果，返回两个 `fault-YYYYMMDD-HHmmss-xxxx` ID；工具结果的 details 中 `correlation_id` 与对应 ID 一致。
+- 终端在回车后会打印观测到的 `generate_correlation_id` 调用次数（预期 2 次）以及 A/B 清理结果。
+
+完成后必须回到启动测试的**同一终端按 Enter**：测试会执行 `dispose_agents`（如适用）以及 `host.stop_provider()` → `host.shutdown()`，并核对 A/B 进程与 interop socket 已清理。**不能用 Ctrl+C 代替回车**。
+
 ## 当前适配范围
 
 本适配只覆盖 OpenClaw 插件 SDK 的直接 `api.registerTool` 子集：`worker.mjs` 用局部 `module.registerHooks` 解析公开的 `openclaw/plugin-sdk/plugin-entry`，原样加载 `tests/fixtures/correlation-id-generator/index.ts`，把单个具名工具及其 `execute(toolCallId, params, signal, onUpdate)` 回调翻译为 DSH 原生 `ToolDefinition`。

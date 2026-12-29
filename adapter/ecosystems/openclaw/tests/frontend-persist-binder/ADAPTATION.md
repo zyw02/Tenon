@@ -1,5 +1,30 @@
 # frontend-persist-binder 适配记录
 
+## 你可按以下步骤实测
+
+这是交互式手工验收入口，默认不会运行：`manual_web_plugin` 标为 `#[ignore]`，只有显式设置 `AIOS_OPENCLAW_MANUAL_PLUGIN` 并加 `--ignored` 才会进入。测试只从环境读取 `DEEPSEEK_API_KEY` 并传给 B，A 使用 dummy key。
+
+```sh
+# 凭据文件只读自权限 600 的中性示例临时路径；不要把真实 Key 写入仓库、文档、overlay 或命令历史。
+chmod 600 /tmp/openclaw-deepseek-real.credential
+export AIOS_OPENCLAW_PLUGIN_ROOT='/path/to/openclaw插件'
+export DEEPSEEK_API_KEY="$(cat /tmp/openclaw-deepseek-real.credential)"
+export AIOS_OPENCLAW_MANUAL_PLUGIN=frontend-persist-binder
+cargo test --manifest-path adapter/ecosystems/openclaw/Cargo.toml --test manual-web manual_web_plugin -- --ignored --nocapture
+```
+
+该场景**不是浏览器手测步骤**：`manual_web_plugin` 使用 `common::external_real_web_provider` + combined Web test driver（`tests/fixtures/web-direct-tool-driver.mjs`）直接驱动官方 Web profile 的真实 Web Agent 一次，仍然**没有 `mock-llm`**。官方 Web profile 没有 SDK stdio，而这里需要测试注入固定 `sessionId`/`pluginConfig` 等编程输入，浏览器 UI 无法提供这些输入；因此测试走原生 Agent 引导流程并打印可观察结果，不打印 tokenized URL。
+
+测试设置 `sessionId=fault-diagnosis`、临时 `CRED_ROOT`/`FAULT_DATA_ROOT`，并写入 dummy 凭证 `{"username":"dummy-user","credential":"dummy-not-secret"}`。实际 prompt（由测试作为真实模型的一次原生回合输入）：
+
+> 请只回复 AIOS_OPENCLAW_MANUAL_BINDER_DONE，不要调用任何工具。
+
+观察点：
+- 测试打印事件、原插件注入的 `correlation_id`、真实 `CRED_ROOT/bindings/<sha256(sessionId)>.json`（含 `sessionKey=fault-diagnosis` 与同一 `correlation_id`），以及 `FAULT_DATA_ROOT/<cid>/userInfo.json` 的路径和内容（应与 dummy 凭证一致）。
+- 测试会检查并打印上述 binding 与 `userInfo.json`/cid 对应关系。
+
+完成后必须回到启动测试的**同一终端按 Enter**：测试会执行 `dispose_agents`（如适用）以及 `host.stop_provider()` → `host.shutdown()`，并核对 A/B 进程与 interop socket 已清理。**不能用 Ctrl+C 代替回车**。
+
 ## 结论
 
 **降级适配成功：原插件的绑定文件、凭证快照和模型上下文注入均已真实运行；上下文持久化语义与 OpenClaw 不完全相同。**

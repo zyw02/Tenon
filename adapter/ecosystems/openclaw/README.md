@@ -76,7 +76,12 @@ fail instead of silently selecting another file. BOM manifests are accepted.
 Only declared runtime dependencies may fall back to the pinned OpenClaw release,
 and those fallbacks are visible in `dependencyFallbacks`. Public SDK imports are
 resolved from the pinned release, with explicit recorded aliases for the old
-SDK root and `channel-lifecycle` used by the product plugins.
+SDK root and `channel-lifecycle` used by the product plugins. A test may instead
+supply an isolated `AIOS_OPENCLAW_DEPENDENCY_ROOT`; ESM import conditions are
+preserved by the synchronous Node resolver. Deployment-specific absolute imports
+require an explicit `AIOS_OPENCLAW_MODULE_ALIASES` JSON map. Undeclared packages
+are rejected unless the exact test operator supplies a comma-delimited
+`AIOS_OPENCLAW_ALLOW_UNDECLARED`; both choices are diagnosed, never silent.
 
 The Hook bridge currently has dedicated mappings for direct user messages,
 prompt contributions, pre/post tool execution, subagent lifecycle, Session end,

@@ -50,14 +50,41 @@ async function loadDefinition(root, source, pluginDirectory, dependencyFallbacks
     ...Object.keys(packageJson.dependencies ?? {}),
     ...Object.keys(packageJson.optionalDependencies ?? {}),
   ]);
+  const explicitDependencyRoot = process.env.AIOS_OPENCLAW_DEPENDENCY_ROOT;
+  const allowedUndeclared = new Set(
+    (process.env.AIOS_OPENCLAW_ALLOW_UNDECLARED ?? '')
+      .split(',').map(name => name.trim()).filter(Boolean),
+  );
+  const moduleAliases = process.env.AIOS_OPENCLAW_MODULE_ALIASES
+    ? JSON.parse(process.env.AIOS_OPENCLAW_MODULE_ALIASES.replace(/^\uFEFF/, ''))
+    : {};
+  if (moduleAliases === null || typeof moduleAliases !== 'object' || Array.isArray(moduleAliases)) {
+    throw invalidRequest('AIOS_OPENCLAW_MODULE_ALIASES must be a JSON object');
+  }
   const sdkUrl = pathToFileURL(require.resolve('openclaw/plugin-sdk/plugin-entry')).href;
+  const aliasDirectories = Object.values(moduleAliases)
+    .filter(target => typeof target === 'string' && isAbsolute(target))
+    .map(target => dirname(target));
   const belongsToPlugin = parentUrl => {
     if (typeof parentUrl !== 'string' || !parentUrl.startsWith('file:')) return false;
-    const path = relative(packageDirectory, fileURLToPath(parentUrl));
-    return path === '' || (!path.startsWith('..') && !isAbsolute(path));
+    const parentPath = fileURLToPath(parentUrl);
+    return [packageDirectory, ...aliasDirectories].some(directory => {
+      const path = relative(directory, parentPath);
+      return path === '' || (!path.startsWith('..') && !isAbsolute(path));
+    });
   };
   const hooks = registerHooks({
     resolve(specifier, context, nextResolve) {
+      if (Object.hasOwn(moduleAliases, specifier) && belongsToPlugin(context.parentURL)) {
+        const target = moduleAliases[specifier];
+        if (typeof target !== 'string' || !isAbsolute(target) || !existsSync(target)) {
+          throw invalidRequest(`explicit module alias for ${specifier} requires an existing absolute file`);
+        }
+        if (!dependencyFallbacks.some(entry => entry.specifier === specifier)) {
+          dependencyFallbacks.push({ specifier, source: 'explicit-module-alias' });
+        }
+        return { url: pathToFileURL(target).href, shortCircuit: true };
+      }
       if (specifier === 'openclaw/plugin-sdk/plugin-entry' && belongsToPlugin(context.parentURL)) {
         return { url: sdkUrl, shortCircuit: true };
       }
@@ -102,29 +129,47 @@ async function loadDefinition(root, source, pluginDirectory, dependencyFallbacks
         return nextResolve(specifier, context);
       } catch (originalError) {
         if (!belongsToPlugin(context.parentURL)) throw originalError;
-        const declared = [...declaredDependencies].find(name => specifier === name
+        const declared = [...declaredDependencies, ...allowedUndeclared].find(name => specifier === name
           || specifier.startsWith(`${name}/`));
         if (!declared) throw originalError;
-        try {
-          // registerHooks is synchronous here. Reuse Node's resolver with the
-          // release as parent so ESM import conditions remain intact.
-          const fallback = nextResolve(specifier, {
-            ...context,
-            parentURL: pathToFileURL(resolve(root, 'package.json')).href,
-          });
-          if (typeof fallback?.url !== 'string') {
-            throw new TypeError(`resolver returned no URL for ${declared}`);
+        const failures = [originalError];
+        const candidates = [
+          ...(explicitDependencyRoot ? [{
+            root: explicitDependencyRoot,
+            source: allowedUndeclared.has(declared) && !declaredDependencies.has(declared)
+              ? 'explicit-undeclared-dependency-root'
+              : 'explicit-dependency-root',
+          }] : []),
+          {
+            root,
+            source: allowedUndeclared.has(declared) && !declaredDependencies.has(declared)
+              ? 'explicit-undeclared:pinned-openclaw-release'
+              : 'pinned-openclaw-release',
+          },
+        ];
+        for (const candidate of candidates) {
+          try {
+            // registerHooks is synchronous here. Reuse Node's resolver with an
+            // explicit parent so ESM import conditions remain intact.
+            const fallback = nextResolve(specifier, {
+              ...context,
+              parentURL: pathToFileURL(resolve(candidate.root, 'package.json')).href,
+            });
+            if (typeof fallback?.url !== 'string') {
+              throw new TypeError(`resolver returned no URL for ${declared}`);
+            }
+            if (!dependencyFallbacks.some(entry => entry.specifier === declared)) {
+              dependencyFallbacks.push({ specifier: declared, source: candidate.source });
+            }
+            return { ...fallback, shortCircuit: true };
+          } catch (fallbackError) {
+            failures.push(fallbackError);
           }
-          if (!dependencyFallbacks.some(entry => entry.specifier === declared)) {
-            dependencyFallbacks.push({ specifier: declared, source: 'pinned-openclaw-release' });
-          }
-          return { ...fallback, shortCircuit: true };
-        } catch (fallbackError) {
-          throw new AggregateError(
-            [originalError, fallbackError],
-            `cannot resolve declared OpenClaw dependency ${declared}`,
-          );
         }
+        throw new AggregateError(
+          failures,
+          `cannot resolve admitted OpenClaw dependency ${declared}`,
+        );
       }
     },
   });

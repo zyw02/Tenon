@@ -1,8 +1,10 @@
 # context-env-exporter 适配记录
 
+**大白话：插件想在命令子进程里注入 `AIOS_SESSION_ID` 和 `AIOS_SESSION_KEY`，但当前 DSH 只有受管的 `DSH_*` 环境接缝，没有这两个变量的等价入口。**
+
 ## 结论
 
-**当前无法适配核心行为；已用外部原版插件验证为显式装配失败，不伪造环境变量。**
+**当前版本尚未适配核心行为：当前宿主缺少允许 AIOS_* 的执行环境贡献契约；已用外部原版插件验证为显式装配失败，不伪造环境变量。**
 
 ## 原插件需要的能力
 
@@ -18,7 +20,7 @@
 - A 侧能够登记三个 Hook 并持有原回调。
 - 已有子进程、Session 和工具生命周期可以作为后续契约的输入。
 
-## 无法适配的原因
+## 当前版本尚未适配的原因
 
 1. **缺少 `resolve_exec_env` 对应的 DSH/Rust 版本化契约。** 当前 B 的 Hook 桥没有这个事件的映射，因此配置阶段明确报错。
 2. DSH 现有 `shellEnv` 是受管 Shell 环境注册表，只允许 `DSH_*` 命名空间；不能直接声明插件要求的 `AIOS_SESSION_ID/AIOS_SESSION_KEY`。
@@ -28,7 +30,7 @@
 
 ## 实际反例验证
 
-测试从 `AIOS_OPENCLAW_PLUGIN_ROOT/context-env-exporter` 加载声明的 `dist/index.js`，启动官方 Web B 和 Rust 控制面。预期在配置真实 Hook 时收到包含 `resolve_exec_env` 和 `no versioned DSH mapping` 的错误；失败后 interop socket 全部清理。
+测试从 `AIOS_OPENCLAW_PLUGIN_ROOT/context-env-exporter` 加载声明的 `dist/index.js`，启动官方 Web B 和 Rust 控制面。预期在配置真实 Hook 时收到包含 `resolve_exec_env` 和 `no versioned DSH mapping` 的错误；失败后 interop socket 全部清理。测试通过仅表示观察到了预期失败且 socket 清理完成，不表示插件可用或功能通过。
 
 ```sh
 export AIOS_OPENCLAW_PLUGIN_ROOT='/path/to/openclaw插件'

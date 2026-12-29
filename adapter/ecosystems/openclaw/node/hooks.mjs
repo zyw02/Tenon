@@ -43,6 +43,7 @@ export function createOpenClawHookBridge(ctx) {
   let agentEnd = 0;
   let listenerFailures = 0;
   const pending = new Set();
+  const waterfalls = new Set();
 
   function configure(description) {
     if (configured) throw invalidRequest('OpenClaw hooks are already configured');
@@ -80,7 +81,7 @@ export function createOpenClawHookBridge(ctx) {
       if (messageHooks.length > 0) {
       // agent/pre-step is an awaited waterfall. Unlike a post-commit notification,
       // it lets the original async hook finish before DSH enters the model step.
-      disposers.push(ctx.on('agent/pre-step', async (payload, next) => {
+      disposers.push(ctx.on('agent/pre-step', (payload, next) => trackWaterfall(async () => {
         const messages = payload.messages.filter(message => message?.source?.kind === 'user');
         for (const message of messages) {
           for (const hook of messageHooks) {
@@ -100,7 +101,7 @@ export function createOpenClawHookBridge(ctx) {
           lastMessageId = message.id;
         }
         return next();
-      }));
+      })));
     }
     if (spawnedHooks.length > 0) {
       disposers.push(ctx.on('subagent/start', info => {
@@ -177,7 +178,7 @@ export function createOpenClawHookBridge(ctx) {
       }));
     }
     if (promptHooks.length > 0) {
-      disposers.push(ctx.on('agent/pre-step', async (payload, next) => {
+      disposers.push(ctx.on('agent/pre-step', (payload, next) => trackWaterfall(async () => {
         const messages = payload.messages.filter(message => message?.source?.kind === 'user');
         if (messages.length === 0) return next();
         const prompt = messages.map(textContent).join('\n');
@@ -236,10 +237,10 @@ export function createOpenClawHookBridge(ctx) {
             ...append.map(text => contextMessage(text, 'append')),
           ],
         };
-      }));
+      })));
     }
     if (beforeHooks.length > 0) {
-      disposers.push(ctx.on('tools/pre-execute', async (exec, next) => {
+      disposers.push(ctx.on('tools/pre-execute', (exec, next) => trackWaterfall(async () => {
         const toolName = exec.name === 'bash' ? 'exec' : exec.name;
         const event = {
           toolName,
@@ -277,10 +278,10 @@ export function createOpenClawHookBridge(ctx) {
           }
         }
         return next();
-      }));
+      })));
     }
     if (afterHooks.length > 0) {
-      disposers.push(ctx.on('tools/execute', async (exec, next) => {
+      disposers.push(ctx.on('tools/execute', (exec, next) => trackWaterfall(async () => {
         const started = Date.now();
         const toolName = exec.name === 'bash' ? 'exec' : exec.name;
         let result;
@@ -312,21 +313,29 @@ export function createOpenClawHookBridge(ctx) {
         }
         if (failure !== undefined) throw failure;
         return result;
-      }));
+      })));
       }
       configured = true;
     } catch (error) {
+      // Rollback retains disposers whose removal failed (mirroring close()):
+      // their listeners are still installed, so close() must retry them and
+      // reconfiguration must stay blocked until rollback converges.
       const failures = [];
-      for (const dispose of disposers.splice(0).reverse()) {
+      const remaining = [];
+      for (const dispose of disposers.slice().reverse()) {
         try {
           dispose();
         } catch (disposeError) {
           failures.push(disposeError);
+          remaining.push(dispose);
         }
       }
+      disposers = remaining.reverse();
       if (failures.length > 0) {
         throw new AggregateError([error, ...failures], 'OpenClaw hook configuration rollback failed');
       }
+      configured = false;
+      disposers = [];
       throw error;
     }
   }
@@ -348,6 +357,19 @@ export function createOpenClawHookBridge(ctx) {
       lastInjectedCharacters,
       hookDisposers: disposers.length,
     };
+  }
+
+  function trackWaterfall(run) {
+    const task = Promise.resolve().then(run);
+    waterfalls.add(task);
+    // Bookkeeping must handle both settlements: a rejected waterfall keeps its
+    // original rejection for the caller (DSH maps it to a tool failure), but
+    // the cleanup callback itself must not become an unhandled rejection.
+    void task.then(
+      () => waterfalls.delete(task),
+      () => waterfalls.delete(task),
+    );
+    return task;
   }
 
   function observe(callback) {

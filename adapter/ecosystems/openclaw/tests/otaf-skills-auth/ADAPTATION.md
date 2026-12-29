@@ -1,8 +1,10 @@
 # otaf-skills-auth 适配记录
 
+**大白话：插件想在技能交给模型前按权限删减，但当前宿主只有 Skill 变化通知，没有解析前的过滤决策入口。**
+
 ## 结论
 
-**当前无法适配核心的 Skill 鉴权过滤；真实依赖已能加载，但 `before_skills_resolve` 缺少对应契约。**
+**当前版本尚未适配核心的 Skill 鉴权过滤；真实依赖已能加载，但当前宿主缺少 `before_skills_resolve` 对应的过滤/拒绝契约。**
 
 ## 已完成的加载工作
 
@@ -27,7 +29,7 @@
 
 ## 实际反例验证
 
-测试只有在真实 `lru-cache` 已成功解析后，才会到达并断言 `before_skills_resolve` 的明确错误；若依赖缺失导致 `Cannot find package`，测试反而失败。启动失败后 socket 全部清理。
+测试只有在真实 `lru-cache` 已成功解析后，才会到达并断言 `before_skills_resolve` 的明确错误；若依赖缺失导致 `Cannot find package`，测试反而失败。启动失败后 socket 全部清理。测试通过仅表示观察到了预期失败且 socket 清理完成，不表示插件可用或功能通过。
 
 ```sh
 export AIOS_OPENCLAW_PLUGIN_ROOT='/path/to/openclaw插件'

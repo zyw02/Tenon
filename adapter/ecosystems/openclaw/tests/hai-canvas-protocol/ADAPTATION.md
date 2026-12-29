@@ -1,8 +1,10 @@
 # hai-canvas-protocol 适配记录
 
+**大白话：插件要接入完整的 OpenClaw Channel 消息宿主，当前 DSH Web 没有 `registerChannel` 和配套 runtime，不是只缺一个函数。**
+
 ## 结论
 
-**仅验证了真实 SDK 兼容别名已生效并明确失败于未实现的 Channel 契约；不能宣称已适配或兼容。**
+**当前版本缺少完整 OpenClaw Channel 消息宿主：真实 SDK 兼容别名已生效，但 DSH Web 没有 `registerChannel` 及配套 runtime，启动明确失败，不能宣称已适配或兼容。**
 
 共同前提：通过 `AIOS_OPENCLAW_PLUGIN_ROOT` 读取外部原版插件，不修改原源码、不复制插件。
 

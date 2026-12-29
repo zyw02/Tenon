@@ -98,6 +98,19 @@ pub fn generate_web_overlay(directory: &Path) -> TestResult<PathBuf> {
     Ok(overlay)
 }
 
+/// Browser manual-check overlay: only the production OpenClaw standin is
+/// inserted. Neither the Web test driver nor a mock model may appear.
+pub fn generate_browser_web_overlay(directory: &Path) -> TestResult<PathBuf> {
+    let standin = manifest_path("node/standin-plugin.mjs");
+    let overlay = directory.join("web-external-openclaw.manual-browser.patch.yml");
+    let yaml = format!(
+        "- id: session-title-llm\n  config:\n    targetWords: 5\n    targetCjkCharacters: 10\n    maxInputBytes: 4096\n    maxOutputTokens: 64\n    timeoutMs: 60000\n    provider: deepseek-official\n    model: deepseek-flash\n- id: session-log-deepseek\n  config:\n    enabled: false\n    maxBytes: 8388608\n- id: llm-deepseek\n  config:\n    thinking: disabled\n    maxTokens: 512\n- insert:\n    - id: openclaw-standin\n      name: '{}'\n      config:\n        worker: !!js process.env.AIOS_INTEROP_WORKER\n        socketPath: !!js process.env.AIOS_INTEROP_CONTROL\n        syncSocketPath: !!js process.env.AIOS_INTEROP_SYNC\n        token: !!js process.env.AIOS_INTEROP_TOKEN\n        version: '1'\n",
+        standin.display(),
+    );
+    std::fs::write(&overlay, yaml)?;
+    Ok(overlay)
+}
+
 pub fn generate_real_web_overlay(directory: &Path) -> TestResult<PathBuf> {
     let driver = manifest_path("tests/fixtures/web-direct-tool-driver.mjs");
     let overlay = directory.join("web-external-openclaw.real.patch.yml");
@@ -107,6 +120,50 @@ pub fn generate_real_web_overlay(directory: &Path) -> TestResult<PathBuf> {
     );
     std::fs::write(&overlay, yaml)?;
     Ok(overlay)
+}
+
+pub fn manual_plugin_worker_spec(
+    node: &Path,
+    worker: &Path,
+    cwd: &Path,
+    openclaw_root: &Path,
+    plugin: &ExternalPlugin,
+) -> WorkerSpec {
+    let mut spec = external_plugin_worker_spec(node, worker, cwd, openclaw_root, plugin);
+    // Preserve A's stdout so manual checks can display the original plugin's
+    // own console output.
+    spec.pipe_stdio = true;
+    spec
+}
+
+/// Build a real-model browser Web provider for manual checks. Only B receives
+/// the live credential; stdout stays piped so the official `dsh web:`
+/// tokenized URL can be printed for the operator.
+pub fn manual_browser_web_provider(
+    directory: &Path,
+    home: &Path,
+    work: &Path,
+) -> TestResult<WorkerSpec> {
+    let api_key = std::env::var("DEEPSEEK_API_KEY")?;
+    if api_key.is_empty() {
+        return Err("DEEPSEEK_API_KEY must not be empty".into());
+    }
+    let dsh_root = default_dsh_root();
+    let overlay = generate_browser_web_overlay(directory)?;
+    let requests = directory.join("unused-manual-browser-requests.jsonl");
+    let mut spec = web_provider_worker_spec(WebProviderWorkerOptions {
+        node: &node_24(),
+        dsh_root: &dsh_root,
+        overlay: &overlay,
+        dsh_home: home,
+        cwd: work,
+        read_path: work,
+        requests_file: &requests,
+        final_text: "unused-manual-browser-final-text",
+    });
+    spec.pipe_stdio = true;
+    spec.env.insert("DEEPSEEK_API_KEY".into(), api_key);
+    Ok(spec)
 }
 
 /// Build a real-model Web provider. Only B receives the live credential; the
@@ -175,6 +232,15 @@ pub fn openclaw_root() -> PathBuf {
 }
 
 pub async fn assert_external_start_error(id: &str, expected: &str) -> TestResult<()> {
+    assert_external_start_error_with_options(id, expected, mount_payload(), |_| {}).await
+}
+
+pub async fn assert_external_start_error_with_options(
+    id: &str,
+    expected: &str,
+    plugin_payload: Value,
+    configure_plugin: impl FnOnce(&mut WorkerSpec),
+) -> TestResult<()> {
     let plugin = external_plugin(id)?;
     let temp = tempfile::tempdir()?;
     let work = temp.path().join("work");
@@ -188,19 +254,15 @@ pub async fn assert_external_start_error(id: &str, expected: &str) -> TestResult
         &work,
         json!({"finalText":"unused-unsupported-openclaw-plugin"}),
     )?;
-    let started = start(
-        &interop_root,
-        external_plugin_worker_spec(
-            &node_24(),
-            &worker_script(),
-            &work,
-            &openclaw_root(),
-            &plugin,
-        ),
-        provider,
-        mount_payload(),
-    )
-    .await;
+    let mut plugin_spec = external_plugin_worker_spec(
+        &node_24(),
+        &worker_script(),
+        &work,
+        &openclaw_root(),
+        &plugin,
+    );
+    configure_plugin(&mut plugin_spec);
+    let started = start(&interop_root, plugin_spec, provider, plugin_payload).await;
     let error = match started {
         Ok(host) => {
             host.shutdown().await?;
