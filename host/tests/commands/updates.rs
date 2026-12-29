@@ -338,3 +338,85 @@ fn separate_workspace_updates_are_bound_to_the_reviewed_artifact_and_live_select
     exec(&["stop"]);
     assert!(host.0.wait().unwrap().success());
 }
+
+#[test]
+#[ignore = "requires PLUGIN_SDK_HOME from kernel prepare and rustc on PATH"]
+fn guarded_load_distinguishes_startup_rejection_from_failed_retirement() {
+    let work = Workspace(std::env::temp_dir().join(format!("retiring {}", std::process::id())));
+    let dir = &work.0;
+    fs::create_dir(dir).unwrap();
+    let exec = |args: &[&str], ok| {
+        let mut cli = args.to_vec();
+        if args[0] != "build" {
+            cli.extend(["--plugins", dir.to_str().unwrap()]);
+        }
+        response(prepared_kernel().current_dir(dir), &cli, ok)
+    };
+    fs::write(
+        dir.join("startup"),
+        r#"[{"id":"greeting","name":"a","discover":[]}]"#,
+    )
+    .unwrap();
+    exec(&["profile", "default", "--file", "startup"], true);
+    let template = include_str!("../../src/cli/scaffold/greeting.rs");
+    for (name, hook) in [
+        ("a", r#"ctx.defer(|_| Err("retirement failed".into()));"#),
+        ("b", ""),
+        (
+            "broken",
+            r#"if prefix == "broken" { return Err("startup rejected".into()); }"#,
+        ),
+    ] {
+        let code = template
+            .replace("Hello", name)
+            .replace("ctx.provide(", &format!("{hook}\n    ctx.provide("));
+        fs::write(dir.join("example.rs"), code).unwrap();
+        let built = exec(&["build", name, "--src", "example.rs"], true);
+        let hash = built["result"]["sha256"].as_str().unwrap();
+        exec(&["install", name, "--sha256", hash, "--no-clobber"], true);
+    }
+    let mut host = start_with(prepared_kernel(), dir, "default");
+    let token = |name| {
+        exec(&["plan", name], true)["result"]["token"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let reject =
+        |name: &str, guard: &str| exec(&["load", name, "--if-plan", guard], false)["error"].clone();
+    let check = |name: &str| {
+        let selected = exec(&["inspect", "greeting"], true);
+        assert_eq!(selected["result"]["current"]["name"], name);
+        let reply = exec(&["call", "greeting", "greet", r#""Ada""#], true);
+        assert_eq!(reply["result"]["result"], format!("{name}, Ada!"));
+    };
+    let planned = token("b");
+    let rejected = reject("broken", &token("broken"));
+    assert_eq!(rejected["code"], "command_failed");
+    assert!(
+        rejected["message"]
+            .as_str()
+            .unwrap()
+            .contains("startup rejected")
+    );
+    check("a");
+    assert_eq!(token("b"), planned);
+    assert_eq!(reject("b", &planned)["code"], "published_with_error");
+    check("b");
+    assert_eq!(reject("b", &planned)["code"], "stale_plan");
+    let status = exec(&["status"], true);
+    assert!(
+        status["result"]["mapped"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| !m["quarantine"].is_null())
+    );
+    assert!(
+        exec(&["stop"], false)["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("restart_required")
+    );
+    assert!(!host.0.wait().unwrap().success());
+}
