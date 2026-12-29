@@ -882,12 +882,13 @@ pub trait DshAgentPreStep {
 /// Kernel-internal registration of one external direct tool in B's native registry.
 #[service(
     key = "adapter.dsh.directTool",
-    version = "1.1",
+    version = "1.2",
     accessor = "direct_tool_registration",
     rename_all = "camelCase"
 )]
 pub trait DirectToolRegistration {
     async fn configure(&self, description: Value) -> Result<Value>;
+    async fn unconfigure(&self) -> Result<Value>;
     async fn register(&self, description: Value) -> Result<Value>;
     async fn restore(&self, description: Value) -> Result<Value>;
     async fn unregister(&self, name: String) -> Result<Value>;

@@ -1,7 +1,7 @@
 //! Shared two-process host for directly registered external tools.
 //!
-//! A owns the original plugin and its execute callbacks. B keeps the complete
-//! native sdk-minimal application. The Kernel owns registration and withdrawal
+//! A owns the original plugin and its execute callbacks. B keeps the selected
+//! official DSH application. The Kernel owns registration and withdrawal
 //! of the translated tool in B; no direct A-to-B socket or model loop exists.
 
 use std::{
@@ -29,7 +29,10 @@ use crate::{
         ContractDescriptor, DirectToolRegistration, DirectToolRegistrationService,
         STANDIN_COMPONENT, WORKER_MOUNT_CONTRACT,
     },
-    host::{DEFAULT_CALL_TIMEOUT, DEFAULT_SCOPE, DshResult, WorkerSnapshot, ensure_mounted},
+    host::{
+        DEFAULT_CALL_TIMEOUT, DEFAULT_SCOPE, DshResult, WorkerSnapshot, ensure_mounted,
+        web_agent_test_contract,
+    },
     tool_fs::{
         WORKER_DESCRIBE_METHOD, WORKER_MOUNT_METHOD, WORKER_UNMOUNT_METHOD,
         worker_lifecycle_contract,
@@ -87,6 +90,10 @@ impl DirectToolRegistration for DirectToolStandin {
             .await?)
     }
 
+    async fn unconfigure(&self) -> Result<Value> {
+        Ok(self.call("unconfigure", json!({})).await?)
+    }
+
     async fn register(&self, description: Value) -> Result<Value> {
         Ok(self
             .call("register", json!({ "description": description }))
@@ -142,6 +149,14 @@ impl DirectToolControl {
         let service = self.service()?;
         DirectToolRegistrationService::bind(&service)
             .configure(description)
+            .await
+            .map_err(registration_error)
+    }
+
+    async fn unconfigure(&self) -> unified_adapter_interop::Result<Value> {
+        let service = self.service()?;
+        DirectToolRegistrationService::bind(&service)
+            .unconfigure()
             .await
             .map_err(registration_error)
     }
@@ -220,6 +235,7 @@ impl ContractInvoker for DirectToolInvoker {
                     })?;
                     control.configure(description).await
                 }
+                "unconfigure" => control.unconfigure().await,
                 "register" => {
                     let description = payload.get("description").cloned().ok_or_else(|| {
                         InteropError::new("invalid_request", "register requires a description")
@@ -424,8 +440,8 @@ impl WorkerRevocationListener for DirectToolRevocationListener {
     }
 }
 
-/// Owns one direct-tool plugin process, one full sdk-minimal process, and the
-/// Kernel registration that joins them.
+/// Owns one direct-tool plugin process, one official DSH provider process, and
+/// the Kernel registration that joins them.
 pub struct DirectToolHost {
     interop: Arc<Interop>,
     kernel: Arc<Kernel>,
@@ -499,6 +515,11 @@ impl DirectToolHost {
                 "1",
                 vec![Method::new("describe", false)],
             ),
+        )?;
+        interop.bind_remote(
+            provider_id.clone(),
+            provider_id.clone(),
+            web_agent_test_contract(),
         )?;
         let catalog = RegistrationCatalog::default();
         let standin = DirectToolStandin {
@@ -704,7 +725,30 @@ impl DirectToolHost {
         Ok(())
     }
 
-    /// Withdraw the native B registration first, then dispose A's plugin.
+    async fn unconfigure_hooks(&self) -> DshResult<()> {
+        if !has_hook_description(&self.registration_payload)
+            || !self
+                .registration
+                .methods
+                .iter()
+                .any(|method| method.name == "unconfigure")
+        {
+            return Ok(());
+        }
+        if let Err(error) = self.standin.unconfigure().await {
+            match error.downcast::<InteropError>() {
+                Ok(error) => {
+                    if !revoked(&error) || !self.standin.provider_stopped().await {
+                        return Err(Box::new(error));
+                    }
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(())
+    }
+
+    /// Withdraw native B hooks/registrations first, then dispose A's plugin.
     pub async fn unmount_plugin(&mut self) -> DshResult<()> {
         if !self.plugin_mounted {
             return Ok(());
@@ -715,6 +759,7 @@ impl DirectToolHost {
             .await?;
         ensure_mounted(&report)?;
         self.withdraw_catalog().await?;
+        self.unconfigure_hooks().await?;
         self.plugin
             .call(
                 WORKER_MOUNT_CONTRACT,
@@ -787,6 +832,10 @@ impl DirectToolHost {
         let next = self.interop.restart(provider.handle.id()).await?;
         let snapshot = WorkerSnapshot::from(&next);
         provider.handle = next;
+        // Once spawn succeeds, the new process must remain stoppable even if
+        // hook configuration or target assembly fails below. `mounted` tracks
+        // that live provider responsibility, not merely completed activation.
+        provider.mounted = true;
         if has_hook_description(&self.registration_payload) {
             // Bootstrap the newly spawned Node backend before its Kernel
             // provider is mounted. This is deployment setup, not the
@@ -803,7 +852,6 @@ impl DirectToolHost {
             )
             .await?;
         ensure_mounted(&report)?;
-        provider.mounted = true;
         Ok(snapshot)
     }
 
@@ -831,6 +879,11 @@ impl DirectToolHost {
             Err(error) => Some(Box::new(error) as ComponentError),
         };
         if let Err(error) = self.withdraw_catalog().await
+            && failure.is_none()
+        {
+            failure = Some(error);
+        }
+        if let Err(error) = self.unconfigure_hooks().await
             && failure.is_none()
         {
             failure = Some(error);
@@ -914,6 +967,10 @@ mod tests {
 
     impl DirectToolRegistration for MemoryRegistrationBackend {
         async fn configure(&self, _description: Value) -> Result<Value> {
+            Ok(Value::Null)
+        }
+
+        async fn unconfigure(&self) -> Result<Value> {
             Ok(Value::Null)
         }
 

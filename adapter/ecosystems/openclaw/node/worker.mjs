@@ -1,7 +1,7 @@
-import { existsSync, unlinkSync } from 'node:fs';
+import { existsSync, readFileSync, unlinkSync } from 'node:fs';
 import { createRequire, registerHooks } from 'node:module';
-import { resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { dirname, isAbsolute, relative, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { connectEndpoint } from '../../../interop/node/endpoint.mjs';
 import { createValueCodec } from '../../../interop/node/proxy.mjs';
 
@@ -34,19 +34,73 @@ function connectionOptions() {
   };
 }
 
-async function loadDefinition(root, source) {
+async function loadDefinition(root, source, pluginDirectory, dependencyFallbacks) {
   if (typeof root !== 'string' || typeof source !== 'string') {
     throw invalidRequest('AIOS_OPENCLAW_ROOT and AIOS_OPENCLAW_PLUGIN are required');
   }
   const entryUrl = pathToFileURL(source).href;
+  const packageDirectory = pluginDirectory ?? dirname(source);
   const require = createRequire(resolve(root, 'package.json'));
+  const packageFile = resolve(packageDirectory, 'package.json');
+  const packageText = existsSync(packageFile)
+    ? readFileSync(packageFile, 'utf8').replace(/^\uFEFF/, '')
+    : '{}';
+  const packageJson = JSON.parse(packageText);
+  const declaredDependencies = new Set([
+    ...Object.keys(packageJson.dependencies ?? {}),
+    ...Object.keys(packageJson.optionalDependencies ?? {}),
+  ]);
   const sdkUrl = pathToFileURL(require.resolve('openclaw/plugin-sdk/plugin-entry')).href;
+  const belongsToPlugin = parentUrl => {
+    if (typeof parentUrl !== 'string' || !parentUrl.startsWith('file:')) return false;
+    const path = relative(packageDirectory, fileURLToPath(parentUrl));
+    return path === '' || (!path.startsWith('..') && !isAbsolute(path));
+  };
   const hooks = registerHooks({
     resolve(specifier, context, nextResolve) {
-      if (specifier === 'openclaw/plugin-sdk/plugin-entry' && context.parentURL === entryUrl) {
+      if (specifier === 'openclaw/plugin-sdk/plugin-entry' && belongsToPlugin(context.parentURL)) {
         return { url: sdkUrl, shortCircuit: true };
       }
-      return nextResolve(specifier, context);
+      const sdkAliases = {
+        'openclaw/plugin-sdk': 'openclaw/plugin-sdk/core',
+        'openclaw/plugin-sdk/channel-lifecycle': 'openclaw/plugin-sdk/channel-outbound',
+      };
+      if (sdkAliases[specifier] && belongsToPlugin(context.parentURL)) {
+        const target = sdkAliases[specifier];
+        if (!dependencyFallbacks.some(entry => entry.specifier === specifier)) {
+          dependencyFallbacks.push({
+            specifier,
+            source: `pinned-sdk-alias:${target}`,
+          });
+        }
+        return { url: pathToFileURL(require.resolve(target)).href, shortCircuit: true };
+      }
+      if (specifier.startsWith('openclaw/plugin-sdk/') && belongsToPlugin(context.parentURL)) {
+        return {
+          url: pathToFileURL(require.resolve(specifier)).href,
+          shortCircuit: true,
+        };
+      }
+      try {
+        return nextResolve(specifier, context);
+      } catch (originalError) {
+        if (!belongsToPlugin(context.parentURL)) throw originalError;
+        const declared = [...declaredDependencies].find(name => specifier === name
+          || specifier.startsWith(`${name}/`));
+        if (!declared) throw originalError;
+        try {
+          const fallback = require.resolve(specifier);
+          if (!dependencyFallbacks.some(entry => entry.specifier === declared)) {
+            dependencyFallbacks.push({ specifier: declared, source: 'pinned-openclaw-release' });
+          }
+          return { url: pathToFileURL(fallback).href, shortCircuit: true };
+        } catch (fallbackError) {
+          throw new AggregateError(
+            [originalError, fallbackError],
+            `cannot resolve declared OpenClaw dependency ${declared}`,
+          );
+        }
+      }
     },
   });
   try {
@@ -62,16 +116,23 @@ export async function startWorker(options = {}) {
   let definition;
   let cleanup = 'inactive';
   let tools = [];
+  let hooks = [];
+  let hookSequence = 0;
+  let pluginConfig = {};
+  let registering = false;
+  const dependencyFallbacks = [];
   const source = options.plugin ?? process.env.AIOS_OPENCLAW_PLUGIN;
   const root = options.openclawRoot ?? process.env.AIOS_OPENCLAW_ROOT;
+  const pluginDirectory = options.pluginDirectory ?? process.env.AIOS_OPENCLAW_PLUGIN_DIR;
 
   function describe() {
     return codec.encode({
       pid: process.pid,
-      plugin: definition?.id ?? 'correlation-id-generator',
+      plugin: definition?.id ?? 'openclaw-plugin',
       module: source,
       cleanup,
       nativeDependencies: [],
+      dependencyFallbacks: dependencyFallbacks.slice(),
       references: codec.referenceStats(),
       tools: tools.map(({ tool, options }) => ({
         name: tool.name,
@@ -80,20 +141,87 @@ export async function startWorker(options = {}) {
         options: options ?? null,
         execute: tool.execute,
       })),
+      hooks: hooks.map(hook => ({
+        id: hook.id,
+        event: hook.event,
+        options: hook.options,
+        calls: hook.calls,
+        handler: hook.handler,
+      })),
     });
   }
 
-  async function mount() {
+  async function mount(payload = {}) {
     if (cleanup === 'active') throw invalidRequest('the OpenClaw plugin is already mounted');
-    definition = await loadDefinition(root, source);
+    if (payload === null || typeof payload !== 'object' || Array.isArray(payload)) {
+      throw invalidRequest('OpenClaw mount payload must be an object');
+    }
+    if (payload.pluginConfig !== undefined
+      && (payload.pluginConfig === null || typeof payload.pluginConfig !== 'object'
+        || Array.isArray(payload.pluginConfig))) {
+      throw invalidRequest('OpenClaw pluginConfig must be an object');
+    }
+    pluginConfig = payload.pluginConfig ?? {};
+    definition = await loadDefinition(root, source, pluginDirectory, dependencyFallbacks);
     if (!definition || typeof definition.register !== 'function') {
       throw invalidRequest('the OpenClaw entry has no register function');
     }
     const registered = [];
+    const registeredHooks = [];
+    const logger = Object.freeze({
+      debug: (...args) => console.debug(`[${definition.id}]`, ...args),
+      info: (...args) => console.info(`[${definition.id}]`, ...args),
+      warn: (...args) => console.warn(`[${definition.id}]`, ...args),
+      error: (...args) => console.error(`[${definition.id}]`, ...args),
+    });
     const api = new Proxy(Object.create(null), {
       get(_target, property) {
+        if (property === 'logger') return logger;
+        if (property === 'pluginConfig') return pluginConfig;
+        // Optional runtime probes observe an unavailable capability as
+        // undefined. Calling any unimplemented runtime method still fails.
+        if (property === 'runtime' || property === 'config') return undefined;
+        if (property === 'on') {
+          return (event, ...args) => {
+            if (!registering) throw invalidRequest('late OpenClaw hook registration is not supported');
+            if (typeof event !== 'string' || event.length === 0) {
+              throw invalidRequest('OpenClaw api.on requires a non-empty event name');
+            }
+            let options = null;
+            let handler;
+            if (args.length === 1) {
+              [handler] = args;
+            } else if (args.length === 2) {
+              // OpenClaw's public signature is on(event, handler, options?).
+              [handler] = args;
+              if (args[1] !== undefined) {
+                if (args[1] === null || typeof args[1] !== 'object' || Array.isArray(args[1])) {
+                  throw invalidRequest(`OpenClaw ${event} hook options must be an object`);
+                }
+                options = { ...args[1] };
+              }
+            }
+            if (typeof handler !== 'function') {
+              throw invalidRequest(`OpenClaw ${event} hook requires a function`);
+            }
+            const hook = {
+              id: `hook-${++hookSequence}`,
+              event,
+              options,
+              calls: 0,
+              original: handler,
+              handler: undefined,
+            };
+            hook.handler = async (eventPayload, context) => {
+              hook.calls += 1;
+              return hook.original(eventPayload, context);
+            };
+            registeredHooks.push(hook);
+          };
+        }
         if (property === 'registerTool') {
           return (tool, options) => {
+            if (!registering) throw invalidRequest('late OpenClaw tool registration is not supported');
             if (!tool || typeof tool.name !== 'string' || tool.name.length === 0
               || typeof tool.execute !== 'function') {
               throw invalidRequest('OpenClaw registerTool requires one concrete executable tool');
@@ -119,8 +247,14 @@ export async function startWorker(options = {}) {
         throw invalidRequest(`unsupported OpenClaw API used by the selected plugin: ${String(property)}`);
       },
     });
-    await definition.register(api);
+    registering = true;
+    try {
+      await definition.register(api);
+    } finally {
+      registering = false;
+    }
     tools = registered;
+    hooks = registeredHooks;
     cleanup = 'active';
     return describe();
   }
@@ -128,7 +262,10 @@ export async function startWorker(options = {}) {
   async function unmount() {
     if (cleanup === 'inactive' || cleanup === 'disposed') return describe();
     try {
-      const references = tools.map(({ tool }) => codec.encode(tool.execute).$aiosRef);
+      const references = [
+        ...tools.map(({ tool }) => tool.execute),
+        ...hooks.map(hook => hook.handler),
+      ].map(callback => codec.encode(callback).$aiosRef);
       if (references.length > 0) {
         failReleaseOnce();
         await endpoint.request('interop.reference', 'release', { references }, {
@@ -136,6 +273,7 @@ export async function startWorker(options = {}) {
         }, '1.0');
       }
       tools = [];
+      hooks = [];
       cleanup = 'disposed';
       return describe();
     } catch (error) {
@@ -164,6 +302,7 @@ export async function startWorker(options = {}) {
       options.onClose?.(error);
       if (cleanup === 'active') {
         tools = [];
+        hooks = [];
         cleanup = 'disposed';
       }
     },

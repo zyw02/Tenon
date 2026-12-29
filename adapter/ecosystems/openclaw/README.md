@@ -1,17 +1,23 @@
-# OpenClaw direct-tool pilot
+# OpenClaw adapter
 
-This crate adapts only the original `correlation-id-generator` plugin's
-`generate_correlation_id` tool. It does not start an OpenClaw gateway, channel,
-agent loop, hook, or background task.
+This crate started with the original `correlation-id-generator` direct tool and
+now also contains an incremental campaign over the 23 external product plugins.
+The campaign has a [per-plugin status matrix](tests/ADAPTATION.md) and an
+`ADAPTATION.md` under every plugin-specific test directory. A successful direct
+tool or Hook subset is never presented as complete OpenClaw compatibility.
+
+The adapter does not start an OpenClaw gateway, channel, or OpenClaw agent loop.
+New external cases use the official DSH Web profile; the original sdk-minimal
+suite remains as a focused regression path.
 
 ```text
 A: original index.ts + synchronous registerTool SDK translation
        │ execute(toolCallId, params, signal?, onUpdate?)
        ▼
 Rust DirectToolHost + Kernel + interop
-       │ openclaw.directTool register/unregister
+       │ openclaw.directTool configure/register/unconfigure/unregister
        ▼
-B: full dsh --profile sdk-minimal + native tools registry + standin
+B: official dsh (sdk-minimal regression or Web campaign) + native standin
 ```
 
 ## Rust control plane and replaceable registry backend
@@ -37,10 +43,11 @@ the same control plane. It proves that registration, restoration and withdrawal
 are not hard-wired to the Node standin without claiming to provide a production
 Rust DSH registry.
 
-A narrowly scoped Node `module.registerHooks` resolver maps only the original
-entry's public `openclaw/plugin-sdk/plugin-entry` import to the pinned release.
+A synchronous Node `module.registerHooks` resolver is scoped to files in the
+selected plugin directory. It maps public `openclaw/plugin-sdk/*` imports to the
+pinned release and records the explicit compatibility aliases described below.
 It is deregistered immediately after import; the TypeScript source is unchanged.
-The plugin registers no other capability. Core registration services are
+The correlation plugin registers no other capability. Core registration services are
 mounted before `register(api)` starts, so its concrete `api.registerTool` call
 synchronously reaches B's real `ctx.tools.register`; it is not collected for a
 later host-side batch. Unsupported APIs, factories, options, and duplicate
@@ -63,11 +70,30 @@ The byte-identical fixture and hashes are in
 random bits; tests assert their format and text/details consistency, not a
 false guarantee that every pair must differ.
 
+External plugins are located by manifest id below `AIOS_OPENCLAW_PLUGIN_ROOT`.
+Runtime entries take precedence over source entries; missing declared entries
+fail instead of silently selecting another file. BOM manifests are accepted.
+Only declared runtime dependencies may fall back to the pinned OpenClaw release,
+and those fallbacks are visible in `dependencyFallbacks`. Public SDK imports are
+resolved from the pinned release, with explicit recorded aliases for the old
+SDK root and `channel-lifecycle` used by the product plugins.
+
+The Hook bridge currently has dedicated mappings for direct user messages,
+prompt contributions, pre/post tool execution, subagent lifecycle, Session end,
+and turn end. Unsupported events, options, parameter rewrites, and unsupported
+result fields fail explicitly. Hook listeners are withdrawn and pending
+observers drained before A releases its callback references.
+
 Run the deterministic suite:
 
 ```sh
 cargo test --manifest-path adapter/ecosystems/openclaw/Cargo.toml --all-targets
 ```
+
+External original-plugin tests are intentionally ignored by default and require
+`AIOS_OPENCLAW_PLUGIN_ROOT`; see [the campaign matrix](tests/ADAPTATION.md) for
+individual commands and the distinction between functional and expected-failure
+cases. No real model or external business service is required by default.
 
 Run the opt-in live-model evidence separately (the key is read only from the
 environment and the generated overlay contains no mock model):
@@ -98,3 +124,7 @@ into bounded ranges without reopening old tags.
 when their exact files are absent. The unknown-after-register case proves that
 a native registration whose response outcome is unknown remains in the
 withdrawal catalog until B's real registration list reaches zero.
+`AIOS_OPENCLAW_TEST_CONFIGURE_FAIL_ONCE` is likewise an inert file hook when
+absent. The dispatch-plugin restart counterexample proves that a newly spawned
+B remains stoppable when its first Hook configuration fails; `stop_provider`
+does not mistake that partial restart for an already-withdrawn process.

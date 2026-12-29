@@ -1,0 +1,49 @@
+# correlation-id-generator 的 OpenClaw 直接工具适配说明
+
+## 当前适配范围
+
+本适配只覆盖 OpenClaw 插件 SDK 的直接 `api.registerTool` 子集：`worker.mjs` 用局部 `module.registerHooks` 解析公开的 `openclaw/plugin-sdk/plugin-entry`，原样加载 `tests/fixtures/correlation-id-generator/index.ts`，把单个具名工具及其 `execute(toolCallId, params, signal, onUpdate)` 回调翻译为 DSH 原生 `ToolDefinition`。
+
+该插件不使用 Gateway、Channel、Agent Loop、Hook、后台任务、工厂式工具或工具选项；本记录不表示对 OpenClaw 多插件生态或完整 OpenClaw 兼容性的支持，也不以这一个插件推断其余插件可用。
+
+## 离线 Web deterministic 验证范围
+
+`tests/web-correlation.rs` 使用官方 `dsh --profile web`（由 `web_provider_worker_spec` 启动）、未修改的 `standard` preset、原样 fixture、`tests/fixtures/mock-llm.mjs` 和测试专用组合驱动 `tests/fixtures/web-direct-tool-driver.mjs`：
+
+- overlay 只配置 `session-title-llm`、`session-log-deepseek`，并插入组合测试驱动与 mock-llm；不禁用或替代标准 Web 工具组件，`read`、`bash`、`web_fetch` 等仍保持在 `visibleTools` 中。
+- Web driver 与 OpenClaw direct-tool handler 复用同一套实现，并安装在同一个 handlers Map 上，由同一个 `createServiceMirror` 建立该 B 进程唯一的 interop endpoint；不修改通用 interop 协议。
+- 通过 provider 自身绑定的 `adapter.dsh.test.webAgent.run/dispose` 驱动真实 Web Agent；Web profile 没有 stdio，因此不调用 `take_provider_stdio`。
+- mock script 连续两次调用 `generate_correlation_id`，断言 `profile=web`、`preset=standard`、`webApp/webServer` 为真、原插件 callback 确实执行、工具结果的 content/details 与 `meta.openclaw.details` 一致。
+- 执行一次 B 的 stop/restart 后，工具按 `restore` 恢复并再次完成两次调用；A 的 PID 保持不变，最后清理 A/B 进程与 interop socket。
+- 该测试完全离线，不访问真实 DeepSeek API。
+- `web_profile_calls_external_openclaw_tool_and_recovers` 另外通过 `AIOS_OPENCLAW_PLUGIN_ROOT` 加载外部目录的原版插件，执行同一套完整 Web 断言；该路径已经实际运行通过。缺环境变量时明确报错，不回退到 fixture。
+
+## 已知限制与未验证项
+
+- 本轮未运行真实 API 用例；真实模型路径仍只在现有 sdk-minimal 的 opt-in 测试中单独运行。
+- 仅验证 `web` profile + `standard` preset 下该单个直接工具的动态注册/执行/恢复；不代表其他 preset、浏览器 UI、Typert/HTTP 客户端或其它 Web/base 组件。
+- 无 Gateway、Channel、Agent Loop、Hook、多插件协作或后台任务行为。
+- 不声明完整 OpenClaw 兼容，也不声明 23 个插件可用。
+
+## 测试命令
+
+```sh
+unset RUSTUP_TOOLCHAIN
+CARGO_TARGET_DIR=/tmp/unified-openclaw-subagent-web CARGO_INCREMENTAL=0 \
+  cargo fmt --manifest-path adapter/Cargo.toml --all
+
+CARGO_TARGET_DIR=/tmp/unified-openclaw-subagent-web CARGO_INCREMENTAL=0 \
+  cargo test --manifest-path adapter/ecosystems/openclaw/Cargo.toml \
+  --test web-correlation -- --nocapture
+
+CARGO_TARGET_DIR=/tmp/unified-openclaw-subagent-web CARGO_INCREMENTAL=0 \
+  cargo test --manifest-path adapter/ecosystems/openclaw/Cargo.toml \
+  --test correlation-id-generator -- --nocapture
+
+# 外部原版；路径由执行环境提供。
+AIOS_OPENCLAW_PLUGIN_ROOT=/path/to/openclaw插件 \
+CARGO_TARGET_DIR=/tmp/unified-openclaw-subagent-web CARGO_INCREMENTAL=0 \
+  cargo test --manifest-path adapter/ecosystems/openclaw/Cargo.toml \
+  --test web-correlation web_profile_calls_external_openclaw_tool_and_recovers \
+  -- --ignored --nocapture
+```
