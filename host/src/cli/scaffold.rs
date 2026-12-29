@@ -1,17 +1,15 @@
 //! Keep a generated plugin portable. The Cargo adapter finds the kit on
 //! each developer's machine and never embeds a path from the creator's host.
-use super::{BIN, files, package};
+use super::{files, package};
 use plugin_host::Result;
 use std::{fs, path::Path};
 
-pub(super) fn create(name: &str) -> Result<()> {
+pub(super) fn create(name: &str, dir: &Path) -> Result<()> {
     package::artifact(name)?;
     if matches!(name, "plugin-sdk" | "plugin_sdk") {
         return Err("the name plugin-sdk is reserved by the plugin's SDK dependency".into());
     }
-    let plugins = Path::new("plugins");
-    let dir = plugins.join(name);
-    let stage = files::Stage::new(plugins)?;
+    let stage = files::Stage::for_new_dir(dir)?;
     let root = &stage.0;
     let toolchain = super::compiler::TOOLCHAIN;
     fs::write(
@@ -63,14 +61,5 @@ doctest = false
         root.join(".sdk/lib.rs"),
         "extern crate plugin_author;\npub use plugin_author::*;\n",
     )?;
-    let _guard = files::lock(plugins)?;
-    if dir.symlink_metadata().is_ok() {
-        return Err(format!("{} already exists", dir.display()).into());
-    }
-    fs::rename(root, &dir)?;
-    println!(
-        "Created {}/src/lib.rs\n{BIN} dev {name}\n{BIN} call {name} greet '\"Ada\"' --dev",
-        dir.display()
-    );
-    Ok(())
+    stage.publish_new(dir)
 }

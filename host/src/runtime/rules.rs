@@ -55,9 +55,31 @@ pub(crate) fn reactivate(policy_changed: bool, changed: bool, granted: bool, own
     policy_changed || (changed && (granted || owned))
 }
 
+/// A conditional request needs a live preview generation and the exact inputs
+/// it reviewed. The ordinary unconditional operator command is unchanged.
+#[cfg_attr(verus_keep_ghost, verus_spec(allowed =>
+    ensures
+        !conditional ==> allowed,
+        conditional && allowed ==> issued && same_inputs,
+        issued && same_inputs ==> allowed,
+))]
+pub(crate) fn admit_plan(conditional: bool, issued: bool, same_inputs: bool) -> bool {
+    !conditional || (issued && same_inputs)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn guarded_load_requires_a_live_matching_plan() {
+        for issued in [false, true] {
+            for matches in [false, true] {
+                assert!(admit_plan(false, issued, matches));
+                assert_eq!(admit_plan(true, issued, matches), issued && matches);
+            }
+        }
+    }
 
     #[test]
     fn replacement_never_preserves_an_authorized_image_identity() {

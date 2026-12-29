@@ -692,8 +692,13 @@ mod greeter {
 </tr>
 <tr>
 <td>创建</td>
-<td><code>kernel new NAME</code></td>
-<td>在 <code>plugins/NAME/</code> 创建 Cargo 项目</td>
+<td><code>kernel new NAME [--dir DIR]</code></td>
+<td>创建独立 Cargo 项目，默认目录为 <code>plugins/NAME/</code></td>
+</tr>
+<tr>
+<td>导出</td>
+<td><code>kernel export-runtime DIR</code></td>
+<td>从配套 SDK 导出不含源码的运行包</td>
 </tr>
 <tr>
 <td>本地开发</td>
@@ -731,13 +736,18 @@ mod greeter {
 <td>查看运行状态、可用服务和已安装的插件声明</td>
 </tr>
 <tr>
+<td>预检</td>
+<td><code>kernel inspect ID</code>、<code>kernel plan NAME</code></td>
+<td>查询版本并取得条件换版凭据</td>
+</tr>
+<tr>
 <td>退役</td>
 <td><code>kernel retire POOL INSTANCE</code></td>
 <td>在提供端停止给指定激活分配新归属，并查询仍需处理的绑定数量</td>
 </tr>
 <tr>
 <td>装卸</td>
-<td><code>kernel load NAME</code>、<code>kernel remove ID</code></td>
+<td><code>kernel load NAME [--if-plan TOKEN]</code>、<code>kernel remove ID</code></td>
 <td>在常驻进程中加载、替换或撤下插件</td>
 </tr>
 <tr>
@@ -818,6 +828,26 @@ kernel sdk-id
 </tbody>
 </table></div>
 <p><strong>标识不同如何排查。</strong> 比对两端运行目录中 <code>compiler.json</code> 的编译器、共享标准库、ABI、SDK 和示例契约摘要。先确认源码版本、目标平台、构建模式和依赖锁文件，再核对链接器与系统库。构建工具会统一 SDK 记录的本地路径，并在链接 ABI 库时排除编译器写入的版本注释。最终仍逐项核对库文件的完整摘要。不要通过编辑清单或复制批准记录强行安装。若系统工具链存在差异，可在与目标底座配套的 SDK 上只编译该插件。</p>
+<h4 id="handbook-runtime--独立插件仓库与运行包">独立插件仓库与运行包</h4>
+<p>插件团队将已准备好的 <code>kernel</code> 放入 PATH，无需检出底座。以下命令在独立的开发目录中运行。指定的项目目录必须尚不存在。工具只创建 Cargo 项目，不初始化或访问 Git。</p>
+<div class="snippet"><div class="code-head">SH<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-sh">kernel new widget --dir widget-project
+kernel build widget-a --src widget-project/Cargo.toml --source-id rev-1 --json
+# 在 widget-project/src/lib.rs 中修改问候语，保留插件 ID 和服务声明
+kernel build widget-b --src widget-project/Cargo.toml --source-id rev-2 --json
+kernel export-runtime widget-runtime
+</code></pre></div>
+<p><code>--source-id</code> 是上层提供的可选标识。源码仓库、检出路径和提交之间的映射由调用方保存。标识与声明一起写入<a href="#manifest--13-动态库交付清单">制品清单</a>。未指定时保持原有清单格式。向旧版工具交付时省略此选项。</p>
+<p><code>export-runtime</code> 只向<strong>新目录</strong>复制宿主、共享标准库、ABI 库、兼容信息和校验需要的预编译 SDK 库。如果准备了示例契约，也会带上对应的契约库。导出目录只含空的 <code>plugins/</code>，不带本机授权、启动配置、源码、示例项目或编译用的 <code>metadata/</code>。运行端不需要 Rust 或 Cargo。开发机的完整 SDK 可继续编译其他项目。</p>
+<p>将运行包和经过独立审核的 <code>dist/widget-a/</code>、<code>dist/widget-b/</code> 分别交付给部署方。在接收目录运行下列命令。两个摘要取自审核记录。原生插件共享宿主进程，摘要校验无法隔离不可信代码。</p>
+<div class="snippet"><div class="code-head">SH<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-sh">unset PLUGIN_SDK_HOME
+K=./widget-runtime/kernel
+printf '%s\n' '[{"id":"widget","name":"widget-a","discover":[]}]' &gt; widget.json
+"$K" profile default --file widget.json
+"$K" install widget-a --sha256 "$APPROVED_A" --no-clobber
+"$K" install widget-b --sha256 "$APPROVED_B" --no-clobber
+"$K" serve
+</code></pre></div>
+<p><code>--no-clobber</code> 在安装锁内检查目标文件，已有同名版本时拒绝覆盖。保留旧版本时为每次构建使用独立名称。默认安装行为保持不变。运行包支持只读的 <code>check</code>，<code>install</code> 本身会重复执行完整校验。</p>
 <h4 id="handbook-runtime--编译插件">编译插件</h4>
 <p><code>build</code> 只构建指定插件及其依赖。第一个参数指定构建名称，<code>--src</code> 可指定 Rust 入口或插件包的 <code>Cargo.toml</code>。<code>--dist</code> 指定输出根目录，默认是 <code>dist/</code>。构建工具在独立进程中加载本次生成的动态库并读取声明，不调用 <code>apply</code>。构建过程可以执行依赖中的代码和构建脚本，请先确认代码来源可信。</p>
 <p><strong>仅构建服务提供方。</strong> 将 <code>api.rs</code> 和 <code>echo.rs</code> 放在 <code>sdk/interop/basic/</code> 下，执行以下命令。编译器根据 <code>echo.rs</code> 中的 <code>mod api;</code> 自动引入 <code>api.rs</code>。</p>
@@ -1399,6 +1429,65 @@ kernel install echo-v2 --profile basic \
 </table></div>
 <p>切换版本时，已开始的调用由原版本继续处理。如果新版本启动失败，原版本继续提供服务。<code>load</code> 和 <code>remove</code> 只改变当前进程的运行状态。要让更新在下次启动时生效，还需修改 <code>profile.json</code> 中的 <code>name</code> 或 <code>disabled</code>。</p>
 <p><strong>契约约束</strong>　示例宿主要求同一服务键的版本、方法与签名一致，同一事件主题的类型、派发方式和 Hook 阶段一致。卸载插件后仍保留契约登记。</p>
+<h4 id="handbook-runtime--预检并按条件换版">预检并按条件换版</h4>
+<p>沿用<a href="#handbook-runtime--独立插件仓库与运行包">独立插件仓库与运行包</a>的例子。在同一接收目录另开终端，查看 ID 对应的版本，然后对<strong>构建名称</strong>执行预检。</p>
+<div class="snippet"><div class="code-head">SH<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-sh">unset PLUGIN_SDK_HOME
+K=./widget-runtime/kernel
+"$K" inspect widget
+"$K" plan widget-b
+</code></pre></div>
+<ul>
+<li><code>inspect</code> 返回当前选择 <code>current</code>、下次启动的构建名 <code>startup</code> 和按名称排序的安装批准记录 <code>versions</code>。当前值保留选中时的摘要和来源标识。同名磁盘文件变化不会改写这个值。如果从 profile 中移除仍在运行的插件，仍可查询当前选择，此时 <code>startup</code> 为 <code>null</code>，新的加载请求会被拒绝。批准记录不代表文件仍然完好，选中也不保证依赖均已就绪。</li>
+<li><code>plan</code> 核对制品摘要、已登记的契约、发现授权和宿主可检查的替换约束，返回 <code>current</code>、<code>candidate</code>、<code>action</code>、<code>manifest</code>、<code>declared_consumers</code> 和 <code>token</code>。操作为 <code>load</code>、<code>replace</code> 或 <code>unchanged</code>。使用方列表只覆盖已选插件中显式声明相同服务键的直接依赖，不包含动态发现、事件、间接依赖或远端调用。预检不执行插件代码，不预留资源。启动、依赖就绪和清理结果以实际运行情况为准。</li>
+<li>核对当前版本和候选的 <code>sha256</code> 后，使用<strong>此次预检</strong>返回的 <code>token</code>。要回退到 A，重新预检并选择 A。以下两个变量分别来自两次预检。</li>
+</ul>
+<div class="snippet"><div class="code-head">SH<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-sh">"$K" load widget-b --if-plan "$TOKEN_B"
+"$K" call widget greet '"Ada"'
+"$K" plan widget-a
+"$K" load widget-a --if-plan "$TOKEN_A"
+</code></pre></div>
+<p>宿主在提交时重新核对构建名、批准记录和配置文件的原始内容。即使只改变 JSON 排版，内容也会变化。同一宿主的任何插件选择发生变化，或宿主重启后，旧计划均失效。从 A 切到 B 再回到 A 也一样。重复选择相同输入不会使计划失效。预检凭据只用于检测并发变化，不授予新的操作权限。</p>
+<p>自动更新时，先把预检结果与调用方持有的审核记录对照。如果另一位操作者在预检前已经切换了版本，新计划本身仍然有效。以下示例用可选的 <code>jq</code> 只接受预期的 A → B，任何一步失败都停止。</p>
+<div class="snippet"><div class="code-head">SH<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-sh">PLAN=$("$K" plan widget-b --json) &amp;&amp;
+TOKEN=$(printf '%s\n' "$PLAN" | jq -er --arg a "$APPROVED_A" --arg b "$APPROVED_B" '
+  select(.ok).result
+  | select(.id == "widget" and .action == "replace")
+  | select(.current.name == "widget-a" and .current.sha256 == $a)
+  | select(.candidate.name == "widget-b" and .candidate.sha256 == $b)
+  | .token') &amp;&amp;
+"$K" load widget-b --if-plan "$TOKEN" --json
+</code></pre></div>
+<p><strong>程序调用。</strong> <code>new</code>、<code>build</code>、<code>sdk-id</code>、<code>export-runtime</code>、<code>profile</code>、<code>check</code>、<code>install</code> 和单次运行管理命令均可加 <code>--json</code>。标准输出为一个 JSON 对象，包含 <code>command</code>、<code>ok</code>、<code>diagnostics</code> 和成功时的 <code>result</code> 或失败时的 <code>error</code>。失败退出码非零。Cargo 和单文件构建保留编译器的错误码及源码位置，可读取 <code>diagnostics[].code.code</code> 和 <code>diagnostics[].spans</code>。没有编译器诊断的错误查看 <code>error.message</code>。常驻开发会话沿用原有逐行输出。</p>
+<div class="table-wrap" tabindex="0"><table>
+<thead>
+<tr>
+<th><code>error.code</code></th>
+<th>处理方式</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>compiler_error</code></td>
+<td>根据诊断修改源码。前一次成功生成的包保持原样。</td>
+</tr>
+<tr>
+<td><code>stale_plan</code></td>
+<td>本次没有提交。重新查看当前版本和候选，确认后再提交。</td>
+</tr>
+<tr>
+<td><code>published_with_error</code></td>
+<td>条件换版已发布，后续处理报错。用 <code>inspect</code> 和 <code>status</code> 核对选择及回收情况。</td>
+</tr>
+<tr>
+<td><code>outcome_unknown</code></td>
+<td>请求已开始发送但未取得可靠回执。先查证结果，避免直接重发。</td>
+</tr>
+<tr>
+<td><code>command_failed</code></td>
+<td>查看具体错误。若涉及装卸，先核对宿主状态。</td>
+</tr>
+</tbody>
+</table></div>
 </article>
 <article id="handbook-host" aria-labelledby="handbook-host-title"><p class="eyebrow">开发手册</p><h2 id="handbook-host-title">宿主与跨进程接入</h2>
 <p><strong>同一套宿主支持独立运行和嵌入应用。</strong> 两种方式都按 profile 选择插件，由内核处理依赖、启停与资源回收。动态库加载器在当前进程内运行。</p>
@@ -1591,6 +1680,7 @@ async unsafe fn open_host(directory: &amp;Path) -&gt; Result&lt;Host&gt; {
 </table></div>
 <p><strong>构建要求。</strong> 宿主与插件必须使用配套的 ABI 库、工具链和标准库。独立 Cargo 工程的依赖与链接结果可能不同。先按<a href="#handbook-runtime--不同单位独立构建">独立构建流程</a>准备 SDK。嵌入应用时，应使用与目标 SDK 相同的依赖锁文件、路径映射和动态链接参数。</p>
 <p>如果目标 SDK 由 <code>kernel prepare</code> 生成，给构建嵌入式宿主的 Cargo 命令设置 <code>PLUGIN_PORTABLE_HOST=1</code>，使宿主使用与 SDK 相同的 ABI 构建方式。这个变量只对该次构建生效即可。插件作者运行 <code>kernel build</code> 时无需设置。装载前核对应用实际链接的 <code>libplugin_abi.so</code> 与插件 SDK 中该文件的 SHA-256。宿主控制接口只应向受信任的管理端开放。</p>
+<p><strong>条件换版。</strong> 对管理中的宿主调用 <code>host.inspect(id)?</code> 查询安装与当前版本，<code>let plan = host.plan(name)?;</code> 生成计划。核对 <code>plan.current</code> 和 <code>plan.candidate</code> 后调用 <code>host.load_if(name, &amp;plan.token).await?</code>。可通过 <code>downcast_ref</code> 区分 <code>plugin_host::StalePlan</code> 和 <code>plugin_host::PublishedLoadError</code>。管理权限保留在宿主侧。见<a href="#handbook-runtime--预检并按条件换版">预检并按条件换版</a>。</p>
 <p><strong>换版要求。</strong> 逐次等待装载、移除和停机操作完成。新版本初始化失败时，原版本继续提供服务。若新版本已经发布，旧版本清理报错，先通过 <code>host.diagnostics()</code> 核对当前选择和隔离记录，再决定如何恢复。不要强制卸载仍有调用或任务的动态库。</p>
 <h3 id="handbook-host--内置-rust-插件">内置 Rust 插件</h3>
 <p>内置插件的注册与启动分为两个阶段。构建内核前，宿主通过 <code>register</code> 注册每个插件的声明 <code>Manifest</code> 和入口函数 <code>apply</code>。构建内核后，宿主通过 <code>prepare</code> 指定作用域和要启用的插件 ID，再调用 <code>commit</code> 使配置生效。未选用的插件不会随宿主启动。</p>
@@ -10107,6 +10197,10 @@ node sdk/cordis/examples/burst.mjs "${CARGO_TARGET_DIR:-target}/debug/examples/c
 </tr>
 </thead>
 <tbody>
+<tr>
+<td><code>dylib.sourceId</code></td>
+<td>可选的来源标识，由 <code>kernel build --source-id ID</code> 写入，长度为 1 到 128 个 ASCII 字母、数字或 <code>._-:+@</code>。调用方提供标识，底座不读取源码仓库，也不验证来源声明的真实性。</td>
+</tr>
 <tr>
 <td><code>dylib.sha256</code></td>
 <td>对应最终交付的动态库。安装时同时核对动态库内容和独立审核记录中的摘要。</td>

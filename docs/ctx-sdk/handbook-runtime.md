@@ -100,7 +100,8 @@ kernel dev greeter --src sdk/interop/basic/dev.rs --config '{"prefix":"Hello"}'
 | 环节 | 常用命令 | 作用 |
 |---|---|---|
 | 准备 | `kernel prepare`、`kernel sdk-id` | 从源码构建配套运行目录，查询本机 SDK 兼容标识 |
-| 创建 | `kernel new NAME` | 在 `plugins/NAME/` 创建 Cargo 项目 |
+| 创建 | `kernel new NAME [--dir DIR]` | 创建独立 Cargo 项目，默认目录为 `plugins/NAME/` |
+| 导出 | `kernel export-runtime DIR` | 从配套 SDK 导出不含源码的运行包 |
 | 本地开发 | `kernel dev NAME [NAME ...]` | 监听文件修改，自动构建并热加载一个或多个插件 |
 | 构建 | `kernel build NAME [--src FILE]` | 编译指定插件并生成交付清单 |
 | 配置 | `kernel profile NAME --file FILE` | 导入一组插件的运行配置 |
@@ -108,8 +109,9 @@ kernel dev greeter --src sdk/interop/basic/dev.rs --config '{"prefix":"Hello"}'
 | 安装 | `kernel install NAME --sha256 HASH` | 校验通过后写入本机插件目录，不改变运行中的实例 |
 | 启动 | `kernel serve` 或 `kernel console` | 前台常驻或进入交互控制台 |
 | 查询 | `kernel status`、`kernel services`、`kernel manifest NAME` | 查看运行状态、可用服务和已安装的插件声明 |
+| 预检 | `kernel inspect ID`、`kernel plan NAME` | 查询版本并取得条件换版凭据 |
 | 退役 | `kernel retire POOL INSTANCE` | 在提供端停止给指定激活分配新归属，并查询仍需处理的绑定数量 |
-| 装卸 | `kernel load NAME`、`kernel remove ID` | 在常驻进程中加载、替换或撤下插件 |
+| 装卸 | `kernel load NAME [--if-plan TOKEN]`、`kernel remove ID` | 在常驻进程中加载、替换或撤下插件 |
 | 调用 | `kernel call SERVICE METHOD JSON` | 向正在运行的底座提交一次服务调用 |
 | 停机 | `kernel stop` | 等待插件停用和资源回收 |
 
@@ -157,6 +159,36 @@ kernel sdk-id
 | 装配 | 无需访问目标机的配置和审批记录 | 在 profile 中登记插件，执行 `kernel install`，再用 `kernel load` 装入常驻进程 |
 
 **标识不同如何排查。** 比对两端运行目录中 `compiler.json` 的编译器、共享标准库、ABI、SDK 和示例契约摘要。先确认源码版本、目标平台、构建模式和依赖锁文件，再核对链接器与系统库。构建工具会统一 SDK 记录的本地路径，并在链接 ABI 库时排除编译器写入的版本注释。最终仍逐项核对库文件的完整摘要。不要通过编辑清单或复制批准记录强行安装。若系统工具链存在差异，可在与目标底座配套的 SDK 上只编译该插件。
+
+### 独立插件仓库与运行包
+
+插件团队将已准备好的 `kernel` 放入 PATH，无需检出底座。以下命令在独立的开发目录中运行。指定的项目目录必须尚不存在。工具只创建 Cargo 项目，不初始化或访问 Git。
+
+```sh
+kernel new widget --dir widget-project
+kernel build widget-a --src widget-project/Cargo.toml --source-id rev-1 --json
+# 在 widget-project/src/lib.rs 中修改问候语，保留插件 ID 和服务声明
+kernel build widget-b --src widget-project/Cargo.toml --source-id rev-2 --json
+kernel export-runtime widget-runtime
+```
+
+`--source-id` 是上层提供的可选标识。源码仓库、检出路径和提交之间的映射由调用方保存。标识与声明一起写入[制品清单](manifest.md#13-动态库交付清单)。未指定时保持原有清单格式。向旧版工具交付时省略此选项。
+
+`export-runtime` 只向**新目录**复制宿主、共享标准库、ABI 库、兼容信息和校验需要的预编译 SDK 库。如果准备了示例契约，也会带上对应的契约库。导出目录只含空的 `plugins/`，不带本机授权、启动配置、源码、示例项目或编译用的 `metadata/`。运行端不需要 Rust 或 Cargo。开发机的完整 SDK 可继续编译其他项目。
+
+将运行包和经过独立审核的 `dist/widget-a/`、`dist/widget-b/` 分别交付给部署方。在接收目录运行下列命令。两个摘要取自审核记录。原生插件共享宿主进程，摘要校验无法隔离不可信代码。
+
+```sh
+unset PLUGIN_SDK_HOME
+K=./widget-runtime/kernel
+printf '%s\n' '[{"id":"widget","name":"widget-a","discover":[]}]' > widget.json
+"$K" profile default --file widget.json
+"$K" install widget-a --sha256 "$APPROVED_A" --no-clobber
+"$K" install widget-b --sha256 "$APPROVED_B" --no-clobber
+"$K" serve
+```
+
+`--no-clobber` 在安装锁内检查目标文件，已有同名版本时拒绝覆盖。保留旧版本时为每次构建使用独立名称。默认安装行为保持不变。运行包支持只读的 `check`，`install` 本身会重复执行完整校验。
 
 ### 编译插件
 
@@ -503,3 +535,50 @@ kernel install echo-v2 --profile basic \
 切换版本时，已开始的调用由原版本继续处理。如果新版本启动失败，原版本继续提供服务。`load` 和 `remove` 只改变当前进程的运行状态。要让更新在下次启动时生效，还需修改 `profile.json` 中的 `name` 或 `disabled`。
 
 **契约约束**　示例宿主要求同一服务键的版本、方法与签名一致，同一事件主题的类型、派发方式和 Hook 阶段一致。卸载插件后仍保留契约登记。
+
+### 预检并按条件换版
+
+沿用[独立插件仓库与运行包](#独立插件仓库与运行包)的例子。在同一接收目录另开终端，查看 ID 对应的版本，然后对**构建名称**执行预检。
+
+```sh
+unset PLUGIN_SDK_HOME
+K=./widget-runtime/kernel
+"$K" inspect widget
+"$K" plan widget-b
+```
+
+- `inspect` 返回当前选择 `current`、下次启动的构建名 `startup` 和按名称排序的安装批准记录 `versions`。当前值保留选中时的摘要和来源标识。同名磁盘文件变化不会改写这个值。如果从 profile 中移除仍在运行的插件，仍可查询当前选择，此时 `startup` 为 `null`，新的加载请求会被拒绝。批准记录不代表文件仍然完好，选中也不保证依赖均已就绪。
+- `plan` 核对制品摘要、已登记的契约、发现授权和宿主可检查的替换约束，返回 `current`、`candidate`、`action`、`manifest`、`declared_consumers` 和 `token`。操作为 `load`、`replace` 或 `unchanged`。使用方列表只覆盖已选插件中显式声明相同服务键的直接依赖，不包含动态发现、事件、间接依赖或远端调用。预检不执行插件代码，不预留资源。启动、依赖就绪和清理结果以实际运行情况为准。
+- 核对当前版本和候选的 `sha256` 后，使用**此次预检**返回的 `token`。要回退到 A，重新预检并选择 A。以下两个变量分别来自两次预检。
+
+```sh
+"$K" load widget-b --if-plan "$TOKEN_B"
+"$K" call widget greet '"Ada"'
+"$K" plan widget-a
+"$K" load widget-a --if-plan "$TOKEN_A"
+```
+
+宿主在提交时重新核对构建名、批准记录和配置文件的原始内容。即使只改变 JSON 排版，内容也会变化。同一宿主的任何插件选择发生变化，或宿主重启后，旧计划均失效。从 A 切到 B 再回到 A 也一样。重复选择相同输入不会使计划失效。预检凭据只用于检测并发变化，不授予新的操作权限。
+
+自动更新时，先把预检结果与调用方持有的审核记录对照。如果另一位操作者在预检前已经切换了版本，新计划本身仍然有效。以下示例用可选的 `jq` 只接受预期的 A → B，任何一步失败都停止。
+
+```sh
+PLAN=$("$K" plan widget-b --json) &&
+TOKEN=$(printf '%s\n' "$PLAN" | jq -er --arg a "$APPROVED_A" --arg b "$APPROVED_B" '
+  select(.ok).result
+  | select(.id == "widget" and .action == "replace")
+  | select(.current.name == "widget-a" and .current.sha256 == $a)
+  | select(.candidate.name == "widget-b" and .candidate.sha256 == $b)
+  | .token') &&
+"$K" load widget-b --if-plan "$TOKEN" --json
+```
+
+**程序调用。** `new`、`build`、`sdk-id`、`export-runtime`、`profile`、`check`、`install` 和单次运行管理命令均可加 `--json`。标准输出为一个 JSON 对象，包含 `command`、`ok`、`diagnostics` 和成功时的 `result` 或失败时的 `error`。失败退出码非零。Cargo 和单文件构建保留编译器的错误码及源码位置，可读取 `diagnostics[].code.code` 和 `diagnostics[].spans`。没有编译器诊断的错误查看 `error.message`。常驻开发会话沿用原有逐行输出。
+
+| `error.code` | 处理方式 |
+|---|---|
+| `compiler_error` | 根据诊断修改源码。前一次成功生成的包保持原样。 |
+| `stale_plan` | 本次没有提交。重新查看当前版本和候选，确认后再提交。 |
+| `published_with_error` | 条件换版已发布，后续处理报错。用 `inspect` 和 `status` 核对选择及回收情况。 |
+| `outcome_unknown` | 请求已开始发送但未取得可靠回执。先查证结果，避免直接重发。 |
+| `command_failed` | 查看具体错误。若涉及装卸，先核对宿主状态。 |

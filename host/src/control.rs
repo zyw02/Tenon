@@ -60,7 +60,7 @@ fn same_user(conn: &UnixStream) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn request(dir: &Path, profile: &str, line: &str) -> Result<()> {
+pub(crate) fn request(dir: &Path, profile: &str, line: &str) -> Result<Value> {
     if line.len() > MAX_REQUEST {
         return Err("control request too large".into());
     }
@@ -73,7 +73,27 @@ pub(crate) fn request(dir: &Path, profile: &str, line: &str) -> Result<()> {
     })?;
     same_user(&conn)?;
     conn.set_write_timeout(Some(CLIENT_WAIT))?;
-    crate::process::send(exchange(conn, line)?)
+    exchange(conn, line)
+}
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ControlError {
+    code: String,
+    message: String,
+}
+
+impl std::fmt::Display for ControlError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for ControlError {}
+
+pub(crate) fn error_code<'a>(e: &'a (dyn std::error::Error + 'static)) -> Option<&'a str> {
+    e.downcast_ref::<ControlError>()
+        .map(|err| err.code.as_str())
 }
 
 /// The server can complete a retirement or a plugin write and then exit
@@ -85,16 +105,21 @@ fn exchange(mut conn: UnixStream, line: &str) -> Result<Value> {
     enum Response {
         Ok(Value),
         Error(String),
+        Rejected(ControlError),
     }
-    const UNKNOWN: &str = "control command outcome unknown";
+    let unknown = |why: String| ControlError {
+        code: "outcome_unknown".into(),
+        message: format!("control command outcome unknown: {why}"),
+    };
     conn.write_all(line.as_bytes())
         .and_then(|()| conn.shutdown(Shutdown::Write))
-        .map_err(|e| format!("{UNKNOWN}: {e}"))?;
+        .map_err(|e| unknown(e.to_string()))?;
     match serde_json::from_reader(io::BufReader::new(conn))
-        .map_err(|_| format!("{UNKNOWN}: missing or invalid reply"))?
+        .map_err(|_| unknown("missing or invalid reply".into()))?
     {
         Response::Ok(value) => Ok(value),
         Response::Error(message) => Err(message.into()),
+        Response::Rejected(error) => Err(error.into()),
     }
 }
 
@@ -196,6 +221,12 @@ impl Endpoint {
             // cannot cancel a half-published replacement.
             let response = match host.command(&line).await {
                 Ok(value) => json!({"ok":value}),
+                Err(e) if e.is::<plugin_host::StalePlan>() => {
+                    json!({"rejected":{"code":"stale_plan","message":e.to_string()}})
+                }
+                Err(e) if e.is::<plugin_host::PublishedLoadError>() => {
+                    json!({"rejected":{"code":"published_with_error","message":e.to_string()}})
+                }
                 Err(e) => json!({"error":e.to_string()}),
             };
             let _ = reply.send(response);
@@ -259,10 +290,16 @@ mod tests {
             br#"{"ok":true,"error":"rejected"}"#,
             br#"{"ok":true}{}"#,
         ] {
+            let error = reply(data).unwrap_err();
+            assert_eq!(error_code(error.as_ref()), Some("outcome_unknown"));
             assert_eq!(
-                reply(data).unwrap_err().to_string(),
+                error.to_string(),
                 "control command outcome unknown: missing or invalid reply"
             );
         }
+        let err = reply(br#"{"error":"stale_plan"}"#).unwrap_err();
+        assert_eq!(error_code(err.as_ref()), None);
+        let err = reply(br#"{"rejected":{"code":"stale_plan","message":"recheck"}}"#).unwrap_err();
+        assert_eq!(error_code(err.as_ref()), Some("stale_plan"));
     }
 }

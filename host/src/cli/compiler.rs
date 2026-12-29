@@ -475,6 +475,25 @@ pub(super) fn id(home: &Path) -> Result<String> {
     )?)?)?))
 }
 
+/// A deployment needs the SDK fingerprint inputs for offline admission, but
+/// never the compiler facade, example sources, profiles or local approvals.
+pub(super) fn export_runtime(home: &Path, dest: &Path) -> Result<String> {
+    let spec = check(home, false)?;
+    let stage = Stage::for_new_dir(dest)?;
+    for name in [BIN, "compiler.json", ABI, SDK] {
+        fs::copy(home.join(name), stage.0.join(name))?;
+    }
+    if !spec["contract"].is_null() {
+        fs::copy(home.join(CONTRACT), stage.0.join(CONTRACT))?;
+    }
+    let std = stdlib(home)?;
+    fs::copy(&std, stage.0.join(std.file_name().unwrap()))?;
+    fs::create_dir(stage.0.join("plugins"))?;
+    let fingerprint = id(&stage.0)?;
+    stage.publish_new(dest)?;
+    Ok(fingerprint)
+}
+
 pub(super) fn prepare(home: &Path, examples: bool) -> Result<()> {
     let parent = home.parent().ok_or("expected a private build directory")?;
     let current = if home.try_exists()? {

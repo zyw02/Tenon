@@ -349,7 +349,15 @@ impl Plugin {
     ) -> Result<bool> {
         let dist = Stage::new(directory)?;
         let dep = dist.0.join("inputs.d");
-        let build = package::compile(home, &self.name, &self.source, &dist.0, Some(&dep));
+        let build = package::compile(
+            home,
+            &self.name,
+            &self.source,
+            &dist.0,
+            Some(&dep),
+            None,
+            None,
+        );
         let info = match fs::read_to_string(dep) {
             Ok(info) => info,
             Err(_) if build.is_err() => String::new(),
@@ -385,9 +393,13 @@ impl Plugin {
             sha,
             shared: false,
         }
-        .verify(&self.name, true)?;
+        .verify(&self.name, true, false)?;
         if running(stop) {
-            control::request(directory, PROFILE, &format!("load {}", self.name))?;
+            process::send(control::request(
+                directory,
+                PROFILE,
+                &format!("load {}", self.name),
+            )?)?;
         }
         Ok(false)
     }

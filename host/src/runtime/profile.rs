@@ -108,7 +108,9 @@ impl PluginSource {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Approved {
-    digest: String,
+    pub(super) digest: String,
+    #[serde(default, rename = "sourceId", deserialize_with = "present")]
+    pub(super) source_id: Option<String>,
     pub(super) description: Description,
     #[serde(default, deserialize_with = "present")]
     pub(super) contracts: Option<Vec<Shape>>,
@@ -240,6 +242,16 @@ impl Row {
 
 impl Profile {
     pub(super) fn read(directory: &Path, profile: &str) -> Result<Self> {
+        Self::read_tracked(directory, profile, |_| {})
+    }
+
+    // Record the actual bytes used for admission. Reopening the profile
+    // afterwards could bind a plan to a different import.
+    pub(super) fn read_tracked(
+        directory: &Path,
+        profile: &str,
+        mut track: impl FnMut(&[u8]),
+    ) -> Result<Self> {
         let directory = directory.join("profiles").join(profile);
         let current = directory.join("profile.json");
         let legacy = !current.try_exists()?;
@@ -250,6 +262,8 @@ impl Profile {
         };
         match fs::read(path) {
             Ok(bytes) => {
+                track(if legacy { b"cordis" } else { b"profile" });
+                track(&bytes);
                 let document = if bytes.iter().find(|c| !c.is_ascii_whitespace()) == Some(&b'{') {
                     serde_json::from_slice::<Document>(&bytes)?
                 } else {
@@ -312,8 +326,10 @@ impl Profile {
         }
 
         // Keep previously prepared runtimes readable.
-        let ids: BTreeSet<String> =
-            serde_json::from_slice(&fs::read(directory.join("allowed-plugins.json"))?)?;
+        let bytes = fs::read(directory.join("allowed-plugins.json"))?;
+        track(b"allowed-plugins");
+        track(&bytes);
+        let ids: BTreeSet<String> = serde_json::from_slice(&bytes)?;
         let mut rows: BTreeMap<_, _> = ids
             .into_iter()
             .map(|id| {
@@ -330,6 +346,7 @@ impl Profile {
             .collect();
         match fs::read(directory.join("service-channels.json")) {
             Ok(bytes) => {
+                track(&bytes);
                 let policies: BTreeMap<String, Value> = serde_json::from_slice(&bytes)?;
                 for (id, policy) in policies {
                     rows.get_mut(&id).ok_or("unapproved plugin id")?.scheduling = Some(policy);
@@ -383,12 +400,14 @@ pub(crate) fn safe_name(name: &str) -> bool {
 }
 
 pub(super) fn approved(dir: &Path, name: &str) -> Result<Approved> {
+    Ok(serde_json::from_slice(&approval_bytes(dir, name)?)?)
+}
+
+pub(super) fn approval_bytes(dir: &Path, name: &str) -> Result<Vec<u8>> {
     if !safe_name(name) {
         return Err("invalid local artifact name".into());
     }
-    Ok(serde_json::from_slice(&fs::read(
-        dir.join(format!("{name}.approved.json")),
-    )?)?)
+    Ok(fs::read(dir.join(format!("{name}.approved.json")))?)
 }
 
 impl Approved {

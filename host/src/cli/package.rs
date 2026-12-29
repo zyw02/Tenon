@@ -66,8 +66,17 @@ fn describe(home: &Path, image: &Path) -> Result<Value> {
     Ok(value)
 }
 
-pub(super) fn build(home: &Path, name: &str, source: &Path, dist: &Path) -> Result<()> {
-    compile(home, name, source, dist, None)
+// Caller-supplied opaque label. Never inspect a repository or infer a path.
+fn source_id(value: &str) -> Result<&str> {
+    if value.is_empty()
+        || value.len() > 128
+        || !value
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"._-:+@".contains(&c))
+    {
+        return Err("invalid source ID (expected 1-128 letters, digits or ._-:+@)".into());
+    }
+    Ok(value)
 }
 
 pub(super) fn source_path(source: &Path) -> Result<std::path::PathBuf> {
@@ -89,8 +98,11 @@ pub(super) fn compile(
     source: &Path,
     dist: &Path,
     dependencies: Option<&Path>,
-) -> Result<()> {
+    source_label: Option<&str>,
+    diagnostics: Option<&mut Vec<Value>>,
+) -> Result<Value> {
     artifact(name)?;
+    let label = source_label.map(source_id).transpose()?;
     let source = source_path(source)?;
     let (spec, mut rustc) = compiler::plugin_compiler(home)?;
     fs::create_dir_all(dist)?;
@@ -119,30 +131,49 @@ pub(super) fn compile(
     }
     match cargo::Source::resolve(source, dependencies)? {
         cargo::Source::Cargo(project) => {
-            project.build(home, &spec, &rustc, &image, dependencies)?
+            project.build(home, &spec, &rustc, &image, dependencies, diagnostics)?
         }
         cargo::Source::File(source) => {
             if let Some(path) = dependencies {
                 rustc.arg(format!("--emit=link,dep-info={}", path.display()));
             }
-            compiler::run(
-                rustc
-                    .args([
-                        "--crate-type",
-                        "dylib",
-                        "--crate-name",
-                        &name.replace('-', "_"),
-                    ])
-                    .arg(source)
-                    .arg("-o")
-                    .arg(&image),
-            )?;
+            rustc
+                .args([
+                    "--crate-type",
+                    "dylib",
+                    "--crate-name",
+                    &name.replace('-', "_"),
+                ])
+                .arg(source)
+                .arg("-o")
+                .arg(&image);
+            if let Some(messages) = diagnostics {
+                let output = rustc.arg("--error-format=json").output()?;
+                for line in output
+                    .stderr
+                    .split(|b| *b == b'\n')
+                    .filter(|l| !l.is_empty())
+                {
+                    match serde_json::from_slice::<Value>(line) {
+                        Ok(message) if message.is_object() => messages.push(message),
+                        _ => eprintln!("{}", String::from_utf8_lossy(line)),
+                    }
+                }
+                if !output.status.success() {
+                    return Err(format!("rustc failed ({})", output.status).into());
+                }
+            } else {
+                compiler::run(&mut rustc)?;
+            }
         }
     }
     let declaration = describe(home, &image)?;
     let mut doc = Host::package_manifest(name, declaration.clone())?;
     doc["dylib"] =
         json!({"description":declaration,"compatibility":compiler::compatibility(&spec)?});
+    if let Some(label) = label {
+        doc["dylib"]["sourceId"] = json!(label);
+    }
     let sha = manifest::bind(&image, &doc)?;
     // Validate the final file after binding the manifest. A compiler can
     // retain extra contracts even if they are absent from the declaration.
@@ -167,19 +198,11 @@ pub(super) fn compile(
         fs::rename(&stage.0, &output)?;
     }
     drop(guard);
-    // A watch build lives only until the reload. Do not advertise temporary
-    // artifacts as a package or interleave them with the dev JSON stream.
-    if dependencies.is_none() {
-        println!(
-            "{}  SHA-256 {sha}\n{}",
-            output.join(filename).display(),
-            output.join("plugin.json").display()
-        );
-        if let Some(id) = doc["id"].as_str().filter(|id| *id != name) {
-            eprintln!("built {name} for plugin {id}");
-        }
-    }
-    Ok(())
+    Ok(
+        json!({"id":doc["id"], "name":name, "sha256":sha, "source_id":label,
+        "image":output.join(filename).to_string_lossy(), "manifest":output.join("plugin.json").to_string_lossy(),
+        "compatibility":doc["dylib"]["compatibility"]}),
+    )
 }
 
 fn compare(spec: &Value, submitted: &Value) -> Result<()> {
@@ -246,7 +269,7 @@ pub(super) struct Admission<'a> {
 }
 
 impl Admission<'_> {
-    pub fn verify(&self, name: &str, install: bool) -> Result<String> {
+    pub fn verify(&self, name: &str, install: bool, no_clobber: bool) -> Result<Value> {
         artifact(name)?;
         let package = self.dist.join(name);
         check_dir(&package)?;
@@ -257,12 +280,16 @@ impl Admission<'_> {
         let native = doc["dylib"]
             .as_object_mut()
             .filter(|map| {
-                map.len() == 3
+                map.len() == 3 + usize::from(map.contains_key("sourceId"))
                     && ["description", "compatibility", "sha256"]
                         .iter()
                         .all(|k| map.contains_key(*k))
             })
             .ok_or("missing or invalid plugin.json dylib metadata")?;
+        let label = native
+            .get("sourceId")
+            .map(|id| source_id(id.as_str().ok_or("invalid source ID")?).map(str::to_owned))
+            .transpose()?;
         if self.sha.len() != 64
             || !self
                 .sha
@@ -317,10 +344,11 @@ impl Admission<'_> {
             let record = format!("{name}.approved.json");
             let catalog = format!("{name}.plugin.json");
             write_json(&stage.0.join(&catalog), &public)?;
-            write_json(
-                &stage.0.join(&record),
-                &json!({"description":description,"digest":self.sha,"shared":self.shared,"contracts":contracts}),
-            )?;
+            let mut approval = json!({"description":description,"digest":self.sha,"shared":self.shared,"contracts":contracts});
+            if let Some(label) = &label {
+                approval["sourceId"] = json!(label);
+            }
+            write_json(&stage.0.join(&record), &approval)?;
             Some([filename, catalog, record])
         } else {
             None
@@ -334,9 +362,26 @@ impl Admission<'_> {
         };
         PluginSource::check_contracts(self.dest, self.profile, &description, &contracts)?;
         if let Some(staged) = staged {
+            if no_clobber {
+                for file in &staged {
+                    match self.dest.join(file).symlink_metadata() {
+                        Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+                        Err(e) => return Err(e.into()),
+                        Ok(_) => {
+                            return Err(format!(
+                                "artifact {name} already exists, choose a new build name"
+                            )
+                            .into());
+                        }
+                    }
+                }
+            }
             publish(&stage.0, self.dest, &staged)?;
         }
-        Ok(id.to_owned())
+        Ok(
+            json!({"name":name, "id":id, "profile":self.profile, "sha256":self.sha,
+            "source_id":label,"installed":install}),
+        )
     }
 }
 

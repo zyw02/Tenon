@@ -177,6 +177,7 @@ impl Project {
         rustc: &Command,
         image: &Path,
         info: Option<&Path>,
+        diagnostics: Option<&mut Vec<Value>>,
     ) -> Result<()> {
         // Cargo's exported .so is an unversioned hard link. Isolate the
         // SDK/package pair and keep it stable until we have a private copy.
@@ -196,9 +197,11 @@ impl Project {
                 "--lib",
                 "--crate-type=dylib",
                 "--release",
-                // Cargo renders diagnostics on inherited stderr. Plain
-                // `json` would send compiler messages to captured stdout.
-                "--message-format=json-render-diagnostics",
+                if diagnostics.is_some() {
+                    "--message-format=json"
+                } else {
+                    "--message-format=json-render-diagnostics"
+                },
             ])
             .args([
                 "--package",
@@ -219,6 +222,18 @@ impl Project {
             compiler::bind_sdk(&mut build, home);
         }
         let output = build.output()?;
+        if let Some(messages) = diagnostics {
+            for line in output
+                .stdout
+                .split(|b| *b == b'\n')
+                .filter(|l| !l.is_empty())
+            {
+                let mut event: Value = serde_json::from_slice(line)?;
+                if event["reason"] == "compiler-message" {
+                    messages.push(event["message"].take());
+                }
+            }
+        }
         // Preserve discovered inputs on failure, and report the compiler
         // error before diagnosing any missing output.
         let library = library_artifact(&output.stdout, &self.manifest, &mut self.inputs);
