@@ -121,6 +121,8 @@ async unsafe fn open_host(directory: &Path) -> Result<Host> {
 
 如果目标 SDK 由 `kernel prepare` 生成，给构建嵌入式宿主的 Cargo 命令设置 `PLUGIN_PORTABLE_HOST=1`，使宿主使用与 SDK 相同的 ABI 构建方式。这个变量只对该次构建生效即可。插件作者运行 `kernel build` 时无需设置。装载前核对应用实际链接的 `libplugin_abi.so` 与插件 SDK 中该文件的 SHA-256。宿主控制接口只应向受信任的管理端开放。
 
+**条件换版。** 对管理中的宿主调用 `host.inspect(id)?` 查询安装与当前版本，`let plan = host.plan(name)?;` 生成计划。核对 `plan.current` 和 `plan.candidate` 后调用 `host.load_if(name, &plan.token).await?`。可通过 `downcast_ref` 区分 `plugin_host::StalePlan` 和 `plugin_host::PublishedLoadError`。管理权限保留在宿主侧。见[预检并按条件换版](handbook-runtime.md#预检并按条件换版)。
+
 **换版要求。** 逐次等待装载、移除和停机操作完成。新版本初始化失败时，原版本继续提供服务。若新版本已经发布，旧版本清理报错，先通过 `host.diagnostics()` 核对当前选择和隔离记录，再决定如何恢复。不要强制卸载仍有调用或任务的动态库。
 
 ## 内置 Rust 插件

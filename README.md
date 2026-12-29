@@ -25,6 +25,8 @@ kernel call greeting greet '"Ada"' --dev
 
 插件在 `apply` 里用 `ctx.provide` 注册服务。引入同一契约的调用方可以用 `ctx.get(GreetingService)?` 查询当前作用域内可见的服务。参见[第一个动态库插件](examples/greeting-plugin/README.md)。
 
+独立插件仓库可用 `kernel new NAME --dir DIR` 创建项目。部署机用 `kernel export-runtime DIR` 导出的配套运行包接收制品，无需源码和编译器。见[独立构建与交付](docs/ctx-sdk/handbook-runtime.md#独立插件仓库与运行包)和[预检与条件换版](docs/ctx-sdk/handbook-runtime.md#预检并按条件换版)。
+
 ## 准备运行目录
 
 在 64 位 GNU/Linux 上安装 Rustup 和系统链接器。仓库使用 [Rust 1.97.1](rust-toolchain.toml)。在源码根目录执行一次以下命令。

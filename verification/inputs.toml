@@ -66,9 +66,10 @@
 "host/src/cli" = ["cargo.rs", "compiler.rs", "dev.rs", "files.rs", "manifest.rs", "mod.rs", "package.rs",
   "scaffold.rs"]
 "host/src/cli/scaffold" = ["build.rs", "greeting.rs"]
-"host/src/runtime" = ["control.rs", "network.rs", "profile.rs", "rules.rs"]
+"host/src/runtime" = ["control.rs", "network.rs", "profile.rs", "rules.rs", "updates.rs"]
 "host/src/runtime/network" = ["config.rs", "grants.rs"]
 "host/tests" = ["commands.rs", "embedding.rs"]
+"host/tests/commands" = ["updates.rs"]
 "native" = ["Cargo.lock", "Cargo.toml"]
 "native/dylib" = [".gitignore", "Cargo.lock", "Cargo.toml"]
 "native/dylib/.cargo" = ["config.toml"]

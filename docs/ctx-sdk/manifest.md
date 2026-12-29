@@ -50,6 +50,7 @@
 
 | 字段 | 生成与校验规则 |
 |---|---|
+| `dylib.sourceId` | 可选的来源标识，由 `kernel build --source-id ID` 写入，长度为 1 到 128 个 ASCII 字母、数字或 `._-:+@`。调用方提供标识，底座不读取源码仓库，也不验证来源声明的真实性。 |
 | `dylib.sha256` | 对应最终交付的动态库。安装时同时核对动态库内容和独立审核记录中的摘要。 |
 | `dylib.compatibility` | 包含目标平台 `target`、编译器 `rustc`，以及共享标准库 `std`、ABI 库 `abi`、SDK `sdk` 和示例契约库 `contract` 的摘要。`prepare --examples` 生成的 SDK 会附带契约库摘要，普通 `prepare` 生成的 SDK 将 `contract` 设为 `null`。仅编译时使用的入口宏不写入制品兼容字段。 |
 | `dylib.description` | 保留服务方法签名、依赖、事件和 Hook 等原始声明。目标机据此解析接口，核对清单的公开字段。 |

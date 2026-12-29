@@ -193,7 +193,7 @@ impl Host {
         let selected = self
             .active
             .iter()
-            .map(|(id, selected)| (*id, &selected.name))
+            .map(|(id, selected)| (*id, &selected.version.name))
             .collect::<BTreeMap<_, _>>();
         let ProcessTasks { threads, children } = process_tasks(Path::new("/proc"))?;
         let shared_workers = threads
@@ -261,6 +261,15 @@ impl Host {
                 super::Engine::Network(running) => running.retire(pool, instance).await,
                 _ => Err("retire requires a bridge export".into()),
             },
+            ["inspect", id] => Ok(serde_json::to_value(self.inspect(id)?)?),
+            ["plan", name] => Ok(serde_json::to_value(self.plan(name)?)?),
+            ["load", name, "--if-plan", token] => {
+                let result = self.load_if(name, token).await?;
+                // Do not make a successful publication depend on a subsequent
+                // procfs scan. Full host diagnostics remain available via status.
+                Ok(json!({"selected":result.selected, "replaced":result.replaced,
+                    "revision":result.revision, "current":self.active[result.selected].version}))
+            }
             ["load", name] => {
                 let result = self.load(name).await?;
                 let mut reply = json!({"replaced":result.replaced, "selected":result.selected, "state":self.diagnostics()?});

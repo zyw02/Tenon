@@ -3,6 +3,7 @@ mod control;
 mod network;
 pub(crate) mod profile;
 mod rules;
+pub(crate) mod updates;
 use dylib_loader::{
     Artifact, DylibLoader,
     services::{Contracts, Deployment, Description, Registered, Replacement},
@@ -21,11 +22,12 @@ use std::{
     },
     time::Duration,
 };
+use updates::{Candidate, ImageVersion};
 
 const LIMIT: Duration = Duration::from_secs(5);
 #[derive(Clone)]
 struct Selected {
-    name: String,
+    version: ImageVersion,
     image: Artifact,
     deployment: Arc<Deployment>,
     groups: Vec<GroupBinding>,
@@ -121,6 +123,7 @@ impl ProfileAssembly {
                 continue;
             }
             let approval = approved(directory, &entry.name)?;
+            let version = approval.version(&entry.name);
             let image = approval.artifact(directory, &entry.name, entry.config.as_ref())?;
             let discover = entry.grants(&approval).map(<[String]>::to_vec);
             let plugin = entry.resolve(&contracts, id, &approval)?;
@@ -148,7 +151,7 @@ impl ProfileAssembly {
             active.insert(
                 id,
                 Selected {
-                    name: entry.name.clone(),
+                    version,
                     image,
                     deployment,
                     groups: entry.groups.clone(),
@@ -238,6 +241,9 @@ pub struct Host {
     source: Option<PluginSource>,
     execution: Option<profile::Execution>,
     stopped: bool,
+    // Some in-place updates publish without changing the assembly revision.
+    // Discard all outstanding previews on either publication path.
+    plan_nonce: Option<[u8; 32]>,
     observed_cleanup_failure: AtomicU64,
     registered: BTreeMap<&'static str, Enrollment>,
     active: BTreeMap<&'static str, Selected>,
@@ -293,6 +299,7 @@ impl Host {
             source,
             execution,
             stopped: false,
+            plan_nonce: None,
             observed_cleanup_failure: AtomicU64::new(0),
             registered: BTreeMap::new(),
             active: BTreeMap::new(),
@@ -491,6 +498,7 @@ impl Host {
                 )
             })
         {
+            self.plan_nonce = None;
             self.active = next;
         }
         self.collect().await?;
@@ -579,79 +587,31 @@ impl Host {
     /// admit the plugin ID. A failed candidate is never used as a fallback.
     /// Await to completion: retirement errors may occur after publication.
     pub async fn load(&mut self, name: &str) -> Result<LoadResult> {
+        self.load_selected(name, None).await
+    }
+
+    async fn load_selected(&mut self, name: &str, token: Option<&str>) -> Result<LoadResult> {
         let activation: std::pin::Pin<Box<dyn Future<Output = Result<LoadResult>> + Send + '_>> =
-            Box::pin(self.select_image(name));
+            Box::pin(self.select_image(name, token));
         activation.await
     }
 
-    async fn select_image(&mut self, name: &str) -> Result<LoadResult> {
-        if self.stopped {
-            return Err("host already stopped".into());
-        }
-        let source = self
-            .source
-            .as_ref()
-            .ok_or("no plugin directory configured")?;
+    async fn select_image(&mut self, name: &str, token: Option<&str>) -> Result<LoadResult> {
+        let Candidate {
+            id,
+            approval,
+            row,
+            image,
+            owner,
+            force_activation,
+            ..
+        } = self.candidate(name, token)?;
         let scope = self.scope().to_owned();
-        let approval = approved(&source.directory, name)?;
-        let profile = Profile::read(&source.directory, &source.profile)?;
-        if self.execution != profile.execution {
-            return Err("execution budget changed, restart the host".into());
-        }
-        #[cfg(feature = "bridge")]
-        match (&self.kernel, &profile.bridge) {
-            (Engine::Network(runtime), Some(spec)) if spec == &runtime.grants.spec => (),
-            (Engine::Local(_), None) => (),
-            _ => return Err("bridge configuration changed; restart the host".into()),
-        }
-        let id = profile.slot(&approval.description.name)?;
-        let row = &profile.rows[id];
-        let image = approval.artifact(&source.directory, name, row.config.as_ref())?;
-        let discover = row.grants(&approval);
-        let owner = row.owner.as_deref().map(|v| profile.slot(v)).transpose()?;
-        #[cfg(feature = "bridge")]
-        let force_activation = match &self.kernel {
-            Engine::Network(runtime) => {
-                if runtime.grants.spec.activation_owner(id).is_some() {
-                    return Err("member-owned plugin requires its approved connection".into());
-                }
-                runtime.grants.check(id, row, &approval.description)?
-            }
-            Engine::Local(_) => false,
-        };
-        #[cfg(not(feature = "bridge"))]
-        let force_activation = false;
-        #[cfg(feature = "bridge")]
-        if let Engine::Network(running) = &self.kernel
-            && self.active.get(id).is_some_and(|selected| {
-                !selected.image.same_input(&image)
-                    || selected.groups != row.groups
-                    || selected.owner != owner
-            })
-        {
-            running.check_planned_plugin_change(id)?;
-        }
+        let version = approval.version(name);
         let mut staged = None;
         let mut first = None;
-        if let Some(existing) = self.registered.get(id) {
-            if existing.discover.as_deref() != discover {
-                return Err(
-                    "discovery grants changed; remove the plugin before reloading it".into(),
-                );
-            }
-            if approval.description != existing.description {
-                self.contracts
-                    .validate_replacement(id, approval.description)?;
-                return Err(
-                    "incompatible plugin interface; review the new declaration first".into(),
-                );
-            }
-            // An unchanged declaration may still hide a changed client type,
-            // even when the profile disables all undeclared service lookups.
-            existing
-                .registration
-                .validate_clients(approval.contracts.as_deref().unwrap_or_default())?;
-        } else {
+        if !self.registered.contains_key(id) {
+            let discover = row.grants(&approval);
             let catalog = self.contracts.staged();
             let plugin = row.resolve(&catalog, id, &approval)?;
             #[cfg(feature = "bridge")]
@@ -659,7 +619,7 @@ impl Host {
                 Engine::Network(runtime) => {
                     runtime
                         .grants
-                        .authorize(id, row, &approval.description, plugin)?
+                        .authorize(id, &row, &approval.description, plugin)?
                 }
                 Engine::Local(_) => plugin,
             };
@@ -703,7 +663,10 @@ impl Host {
             };
             match replacement {
                 Replacement::Applied(changed) => {
-                    selected.name = name.into();
+                    if !same_image || selected.version != version {
+                        self.plan_nonce = None;
+                    }
+                    selected.version = version;
                     selected.image = image;
                     self.collect().await?;
                     return Ok(LoadResult {
@@ -725,7 +688,7 @@ impl Host {
         next.insert(
             id,
             Selected {
-                name: name.into(),
+                version,
                 image,
                 deployment: Arc::new(deployment),
                 groups: row.groups.clone(),

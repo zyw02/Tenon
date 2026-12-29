@@ -56,7 +56,7 @@ DYLIB_FILES = (
     "examples/greeting-plugin/src/*.rs", "examples/greeting-plugin/tests/*.rs",
     "examples/dynamic-assembly/README.md", "examples/dynamic-assembly/*.rs",
     "examples/dynamic-assembly/profile.json", "examples/dynamic-assembly/commands.txt",
-    "host/Cargo.toml", "host/build.rs", "host/src/**/*.rs", "host/tests/*.rs",
+    "host/Cargo.toml", "host/build.rs", "host/src/**/*.rs", "host/tests/**/*.rs",
     # Cargo resolves optional path dependencies even for a local-only build.
     # The Rust-only kit needs the library and the host's integration target,
     # without the additional cross-language tools of --with-bridge.

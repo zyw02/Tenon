@@ -10,6 +10,7 @@ mod scaffold;
 
 use crate::{control, process};
 use plugin_host::{PluginSource, Result};
+use serde_json::{Value, json};
 use std::{
     env, fs,
     path::{Path, PathBuf},
@@ -22,33 +23,40 @@ fn usage() {
         r#"{BIN} <command> [options]
 
 Build in a trusted source workspace
-  new NAME                               create a Cargo plugin in plugins/NAME
+  new NAME [--dir DIR]                   create a Cargo plugin in DIR (default: plugins/NAME)
   dev NAME [--src FILE] [--config JSON] ...  watch and reload trusted plugins in one private host
                                             e.g. {BIN} dev reader memory
   prepare [--examples]                   create the runtime and SDK in target/{BIN}
+  export-runtime DIR                     write a new deployment directory without sources
   rebuild-host                           replace the executable only if the ABI matches
   sdk-id                                 print the local SDK compatibility ID
   build NAME [--src FILE] [--dist DIR]   compile a Rust file or Cargo.toml into dist/NAME
+    [--source-id ID]                      optional opaque source label bound to the image
   build NAME --standard [--dist DIR]     build the plugin shipped in the prepared kit
 
 Configure and install
   profile NAME [--file FILE]             show or import a profile for future loads
   check NAME --sha256 HASH [--dist DIR]  verify a reviewed package without loading it
   install NAME --sha256 HASH [--shared]  verify and install, optionally from --dist DIR
+    [--no-clobber]                        refuse an occupied artifact name
 
 Run
   serve                                  run in the foreground with local control
   console                                run with commands on stdin
   status | services | manifest NAME      inspect the running process
-  load NAME | remove ID                  activate, replace or withdraw a plugin
+  inspect ID                             selected image and installed versions for a slot
+  plan NAME                              preview a local approved image without starting it
+  load NAME [--if-plan TOKEN]            select a version, optionally matching a prior plan
+  remove ID                              withdraw a plugin
   retire POOL INSTANCE                   seal one handoff-enabled export and report bindings
   call SERVICE METHOD JSON               invoke a service
   stop                                   shut down the running process
 
 Use --profile NAME to select a profile (default: default).
 Use --plugins DIR to select a trusted plugin directory.
-For status, services, manifest, load, remove, call or stop, use --dev alone
+For status, services, manifest, inspect, plan, load, remove, call or stop, use --dev alone
 to target the only dev session started here with this SDK ({BIN} status --dev).
+Use --json on one-shot plugin commands for a single JSON result or error.
 Set PLUGIN_SDK_HOME to override the runtime directory.
 Install only audited local code. --shared requires additional review.
 With no arguments, start empty and wait for SIGINT or SIGTERM."#
@@ -104,7 +112,7 @@ fn home(preparing: bool) -> Result<PathBuf> {
     Ok(env::current_dir()?.join("target").join(BIN))
 }
 
-fn profile(directory: &Path, name: &str, file: Option<String>) -> Result<()> {
+fn profile(directory: &Path, name: &str, file: Option<String>) -> Result<Value> {
     let path = directory.join("profiles").join(name);
     if let Some(src) = file {
         let data = manifest::read(Path::new(&src))?;
@@ -118,11 +126,7 @@ fn profile(directory: &Path, name: &str, file: Option<String>) -> Result<()> {
         fs::create_dir_all(&path)?;
         fs::rename(source, path.join("profile.json"))?;
     }
-    println!(
-        "{}",
-        serde_json::to_string_pretty(&manifest::read(&path.join("profile.json"))?)?
-    );
-    Ok(())
+    manifest::read(&path.join("profile.json"))
 }
 
 fn ready_kit(home: &Path) -> Result<fs::File> {
@@ -193,7 +197,6 @@ pub(crate) fn run() -> Result<()> {
     }
     let home = home(command == "prepare")?;
     match command.as_str() {
-        "new" => return scaffold::create(args.name()?),
         "prepare" => {
             let examples = args.take("--examples");
             if !examples {
@@ -206,25 +209,144 @@ pub(crate) fn run() -> Result<()> {
             args.count(0)?;
             return compiler::rebuild(&home);
         }
+        "dev" => return dev::run(&home, args.0),
+        "serve" | "console" => {
+            let directory = args
+                .option("--plugins")?
+                .map(PathBuf::from)
+                .unwrap_or_else(|| home.join("plugins"));
+            let selected = args
+                .option("--profile")?
+                .unwrap_or_else(|| "default".into());
+            args.count(0)?;
+            if !PluginSource::valid_profile(&selected) {
+                return Err("invalid profile name".into());
+            }
+            let _kit = ready_kit(&home)?;
+            return process::Mode::from_profile(&directory, &selected, command == "console")?.run();
+        }
+        _ => (),
+    }
+    let mut diagnostics = args.take("--json").then(Vec::new);
+    let result = execute(&home, &command, args, diagnostics.as_mut());
+    if let Some(diagnostics) = diagnostics {
+        return match result {
+            Ok(value) => process::send(
+                json!({"command":command, "ok":true, "diagnostics":diagnostics, "result":value}),
+            ),
+            Err(e) => {
+                let code = control::error_code(e.as_ref()).unwrap_or_else(|| {
+                    if diagnostics.iter().any(|m| m["level"] == "error") {
+                        "compiler_error"
+                    } else {
+                        "command_failed"
+                    }
+                });
+                process::send(
+                    json!({"command":command, "ok":false, "diagnostics":diagnostics,
+                    "error":{"code":code,"message":e.to_string()}}),
+                )?;
+                Err(e)
+            }
+        };
+    }
+    let value = result?;
+    let field = |key: &str| value[key].as_str().ok_or("invalid command result");
+    match command.as_str() {
+        "new" => {
+            let name = field("name")?;
+            let dir = field("directory")?;
+            let src = if dir == format!("plugins/{name}") {
+                String::new()
+            } else {
+                format!(" --src '{}/Cargo.toml'", dir.replace('\'', "'\\''"))
+            };
+            println!(
+                "Created {dir}/src/lib.rs\n{BIN} dev {name}{src}\n{BIN} call {name} greet '\"Ada\"' --dev"
+            );
+        }
+        "sdk-id" => println!("{}", field("sdk_id")?),
+        "export-runtime" => println!("{}", field("directory")?),
+        "profile" => println!("{}", serde_json::to_string_pretty(&value)?),
+        "build" => {
+            println!(
+                "{}  SHA-256 {}\n{}",
+                field("image")?,
+                field("sha256")?,
+                field("manifest")?
+            );
+            if value["id"] != value["name"] {
+                eprintln!("built {} for plugin {}", field("name")?, field("id")?);
+            }
+        }
+        "check" | "install" => {
+            let action = if command == "install" {
+                "installed"
+            } else {
+                "verified"
+            };
+            println!(
+                "{action} {} (id: {}, profile: {})",
+                field("name")?,
+                field("id")?,
+                field("profile")?
+            );
+        }
+        _ if value.is_null() => (),
+        _ => return process::send(value),
+    }
+    Ok(())
+}
+
+fn execute(
+    home: &Path,
+    command: &str,
+    mut args: Args,
+    diagnostics: Option<&mut Vec<Value>>,
+) -> Result<Value> {
+    match command {
+        "new" => {
+            let dest = args.option("--dir")?;
+            let name = args.name()?;
+            let dir = dest
+                .map(PathBuf::from)
+                .unwrap_or_else(|| Path::new("plugins").join(name));
+            scaffold::create(name, &dir)?;
+            return Ok(json!({"name":name,"directory":dir}));
+        }
+        "export-runtime" => {
+            args.count(1)?;
+            let _kit = ready_kit(home)?;
+            let dest = Path::new(&args.0[0]);
+            let sdk = compiler::export_runtime(home, dest)?;
+            return Ok(json!({"directory":dest,"sdk_id":sdk}));
+        }
         "sdk-id" => {
             args.count(0)?;
-            println!("{}", compiler::id(&home)?);
-            return Ok(());
+            return Ok(json!({"sdk_id":compiler::id(home)?}));
         }
-        "dev" => return dev::run(&home, args.0),
         "build" => {
             let src = args.option("--src")?.map(PathBuf::from);
             let standard = args.take("--standard");
+            let label = args.option("--source-id")?;
             let dist = args.option("--dist")?.unwrap_or_else(|| "dist".into());
             let name = args.name()?;
-            let _kit = ready_kit(&home)?;
+            let _kit = ready_kit(home)?;
             let source = match (standard, src) {
                 (true, Some(_)) => return Err("--standard cannot be combined with --src".into()),
-                (true, None) => package::standard(&home, name)?,
+                (true, None) => package::standard(home, name)?,
                 (false, Some(src)) => src,
                 (false, None) => package::source(name)?,
             };
-            return package::build(&home, name, &source, Path::new(&dist));
+            return package::compile(
+                home,
+                name,
+                &source,
+                Path::new(&dist),
+                None,
+                label.as_deref(),
+                diagnostics,
+            );
         }
         _ => (),
     }
@@ -245,50 +367,49 @@ pub(crate) fn run() -> Result<()> {
     if !PluginSource::valid_profile(&selected) {
         return Err("invalid profile name".into());
     }
-    match command.as_str() {
+    match command {
         "check" | "install" => {
             let dist = args.option("--dist")?.unwrap_or_else(|| "dist".into());
             let sha = args
                 .option("--sha256")?
                 .ok_or("provide a reviewed digest with --sha256 HASH")?;
             let shared = command == "install" && args.take("--shared");
+            let no_clobber = command == "install" && args.take("--no-clobber");
             let name = args.name()?;
-            let _kit = ready_kit(&home)?;
+            let _kit = ready_kit(home)?;
             let install = command == "install";
-            let id = package::Admission {
-                home: &home,
+            package::Admission {
+                home,
                 dest: &directory,
                 profile: &selected,
                 dist: Path::new(&dist),
                 sha: &sha,
                 shared,
             }
-            .verify(name, install)?;
-            let action = if install { "installed" } else { "verified" };
-            println!("{action} {name} (id: {id}, profile: {selected})");
-            Ok(())
+            .verify(name, install, no_clobber)
         }
-        "serve" | "console" => {
-            args.count(0)?;
-            let _kit = ready_kit(&home)?;
-            process::Mode::from_profile(&directory, &selected, command == "console")?.run()
-        }
-        "status" | "services" | "stop" | "manifest" | "load" | "remove" | "call" | "retire" => {
+        "status" | "services" | "stop" | "manifest" | "inspect" | "plan" | "load" | "remove"
+        | "call" | "retire" => {
             let dev = args.take("--dev");
             if dev && (explicit_directory || explicit_profile) {
                 return Err("--dev cannot be combined with --plugins or --profile".into());
             }
-            let n = match command.as_str() {
-                "load" | "manifest" | "remove" => 1,
+            let guard = if command == "load" {
+                args.option("--if-plan")?
+            } else {
+                None
+            };
+            let n = match command {
+                "load" | "manifest" | "inspect" | "plan" | "remove" => 1,
                 "retire" => 2,
                 "call" => 3,
                 _ => 0,
             };
             args.count(n)?;
-            if matches!(command.as_str(), "load" | "manifest") {
+            if matches!(command, "load" | "manifest" | "plan") {
                 package::artifact(&args.0[0])?;
             }
-            let mut line = command;
+            let mut line = command.to_owned();
             if n == 3 {
                 let payload: serde_json::Value = serde_json::from_str(&args.0[2])?;
                 args.0[2] = serde_json::to_string(&payload)?;
@@ -300,14 +421,24 @@ pub(crate) fn run() -> Result<()> {
                 line.push(' ');
                 line.push_str(field);
             }
+            if let Some(token) = guard {
+                if token.len() != 64 || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    return Err("expected the token from kernel plan".into());
+                }
+                line.push_str(" --if-plan ");
+                line.push_str(&token);
+            }
             let directory = if dev {
-                dev::directory(&home)?
+                dev::directory(home)?
             } else {
                 directory
             };
             control::request(&directory, &selected, &line)
         }
-        _ if Path::new(&command).is_dir() && args.0.is_empty() => process::run(),
+        _ if diagnostics.is_none() && args.0.is_empty() && Path::new(command).is_dir() => {
+            process::run()?;
+            Ok(Value::Null)
+        }
         _ => Err(format!("unknown command {command}, see {BIN} --help").into()),
     }
 }

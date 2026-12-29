@@ -1,5 +1,8 @@
 //! Ordinary tests only need the CLI. The dynamic library suite also runs
 //! the ignored tests with a prepared SDK and a compiler on PATH.
+#[path = "commands/updates.rs"]
+mod updates;
+
 use serde_json::Value;
 use std::{
     fs,

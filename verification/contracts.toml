@@ -264,6 +264,17 @@ proofs = ["retire: reopen on a delayed receipt",
           "retire: ignore draining bindings",
           "retire: ignore pending transfers"]
 
+[contract.plugin_update]
+# Conditional operator loads must match both a live selection generation and
+# the approved inputs. The CLI tests exercise real A -> B -> A and restart.
+requirements = [1, 4, 5, 7, 11]
+paths = ["host/src/runtime/updates.rs", "host/src/runtime/rules.rs", "host/src/runtime.rs",
+         "host/src/runtime/profile.rs", "host/src/runtime/control.rs", "host/src/control.rs",
+         "host/src/cli/*", "host/tests/commands/updates.rs"]
+proofs = ["profile: accept a plan after its generation ended",
+          "profile: accept changed plan inputs"]
+models = ["SlotReplacement"]
+
 [contract.delivery]
 requirements = [1, 4, 5, 9, 11]
 paths = ["host/*", "sdk/*", "examples/*", "docs/ctx-sdk/*", "tools/check_dylib.py",

@@ -29,6 +29,42 @@ impl Stage {
             }
         }
     }
+
+    /// Stage next to a *new* destination, including a bare relative name.
+    pub fn for_new_dir(dest: &Path) -> Result<Self> {
+        if dest.file_name().is_none() {
+            return Err("expected a new directory name".into());
+        }
+        let parent = dest.parent().filter(|p| !p.as_os_str().is_empty());
+        Self::new(parent.unwrap_or(Path::new(".")))
+    }
+
+    /// Publish a complete directory without replacing even an empty directory
+    /// or a dangling symlink created by a concurrent, non-cooperating caller.
+    pub fn publish_new(self, dest: &Path) -> Result<()> {
+        use std::{ffi::CString, os::unix::ffi::OsStrExt};
+        let src = CString::new(self.0.as_os_str().as_bytes())?;
+        let dst = CString::new(dest.as_os_str().as_bytes())?;
+        // SAFETY: both NUL-terminated buffers live until renameat2 returns.
+        if unsafe {
+            libc::renameat2(
+                libc::AT_FDCWD,
+                src.as_ptr(),
+                libc::AT_FDCWD,
+                dst.as_ptr(),
+                libc::RENAME_NOREPLACE,
+            )
+        } != 0
+        {
+            return Err(format!(
+                "cannot create {}: {}",
+                dest.display(),
+                std::io::Error::last_os_error()
+            )
+            .into());
+        }
+        Ok(())
+    }
 }
 
 impl Drop for Stage {

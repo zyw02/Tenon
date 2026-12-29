@@ -1,0 +1,340 @@
+//! Drive the public CLI from a standalone Cargo project. Deployment subprocesses
+//! run without a compiler, a source checkout, a Python interpreter or a PATH.
+use super::*;
+use serde_json::json;
+
+fn response(cmd: &mut Command, args: &[&str], success: bool) -> Value {
+    let out = cmd.args(args).arg("--json").output().unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    let doc: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| {
+        panic!(
+            "{args:?}: {e}: {} {err}",
+            String::from_utf8_lossy(&out.stdout)
+        )
+    });
+    assert_eq!(out.status.success(), success, "{args:?}: {doc} {err}");
+    assert_eq!(doc["ok"], success);
+    assert_eq!(doc["command"], args[0]);
+    assert!(doc["diagnostics"].is_array());
+    if !success {
+        assert!(doc["error"]["code"].is_string());
+        assert!(doc["error"]["message"].is_string());
+    }
+    doc
+}
+
+#[test]
+fn standalone_scaffold_uses_an_explicit_root_and_never_replaces_it() {
+    let root =
+        Workspace(std::env::temp_dir().join(format!("external project {}", std::process::id())));
+    fs::create_dir(&root.0).unwrap();
+    let args = ["new", "widget", "--dir", "team/plugin"];
+    let created = response(&mut cli(&root.0), &args, true);
+    assert_eq!(created["result"]["directory"], "team/plugin");
+    let dir = root.0.join("team/plugin");
+    assert!(dir.join(".sdk/build.rs").is_file());
+    assert!(!root.0.join("plugins").exists());
+    assert!(!dir.join(".git").exists());
+    fs::write(dir.join("src/lib.rs"), "local edits").unwrap();
+    response(&mut cli(&root.0), &args, false);
+    assert_eq!(
+        fs::read_to_string(dir.join("src/lib.rs")).unwrap(),
+        "local edits"
+    );
+    fs::create_dir(root.0.join("empty")).unwrap();
+    response(
+        &mut cli(&root.0),
+        &["new", "widget", "--dir", "empty"],
+        false,
+    );
+    assert_eq!(fs::read_dir(root.0.join("empty")).unwrap().count(), 0);
+    std::os::unix::fs::symlink("missing", root.0.join("dangling")).unwrap();
+    response(
+        &mut cli(&root.0),
+        &["new", "widget", "--dir", "dangling"],
+        false,
+    );
+    assert!(root.0.join("dangling").is_symlink());
+}
+
+#[test]
+#[ignore = "requires PLUGIN_SDK_HOME from kernel prepare and Cargo on PATH"]
+fn separate_workspace_updates_are_bound_to_the_reviewed_artifact_and_live_selection() {
+    let work = Workspace(std::env::temp_dir().join(format!("updates {}", std::process::id())));
+    let dir = &work.0;
+    fs::create_dir(dir).unwrap();
+    let build = |args: &[&str], ok| response(prepared_kernel().current_dir(dir), args, ok);
+    let sdk = build(&["sdk-id"], true)["result"]["sdk_id"].clone();
+    build(&["new", "widget", "--dir", "upstream"], true);
+    let src = dir.join("upstream/src/lib.rs");
+    let code = fs::read_to_string(&src).unwrap();
+    let dist = dir.join("dist");
+    let compile = |name: &str, revision: &str| {
+        build(
+            &[
+                "build",
+                name,
+                "--src",
+                "upstream/Cargo.toml",
+                "--source-id",
+                revision,
+            ],
+            true,
+        )["result"]
+            .clone()
+    };
+    let a = compile("widget-a", "revision-1");
+    assert_eq!(a["source_id"], "revision-1");
+    fs::write(&src, code.replace("Hello", "Greetings")).unwrap();
+    let b = compile("widget-b", "revision-2");
+    assert_ne!(a["sha256"], b["sha256"]);
+    // A different approved build can reuse the same name in legacy installs.
+    // Its source identity must not be attributed to an already running image.
+    let alternate = build(
+        &[
+            "build",
+            "widget-b",
+            "--src",
+            "upstream/Cargo.toml",
+            "--source-id",
+            "revision-alternate",
+            "--dist",
+            "alternate",
+        ],
+        true,
+    )["result"]
+        .clone();
+    assert_ne!(alternate["sha256"], b["sha256"]);
+    fs::write(&src, code.replace("fn greet", "fn hello")).unwrap();
+    let incompatible = compile("widget-new-api", "revision-3");
+    let broken = "pub fn broken() { let _: i32 = true; }";
+    for input in ["upstream/Cargo.toml", "single.rs"] {
+        fs::write(
+            if input.starts_with("upstream") {
+                src.clone()
+            } else {
+                dir.join(input)
+            },
+            broken,
+        )
+        .unwrap();
+        let fail = build(&["build", "widget-b", "--src", input], false);
+        assert_eq!(fail["error"]["code"], "compiler_error");
+        assert!(
+            fail["diagnostics"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|m| m["code"]["code"] == "E0308" && m["spans"][0]["line_start"] == 1),
+            "{fail}"
+        );
+    }
+    fs::rename(dir.join("upstream"), dir.join("offline")).unwrap();
+    let exported = build(&["export-runtime", "deployment"], true);
+    assert_eq!(exported["result"]["sdk_id"], sdk);
+    build(&["export-runtime", "deployment"], false);
+    let runtime = dir.join("deployment");
+    for excluded in [
+        "metadata",
+        "standard",
+        "profiles",
+        "plugins/profiles",
+        "src",
+    ] {
+        assert!(!runtime.join(excluded).exists());
+    }
+    assert!(
+        fs::read_dir(runtime.join("plugins"))
+            .unwrap()
+            .next()
+            .is_none()
+    );
+    let executable = runtime.join("kernel");
+    let command = || {
+        let mut cmd = Command::new(&executable);
+        cmd.env_clear().env("PATH", "").current_dir(&runtime);
+        cmd
+    };
+    let exec = |args: &[&str]| response(&mut command(), args, true)["result"].clone();
+    let reject = |args: &[&str]| response(&mut command(), args, false)["error"].clone();
+    assert_eq!(exec(&["sdk-id"])["sdk_id"], sdk);
+    let profile = |disabled: bool| {
+        fs::write(
+            runtime.join("config"),
+            json!([{"id":"widget","name":"widget-a","disabled":disabled,"discover":[]}])
+                .to_string(),
+        )
+        .unwrap();
+        exec(&["profile", "default", "--file", "config"]);
+    };
+    profile(false);
+    let incoming = dist.to_str().unwrap();
+    let install = |v: &Value| {
+        let name = v["name"].as_str().unwrap();
+        let sha = v["sha256"].as_str().unwrap();
+        let checked = exec(&["check", name, "--dist", incoming, "--sha256", sha]);
+        assert_eq!(checked["source_id"], v["source_id"]);
+        exec(&[
+            "install",
+            name,
+            "--dist",
+            incoming,
+            "--sha256",
+            sha,
+            "--no-clobber",
+        ])
+    };
+    let manifest = dist.join("widget-b/plugin.json");
+    let saved = fs::read(&manifest).unwrap();
+    let mut edited: Value = serde_json::from_slice(&saved).unwrap();
+    edited["dylib"]["sourceId"] = json!("revision-edited");
+    fs::write(&manifest, edited.to_string()).unwrap();
+    reject(&[
+        "install",
+        "widget-b",
+        "--dist",
+        incoming,
+        "--sha256",
+        b["sha256"].as_str().unwrap(),
+    ]);
+    fs::write(manifest, saved).unwrap();
+    for version in [&a, &b, &incompatible] {
+        assert_eq!(install(version)["installed"], true);
+    }
+    reject(&[
+        "install",
+        "widget-b",
+        "--dist",
+        incoming,
+        "--sha256",
+        b["sha256"].as_str().unwrap(),
+        "--no-clobber",
+    ]);
+    let plugins = runtime.join("plugins");
+    let start = || start_with(command(), &plugins, "default");
+    let mut host = start();
+    let inspect = || exec(&["inspect", "widget"]);
+    let call = || exec(&["call", "widget", "greet", r#""Ada""#])["result"].clone();
+    let plan = |name: &str| exec(&["plan", name]);
+    let load =
+        |name: &str, p: &Value| exec(&["load", name, "--if-plan", p["token"].as_str().unwrap()]);
+    let stale = |name: &str, p: &Value| {
+        assert_eq!(
+            reject(&["load", name, "--if-plan", p["token"].as_str().unwrap()])["code"],
+            "stale_plan"
+        )
+    };
+    assert_eq!(call(), "Hello, Ada!");
+    assert_eq!(inspect()["versions"].as_array().unwrap().len(), 3);
+    assert_eq!(inspect()["current"]["source_id"], "revision-1");
+    reject(&["plan", "widget-new-api"]);
+    let before = plan("widget-b");
+    assert_eq!(before["current"]["sha256"], a["sha256"]);
+    assert_eq!(before["candidate"]["sha256"], b["sha256"]);
+    assert_eq!(before["action"], "replace");
+    assert_eq!(call(), "Hello, Ada!");
+    stale("widget-a", &before);
+    let widget = plugins.join("widget-b.so");
+    let original = fs::read(&widget).unwrap();
+    fs::write(&widget, b"truncated").unwrap();
+    reject(&["plan", "widget-b"]);
+    reject(&[
+        "load",
+        "widget-b",
+        "--if-plan",
+        before["token"].as_str().unwrap(),
+    ]);
+    assert_eq!(call(), "Hello, Ada!");
+    fs::write(widget, original).unwrap();
+    profile(true);
+    stale("widget-b", &before);
+    // Revocation applies to future loads. An operator must still be able to
+    // identify an already selected image while preparing to withdraw it.
+    fs::write(runtime.join("config"), "[]").unwrap();
+    exec(&["profile", "default", "--file", "config"]);
+    assert_eq!(inspect()["current"]["sha256"], a["sha256"]);
+    assert!(inspect()["startup"].is_null());
+    reject(&["inspect", "unknown"]);
+    reject(&["plan", "widget-b"]);
+    stale("widget-b", &before);
+    profile(false);
+    let race = plan("widget-b");
+    let child = command()
+        .args([
+            "load",
+            "widget-b",
+            "--if-plan",
+            race["token"].as_str().unwrap(),
+            "--json",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let other = command()
+        .args([
+            "load",
+            "widget-b",
+            "--if-plan",
+            race["token"].as_str().unwrap(),
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    let first = child.wait_with_output().unwrap();
+    assert_ne!(first.status.success(), other.status.success());
+    for result in [first, other] {
+        let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+        if result.status.success() {
+            assert_eq!(report["result"]["current"]["sha256"], b["sha256"]);
+        } else {
+            assert_eq!(report["error"]["code"], "stale_plan");
+        }
+    }
+    assert_eq!(call(), "Greetings, Ada!");
+    assert_eq!(inspect()["startup"], "widget-a");
+    let same = plan("widget-b");
+    assert_eq!(same["action"], "unchanged");
+    assert_eq!(load("widget-b", &same)["replaced"], false);
+    assert_eq!(plan("widget-b")["token"], same["token"]);
+    exec(&[
+        "install",
+        "widget-b",
+        "--dist",
+        dir.join("alternate").to_str().unwrap(),
+        "--sha256",
+        alternate["sha256"].as_str().unwrap(),
+    ]);
+    stale("widget-b", &same);
+    let changed = plan("widget-b");
+    assert_eq!(inspect()["current"]["source_id"], "revision-2");
+    assert_eq!(changed["candidate"]["source_id"], "revision-alternate");
+    assert_eq!(changed["action"], "replace");
+    let back = plan("widget-a");
+    load("widget-a", &back);
+    assert_eq!(call(), "Hello, Ada!");
+    stale("widget-b", &race); // A -> B -> A must not resurrect old plans.
+    let reload = plan("widget-b");
+    exec(&["remove", "widget"]);
+    assert!(inspect()["current"].is_null());
+    stale("widget-b", &reload);
+    let unloaded = plan("widget-a");
+    assert_eq!(unloaded["action"], "load");
+    load("widget-a", &unloaded);
+    let prior_boot = plan("widget-b");
+    exec(&["stop"]);
+    assert!(host.0.wait().unwrap().success());
+    let mut host = start();
+    stale("widget-b", &prior_boot);
+    assert_eq!(call(), "Hello, Ada!");
+    // The legacy unconditional command also invalidates outstanding plans.
+    let before_legacy = plan("widget-a");
+    exec(&["load", "widget-b"]);
+    stale("widget-a", &before_legacy);
+    assert_eq!(call(), "Greetings, Ada!");
+    let status = exec(&["status"]);
+    assert_eq!(status["mapped"].as_array().unwrap().len(), 1);
+    assert_eq!(status["unmapped"], 1);
+    exec(&["stop"]);
+    assert!(host.0.wait().unwrap().success());
+}

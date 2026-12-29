@@ -22,5 +22,7 @@ mod runtime;
 pub use dylib_loader::services::{Contracts, Shape as ServiceDescription};
 pub use plugin_sdk::Result;
 pub use runtime::{
-    Host, HostStartup, HostStatus, LoadResult, ProfileAssembly, profile::PluginSource,
+    Host, HostStartup, HostStatus, LoadResult, ProfileAssembly,
+    profile::PluginSource,
+    updates::{ImageVersion, Inspection, LoadPlan, PublishedLoadError, StalePlan},
 };
