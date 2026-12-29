@@ -29,6 +29,21 @@ use crate::{
 
 pub const DEFAULT_SCOPE: &str = "adapter.dsh.sdk-minimal";
 pub const DEFAULT_CALL_TIMEOUT: Duration = Duration::from_secs(30);
+/// Test-only native Web Agent driver. It is not a production forwarding API.
+pub const WEB_AGENT_TEST_CONTRACT: &str = "adapter.dsh.test.webAgent";
+
+pub fn web_agent_test_contract() -> Contract {
+    Contract::new(
+        WEB_AGENT_TEST_CONTRACT,
+        "1",
+        vec![
+            Method::new("run", false),
+            Method::new("dispose", false),
+            Method::new("describe", false),
+        ],
+    )
+}
+
 pub type DshResult<T> = std::result::Result<T, plugin_sdk::ComponentError>;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -37,6 +52,7 @@ pub enum SplitComponent {
     ToolBashPersistent,
     FsLocal,
     ToolRegistryNative,
+    ToolRegistryNativeWeb,
 }
 
 impl SplitComponent {
@@ -62,7 +78,7 @@ impl SplitComponent {
                     )
             }
             Self::FsLocal => direction == MirrorDirection::ToB && service == MirrorService::Fs,
-            Self::ToolRegistryNative => {
+            Self::ToolRegistryNative | Self::ToolRegistryNativeWeb => {
                 direction == MirrorDirection::ToA && service == MirrorService::ToolRoot
             }
         }
@@ -78,6 +94,7 @@ impl SplitComponent {
             Self::ToolBashPersistent => crate::tool_bash::mount(worker, timeout).await,
             Self::FsLocal => crate::fs_local::mount(worker, timeout).await,
             Self::ToolRegistryNative => crate::tool_registry::mount(worker, timeout).await,
+            Self::ToolRegistryNativeWeb => crate::tool_registry::mount_web(worker, timeout).await,
         }
     }
 
@@ -90,7 +107,9 @@ impl SplitComponent {
             Self::ToolFs => crate::tool_fs::unmount(worker, timeout).await,
             Self::ToolBashPersistent => crate::tool_bash::unmount(worker, timeout).await,
             Self::FsLocal => crate::fs_local::unmount(worker, timeout).await,
-            Self::ToolRegistryNative => crate::tool_registry::unmount(worker, timeout).await,
+            Self::ToolRegistryNative | Self::ToolRegistryNativeWeb => {
+                crate::tool_registry::unmount(worker, timeout).await
+            }
         }
     }
 }
@@ -352,6 +371,11 @@ impl DshHost {
                 ],
             ),
         )?;
+        interop.bind_remote(
+            provider_id.clone(),
+            provider_id.clone(),
+            web_agent_test_contract(),
+        )?;
 
         // Flush only after every binding exists. Reports are full snapshots of
         // actual ACTIVE native services, never declarations from a config file.
@@ -598,25 +622,10 @@ impl DshHost {
                 )));
             }
         }
-        for direction in [MirrorDirection::ToA, MirrorDirection::ToB] {
-            match self
-                .kernel
-                .set_target_async(&self.mirror.scope(direction), Target::default())
-                .await
-            {
-                Ok(report) => {
-                    if failure.is_none() {
-                        failure = startup_failure(&report).map(|message| {
-                            Box::new(std::io::Error::other(message)) as plugin_sdk::ComponentError
-                        });
-                    }
-                }
-                Err(error) => {
-                    if failure.is_none() {
-                        failure = Some(Box::new(error) as plugin_sdk::ComponentError);
-                    }
-                }
-            }
+        if let Some(error) = self.mirror.withdraw_targets_for_shutdown().await
+            && failure.is_none()
+        {
+            failure = Some(error);
         }
         self.kernel.collect_retired_async().await;
         if let Err(error) = self.interop.shutdown().await
@@ -686,5 +695,20 @@ mod tests {
             .startup_failures
             .insert("adapter.dsh.tool-fs", "boom".into());
         assert!(ensure_mounted(&report).is_err());
+    }
+
+    #[test]
+    fn web_tool_registry_selector_has_only_root_to_a_authorization() {
+        for service in MirrorService::ALL {
+            assert_eq!(
+                SplitComponent::ToolRegistryNativeWeb.allows(MirrorDirection::ToA, service),
+                SplitComponent::ToolRegistryNative.allows(MirrorDirection::ToA, service),
+            );
+            assert!(!SplitComponent::ToolRegistryNativeWeb.allows(MirrorDirection::ToB, service));
+        }
+        assert!(
+            SplitComponent::ToolRegistryNativeWeb
+                .allows(MirrorDirection::ToA, MirrorService::ToolRoot,)
+        );
     }
 }

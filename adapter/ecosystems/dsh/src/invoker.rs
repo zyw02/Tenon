@@ -38,10 +38,74 @@ fn failure(code: &str, message: impl Into<String>) -> InteropError {
     InteropError::new(code, message)
 }
 
+fn call_error(error: kernel::CallError) -> InteropError {
+    use kernel::{CallError, ScheduleError};
+    match error {
+        CallError::Retired => failure("binding_retired", "kernel assembly is retired"),
+        CallError::OutsideService => failure(
+            "dependency_unavailable",
+            "no service is receiving this invocation",
+        ),
+        CallError::Withdrawn(component) => failure(
+            "binding_retired",
+            format!("component {component} was withdrawn"),
+        ),
+        CallError::Unavailable(service) => failure(
+            "dependency_unavailable",
+            format!("service {service} is unavailable"),
+        ),
+        CallError::InterfaceMismatch(service) => failure(
+            "unsupported",
+            format!("different Rust contract for {service}"),
+        ),
+        CallError::UndeclaredDependency { component, service } => failure(
+            "dependency_unavailable",
+            format!("{component} did not declare dependency {service}"),
+        ),
+        CallError::NamedService { name, error } => {
+            let mapped = call_error(*error);
+            failure(
+                mapped.code(),
+                format!("{} (service name {name})", mapped.message()),
+            )
+        }
+        CallError::ScopeCallLimit(limit) => failure(
+            "queue_full",
+            format!("the scope reached its concurrent service call limit of {limit}"),
+        ),
+        CallError::KernelCallLimit(limit) => failure(
+            "queue_full",
+            format!("the kernel reached its concurrent service call limit of {limit}"),
+        ),
+        CallError::Scheduling(error) => match error {
+            ScheduleError::WouldDeadlock => failure("would_deadlock", "scheduling would deadlock"),
+            ScheduleError::DeadlineExceeded => {
+                failure("deadline_exceeded", "schedule deadline exceeded")
+            }
+            ScheduleError::Cancelled => failure("cancelled", "schedule cancelled"),
+            ScheduleError::PermissionDenied => {
+                failure("permission_denied", "schedule permission denied")
+            }
+            ScheduleError::QueueFull | ScheduleError::Busy => {
+                failure("queue_full", "schedule queue is full")
+            }
+            ScheduleError::Unsupported => failure("unsupported", "unsupported schedule operation"),
+            ScheduleError::InvalidConfiguration => {
+                failure("invalid_request", "invalid schedule configuration")
+            }
+            other => failure("internal", other.to_string()),
+        },
+        other => failure("internal", other.to_string()),
+    }
+}
+
 fn component(error: ComponentError) -> InteropError {
     match error.downcast::<InteropError>() {
         Ok(error) => *error,
-        Err(error) => failure("internal", error.to_string()),
+        Err(error) => match error.downcast::<kernel::CallError>() {
+            Ok(error) => call_error(*error),
+            Err(error) => failure("internal", error.to_string()),
+        },
     }
 }
 
@@ -296,5 +360,60 @@ impl ContractInvoker for KernelInvoker {
                 _ => Err(failure("unsupported", "unknown DSH contract method")),
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mapped(error: kernel::CallError) -> InteropError {
+        component(Box::new(error))
+    }
+
+    #[test]
+    fn kernel_call_errors_map_to_stable_protocol_codes() {
+        assert_eq!(mapped(kernel::CallError::Retired).code(), "binding_retired");
+        assert_eq!(
+            mapped(kernel::CallError::Unavailable(kernel::ServiceId {
+                name: "dsh.fs",
+                major: 1,
+            }))
+            .code(),
+            "dependency_unavailable"
+        );
+        assert_eq!(
+            mapped(kernel::CallError::Scheduling(
+                kernel::ScheduleError::WouldDeadlock
+            ))
+            .code(),
+            "would_deadlock"
+        );
+        assert_eq!(
+            mapped(kernel::CallError::Scheduling(
+                kernel::ScheduleError::DeadlineExceeded
+            ))
+            .code(),
+            "deadline_exceeded"
+        );
+        assert_eq!(
+            mapped(kernel::CallError::Scheduling(
+                kernel::ScheduleError::QueueFull
+            ))
+            .code(),
+            "queue_full"
+        );
+        assert_eq!(
+            mapped(kernel::CallError::NamedService {
+                name: "dsh.fs",
+                error: Box::new(kernel::CallError::Retired),
+            })
+            .code(),
+            "binding_retired"
+        );
+        assert_eq!(
+            mapped(kernel::CallError::AsyncTaskExecutorUnavailable).code(),
+            "internal"
+        );
     }
 }

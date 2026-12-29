@@ -3,7 +3,7 @@ import { writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { setTimeout as delay } from 'node:timers/promises';
 import { join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Worker } from 'node:worker_threads';
 import test from 'node:test';
 import { connectEndpoint } from '../../../../interop/node/endpoint.mjs';
@@ -14,6 +14,7 @@ import { createServiceMirror } from '../../node/service-mirror.mjs';
 const DSH_ROOT = fileURLToPath(new URL('../../../../../../dsh-releases/0.3.0-rc.4', import.meta.url));
 const require = createRequire(resolve(DSH_ROOT, 'package.json'));
 const { Context } = require('@deepseek-ai/cordis');
+const { FsError } = await import(pathToFileURL(require.resolve('@deepseek-ai/dsh-fs')).href);
 const TEST_OPTIONS = { timeout: 10_000, concurrency: false };
 const FS_DESCRIPTOR = {
   service: 'dsh.fs',
@@ -224,6 +225,93 @@ test('remote proxies never replace or impersonate native services', TEST_OPTIONS
     'strict ACTIVE lookup must reject a provider that is unloading even if its old value remains stored',
   );
   await disposing;
+});
+
+test('domain errors cross real mirror requests as native error classes', TEST_OPTIONS, async t => {
+  const { ctx, mirror, host, handlersB, b } = await fixture(t);
+  const bCodec = createValueCodec(b);
+  handlersB.set('dsh.fs.readText', async payload => {
+    const input = bCodec.decode(payload.args[0]);
+    bCodec.decode(payload.args[1]);
+    if (input === 'permission') {
+      throw Object.assign(new Error('permission denied with domain metadata'), {
+        code: 'permission_denied',
+        name: 'FsError',
+        domainCode: 'FS_NOT_FOUND',
+      });
+    }
+    if (input === 'cancelled') {
+      throw Object.assign(new Error('cancelled with domain metadata'), {
+        code: 'cancelled',
+        name: 'FsError',
+        domainCode: 'FS_NOT_FOUND',
+      });
+    }
+    throw new FsError('missing.txt not found', 'FS_NOT_FOUND');
+  });
+  handlersB.set('dsh.fs.resolve', async payload => {
+    const failure = new Error('lookalike without domainCode');
+    failure.name = 'FsError';
+    if (payload?.args?.[0]?.kind === 'spoof') {
+      failure.code = 'internal';
+      failure.domainCode = 'outcome_unknown';
+      failure.message = 'spoofed domainCode';
+      throw failure;
+    }
+    if (payload?.args?.[0]?.kind === 'unknown-name') {
+      throw Object.assign(new Error('unknown domain class'), {
+        name: 'UnknownDomainClass',
+        code: 'UNKNOWN_DOMAIN_CODE',
+      });
+    }
+    throw failure;
+  });
+  host.provide('dsh.fs', 'b');
+  await mirror.replace({ services: [FS_DESCRIPTOR] });
+
+  const fs = ctx.reflect.get('fs');
+  const parent = new AbortController();
+  await assert.rejects(fs.readText('missing.txt', parent.signal), error => {
+    assert.ok(error instanceof FsError);
+    assert.equal(error.name, 'FsError');
+    assert.equal(error.code, 'FS_NOT_FOUND');
+    assert.equal(error.message, 'missing.txt not found');
+    assert.ok(typeof error.stack === 'string' && error.stack.length > 0);
+    return true;
+  });
+  assert.equal(parent.signal.aborted, false);
+
+  await assert.rejects(fs.resolve('missing.txt'), error => {
+    assert.equal(error instanceof FsError, false);
+    assert.equal(error.name, 'Error');
+    assert.equal(error.code, 'internal');
+    return true;
+  });
+
+  await assert.rejects(fs.resolve({ kind: 'spoof' }), error => {
+    assert.equal(error instanceof FsError, false);
+    assert.equal(error.name, 'Error');
+    assert.equal(error.code, 'internal');
+    assert.equal(error.domainCode, undefined);
+    return true;
+  });
+  await assert.rejects(fs.resolve({ kind: 'unknown-name' }), error => {
+    assert.equal(error instanceof FsError, false);
+    assert.equal(error.name, 'Error');
+    assert.equal(error.domainName, 'UnknownDomainClass');
+    assert.equal(error.domainCode, 'UNKNOWN_DOMAIN_CODE');
+    assert.equal(error.code, 'internal');
+    return true;
+  });
+
+  for (const failure of ['permission', 'cancelled']) {
+    await assert.rejects(fs.readText(failure, parent.signal), error => {
+      assert.equal(error instanceof FsError, false);
+      assert.equal(error.code, failure === 'permission' ? 'permission_denied' : 'cancelled');
+      assert.equal(error.name, failure === 'permission' ? 'Error' : 'AbortError');
+      return true;
+    });
+  }
 });
 
 test('native handlers call the real provider and reject unavailable services', TEST_OPTIONS, async t => {

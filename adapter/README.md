@@ -10,7 +10,7 @@ kernel's default build and adds no host `main.rs`.
 Rust DshHost + Kernel + interop supervisor
        │ contract calls / references / cancellation / epochs
        ├── UDS control + sync ── A: native Cordis + original tool + mirrored proxies
-       └── UDS control + sync ── B: official dsh --profile sdk-minimal
+       └── UDS control + sync ── B: official dsh --profile sdk-minimal | web
                                    + native service mirror + scripted or live model
 ```
 
@@ -50,7 +50,10 @@ Rust DshHost + Kernel + interop supervisor
   keep any still-provided proxy tracked on cleanup or rollback failure for a
   real retry, removing only records whose disposal and withdrawal are both
   confirmed.
-- B stdin/stdout remains native SDK JSON-RPC. Interop frames never use it.
+- For sdk-minimal, B stdin/stdout remains native SDK JSON-RPC and interop
+  frames never use it. The Web profile has no SDK stdio server; its tests use
+  a dedicated B-side native Agent driver over interop and leave Web stdout
+  unused rather than pretending it is JSON-RPC.
 
 The adapter leaf protocol is not the kernel bridge protocol, S3, or Rutis
 protocol 5. It fills the existing Cordis bridge's documented JS object-reference
@@ -124,6 +127,35 @@ disposers synchronous while tool execution stays asynchronous. B preserves
 exact ToolDefinition identity through its native registrations view; tests
 cover real model enumeration/execution, restart, forged references, and cleanup.
 
+The `web-tool-fs` integration boots the official `--profile web`, whose two
+bundles are `dsh-base` followed by `dsh-web-app`. Both native and split runs
+remove only `tool-fs` from the generated standard-preset overlay so the
+comparison uses the same root registration seam. The native baseline enables
+the original read-only component in B; the split disables it in B and mounts
+it only in A. The complete remaining Web host and preset stay native in B.
+Assertions require `profile=web`, active `webApp`/`webServer`, the standard
+preset, and other preset tools alongside exactly one `read` tool.
+
+The `web-tool-registry-native` integration splits only the unfiltered Web
+root registry. Native B runs the official Web profile with the root row
+enabled; split B disables only that root and A mounts the original
+`tool-registry-native` with `allow` omitted. The standard preset remains
+untouched, so `read`, `bash`, `web_fetch`, and the rest of the native catalog
+stay visible. Tests cover config admission, out-of-contract and forged root
+rejection, B restart and stale epochs, root withdrawal/remount, and real
+DeepSeek execution. This does not claim preset-scoped root migration or other
+filter combinations.
+
+Web has no SDK stdio entry point, so a test-only B fixture drives the public
+`ctx.agents.create` / `followup` / `whenIdle` API and returns native Session
+events through a dedicated test contract. It is not a production transport or
+an A-side support plugin. Offline coverage includes an actual in-flight
+`fs.readText`, B termination, A's native `PENDING` state, restart with a new
+epoch, and another successful read. The live case repeats native, split, and
+post-restart split turns with DeepSeek. Only these Web text-read and unfiltered
+native tool-root paths are covered; see
+[Web profile verification](docs/web-profile-verification.md).
+
 `AIOS_DSH_TEST_STOP_BEFORE_READ`,
 `AIOS_DSH_TEST_STOP_BEFORE_TERMINAL_SEND`,
 `AIOS_DSH_TEST_CLOSE_ENDPOINT_FLAG`, and
@@ -161,6 +193,10 @@ cargo test --manifest-path adapter/ecosystems/dsh/Cargo.toml \
   --test sdk-minimal-tool-registry-native real_deepseek_native_and_split_tool_root_read -- --ignored
 cargo test --manifest-path adapter/ecosystems/dsh/Cargo.toml \
   --test sdk-minimal-read-image real_deepseek_native_read_image -- --ignored
+cargo test --manifest-path adapter/ecosystems/dsh/Cargo.toml \
+  --test web-tool-fs real_deepseek_web_native_and_split_read -- --ignored
+cargo test --manifest-path adapter/ecosystems/dsh/Cargo.toml \
+  --test web-tool-registry-native real_deepseek_web_native_and_split_tool_root -- --ignored
 cargo test --manifest-path adapter/ecosystems/openclaw/Cargo.toml \
   --test correlation-id-generator real_deepseek_calls_original_openclaw_tool -- --ignored
 cargo test --manifest-path adapter/ecosystems/claude-code/Cargo.toml \
@@ -216,12 +252,17 @@ OpenClaw or Claude Code plugin-system compatibility.
 The M0 baseline supports the **sdk-minimal read-only tool-fs path and the
 small generic call/reference/process skeleton** described above. The selected
 **persistent-bash**, reverse **fs-local read**, and allow-filtered
-**tool-registry-native** extensions are additionally verified; this is not a
-claim that every sdk-minimal component can already be split. The implementation does
-not claim:
+**tool-registry-native** extensions are additionally verified. The official
+Web (`dsh-base` + `dsh-web-app`) profile also has native/split/restart evidence
+for the read-only **tool-fs** path and the unfiltered **tool-registry-native**
+root. This is not a claim that every sdk-minimal or Web component can already
+be split. The implementation does not claim:
 
 - every DSH service, large streaming reads, images, mutation tools, general
   events, or all hook modes;
+- Web browser RPC/UI compatibility, `tool-web`, general preset relocation, or
+  any Web component beyond the documented root-registered text `read` and
+  unfiltered tool-root cases;
 - general OpenClaw or Claude Code compatibility beyond the two documented
   direct-tool pilots, including gateways, channels, skills, agents, general
   hooks, UI, or MCP support;

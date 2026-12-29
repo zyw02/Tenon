@@ -129,6 +129,10 @@ export async function apply(ctx, config = {}) {
   class ScriptedReadAdapter extends LlmAdapter {
     async *stream(options) {
       recordRequest(config.requestsFile, options);
+      if (options.purpose === 'session-title') {
+        yield* finalTextChunks('AIOS Web Session');
+        return;
+      }
       options.signal?.throwIfAborted();
       const toolResults = options.messages.filter(message => message.role === 'tool').length;
       const callCount = script.calls?.length ?? script.commands?.length;

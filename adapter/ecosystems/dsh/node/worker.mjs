@@ -43,6 +43,45 @@ const PERSISTENT_BASH_CONFIG = Object.freeze({
 });
 const TOOL_REGISTRY_CONFIG = Object.freeze({ allow: ['read'] });
 
+function isPlainObject(value) {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+}
+
+function registryConfigOverride(supplied) {
+  if (!isPlainObject(supplied)) {
+    throw invalidRequest('tool-registry-native config override must be a plain object');
+  }
+  for (const key of Object.keys(supplied)) {
+    if (key !== 'allow') {
+      throw invalidRequest(`unsupported tool-registry-native config field: ${key}`);
+    }
+  }
+  if (supplied.allow !== undefined
+    && (!Array.isArray(supplied.allow)
+      || !supplied.allow.every(name => typeof name === 'string' && name.length > 0))) {
+    throw invalidRequest('tool-registry-native allow must be omitted or an array of nonempty strings');
+  }
+  return supplied.allow === undefined ? {} : { allow: supplied.allow.slice() };
+}
+
+function componentConfig(instance, supplied) {
+  if (supplied !== undefined) {
+    if (instance !== 'tool-registry-native') {
+      throw invalidRequest(`config override is unsupported for DSH component: ${instance}`);
+    }
+    return registryConfigOverride(supplied);
+  }
+  switch (instance) {
+    case 'tool-fs': return READ_ONLY_CONFIG;
+    case 'persistent-bash': return PERSISTENT_BASH_CONFIG;
+    case 'filesystem': return {};
+    case 'tool-registry-native': return TOOL_REGISTRY_CONFIG;
+    default: return READ_ONLY_CONFIG;
+  }
+}
+
 function invalidRequest(message) {
   return Object.assign(new Error(message), {
     code: 'invalid_request',
@@ -193,10 +232,7 @@ export async function startWorker(options = {}) {
     if (mounts.has(instance)) throw invalidRequest(`duplicate mount instance: ${instance}`);
     dshRoot = payload.dshRoot ?? dshRoot;
     const plugin = await loadPlugin(dshRoot, COMPONENT_MODULES[instance]);
-    const config = instance === 'persistent-bash'
-      ? PERSISTENT_BASH_CONFIG
-      : instance === 'tool-registry-native' ? TOOL_REGISTRY_CONFIG
-        : instance === 'filesystem' ? {} : READ_ONLY_CONFIG;
+    const config = componentConfig(instance, payload.config);
     const componentPlugin = instance === 'filesystem' ? plugin.default : plugin;
     const fiber = ctx.plugin(componentPlugin, { ...config });
     const mounted = {

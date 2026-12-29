@@ -136,6 +136,7 @@ export function createValueCodec(endpoint, {
   cleanupSignals = false,
   continuationReleaseTimeoutMs = 5_000,
   operationHandles = false,
+  decodeError = error => error,
 } = {}) {
   if (!endpoint?.identity || typeof endpoint.request !== "function"
     || typeof endpoint.requestSync !== "function") {
@@ -156,6 +157,9 @@ export function createValueCodec(endpoint, {
   const handleContinuationMethods = operationHandles
     ? new Set(["done.then", "done.catch", "done.finally"])
     : new Set();
+  if (typeof decodeError !== "function") {
+    throw new TypeError("decodeError must be a function");
+  }
   const { worker, epoch } = endpoint.identity;
   const prefix = randomUUID();
   const syncFor = typeof isSync === "function" ? isSync : () => isSync;
@@ -514,9 +518,15 @@ export function createValueCodec(endpoint, {
       args: cleanup ? callbackScopes.run(scope, encodeArgs) : encodeArgs(),
     };
     if (tag.sync && !asynchronous) {
-      return decode(endpoint.requestSync(REFERENCE_SERVICE, "invoke", payload, {
-        timeoutMs: requestTimeoutMs,
-      }, REFERENCE_VERSION));
+      let result;
+      try {
+        result = endpoint.requestSync(REFERENCE_SERVICE, "invoke", payload, {
+          timeoutMs: requestTimeoutMs,
+        }, REFERENCE_VERSION);
+      } catch (error) {
+        throw decodeError(error);
+      }
+      return decode(result);
     }
     const request = cleanup
       ? callbackScopes.run(scope, () => endpoint.request(REFERENCE_SERVICE, "invoke", payload, {
@@ -525,9 +535,12 @@ export function createValueCodec(endpoint, {
       : endpoint.request(REFERENCE_SERVICE, "invoke", payload, {
         timeoutMs: requestTimeoutMs,
       }, REFERENCE_VERSION);
+    const remoteRequest = request.then(undefined, error => {
+      throw decodeError(error);
+    });
     const pending = (cleanup
-      ? settleCallback(request, scope)
-      : request).then(result => decode(result));
+      ? settleCallback(remoteRequest, scope)
+      : remoteRequest).then(result => decode(result));
     if (continuationMethod && continuationTags.length > 0) {
       // `pending` settles only after the owner's native continuation (returned
       // by then/catch/finally) settles, not when `then` merely returns. Track

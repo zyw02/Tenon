@@ -666,6 +666,35 @@ impl ServiceMirror {
         Ok(())
     }
 
+    /// Withdraw both Kernel directions after all in-flight mirror edits have
+    /// completed. Holding the reconcile lock across both edits prevents a late
+    /// service report from advancing the same scope revision during shutdown.
+    pub async fn withdraw_targets_for_shutdown(&self) -> Option<plugin_sdk::ComponentError> {
+        let _guard = self.reconcile.lock().await;
+        let mut failure = None;
+        for direction in [MirrorDirection::ToA, MirrorDirection::ToB] {
+            match self
+                .kernel
+                .set_target_async(&self.scope(direction), Target::default())
+                .await
+            {
+                Ok(report) => {
+                    if failure.is_none() {
+                        failure = crate::host::startup_failure(&report).map(|message| {
+                            Box::new(std::io::Error::other(message)) as plugin_sdk::ComponentError
+                        });
+                    }
+                }
+                Err(error) => {
+                    if failure.is_none() {
+                        failure = Some(Box::new(error) as plugin_sdk::ComponentError);
+                    }
+                }
+            }
+        }
+        failure
+    }
+
     pub async fn native(&self, origin: MirrorOrigin) -> Value {
         let state = self.state.lock().expect("mirror state poisoned");
         json!({ "services": state.native(origin).values().collect::<Vec<_>>() })
