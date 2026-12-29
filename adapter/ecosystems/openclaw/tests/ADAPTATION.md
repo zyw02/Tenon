@@ -21,8 +21,8 @@
 | hai-canvas-protocol | 未适配 | SDK core 别名生效；`registerChannel` 及 Channel runtime 未实现 | [记录](hai-canvas-protocol/ADAPTATION.md) |
 | hai-protocol | 未适配 | `registerChannel` 未实现；另有路由、runtime 和缺失 Skill 目录 | [记录](hai-protocol/ADAPTATION.md) |
 | observability-trace-plugin | 依赖阻塞 | runtime 入口存在；缺 OTel SDK/exporter/resources，Hook 与 SSE 未验证 | [记录](observability-trace-plugin/ADAPTATION.md) |
-| otaf_channel | 未适配 | SDK 别名生效；defineChannelPluginEntry 入口和 Channel 生命周期未支持 | [记录](otaf-channel/ADAPTATION.md) |
-| plan-act | SDK 版本边界 | agent-harness-runtime 不导出所需 `getGlobalHookRunner`；factory/middleware 未运行 | [记录](plan-act/ADAPTATION.md) |
+| otaf_channel | 未适配 | 真实 Channel 入口、ESM ws 和 full 模式已加载；registerChannel/生命周期未支持 | [记录](otaf-channel/ADAPTATION.md) |
+| plan-act | 宿主配置边界 | SDK 导出迁移门面已生效；当前缺真实 api.config.plugins，factory/middleware 未运行 | [记录](plan-act/ADAPTATION.md) |
 | task-management | 未适配 | croner 可解析；17 个 `tm.*` Gateway 方法没有对应专属契约 | [记录](task-management/ADAPTATION.md) |
 | uac-auto | 依赖阻塞 | 缺 axios；未访问真实 UAC，gateway_start 和续期未验证 | [记录](uac-auto/ADAPTATION.md) |
 | http-adapter-plugin | 外部布局阻塞 | 原版绝对路径导入不存在，未擅自改写 | [记录](http-adapter-plugin/ADAPTATION.md) |
@@ -42,4 +42,6 @@ CARGO_INCREMENTAL=0 cargo test \
   --test plugin-admission -- --ignored --nocapture --test-threads=1
 ```
 
-`plugin-admission` 的通过表示“观察到了预期的明确失败并清理资源”，不表示插件功能通过。各插件记录中列出了真实功能测试或反例的独立命令。本轮没有运行真实 DeepSeek、真实外部业务服务或浏览器手工测试。
+`plugin-admission` 的通过表示“观察到了预期的明确失败并清理资源”，不表示插件功能通过。各插件记录中列出了真实功能测试或反例的独立命令。
+
+本轮已对 7 个已有功能路径逐一运行真实 DeepSeek：correlation 同时通过 sdk-minimal 和 Web 真实用例，dispatch、sessionKey、dag-engine、frontend-persist-binder、frontend-refresh-trigger、workspace-isolation 各通过对应的 Web 单回合真实用例。全部为 deepseek-flash、reasoning off、512 output tokens。真实外部业务服务和浏览器手工测试仍未运行；未适配/依赖阻塞插件没有通过真实模型来掩盖装配失败。

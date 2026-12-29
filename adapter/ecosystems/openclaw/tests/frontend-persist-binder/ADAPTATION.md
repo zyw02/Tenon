@@ -22,7 +22,7 @@
 - OpenClaw 的 `prependContext` 是 prompt-build 贡献；当前 DSH 接缝使用 `PreStepDecision.messages`。该上下文会作为来源为 `openclaw-plugin` 的 user-role 消息进入 Session 记录，因此**持久化和历史语义是降级项**，不能宣称与 OpenClaw 的临时注入完全一致。
 - 当前只支持 `prependContext` 和 `appendContext`；`systemPrompt`、工具白名单、模型/Provider 覆盖等返回字段会明确失败。
 - 只处理真实用户消息进入的 pre-step，不伪造 OpenClaw Channel 特有字段。
-- 未运行真实 DeepSeek API 或浏览器手测；模型为 scripted mock，被测文件和 Hook 均为原插件真实逻辑。
+- 浏览器手测仍未运行；真实 DeepSeek 单回合用例已通过（见下），离线用例的模型为 scripted mock，被测文件和 Hook 均为原插件真实逻辑。
 
 ## 验证
 
@@ -34,6 +34,19 @@ CARGO_INCREMENTAL=0 cargo test \
   --test frontend-persist-binder \
   web_before_agent_start_binds_real_files_and_injects_cid \
   -- --ignored --nocapture
+```
+
+真实模型用例（已通过，1 passed）：`deepseek-flash`（reasoning off、maxTokens 512）以 `sessionId=fault-diagnosis` 完成一个文本回合；原插件真实创建 `bindings/<hash>.json`、把 dummy 凭证复制为 `fault-data/<cid>/userInfo.json`，并通过 `openclaw-plugin` 上下文事件注入相同 CID；A Hook 计数为 1，B 的 `promptBuild` 为 1 且 `lastInjectedCharacters > 0`。
+
+```sh
+export AIOS_OPENCLAW_PLUGIN_ROOT='/path/to/openclaw插件'
+export DEEPSEEK_API_KEY="$(cat /tmp/openclaw-deepseek-real.credential)"
+unset RUSTUP_TOOLCHAIN
+CARGO_INCREMENTAL=0 cargo test \
+  --manifest-path adapter/ecosystems/openclaw/Cargo.toml \
+  --test frontend-persist-binder \
+  real_deepseek_before_agent_start_binds_real_files_and_injects_cid \
+  -- --ignored --exact --nocapture
 ```
 
 为此，测试专用 Web Agent driver 新增了显式 `resume: true` 输入，调用原生 `ctx.agents.resume`；默认创建行为不变，已存在的 live Session 不允许被伪装成再次 resume。

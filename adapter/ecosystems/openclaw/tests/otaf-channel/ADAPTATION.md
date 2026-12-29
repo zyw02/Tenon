@@ -4,7 +4,7 @@
 
 ## 结论
 
-**部分 SDK 别名生效，但入口语义不匹配并明确失败；Channel 能力未适配、未验证，不能宣称兼容。**
+**依赖、Channel 入口和完整注册模式已能加载；当前明确失败于未实现的 registerChannel，Channel 能力未适配、未验证。**
 
 共同前提：通过 `AIOS_OPENCLAW_PLUGIN_ROOT` 读取外部原版插件，不修改原源码、不复制插件。
 
@@ -12,16 +12,18 @@
 
 - SDK core 映射已生效。
 - `channel-lifecycle` -> `channel-outbound` 的真实 `waitUntilAbort` 别名已生效。
-- 测试 `otaf_channel_entry_semantics_are_explicit` 实际运行，观察到的预期失败含 `register`，且失败后 interop socket 已清理。
+- `ws` 通过 Node 同步 resolver 的 import 条件从 pinned release 加载，不再误用 CommonJS 的 require 条件。
+- `defineChannelPluginEntry` 返回的真实 `register` 已执行；`registerFull` 读取的 `registrationMode` 明确为 `full`。
+- 测试 `otaf_channel_registration_is_not_faked` 实际运行，观察到的预期失败为未实现 `registerChannel`，且失败后 interop socket 已清理。
 
 ## 依赖阻塞
 
-- 无（已越过后到达宿主入口契约边界）。
+- 无（已越过依赖和入口加载，到达 Channel 注册契约边界）。
 
 ## 缺失契约
 
-- 当前通用 worker 要求 `definition.register`，尚未支持 `defineChannelPluginEntry` 的 Channel 入口形态。
-- Channel `registerFull`、runtime、WebSocket、ws 服务均未适配。
+- `registerChannel` 尚未映射到 DSH/Rust 控制面。
+- Channel runtime、WebSocket 服务、消息分发和停止语义均未适配。
 
 ## 未验证
 
@@ -34,7 +36,7 @@
 
 ```sh
 export AIOS_OPENCLAW_PLUGIN_ROOT='/path/to/openclaw插件'
-cargo test --manifest-path adapter/ecosystems/openclaw/Cargo.toml --test plugin-admission otaf_channel_entry_semantics_are_explicit -- --ignored --nocapture
+cargo test --manifest-path adapter/ecosystems/openclaw/Cargo.toml --test plugin-admission otaf_channel_registration_is_not_faked -- --ignored --nocapture
 ```
 
 测试通过仅表示观察到了预期失败且 socket 清理完成，不表示插件可用。

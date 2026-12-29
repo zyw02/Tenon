@@ -20,7 +20,7 @@
 
 ## 已知限制与未验证项
 
-- 本轮未运行真实 API 用例；真实模型路径仍只在现有 sdk-minimal 的 opt-in 测试中单独运行。
+- 真实 DeepSeek 已实际通过两条路径：现有 sdk-minimal `real_deepseek_calls_original_openclaw_tool`，以及外部原版 + 官方 Web 的 `real_deepseek_web_calls_external_openclaw_tool_and_recovers`。后者在首次启动和 B 重启后各由原工具生成两次真实 ID，并保留 content/details 与进程清理断言。两者均使用 deepseek-flash、关闭推理、512 output tokens。
 - 仅验证 `web` profile + `standard` preset 下该单个直接工具的动态注册/执行/恢复；不代表其他 preset、浏览器 UI、Typert/HTTP 客户端或其它 Web/base 组件。
 - 无 Gateway、Channel、Agent Loop、Hook、多插件协作或后台任务行为。
 - 不声明完整 OpenClaw 兼容，也不声明 23 个插件可用。
@@ -45,5 +45,12 @@ AIOS_OPENCLAW_PLUGIN_ROOT=/path/to/openclaw插件 \
 CARGO_TARGET_DIR=/tmp/unified-openclaw-subagent-web CARGO_INCREMENTAL=0 \
   cargo test --manifest-path adapter/ecosystems/openclaw/Cargo.toml \
   --test web-correlation web_profile_calls_external_openclaw_tool_and_recovers \
+  -- --ignored --nocapture
+
+# 真实模型需显式提供环境变量；不把 Key 写入命令、源码或 overlay。
+DEEPSEEK_API_KEY=... AIOS_OPENCLAW_PLUGIN_ROOT=/path/to/openclaw插件 \
+CARGO_INCREMENTAL=0 cargo test \
+  --manifest-path adapter/ecosystems/openclaw/Cargo.toml \
+  --test web-correlation real_deepseek_web_calls_external_openclaw_tool_and_recovers \
   -- --ignored --nocapture
 ```

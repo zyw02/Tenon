@@ -36,7 +36,7 @@ DSH 的 `tools/pre-execute` 契约明确禁止改写参数，因为调用参数�
 
 - `requireApproval` 仅预留基本映射；带 `onResolution` 的完整审批续接没有对应 DSH continuation，当前明确拒绝。
 - Hook priority/选项尚未开放。
-- 本次为离线 scripted model + 真实 Web Agent/Bash，未运行真实 DeepSeek API 或浏览器手测。
+- 离线 scripted model + 真实 Web Agent/Bash 覆盖改写拒绝；真实 DeepSeek 单回合用例已通过（见下），浏览器手测仍未运行。
 
 ## 验证
 
@@ -48,4 +48,17 @@ CARGO_INCREMENTAL=0 cargo test \
   --test sessionKey-dispatch \
   web_tool_hooks_observe_but_reject_command_rewrites_before_execution \
   -- --ignored --nocapture
+```
+
+真实模型用例（已通过，1 passed）：`deepseek-flash`（reasoning off、maxTokens 512）在单个回合中只调用 `bash` 一次，执行不含 `/sessionkey/`、`decision_loop.py`、`experience_assurance/main.py` 的 `printf` marker 命令；原 `before_tool_call` 未改写参数，`after_tool_call` 真实观察执行，marker 文件内容为 `AIOS_SESSIONKEY_REAL_ALLOWED`，A Hook 计数为 `[1, 1]`，B 的 `beforeToolCall/afterToolCall` 均为 1。
+
+```sh
+export AIOS_OPENCLAW_PLUGIN_ROOT='/path/to/openclaw插件'
+export DEEPSEEK_API_KEY="$(cat /tmp/openclaw-deepseek-real.credential)"
+unset RUSTUP_TOOLCHAIN
+CARGO_INCREMENTAL=0 cargo test \
+  --manifest-path adapter/ecosystems/openclaw/Cargo.toml \
+  --test sessionKey-dispatch \
+  real_deepseek_ordinary_bash_passes_original_hooks_without_rewrite \
+  -- --ignored --exact --nocapture
 ```

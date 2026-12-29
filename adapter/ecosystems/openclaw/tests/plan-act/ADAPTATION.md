@@ -2,14 +2,15 @@
 
 ## 结论
 
-**实际失败于 SDK 导出不匹配；仅验证到该契约边界，未运行插件能力，不能宣称适配或兼容。**
+**SDK 导出迁移已适配；当前明确失败于缺少真实 api.config.plugins 宿主配置，插件能力仍未运行。**
 
 共同前提：通过 `AIOS_OPENCLAW_PLUGIN_ROOT` 读取外部原版插件，不修改原源码、不复制插件。
 
 ## 已加载/已验证
 
 - 能够定位外部原版并进入加载流程。
-- 测试 `plan_act_sdk_export_mismatch_is_explicit` 实际运行，实际先失败于其 `openclaw/plugin-sdk/agent-harness-runtime` 导入不提供 `getGlobalHookRunner`（错误包含 `getGlobalHookRunner`），且失败后 interop socket 已清理。
+- 适配器现在为旧 `agent-harness-runtime` 创建一个显式兼容门面：保留原模块全部导出，并从 `plugin-runtime` 补充真实 `getGlobalHookRunner`，不再因迁移后的符号位置失败。
+- 测试 `plan_act_host_config_boundary_is_explicit` 实际运行，当前失败为原插件读取尚未提供的 `api.config.plugins`（错误包含 `reading 'plugins'`），且失败后 interop socket 已清理。
 
 ## 依赖阻塞
 
@@ -17,8 +18,8 @@
 
 ## 缺失契约
 
-- 当前 pinned release 在 `plugin-runtime` 中虽有 `getGlobalHookRunner` 符号，但直接整模块替换会丢失其他导出，因此不能作为等价适配。
-- `registerTool` factory、options、middleware、runtime state、gateway 调用均未适配。
+- 当前没有向插件提供真实 `api.config` 的宿主配置契约；不能编造 `plugins.entries` 或 Gateway 凭据来让它继续。
+- `registerTool` factory、options、middleware、runtime state、gateway 调用均未适配，且位于当前配置边界之后。
 
 ## 未验证
 
@@ -31,7 +32,7 @@
 
 ```sh
 export AIOS_OPENCLAW_PLUGIN_ROOT='/path/to/openclaw插件'
-cargo test --manifest-path adapter/ecosystems/openclaw/Cargo.toml --test plugin-admission plan_act_sdk_export_mismatch_is_explicit -- --ignored --nocapture
+cargo test --manifest-path adapter/ecosystems/openclaw/Cargo.toml --test plugin-admission plan_act_host_config_boundary_is_explicit -- --ignored --nocapture
 ```
 
 测试通过仅表示观察到了预期失败且 socket 清理完成，不表示插件可用。

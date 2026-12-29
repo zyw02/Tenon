@@ -42,14 +42,14 @@ admission_case!(
     "@opentelemetry/sdk-trace-base"
 );
 admission_case!(
-    otaf_channel_entry_semantics_are_explicit,
+    otaf_channel_registration_is_not_faked,
     "otaf_channel",
-    "register"
+    "registerChannel"
 );
 admission_case!(
-    plan_act_sdk_export_mismatch_is_explicit,
+    plan_act_host_config_boundary_is_explicit,
     "plan-act",
-    "getGlobalHookRunner"
+    "reading 'plugins'"
 );
 admission_case!(
     task_management_gateway_methods_are_not_faked,

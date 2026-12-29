@@ -22,7 +22,7 @@
 - `messages` 使用真实 Session 事件序列，不是 OpenClaw 的模型消息快照；原插件的 JSON 文本 CID 提取可工作，其他依赖精确消息结构的消费者不能据此推断兼容。
 - 没有真实 `runId` 时保持缺省；`success` 只在 DSH reason 为 `completed` 时为真。
 - 插件没有显式 dispose API，已创建的 detached timer/脚本不属于 SDK 可撤销句柄；测试等脚本结束后再卸载。
-- 未调用真实 cosight/cosightpro，不宣称 fault-frontend 已刷新；未运行真实模型或浏览器手测。
+- 未调用真实 cosight/cosightpro，不宣称 fault-frontend 已刷新；真实 DeepSeek 单回合用例已通过（见下），浏览器手测仍未运行。
 
 ## 验证
 
@@ -34,4 +34,17 @@ CARGO_INCREMENTAL=0 cargo test \
   --test frontend-refresh-trigger \
   web_agent_end_runs_original_detached_refresh_script \
   -- --ignored --nocapture
+```
+
+真实模型用例（已通过，1 passed）：`deepseek-flash`（reasoning off、maxTokens 512）以 `sessionId=fault-execute-auto` 完成一个回合，Session 事件包含固定 CID `fault-20261228-040506-cafe` 且回复 `AIOS_OPENCLAW_FRONTEND_REFRESH_DONE`；原 `agent_end` Hook 计数到 1，detached 脚本在临时目录与受限 `PATH` 下写下包含该 CID 的“找不到 cosight CLI”日志，B 的 `agentEnd` 为 1。
+
+```sh
+export AIOS_OPENCLAW_PLUGIN_ROOT='/path/to/openclaw插件'
+export DEEPSEEK_API_KEY="$(cat /tmp/openclaw-deepseek-real.credential)"
+unset RUSTUP_TOOLCHAIN
+CARGO_INCREMENTAL=0 cargo test \
+  --manifest-path adapter/ecosystems/openclaw/Cargo.toml \
+  --test frontend-refresh-trigger \
+  real_deepseek_agent_end_runs_original_detached_refresh_script \
+  -- --ignored --exact --nocapture
 ```

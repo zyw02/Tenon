@@ -98,6 +98,45 @@ pub fn generate_web_overlay(directory: &Path) -> TestResult<PathBuf> {
     Ok(overlay)
 }
 
+pub fn generate_real_web_overlay(directory: &Path) -> TestResult<PathBuf> {
+    let driver = manifest_path("tests/fixtures/web-direct-tool-driver.mjs");
+    let overlay = directory.join("web-external-openclaw.real.patch.yml");
+    let yaml = format!(
+        "- id: session-title-llm\n  config:\n    targetWords: 5\n    targetCjkCharacters: 10\n    maxInputBytes: 4096\n    maxOutputTokens: 64\n    timeoutMs: 60000\n    provider: deepseek-official\n    model: deepseek-flash\n- id: session-log-deepseek\n  config:\n    enabled: false\n    maxBytes: 8388608\n- id: llm-deepseek\n  config:\n    thinking: disabled\n    maxTokens: 512\n- insert:\n    - id: openclaw-web-direct-tool-driver\n      name: '{}'\n      config:\n        worker: !!js process.env.AIOS_INTEROP_WORKER\n        socketPath: !!js process.env.AIOS_INTEROP_CONTROL\n        syncSocketPath: !!js process.env.AIOS_INTEROP_SYNC\n        token: !!js process.env.AIOS_INTEROP_TOKEN\n        version: '1'\n",
+        driver.display(),
+    );
+    std::fs::write(&overlay, yaml)?;
+    Ok(overlay)
+}
+
+/// Build a real-model Web provider. Only B receives the live credential; the
+/// generated overlay contains neither the key nor a mock model.
+pub fn external_real_web_provider(
+    directory: &Path,
+    home: &Path,
+    work: &Path,
+) -> TestResult<WorkerSpec> {
+    let api_key = std::env::var("DEEPSEEK_API_KEY")?;
+    if api_key.is_empty() {
+        return Err("DEEPSEEK_API_KEY must not be empty".into());
+    }
+    let dsh_root = default_dsh_root();
+    let overlay = generate_real_web_overlay(directory)?;
+    let requests = directory.join("unused-real-requests.jsonl");
+    let mut spec = web_provider_worker_spec(WebProviderWorkerOptions {
+        node: &node_24(),
+        dsh_root: &dsh_root,
+        overlay: &overlay,
+        dsh_home: home,
+        cwd: work,
+        read_path: work,
+        requests_file: &requests,
+        final_text: "unused-real-external-openclaw",
+    });
+    spec.env.insert("DEEPSEEK_API_KEY".into(), api_key);
+    Ok(spec)
+}
+
 pub fn external_web_provider(
     directory: &Path,
     home: &Path,
@@ -208,6 +247,19 @@ pub async fn dispose_agents(worker: &WorkerHandle) -> TestResult<Value> {
             call_options(Duration::from_secs(30)),
         )
         .await?)
+}
+
+pub fn run_real_payload(session_id: &str, text: &str, work: &Path) -> Value {
+    json!({
+        "sessionId": session_id,
+        "text": text,
+        "cwd": work.display().to_string(),
+        "provider": "deepseek-official",
+        "model": "deepseek-flash",
+        "reasoningEffort": "off",
+        "preset": "standard",
+        "maxTokens": 512,
+    })
 }
 
 pub fn run_payload(session_id: &str, text: &str, work: &Path) -> Value {

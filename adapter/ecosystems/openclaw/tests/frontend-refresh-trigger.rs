@@ -7,7 +7,8 @@ use std::{path::Path, time::Duration};
 
 use common::{
     KillOnDrop, TestResult, assert_web_standard, assistant_text, dispose_agents, external_plugin,
-    external_web_provider, node_24, openclaw_root, process_alive, run_agent, run_payload,
+    external_real_web_provider, external_web_provider, node_24, openclaw_root, process_alive,
+    run_agent, run_payload, run_real_payload,
 };
 use serde_json::json;
 use unified_adapter_openclaw::{external_plugin_worker_spec, mount_payload, start, worker_script};
@@ -159,5 +160,97 @@ async fn web_agent_end_runs_original_detached_refresh_script() -> TestResult<()>
     assert!(!process_alive(restarted.pid));
     assert!(!interop_root.join(&plugin_snapshot.id).exists());
     assert!(!interop_root.join(&restarted.id).exists());
+    Ok(())
+}
+
+/// Opt-in live API evidence: one real-model turn still settles the original
+/// agent_end hook and runs the detached missing-CLI refresh script.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "uses the real DeepSeek API and requires DEEPSEEK_API_KEY plus AIOS_OPENCLAW_PLUGIN_ROOT"]
+async fn real_deepseek_agent_end_runs_original_detached_refresh_script() -> TestResult<()> {
+    assert!(!std::env::var("DEEPSEEK_API_KEY")?.is_empty());
+    assert!(!std::env::var("AIOS_OPENCLAW_PLUGIN_ROOT")?.is_empty());
+    let plugin = external_plugin("frontend-refresh-trigger")?;
+    let temp = tempfile::tempdir()?;
+    let work = temp.path().join("work");
+    let dsh_home = temp.path().join("dsh-home");
+    let plugin_home = temp.path().join("plugin-home");
+    let interop_root = temp.path().join("interop");
+    std::fs::create_dir(&work)?;
+    std::fs::create_dir(&dsh_home)?;
+    std::fs::create_dir(&plugin_home)?;
+    let provider = external_real_web_provider(temp.path(), &dsh_home, &work)?;
+    let mut plugin_spec = external_plugin_worker_spec(
+        &node_24(),
+        &worker_script(),
+        &work,
+        &openclaw_root(),
+        &plugin,
+    );
+    plugin_spec
+        .env
+        .insert("FAULT_DATA_ROOT".into(), work.display().to_string());
+    plugin_spec
+        .env
+        .insert("COSIGHTPRO_HOME".into(), plugin_home.display().to_string());
+    plugin_spec
+        .env
+        .insert("HOME".into(), plugin_home.display().to_string());
+    plugin_spec
+        .env
+        .insert("FRONTEND_REFRESH_DEBOUNCE_MS".into(), "20".into());
+    plugin_spec
+        .env
+        .insert("PATH".into(), "/usr/bin:/bin".into());
+    let mut host = start(&interop_root, plugin_spec, provider, mount_payload()).await?;
+    let plugin_snapshot = host.plugin_worker();
+    let first_provider = host.provider_worker().await;
+    let mut guard = KillOnDrop(vec![plugin_snapshot.pid, first_provider.pid]);
+    assert_eq!(
+        host.describe_plugin().await?["hooks"][0]["event"],
+        "agent_end"
+    );
+
+    let provider_handle = host.provider_handle().await;
+    let prompt = format!(
+        "Original task header correlation_id={CID}\nReply exactly {FINAL_TEXT}. Do not call any tool."
+    );
+    let turn = run_agent(
+        &provider_handle,
+        run_real_payload(SESSION_ID, &prompt, &work),
+    )
+    .await?;
+    assert_web_standard(&turn);
+    let events = turn["events"].as_array().unwrap();
+    assert!(
+        events.iter().any(|event| event.to_string().contains(CID)),
+        "session events did not contain fixed cid {CID}: {events:?}"
+    );
+    assert!(
+        assistant_text(events).contains(FINAL_TEXT),
+        "real assistant text did not contain {FINAL_TEXT}: {events:?}"
+    );
+    wait_for_original_hook(&host, 1).await?;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if refresh_log(&plugin_home)
+                .is_ok_and(|log| log.contains(CID) && log.contains("找不到 cosight CLI"))
+            {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .map_err(|_| "original refresh script did not write its missing-CLI log")?;
+    assert_eq!(host.describe_provider().await?["hooks"]["agentEnd"], 1);
+    dispose_agents(&provider_handle).await?;
+    host.unmount_plugin().await?;
+    host.shutdown().await?;
+    guard.0.clear();
+    assert!(!process_alive(plugin_snapshot.pid));
+    assert!(!process_alive(first_provider.pid));
+    assert!(!interop_root.join(&plugin_snapshot.id).exists());
+    assert!(!interop_root.join(&first_provider.id).exists());
     Ok(())
 }

@@ -65,6 +65,23 @@ async function loadDefinition(root, source, pluginDirectory, dependencyFallbacks
         'openclaw/plugin-sdk': 'openclaw/plugin-sdk/core',
         'openclaw/plugin-sdk/channel-lifecycle': 'openclaw/plugin-sdk/channel-outbound',
       };
+      if (specifier === 'openclaw/plugin-sdk/agent-harness-runtime'
+        && belongsToPlugin(context.parentURL)) {
+        const original = pathToFileURL(require.resolve(specifier)).href;
+        const runtime = pathToFileURL(require.resolve('openclaw/plugin-sdk/plugin-runtime')).href;
+        const source = `export * from ${JSON.stringify(original)};\n`
+          + `export { getGlobalHookRunner } from ${JSON.stringify(runtime)};\n`;
+        if (!dependencyFallbacks.some(entry => entry.specifier === specifier)) {
+          dependencyFallbacks.push({
+            specifier,
+            source: 'pinned-sdk-compat:agent-harness-runtime+plugin-runtime.getGlobalHookRunner',
+          });
+        }
+        return {
+          url: `data:text/javascript,${encodeURIComponent(source)}`,
+          shortCircuit: true,
+        };
+      }
       if (sdkAliases[specifier] && belongsToPlugin(context.parentURL)) {
         const target = sdkAliases[specifier];
         if (!dependencyFallbacks.some(entry => entry.specifier === specifier)) {
@@ -89,11 +106,19 @@ async function loadDefinition(root, source, pluginDirectory, dependencyFallbacks
           || specifier.startsWith(`${name}/`));
         if (!declared) throw originalError;
         try {
-          const fallback = require.resolve(specifier);
+          // registerHooks is synchronous here. Reuse Node's resolver with the
+          // release as parent so ESM import conditions remain intact.
+          const fallback = nextResolve(specifier, {
+            ...context,
+            parentURL: pathToFileURL(resolve(root, 'package.json')).href,
+          });
+          if (typeof fallback?.url !== 'string') {
+            throw new TypeError(`resolver returned no URL for ${declared}`);
+          }
           if (!dependencyFallbacks.some(entry => entry.specifier === declared)) {
             dependencyFallbacks.push({ specifier: declared, source: 'pinned-openclaw-release' });
           }
-          return { url: pathToFileURL(fallback).href, shortCircuit: true };
+          return { ...fallback, shortCircuit: true };
         } catch (fallbackError) {
           throw new AggregateError(
             [originalError, fallbackError],
@@ -178,6 +203,7 @@ export async function startWorker(options = {}) {
       get(_target, property) {
         if (property === 'logger') return logger;
         if (property === 'pluginConfig') return pluginConfig;
+        if (property === 'registrationMode') return 'full';
         // Optional runtime probes observe an unavailable capability as
         // undefined. Calling any unimplemented runtime method still fails.
         if (property === 'runtime' || property === 'config') return undefined;

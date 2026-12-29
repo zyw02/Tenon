@@ -11,7 +11,7 @@ use std::{
     time::Duration,
 };
 
-use common::node_24;
+use common::{external_real_web_provider, node_24, run_real_payload};
 use regex::Regex;
 use serde_json::{Value, json};
 use unified_adapter_dsh::{
@@ -337,13 +337,10 @@ async fn web_profile_calls_original_openclaw_tool_and_recovers() -> TestResult<(
     let work = temp.path().join("work");
     std::fs::create_dir(&work)?;
     let plugin = manifest_path("tests/fixtures/correlation-id-generator/index.ts");
-    exercise_web_correlation(plugin_worker_spec(
-        &node,
-        &worker_script(),
-        &work,
-        &openclaw_root,
-        &plugin,
-    ))
+    exercise_web_correlation(
+        plugin_worker_spec(&node, &worker_script(), &work, &openclaw_root, &plugin),
+        false,
+    )
     .await
 }
 
@@ -357,17 +354,32 @@ async fn web_profile_calls_external_openclaw_tool_and_recovers() -> TestResult<(
     let temp = tempfile::tempdir()?;
     let work = temp.path().join("work");
     std::fs::create_dir(&work)?;
-    exercise_web_correlation(external_plugin_worker_spec(
-        &node,
-        &worker_script(),
-        &work,
-        &openclaw_root,
-        &plugin,
-    ))
+    exercise_web_correlation(
+        external_plugin_worker_spec(&node, &worker_script(), &work, &openclaw_root, &plugin),
+        false,
+    )
     .await
 }
 
-async fn exercise_web_correlation(plugin_spec: WorkerSpec) -> TestResult<()> {
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "uses the real DeepSeek API and requires DEEPSEEK_API_KEY plus the external plugin tree"]
+async fn real_deepseek_web_calls_external_openclaw_tool_and_recovers() -> TestResult<()> {
+    std::env::var("DEEPSEEK_API_KEY")?;
+    let node = node_24();
+    let openclaw_root = default_openclaw_root();
+    assert_openclaw_release(&openclaw_root);
+    let plugin = load_external_plugin(&external_plugin_root()?, "correlation-id-generator")?;
+    let temp = tempfile::tempdir()?;
+    let work = temp.path().join("work");
+    std::fs::create_dir(&work)?;
+    exercise_web_correlation(
+        external_plugin_worker_spec(&node, &worker_script(), &work, &openclaw_root, &plugin),
+        true,
+    )
+    .await
+}
+
+async fn exercise_web_correlation(plugin_spec: WorkerSpec, real: bool) -> TestResult<()> {
     let node = node_24();
     let dsh_root = default_dsh_root();
     let standard_preset =
@@ -382,17 +394,21 @@ async fn exercise_web_correlation(plugin_spec: WorkerSpec) -> TestResult<()> {
     std::fs::create_dir(&work)?;
     std::fs::create_dir(&home)?;
     let requests = temp.path().join("requests.jsonl");
-    let overlay = generate_web_overlay(temp.path())?;
-    let provider = web_provider_worker_spec(WebProviderWorkerOptions {
-        node: &node,
-        dsh_root: &dsh_root,
-        overlay: &overlay,
-        dsh_home: &home,
-        cwd: &work,
-        read_path: &work,
-        requests_file: &requests,
-        final_text: FINAL_TEXT,
-    });
+    let provider = if real {
+        external_real_web_provider(temp.path(), &home, &work)?
+    } else {
+        let overlay = generate_web_overlay(temp.path())?;
+        web_provider_worker_spec(WebProviderWorkerOptions {
+            node: &node,
+            dsh_root: &dsh_root,
+            overlay: &overlay,
+            dsh_home: &home,
+            cwd: &work,
+            read_path: &work,
+            requests_file: &requests,
+            final_text: FINAL_TEXT,
+        })
+    };
     let host = start(&interop_root, plugin_spec, provider, mount_payload()).await?;
     let plugin_snapshot = host.plugin_worker();
     let first_provider = host.provider_worker().await;
@@ -405,15 +421,22 @@ async fn exercise_web_correlation(plugin_spec: WorkerSpec) -> TestResult<()> {
     assert_provider_registration(&host, "sdk", None).await?;
 
     let provider_handle = host.provider_handle().await;
-    let initial = run_agent(
-        &provider_handle,
+    let initial_payload = if real {
+        run_real_payload(
+            "web-openclaw-initial",
+            &format!(
+                "Call {CORRELATION_TOOL} exactly twice as two separate tool calls, with {{}} as the complete argument object each time. Do not call any other tool. After both results arrive, reply exactly {FINAL_TEXT}."
+            ),
+            &work,
+        )
+    } else {
         run_payload(
             "web-openclaw-initial",
             "Generate two correlation IDs.",
             &work,
-        ),
-    )
-    .await?;
+        )
+    };
+    let initial = run_agent(&provider_handle, initial_payload).await?;
     let _ = assert_web_correlation_turn(&initial)?;
     assert_provider_registration(&host, "sdk", Some(2)).await?;
     assert_plugin_registration(&host).await?;
@@ -442,15 +465,22 @@ async fn exercise_web_correlation(plugin_spec: WorkerSpec) -> TestResult<()> {
     assert_provider_registration(&host, "restore", None).await?;
 
     let restarted_handle = host.provider_handle().await;
-    let after_restart = run_agent(
-        &restarted_handle,
+    let restarted_payload = if real {
+        run_real_payload(
+            "web-openclaw-restarted",
+            &format!(
+                "Call {CORRELATION_TOOL} exactly twice as two separate tool calls, with {{}} as the complete argument object each time. Do not call any other tool. After both results arrive, reply exactly {FINAL_TEXT}."
+            ),
+            &work,
+        )
+    } else {
         run_payload(
             "web-openclaw-restarted",
             "Generate IDs after B restarts.",
             &work,
-        ),
-    )
-    .await?;
+        )
+    };
+    let after_restart = run_agent(&restarted_handle, restarted_payload).await?;
     let _ = assert_web_correlation_turn(&after_restart)?;
     assert_provider_registration(&host, "restore", Some(2)).await?;
     assert_plugin_registration(&host).await?;

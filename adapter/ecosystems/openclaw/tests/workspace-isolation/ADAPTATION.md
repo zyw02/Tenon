@@ -31,7 +31,7 @@
 - 真实 `sessions_spawn` 任务文本提取 CID。
 - requesterMap 到子 Session 的传递、子 Agent 路径隔离和 subagent end 清理。
 - 多插件联动 frontend-persist-binder → workspace-isolation 的完整链路。
-- 真实 DeepSeek API 与浏览器手测。
+- 浏览器手测；真实 DeepSeek API 的单回合允许路径读取用例已通过（见下）。
 
 ## 验证
 
@@ -43,4 +43,17 @@ CARGO_INCREMENTAL=0 cargo test \
   --test workspace-isolation \
   web_original_workspace_policy_blocks_and_cleans_real_state \
   -- --ignored --nocapture
+```
+
+真实模型用例（已通过，1 passed）：`deepseek-flash`（reasoning off、maxTokens 512）只调用 `read` 一次，DSH 参数 `file_path` 指向配置允许路径下的 marker；原隔离 Hook 放行并真实返回 `AIOS_WORKSPACE_REAL_ALLOWED`，A Hook 计数为 `[1, 0, 1, 0, 0]`，B 的 `beforeToolCall` 为 2 且 Hook 保持 configured。
+
+```sh
+export AIOS_OPENCLAW_PLUGIN_ROOT='/path/to/openclaw插件'
+export DEEPSEEK_API_KEY="$(cat /tmp/openclaw-deepseek-real.credential)"
+unset RUSTUP_TOOLCHAIN
+CARGO_INCREMENTAL=0 cargo test \
+  --manifest-path adapter/ecosystems/openclaw/Cargo.toml \
+  --test workspace-isolation \
+  real_deepseek_allowed_read_passes_original_workspace_policy \
+  -- --ignored --exact --nocapture
 ```

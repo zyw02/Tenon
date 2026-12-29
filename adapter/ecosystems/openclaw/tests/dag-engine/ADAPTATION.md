@@ -30,7 +30,7 @@ DSH 输出 Schema 使用其支持的 `oneOf: object|null`；已有 correlation �
 - 未提供 OpenClaw 的 `sessions_spawn/sessions_send/sessions_yield` 同名原生工具；因此子代理 spawn 记账、send 推进、yield 围栏的完整业务链尚未跑通。
 - DSH 的参数不可改写限制仍生效；本插件目前验证的围栏不需要改写参数。
 - prompt 注入若发生，会使用 DSH Session 上下文消息，持久化语义属于降级项。
-- 未运行真实模型、真实外部排障数据或浏览器手测。
+- 真实 DeepSeek 单回合用例已通过（见下）；真实外部排障数据和浏览器手测仍未运行。
 
 ## 验证
 
@@ -41,4 +41,17 @@ CARGO_INCREMENTAL=0 cargo test \
   --manifest-path adapter/ecosystems/openclaw/Cargo.toml \
   --test dag-engine web_dag_tool_and_hooks_run_with_explicit_partial_scope \
   -- --ignored --nocapture
+```
+
+真实模型用例（已通过，1 passed）：`deepseek-flash`（reasoning off、maxTokens 512）以 `sessionId=fault-diagnosis` 只调用 `dag_send_advance` 一次，参数为固定 `correlation_id=fault-20261229-000000-beef`、`session_key=truncated-key`、`status=ok`、`reply="{}"`；原插件返回“session_key 不完整”且 `details=null`，A Hook 计数为 `[1, 1, 1]`，B 的 `promptBuild/beforeToolCall/afterToolCall` 均为 1。
+
+```sh
+export AIOS_OPENCLAW_PLUGIN_ROOT='/path/to/openclaw插件'
+export DEEPSEEK_API_KEY="$(cat /tmp/openclaw-deepseek-real.credential)"
+unset RUSTUP_TOOLCHAIN
+CARGO_INCREMENTAL=0 cargo test \
+  --manifest-path adapter/ecosystems/openclaw/Cargo.toml \
+  --test dag-engine \
+  real_deepseek_dag_advance_reports_original_incomplete_session_key \
+  -- --ignored --exact --nocapture
 ```

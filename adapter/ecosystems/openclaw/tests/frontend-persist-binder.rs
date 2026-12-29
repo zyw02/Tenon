@@ -5,8 +5,8 @@ mod common;
 
 use common::{
     KillOnDrop, TestResult, assert_web_standard, assistant_text, dispose_agents, external_plugin,
-    external_web_provider, node_24, openclaw_root, process_alive, run_agent, run_payload,
-    session_hash,
+    external_real_web_provider, external_web_provider, node_24, openclaw_root, process_alive,
+    run_agent, run_payload, run_real_payload, session_hash,
 };
 use serde_json::{Value, json};
 use unified_adapter_openclaw::{external_plugin_worker_spec, mount_payload, start, worker_script};
@@ -154,5 +154,98 @@ async fn web_before_agent_start_binds_real_files_and_injects_cid() -> TestResult
     assert!(!process_alive(restarted.pid));
     assert!(!interop_root.join(&plugin_snapshot.id).exists());
     assert!(!interop_root.join(&restarted.id).exists());
+    Ok(())
+}
+
+/// Opt-in live API evidence: the real model turn still makes the original
+/// binder create files and inject its openclaw-plugin context message.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "uses the real DeepSeek API and requires DEEPSEEK_API_KEY plus AIOS_OPENCLAW_PLUGIN_ROOT"]
+async fn real_deepseek_before_agent_start_binds_real_files_and_injects_cid() -> TestResult<()> {
+    assert!(!std::env::var("DEEPSEEK_API_KEY")?.is_empty());
+    assert!(!std::env::var("AIOS_OPENCLAW_PLUGIN_ROOT")?.is_empty());
+    let plugin = external_plugin("frontend-persist-binder")?;
+    let temp = tempfile::tempdir()?;
+    let work = temp.path().join("work");
+    let home = temp.path().join("home");
+    let interop_root = temp.path().join("interop");
+    let cred_root = temp.path().join("credentials");
+    let fault_root = temp.path().join("fault-data");
+    std::fs::create_dir(&work)?;
+    std::fs::create_dir(&home)?;
+    let hash = session_hash(SESSION_ID)?;
+    let credential = cred_root.join("sessions").join(format!("{hash}.json"));
+    std::fs::create_dir_all(credential.parent().unwrap())?;
+    std::fs::write(
+        &credential,
+        r#"{"username":"dummy-user","credential":"dummy-not-secret"}"#,
+    )?;
+    let provider = external_real_web_provider(temp.path(), &home, &work)?;
+    let mut plugin_spec = external_plugin_worker_spec(
+        &node_24(),
+        &worker_script(),
+        &work,
+        &openclaw_root(),
+        &plugin,
+    );
+    plugin_spec
+        .env
+        .insert("CRED_ROOT".into(), cred_root.display().to_string());
+    plugin_spec
+        .env
+        .insert("FAULT_DATA_ROOT".into(), fault_root.display().to_string());
+    let mut host = start(&interop_root, plugin_spec, provider, mount_payload()).await?;
+    let plugin_snapshot = host.plugin_worker();
+    let first_provider = host.provider_worker().await;
+    let mut guard = KillOnDrop(vec![plugin_snapshot.pid, first_provider.pid]);
+
+    let description = host.describe_plugin().await?;
+    assert_eq!(description["plugin"], "frontend-persist-binder");
+    assert_eq!(description["hooks"][0]["event"], "before_agent_start");
+    assert_eq!(description["hooks"][0]["calls"], 0);
+    let provider_handle = host.provider_handle().await;
+    let turn = run_agent(
+        &provider_handle,
+        run_real_payload(
+            SESSION_ID,
+            &format!("Reply exactly {FINAL_TEXT}. Do not call any tool."),
+            &work,
+        ),
+    )
+    .await?;
+    assert_web_standard(&turn);
+    let events = turn["events"].as_array().unwrap();
+    assert!(
+        assistant_text(events).contains(FINAL_TEXT),
+        "real assistant text did not contain {FINAL_TEXT}: {events:?}"
+    );
+    let cid = injected_cid(events)?;
+    assert!(cid.starts_with("fault-"), "unexpected original cid: {cid}");
+    let binding: Value = serde_json::from_str(&std::fs::read_to_string(
+        cred_root.join("bindings").join(format!("{hash}.json")),
+    )?)?;
+    assert_eq!(binding["sessionKey"], SESSION_ID);
+    assert_eq!(binding["correlation_id"], cid.as_str());
+    assert_eq!(
+        std::fs::read_to_string(fault_root.join(&cid).join("userInfo.json"))?,
+        std::fs::read_to_string(&credential)?
+    );
+    assert_eq!(host.describe_plugin().await?["hooks"][0]["calls"], 1);
+    let provider_description = host.describe_provider().await?;
+    assert_eq!(provider_description["hooks"]["promptBuild"], 1);
+    assert!(
+        provider_description["hooks"]["lastInjectedCharacters"]
+            .as_u64()
+            .unwrap_or(0)
+            > 0
+    );
+    dispose_agents(&provider_handle).await?;
+    host.unmount_plugin().await?;
+    host.shutdown().await?;
+    guard.0.clear();
+    assert!(!process_alive(plugin_snapshot.pid));
+    assert!(!process_alive(first_provider.pid));
+    assert!(!interop_root.join(&plugin_snapshot.id).exists());
+    assert!(!interop_root.join(&first_provider.id).exists());
     Ok(())
 }

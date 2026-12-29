@@ -109,7 +109,11 @@ The live case uses `deepseek-flash`, reasoning off, and bounded output. It
 executes the original callback directly as a native baseline, then requires a
 real model tool call and a final answer containing the returned ID. It repeats
 the model-driven call after a fresh B epoch and checks both processes and their
-sockets are reclaimed.
+sockets are reclaimed. The external Web campaign also passed
+`real_deepseek_web_calls_external_openclaw_tool_and_recovers`; the other six
+plugins with functional paths have their own recorded real-model commands in
+their adaptation records. All use deepseek-flash with reasoning off and 512
+output tokens; subagent reasoning settings are a separate concern.
 
 The integration covers direct native callback results, two SDK model calls,
 metadata, forged-callback and undeclared-method rejection, B stop/restart,
