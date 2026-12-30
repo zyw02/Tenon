@@ -36,25 +36,48 @@ export function abortError(reason) {
   return error;
 }
 
+const MAX_ERROR_METADATA_LENGTH = 256;
+
+function boundedMetadata(value) {
+  return typeof value === "string" && value.length > 0 && value.length <= MAX_ERROR_METADATA_LENGTH
+    ? value
+    : undefined;
+}
+
+function domainCodeMetadata(value) {
+  const bounded = boundedMetadata(value);
+  return bounded !== undefined && !PROTOCOL_CODES.has(bounded) ? bounded : undefined;
+}
+
 export function errorObject(error, fallback = {}) {
   const code = PROTOCOL_CODES.has(error?.code) ? error.code : (fallback.code ?? "internal");
+  const domainName = boundedMetadata(error?.domainName ?? error?.name);
+  const domainCode = domainCodeMetadata(error?.domainCode) ?? domainCodeMetadata(error?.code);
   return {
     code,
     message: String(error?.message ?? error ?? "Unknown error"),
     stage: typeof error?.stage === "string" ? error.stage : (fallback.stage ?? "execution"),
     started: typeof error?.started === "boolean" ? error.started : (fallback.started ?? true),
+    ...(domainName === undefined ? {} : { name: domainName }),
+    ...(domainCode === undefined ? {} : { domainCode }),
   };
 }
 
 export function remoteError(error) {
+  const code = PROTOCOL_CODES.has(error?.code) ? error.code : "internal";
+  const domainName = boundedMetadata(error?.domainName ?? error?.name);
+  const domainCode = domainCodeMetadata(error?.domainCode);
   const result = protocolError(
-    PROTOCOL_CODES.has(error?.code) ? error.code : "internal",
+    code,
     String(error?.message ?? "Remote request failed"),
     {
       stage: typeof error?.stage === "string" ? error.stage : "execution",
       started: typeof error?.started === "boolean" ? error.started : null,
+      ...(code === "cancelled" ? { name: "AbortError" } : {}),
     },
   );
+  if (domainName !== undefined) result.domainName = domainName;
+  if (domainCode !== undefined) result.domainCode = domainCode;
   return result;
 }
 

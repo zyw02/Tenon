@@ -8,6 +8,7 @@ import {
   describeService,
   endpointReferenceStats,
 } from "../proxy.mjs";
+import { errorObject, remoteError } from "../protocol.mjs";
 import { createEndpointPair, createSyncProviderPair } from "./host.mjs";
 
 const TEST_OPTIONS = { timeout: 5_000, concurrency: false };
@@ -19,6 +20,122 @@ async function waitFor(predicate, timeoutMs = 2_000) {
     await delay(2);
   }
 }
+
+test("protocol error metadata preserves bounded domain fields across hops without spoofing codes", TEST_OPTIONS, () => {
+  const domainError = Object.assign(new Error("missing file"), {
+    name: "FsError",
+    code: "FS_NOT_FOUND",
+  });
+  const wire = errorObject(domainError);
+  assert.equal(wire.code, "internal");
+  assert.equal(wire.name, "FsError");
+  assert.equal(wire.domainCode, "FS_NOT_FOUND");
+
+  const remote = remoteError(wire);
+  assert.equal(remote.code, "internal");
+  assert.equal(remote.name, "Error");
+  assert.equal(remote.domainName, "FsError");
+  assert.equal(remote.domainCode, "FS_NOT_FOUND");
+
+  const forwardedWire = errorObject(remote);
+  assert.equal(forwardedWire.code, "internal");
+  assert.equal(forwardedWire.name, "FsError");
+  assert.equal(forwardedWire.domainCode, "FS_NOT_FOUND");
+  const secondRemote = remoteError(forwardedWire);
+  assert.equal(secondRemote.name, "Error");
+  assert.equal(secondRemote.domainName, "FsError");
+  assert.equal(secondRemote.domainCode, "FS_NOT_FOUND");
+
+  const fallback = errorObject(domainError, { code: "permission_denied", started: false });
+  assert.equal(fallback.code, "permission_denied");
+  assert.equal(fallback.domainCode, "FS_NOT_FOUND");
+
+  for (const protocolCode of ["cancelled", "permission_denied", "outcome_unknown"]) {
+    const spoof = remoteError({
+      code: "internal",
+      domainCode: protocolCode,
+      name: "FsError",
+      message: "domain failure",
+    });
+    assert.equal(spoof.code, "internal");
+    assert.equal(spoof.name, "Error");
+    assert.equal(spoof.domainName, "FsError");
+    assert.equal("domainCode" in spoof, false);
+  }
+
+  const oversized = errorObject(Object.assign(new Error("oversized"), {
+    name: "N".repeat(4096),
+    domainCode: "C".repeat(4096),
+  }));
+  assert.equal("name" in oversized, false);
+  assert.equal("domainCode" in oversized, false);
+
+  const cancelled = remoteError({ code: "cancelled", name: "AbortError", message: "cancelled" });
+  assert.equal(cancelled.name, "AbortError");
+  assert.equal(cancelled.code, "cancelled");
+  const permission = remoteError({
+    code: "permission_denied",
+    name: "FsError",
+    domainCode: "FS_NOT_FOUND",
+    message: "denied",
+  });
+  assert.equal(permission.name, "Error");
+  assert.equal(permission.code, "permission_denied");
+});
+
+test("codec decodeError restores native errors on async and sync reference calls", TEST_OPTIONS, async t => {
+  const { a, b } = await createEndpointPair(t);
+  class FakeDomainError extends Error {
+    constructor(message, code) {
+      super(message);
+      this.name = "FakeDomainError";
+      this.code = code;
+    }
+  }
+  const domainFailure = () => Object.assign(new Error("domain boom"), {
+    name: "FakeDomainError",
+    code: "FAKE_DOMAIN",
+  });
+  const decodeError = error => error?.code === "internal"
+    && error?.domainName === "FakeDomainError" && error?.domainCode === "FAKE_DOMAIN"
+    ? new FakeDomainError(error.message, error.domainCode)
+    : error;
+  const aCodec = createValueCodec(a, { decodeError });
+  const bCodec = createValueCodec(b);
+
+  const asyncCallback = aCodec.decode(bCodec.encode(async () => {
+    throw domainFailure();
+  }));
+  await assert.rejects(asyncCallback(), error => {
+    assert.ok(error instanceof FakeDomainError);
+    assert.equal(error.name, "FakeDomainError");
+    assert.equal(error.code, "FAKE_DOMAIN");
+    assert.equal(error.message, "domain boom");
+    return true;
+  });
+
+  const syncCodec = createValueCodec({
+    identity: { worker: "sync-consumer", epoch: 1 },
+    request() { return Promise.resolve(null); },
+    requestSync() {
+      throw remoteError(errorObject(domainFailure()));
+    },
+  }, { decodeError });
+  const syncCallback = syncCodec.decode({
+    $aiosRef: {
+      kind: "callback",
+      owner: "sync-provider",
+      ownerEpoch: 2,
+      token: "sync-callback",
+      sync: true,
+    },
+  });
+  assert.throws(() => syncCallback(), error => {
+    assert.ok(error instanceof FakeDomainError);
+    assert.equal(error.code, "FAKE_DOMAIN");
+    return true;
+  });
+});
 
 test("async and sync calls carry versions, deadlines, and BigInt values", TEST_OPTIONS, async t => {
   const { host, a } = await createSyncProviderPair(t);

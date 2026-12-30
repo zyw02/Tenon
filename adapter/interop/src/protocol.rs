@@ -120,6 +120,40 @@ pub struct WireError {
     pub stage: String,
     #[serde(default)]
     pub started: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(
+        default,
+        rename = "domainCode",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub domain_code: Option<String>,
+}
+
+fn is_protocol_code(code: &str) -> bool {
+    matches!(
+        code,
+        "invalid_request"
+            | "unsupported"
+            | "permission_denied"
+            | "dependency_unavailable"
+            | "binding_retired"
+            | "would_deadlock"
+            | "deadline_exceeded"
+            | "cancelled"
+            | "outcome_unknown"
+            | "queue_full"
+            | "too_large"
+            | "internal"
+    )
+}
+
+fn bounded_metadata(value: &str) -> Option<String> {
+    (!value.is_empty() && value.chars().take(257).count() <= 256).then(|| value.to_owned())
+}
+
+fn bounded_domain_code(value: &str) -> Option<String> {
+    bounded_metadata(value).filter(|code| !is_protocol_code(code))
 }
 
 impl WireError {
@@ -129,13 +163,27 @@ impl WireError {
             message: error.message().into(),
             stage: error.stage().into(),
             started: error.started(),
+            name: error.name().and_then(bounded_metadata),
+            domain_code: error.domain_code().and_then(bounded_domain_code),
         }
     }
 
     pub fn into_error(self) -> InteropError {
-        InteropError::new(self.code, self.message)
+        let code = if is_protocol_code(&self.code) {
+            self.code
+        } else {
+            "internal".into()
+        };
+        let mut error = InteropError::new(code, self.message)
             .with_stage(self.stage)
-            .with_started(self.started)
+            .with_started(self.started);
+        if let Some(name) = self.name.as_deref().and_then(bounded_metadata) {
+            error = error.with_name(name);
+        }
+        if let Some(domain_code) = self.domain_code.as_deref().and_then(bounded_domain_code) {
+            error = error.with_domain_code(domain_code);
+        }
+        error
     }
 }
 
@@ -316,5 +364,114 @@ mod tests {
                 .is_err()
             );
         }
+    }
+
+    #[test]
+    fn wire_error_roundtrip_preserves_optional_domain_metadata() {
+        let original = InteropError::new("internal", "missing file")
+            .with_stage("execution")
+            .with_started(true)
+            .with_name("FsError")
+            .with_domain_code("FS_NOT_FOUND");
+        let wire = WireError::from_error(&original);
+        let value = serde_json::to_value(&wire).unwrap();
+        assert_eq!(value["code"], "internal");
+        assert_eq!(value["name"], "FsError");
+        assert_eq!(value["domainCode"], "FS_NOT_FOUND");
+
+        let decoded: WireError = serde_json::from_value(value).unwrap();
+        let restored = decoded.into_error();
+        assert_eq!(restored, original);
+        assert_eq!(restored.code(), "internal");
+        assert_eq!(restored.name(), Some("FsError"));
+        assert_eq!(restored.domain_code(), Some("FS_NOT_FOUND"));
+
+        let Frame::Response(frame) = response("b", 22, "request-1".into(), Err(original)) else {
+            panic!("expected error response");
+        };
+        let forwarded = frame.error.unwrap().into_error();
+        assert_eq!(forwarded.name(), Some("FsError"));
+        assert_eq!(forwarded.domain_code(), Some("FS_NOT_FOUND"));
+        assert_eq!(forwarded.code(), "internal");
+    }
+
+    #[test]
+    fn wire_error_omits_absent_domain_metadata() {
+        let error = InteropError::new("invalid_request", "bad input");
+        let wire = WireError::from_error(&error);
+        let value = serde_json::to_value(&wire).unwrap();
+        assert!(value.get("name").is_none());
+        assert!(value.get("domainCode").is_none());
+
+        let legacy: WireError = serde_json::from_value(serde_json::json!({
+            "code": "invalid_request",
+            "message": "bad input",
+            "stage": "host",
+            "started": false
+        }))
+        .unwrap();
+        assert_eq!(legacy.into_error(), error);
+    }
+
+    #[test]
+    fn wire_error_rejects_malformed_codes_and_metadata() {
+        let spoof = WireError {
+            code: "outcome_unknown".into(),
+            message: "domain spoof".into(),
+            stage: "execution".into(),
+            started: true,
+            name: Some("FsError".into()),
+            domain_code: Some("outcome_unknown".into()),
+        };
+        let error = spoof.into_error();
+        assert_eq!(error.code(), "outcome_unknown");
+        assert_eq!(error.domain_code(), None);
+        assert_eq!(error.name(), Some("FsError"));
+
+        let unknown_code = WireError {
+            code: "FS_NOT_FOUND".into(),
+            message: "unknown wire code".into(),
+            stage: "execution".into(),
+            started: false,
+            name: Some(String::new()),
+            domain_code: Some("FS_NOT_FOUND".into()),
+        }
+        .into_error();
+        assert_eq!(unknown_code.code(), "internal");
+        assert_eq!(unknown_code.name(), None);
+        assert_eq!(unknown_code.domain_code(), Some("FS_NOT_FOUND"));
+
+        let oversized = WireError {
+            code: "internal".into(),
+            message: "oversized metadata".into(),
+            stage: "host".into(),
+            started: false,
+            name: Some("N".repeat(257)),
+            domain_code: Some("D".repeat(257)),
+        }
+        .into_error();
+        assert_eq!(oversized.name(), None);
+        assert_eq!(oversized.domain_code(), None);
+
+        let from_oversized = WireError::from_error(
+            &InteropError::new("internal", "message")
+                .with_name("N".repeat(257))
+                .with_domain_code("cancelled"),
+        );
+        assert_eq!(from_oversized.name, None);
+        assert_eq!(from_oversized.domain_code, None);
+
+        let at_limit = "x".repeat(256);
+        let bounded = WireError {
+            code: "internal".into(),
+            message: "bounded".into(),
+            stage: "host".into(),
+            started: false,
+            name: Some(at_limit.clone()),
+            domain_code: Some(at_limit.clone()),
+        }
+        .into_error();
+        assert_eq!(bounded.name(), Some(at_limit.as_str()));
+        assert_eq!(bounded.domain_code(), Some(at_limit.as_str()));
     }
 }

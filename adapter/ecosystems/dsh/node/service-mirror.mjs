@@ -3,6 +3,7 @@ import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { connectEndpoint } from '../../../interop/node/endpoint.mjs';
+import { PROTOCOL_CODES } from '../../../interop/node/protocol.mjs';
 import {
   createValueCodec,
   endpointReferenceStats,
@@ -161,6 +162,58 @@ async function loadNativeProvider(dshRoot) {
   return module.default;
 }
 
+async function loadDomainErrorRestorer(dshRoot) {
+  const require = createRequire(resolve(dshRoot, 'package.json'));
+  const loadClass = async (packageName, exportName) => {
+    try {
+      const module = await import(pathToFileURL(require.resolve(packageName)).href);
+      const constructor = module[exportName];
+      return typeof constructor === 'function' ? constructor : undefined;
+    } catch {
+      // Domain-class restoration is optional per package: a profile that only
+      // exposes some DSH packages must still start and carry protocol errors.
+      return undefined;
+    }
+  };
+  const [FsError, ScheduleInputError, WebError, TerminalError, HarnessError] = await Promise.all([
+    loadClass('@deepseek-ai/dsh-fs', 'FsError'),
+    loadClass('@deepseek-ai/dsh-schedule', 'ScheduleInputError'),
+    loadClass('@deepseek-ai/dsh-web', 'WebError'),
+    loadClass('@deepseek-ai/dsh-terminal', 'TerminalError'),
+    loadClass('@deepseek-ai/dsh-error', 'HarnessError'),
+  ]);
+  const constructors = new Map();
+  if (FsError) constructors.set('FsError', (message, code) => new FsError(message, code));
+  if (ScheduleInputError) {
+    constructors.set('ScheduleInputError', (message, code) => new ScheduleInputError(code, message));
+  }
+  if (WebError) constructors.set('WebError', (message, code) => new WebError(message, code));
+  if (TerminalError) constructors.set('TerminalError', (message, code) => new TerminalError(message, code));
+  if (HarnessError) constructors.set('HarnessError', (message, code) => new HarnessError(message, code));
+
+  return error => {
+    if (error?.code !== 'internal' || typeof error.domainCode !== 'string'
+      || error.domainCode.length === 0 || error.domainCode.length > 256
+      || PROTOCOL_CODES.has(error.domainCode) || typeof error.domainName !== 'string') {
+      return error;
+    }
+    const restore = constructors.get(error.domainName);
+    if (!restore) return error;
+    try {
+      const message = typeof error.message === 'string' ? error.message : String(error.message ?? '');
+      const restored = restore(message, error.domainCode);
+      if (typeof error.stack === 'string' && error.stack.length > 0) {
+        restored.stack = typeof restored.stack === 'string'
+          ? `${restored.stack}\n--- remote protocol error ---\n${error.stack}`
+          : error.stack;
+      }
+      return restored;
+    } catch {
+      return error;
+    }
+  };
+}
+
 export async function createServiceMirror({
   ctx,
   handlers = new Map(),
@@ -184,6 +237,7 @@ export async function createServiceMirror({
   const allCallerRegistrations = new Set();
   const codecs = new Map();
   const calls = new Map();
+  const decodeError = await loadDomainErrorRestorer(dshRoot);
   const { symbols } = createRequire(resolve(dshRoot, 'package.json'))('@deepseek-ai/cordis');
   let endpoint;
   let listenerDisposer;
@@ -230,6 +284,7 @@ export async function createServiceMirror({
     let codec = codecs.get(address);
     if (!codec) {
       codec = createValueCodec(endpoint, {
+        decodeError,
         isSync(path, value) {
           if (service === 'dsh.terminals') {
             const nested = (path[0] === service && path[1] === method ? path.slice(2) : path)
@@ -402,7 +457,12 @@ export async function createServiceMirror({
             if (closed) throw unavailable(`${address} mirror is closed`);
             calls.set(address, (calls.get(address) ?? 0) + 1);
             const payload = { args: args.map((value, index) => codec.encode(value, ['args', index])) };
-            const result = endpoint.requestSync(service, method, payload, { timeoutMs: 30_000 }, VERSION);
+            let result;
+            try {
+              result = endpoint.requestSync(service, method, payload, { timeoutMs: 30_000 }, VERSION);
+            } catch (error) {
+              throw decodeError(error);
+            }
             const decoded = codec.decode(result);
             if (address === 'dsh.terminals.startSend' && decoded !== null && typeof decoded === 'object') {
               trackStartSendOperation(decoded, result?.$aiosRef, codec);
@@ -472,7 +532,10 @@ export async function createServiceMirror({
             const request = derivedSignal(service, method, args);
             const payload = { args: request.args.map((value, index) => codec.encode(value, ['args', index])) };
             const outcome = await withDerivedCleanup(codec, request.controller, request.derived, async () => {
-              const result = await endpoint.request(service, method, payload, { timeoutMs: 30_000 }, VERSION);
+              const result = await endpoint.request(service, method, payload, { timeoutMs: 30_000 }, VERSION)
+                .then(value => value, error => {
+                  throw decodeError(error);
+                });
               return codec.decode(result);
             });
             return outcome;

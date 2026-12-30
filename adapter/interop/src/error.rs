@@ -1,5 +1,11 @@
 use std::{fmt, io};
 
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+struct ErrorMetadata {
+    name: Option<String>,
+    domain_code: Option<String>,
+}
+
 /// An interop failure with a stable protocol code.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InteropError {
@@ -7,6 +13,7 @@ pub struct InteropError {
     message: String,
     stage: String,
     started: bool,
+    metadata: Option<Box<ErrorMetadata>>,
 }
 
 impl InteropError {
@@ -16,6 +23,7 @@ impl InteropError {
             message: message.into(),
             stage: "host".into(),
             started: false,
+            metadata: None,
         }
     }
 
@@ -39,6 +47,26 @@ impl InteropError {
 
     pub fn stage(&self) -> &str {
         &self.stage
+    }
+
+    pub fn name(&self) -> Option<&str> {
+        self.metadata.as_ref()?.name.as_deref()
+    }
+
+    pub fn domain_code(&self) -> Option<&str> {
+        self.metadata.as_ref()?.domain_code.as_deref()
+    }
+
+    pub fn with_name(mut self, name: impl Into<String>) -> Self {
+        self.metadata.get_or_insert_with(Default::default).name = Some(name.into());
+        self
+    }
+
+    pub fn with_domain_code(mut self, domain_code: impl Into<String>) -> Self {
+        self.metadata
+            .get_or_insert_with(Default::default)
+            .domain_code = Some(domain_code.into());
+        self
     }
 
     /// Whether the request may have started executing at its provider.
