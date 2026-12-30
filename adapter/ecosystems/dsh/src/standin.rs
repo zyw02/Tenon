@@ -9,9 +9,9 @@ use unified_adapter_interop::{
 };
 
 use crate::contracts::{
-    ContractDescriptor, DshFs, DshSystemPrompt, DshTerminals, DshToolRoot, DshTools,
-    DshWorkingDirectory, FS_CONTRACT, SYSTEM_PROMPT_CONTRACT, TERMINALS_CONTRACT, TOOLS_CONTRACT,
-    TOOLS_ROOT_CONTRACT, WORKING_DIRECTORY_CONTRACT,
+    ContractDescriptor, DshFs, DshSchedule, DshSystemPrompt, DshTerminals, DshToolRoot, DshTools,
+    DshWorkingDirectory, FS_CONTRACT, SCHEDULE_CONTRACT, SYSTEM_PROMPT_CONTRACT,
+    TERMINALS_CONTRACT, TOOLS_CONTRACT, TOOLS_ROOT_CONTRACT, WORKING_DIRECTORY_CONTRACT,
 };
 
 /// Convert one static DSH allowlist to the runtime-neutral interop representation.
@@ -50,6 +50,16 @@ impl Standin {
         method: &'static str,
         args: Value,
     ) -> InteropResult<Value> {
+        // Cordis registration can be reactivated after the mirror request that
+        // supplied its dependency has already completed. That lifecycle edge
+        // has no business parent; schedule/tool execution keeps the real one.
+        let independent = matches!(
+            (descriptor.service, method),
+            ("dsh.tools", "register")
+                | ("dsh.tools.root", "setRoot")
+                | ("dsh.systemPrompt", "section")
+                | ("dsh.schedule", "deliveryLimits")
+        );
         self.interop
             .call_remote(RoutedCall {
                 consumer: self.consumer.clone(),
@@ -57,7 +67,11 @@ impl Standin {
                 contract: interop_contract(descriptor),
                 method: method.into(),
                 payload: json!({ "args": args }),
-                parent: current_request_id(),
+                parent: if independent {
+                    None
+                } else {
+                    current_request_id()
+                },
                 deadline: None,
             })
             .await
@@ -166,6 +180,56 @@ impl DshTerminals for Standin {
     async fn list(&self, owner: Value) -> Result<Value> {
         Ok(self
             .call(&TERMINALS_CONTRACT, "list", json!([owner]))
+            .await?)
+    }
+}
+
+impl DshSchedule for Standin {
+    async fn delivery_limits(&self) -> Result<Value> {
+        Ok(self
+            .call(&SCHEDULE_CONTRACT, "deliveryLimits", json!([]))
+            .await?)
+    }
+
+    async fn create(
+        &self,
+        request: Value,
+        session_id: String,
+        signal: Option<Value>,
+    ) -> Result<Value> {
+        Ok(self
+            .call(
+                &SCHEDULE_CONTRACT,
+                "create",
+                json!([request, session_id, signal]),
+            )
+            .await?)
+    }
+
+    async fn list(&self, request: Value) -> Result<Value> {
+        Ok(self
+            .call(&SCHEDULE_CONTRACT, "list", json!([request]))
+            .await?)
+    }
+
+    async fn view(&self, request: Value) -> Result<Value> {
+        Ok(self
+            .call(&SCHEDULE_CONTRACT, "view", json!([request]))
+            .await?)
+    }
+
+    async fn edit(
+        &self,
+        request: Value,
+        session_id: String,
+        signal: Option<Value>,
+    ) -> Result<Value> {
+        Ok(self
+            .call(
+                &SCHEDULE_CONTRACT,
+                "edit",
+                json!([request, session_id, signal]),
+            )
             .await?)
     }
 }

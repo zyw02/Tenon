@@ -40,6 +40,7 @@ pub fn web_agent_test_contract() -> Contract {
             Method::new("run", false),
             Method::new("dispose", false),
             Method::new("describe", false),
+            Method::new("cancel", false),
         ],
     )
 }
@@ -53,6 +54,7 @@ pub enum SplitComponent {
     FsLocal,
     ToolRegistryNative,
     ToolRegistryNativeWeb,
+    ToolSchedule,
 }
 
 impl SplitComponent {
@@ -81,6 +83,15 @@ impl SplitComponent {
             Self::ToolRegistryNative | Self::ToolRegistryNativeWeb => {
                 direction == MirrorDirection::ToA && service == MirrorService::ToolRoot
             }
+            Self::ToolSchedule => {
+                direction == MirrorDirection::ToA
+                    && matches!(
+                        service,
+                        MirrorService::Tools
+                            | MirrorService::SystemPrompt
+                            | MirrorService::Schedule
+                    )
+            }
         }
     }
 
@@ -88,13 +99,30 @@ impl SplitComponent {
         self,
         worker: &WorkerHandle,
         timeout: Duration,
+        config: Option<&Value>,
     ) -> Result<Value, unified_adapter_interop::InteropError> {
+        if config.is_some() && self != Self::ToolBashPersistent {
+            return Err(unified_adapter_interop::InteropError::new(
+                "invalid_request",
+                "configured mounts are only supported for persistent-bash",
+            ));
+        }
         match self {
             Self::ToolFs => crate::tool_fs::mount(worker, timeout).await,
-            Self::ToolBashPersistent => crate::tool_bash::mount(worker, timeout).await,
+            Self::ToolBashPersistent => {
+                crate::tool_bash::mount(
+                    worker,
+                    timeout,
+                    config
+                        .cloned()
+                        .unwrap_or_else(crate::tool_bash::default_tool_bash_config),
+                )
+                .await
+            }
             Self::FsLocal => crate::fs_local::mount(worker, timeout).await,
             Self::ToolRegistryNative => crate::tool_registry::mount(worker, timeout).await,
             Self::ToolRegistryNativeWeb => crate::tool_registry::mount_web(worker, timeout).await,
+            Self::ToolSchedule => crate::tool_schedule::mount(worker, timeout).await,
         }
     }
 
@@ -110,6 +138,7 @@ impl SplitComponent {
             Self::ToolRegistryNative | Self::ToolRegistryNativeWeb => {
                 crate::tool_registry::unmount(worker, timeout).await
             }
+            Self::ToolSchedule => crate::tool_schedule::unmount(worker, timeout).await,
         }
     }
 }
@@ -203,6 +232,7 @@ pub struct DshHost {
     scope: String,
     plugin: WorkerHandle,
     component: SplitComponent,
+    mount_config: Option<Value>,
     provider: Arc<ProviderShared>,
     mirror: Arc<ServiceMirror>,
     timeout: Duration,
@@ -225,10 +255,52 @@ impl DshHost {
         provider_spec: WorkerSpec,
         component: SplitComponent,
     ) -> DshResult<Self> {
-        let host =
-            Self::start_component_unmounted(root, plugin_spec, provider_spec, component).await?;
-        host.mount_plugin().await?;
-        host.wait_plugin_active().await?;
+        Self::start_component_internal(root, plugin_spec, provider_spec, component, None).await
+    }
+
+    /// Start a component with an explicit validated worker mount config.
+    /// Only `persistent-bash` supports a configured mount in this slice.
+    pub async fn start_component_configured(
+        root: impl AsRef<Path>,
+        plugin_spec: WorkerSpec,
+        provider_spec: WorkerSpec,
+        component: SplitComponent,
+        config: Value,
+    ) -> DshResult<Self> {
+        if component != SplitComponent::ToolBashPersistent {
+            return Err(
+                "configured mounts are only supported for persistent-bash in this slice".into(),
+            );
+        }
+        Self::start_component_internal(root, plugin_spec, provider_spec, component, Some(config))
+            .await
+    }
+
+    async fn start_component_internal(
+        root: impl AsRef<Path>,
+        plugin_spec: WorkerSpec,
+        provider_spec: WorkerSpec,
+        component: SplitComponent,
+        mount_config: Option<Value>,
+    ) -> DshResult<Self> {
+        let host = Self::start_component_unmounted_with_config(
+            root,
+            plugin_spec,
+            provider_spec,
+            component,
+            mount_config,
+        )
+        .await?;
+        let mounted = async {
+            host.mount_plugin().await?;
+            host.wait_plugin_active().await?;
+            Ok(())
+        }
+        .await;
+        if let Err(error) = mounted {
+            let _ = host.shutdown().await;
+            return Err(error);
+        }
         Ok(host)
     }
 
@@ -240,7 +312,24 @@ impl DshHost {
         provider_spec: WorkerSpec,
         component: SplitComponent,
     ) -> DshResult<Self> {
-        Self::start_component_unmounted_in_scope(
+        Self::start_component_unmounted_with_config(
+            root,
+            plugin_spec,
+            provider_spec,
+            component,
+            None,
+        )
+        .await
+    }
+
+    async fn start_component_unmounted_with_config(
+        root: impl AsRef<Path>,
+        plugin_spec: WorkerSpec,
+        provider_spec: WorkerSpec,
+        component: SplitComponent,
+        mount_config: Option<Value>,
+    ) -> DshResult<Self> {
+        let mut host = Self::start_component_unmounted_in_scope(
             root,
             plugin_spec,
             provider_spec,
@@ -248,7 +337,9 @@ impl DshHost {
             DEFAULT_SCOPE,
             DEFAULT_CALL_TIMEOUT,
         )
-        .await
+        .await?;
+        host.mount_config = mount_config;
+        Ok(host)
     }
 
     pub async fn start_in_scope(
@@ -405,6 +496,7 @@ impl DshHost {
             scope,
             plugin,
             component,
+            mount_config: None,
             provider: provider_shared,
             mirror,
             timeout,
@@ -460,24 +552,56 @@ impl DshHost {
     }
 
     pub async fn mount_plugin(&self) -> DshResult<Value> {
-        let description = self.component.mount(&self.plugin, self.timeout).await?;
+        let description = self
+            .component
+            .mount(&self.plugin, self.timeout, self.mount_config.as_ref())
+            .await?;
         self.plugin_mounted.store(true, Ordering::Release);
         Ok(description)
     }
 
     async fn wait_plugin_active(&self) -> DshResult<()> {
+        let mut last_description = Value::Null;
         tokio::time::timeout(self.timeout, async {
             loop {
                 let description = self.describe_plugin().await?;
-                match description["mounts"][0]["fiberState"].as_u64() {
-                    Some(2) => return Ok(()),
-                    Some(3) => return Err(format!("plugin entered FAILED: {description}").into()),
-                    _ => tokio::time::sleep(Duration::from_millis(25)).await,
+                last_description = description.clone();
+                let mount = &description["mounts"][0];
+                let failed = mount["fiberState"].as_u64() == Some(3)
+                    || mount["fibers"]
+                        .as_array()
+                        .is_some_and(|fibers| fibers.iter().any(|fiber| fiber["state"] == 3));
+                if failed {
+                    let failures = mount["fibers"]
+                        .as_array()
+                        .map(|fibers| {
+                            fibers
+                                .iter()
+                                .filter(|fiber| fiber["state"] == 3)
+                                .cloned()
+                                .collect::<Vec<_>>()
+                        })
+                        .filter(|fibers| !fibers.is_empty())
+                        .unwrap_or_else(|| vec![mount.clone()]);
+                    return Err(format!("plugin fiber tree entered FAILED: {failures:?}").into());
                 }
+                let active = mount["fiberState"].as_u64() == Some(2)
+                    && mount["fibers"].as_array().is_none_or(|fibers| {
+                        self.component != SplitComponent::ToolSchedule
+                            || fibers.iter().any(|fiber| {
+                                fiber["name"] == "registerScheduleTools" && fiber["state"] == 2
+                            })
+                    });
+                if active {
+                    return Ok(());
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
             }
         })
         .await
-        .map_err(|_| "plugin did not become ACTIVE before the mount timeout")?
+        .map_err(|_| {
+            format!("plugin did not become ACTIVE before the mount timeout: {last_description}")
+        })?
     }
 
     pub async fn describe_provider(&self) -> DshResult<Value> {
@@ -695,6 +819,37 @@ mod tests {
             .startup_failures
             .insert("adapter.dsh.tool-fs", "boom".into());
         assert!(ensure_mounted(&report).is_err());
+    }
+
+    #[tokio::test]
+    async fn configured_mount_rejects_non_bash_components() {
+        let plugin = crate::specs::plugin_worker_spec(
+            Path::new("/node"),
+            Path::new("/adapter/worker.mjs"),
+            Path::new("/tmp/work"),
+            Path::new("/release"),
+        );
+        let provider = crate::specs::provider_worker_spec(crate::specs::ProviderWorkerOptions {
+            node: Path::new("/node"),
+            dsh_root: Path::new("/release"),
+            overlay: Path::new("/tmp/overlay.yml"),
+            dsh_home: Path::new("/tmp/home"),
+            cwd: Path::new("/tmp/work"),
+            read_path: Path::new("/tmp/work/read.txt"),
+            requests_file: Path::new("/tmp/requests.jsonl"),
+            final_text: "done",
+        });
+        let error = DshHost::start_component_configured(
+            Path::new("/tmp/never-started"),
+            plugin,
+            provider,
+            SplitComponent::ToolSchedule,
+            json!({}),
+        )
+        .await
+        .err()
+        .expect("configured mount for tool-schedule must be rejected");
+        assert!(error.to_string().contains("persistent-bash"));
     }
 
     #[test]

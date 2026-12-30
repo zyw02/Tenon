@@ -24,10 +24,10 @@ use unified_adapter_interop::{
 
 use crate::{
     contracts::{
-        ContractDescriptor, DshFsService, DshSystemPromptService, DshTerminalsService,
-        DshToolRootService, DshToolsService, DshWorkingDirectoryService, FS_CONTRACT,
-        SYSTEM_PROMPT_CONTRACT, TERMINALS_CONTRACT, TOOLS_CONTRACT, TOOLS_ROOT_CONTRACT,
-        WORKING_DIRECTORY_CONTRACT, WireContractDescriptor,
+        ContractDescriptor, DshFsService, DshScheduleService, DshSystemPromptService,
+        DshTerminalsService, DshToolRootService, DshToolsService, DshWorkingDirectoryService,
+        FS_CONTRACT, SCHEDULE_CONTRACT, SYSTEM_PROMPT_CONTRACT, TERMINALS_CONTRACT, TOOLS_CONTRACT,
+        TOOLS_ROOT_CONTRACT, WORKING_DIRECTORY_CONTRACT, WireContractDescriptor,
     },
     standin::Standin,
 };
@@ -94,16 +94,18 @@ pub enum MirrorService {
     SystemPrompt,
     Terminals,
     WorkingDirectory,
+    Schedule,
 }
 
 impl MirrorService {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Fs,
         Self::Tools,
         Self::ToolRoot,
         Self::SystemPrompt,
         Self::Terminals,
         Self::WorkingDirectory,
+        Self::Schedule,
     ];
 
     pub fn descriptor(self) -> &'static ContractDescriptor {
@@ -114,6 +116,7 @@ impl MirrorService {
             Self::SystemPrompt => &SYSTEM_PROMPT_CONTRACT,
             Self::Terminals => &TERMINALS_CONTRACT,
             Self::WorkingDirectory => &WORKING_DIRECTORY_CONTRACT,
+            Self::Schedule => &SCHEDULE_CONTRACT,
         }
     }
 
@@ -125,6 +128,7 @@ impl MirrorService {
             "dsh.systemPrompt" => Self::SystemPrompt,
             "dsh.terminals" => Self::Terminals,
             "dsh.workingDirectory" => Self::WorkingDirectory,
+            "dsh.schedule" => Self::Schedule,
             _ => {
                 return Err(invalid(format!(
                     "unsupported mirrored service: {}",
@@ -171,6 +175,8 @@ impl MirrorRoute {
             (MirrorDirection::ToB, MirrorService::WorkingDirectory) => {
                 "adapter.dsh.mirror.to-b.working-directory"
             }
+            (MirrorDirection::ToA, MirrorService::Schedule) => "adapter.dsh.mirror.to-a.schedule",
+            (MirrorDirection::ToB, MirrorService::Schedule) => "adapter.dsh.mirror.to-b.schedule",
         }
     }
 }
@@ -341,6 +347,7 @@ pub fn register_proxy_components(
                 MirrorService::SystemPrompt => register!(DshSystemPromptService),
                 MirrorService::Terminals => register!(DshTerminalsService),
                 MirrorService::WorkingDirectory => register!(DshWorkingDirectoryService),
+                MirrorService::Schedule => register!(DshScheduleService),
             }
         }
     }

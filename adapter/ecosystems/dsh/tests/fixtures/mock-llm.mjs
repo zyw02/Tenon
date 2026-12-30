@@ -24,7 +24,23 @@ function resolveScript(script) {
   if (script.calls !== undefined && script.commands !== undefined) {
     throw new Error('mock-llm: calls and commands are mutually exclusive');
   }
-  if (script.calls === undefined && script.commands === undefined
+  const hasBase = script.calls !== undefined || script.commands !== undefined
+    || (typeof script.filePath === 'string' && script.filePath.length > 0);
+  if (script.rules !== undefined) {
+    if (!Array.isArray(script.rules) || script.rules.length === 0 || hasBase) {
+      throw new Error('mock-llm: rules must be a non-empty array without calls/commands/filePath');
+    }
+    for (const rule of script.rules) {
+      if (!rule || typeof rule.when !== 'string' || rule.when.length === 0
+        || !Array.isArray(rule.calls)
+        || !rule.calls.every(call => call && typeof call.name === 'string' && call.name.length > 0
+          && call.arguments && typeof call.arguments === 'object' && !Array.isArray(call.arguments))
+        || (rule.finalText !== undefined && typeof rule.finalText !== 'string')) {
+        throw new Error('mock-llm: invalid rule in script.rules');
+      }
+    }
+  }
+  if (script.calls === undefined && script.commands === undefined && script.rules === undefined
     && (typeof script.filePath !== 'string' || script.filePath.length === 0)) {
     throw new Error('mock-llm: config.script.filePath must be a non-empty string');
   }
@@ -41,6 +57,13 @@ function resolveScript(script) {
     ...script.commands === undefined ? {} : { commands: script.commands.slice() },
     ...script.calls === undefined ? {} : {
       calls: script.calls.map(call => ({ name: call.name, arguments: structuredClone(call.arguments) })),
+    },
+    ...script.rules === undefined ? {} : {
+      rules: script.rules.map(rule => ({
+        when: rule.when,
+        calls: rule.calls.map(call => ({ name: call.name, arguments: structuredClone(call.arguments) })),
+        ...(rule.finalText === undefined ? {} : { finalText: rule.finalText }),
+      })),
     },
     ...script.offset === undefined ? {} : { offset: script.offset },
     ...script.limit === undefined ? {} : { limit: script.limit },
@@ -61,15 +84,59 @@ function recordRequest(path, options) {
   appendFileSync(path, `${json}\n`);
 }
 
-function toolCallChunks(script, callIndex = 0) {
-  const custom = script.calls !== undefined;
+function priorToolResults(messages) {
+  return messages.filter(message => message.role === 'tool').map(message => {
+    const blocks = Array.isArray(message.content) ? message.content : [];
+    const texts = blocks.flatMap(block => typeof block?.text === 'string'
+      ? [block.text]
+      : Array.isArray(block?.content)
+        ? block.content.filter(inner => typeof inner?.text === 'string').map(inner => inner.text)
+        : []);
+    for (const text of texts) {
+      try { return JSON.parse(text); } catch {}
+    }
+    return undefined;
+  });
+}
+
+function resolveArgumentTemplates(value, results) {
+  if (typeof value === 'string') {
+    const match = /^\$(prev|step(\d+))(?:\.([A-Za-z0-9_.-]+))?$/.exec(value);
+    if (!match) return value;
+    const index = match[1] === 'prev' ? results.length - 1 : Number(match[2]);
+    let resolved = results[index];
+    for (const segment of (match[3] ?? '').split('.').filter(Boolean)) {
+      if (resolved === undefined || resolved === null) break;
+      resolved = resolved[segment];
+    }
+    if (resolved === undefined) {
+      const base = results[index];
+      throw new Error(`mock-llm: argument template ${value} has no prior tool result value (base ${JSON.stringify(base)?.slice(0, 240)})`);
+    }
+    return resolved;
+  }
+  if (Array.isArray(value)) return value.map(item => resolveArgumentTemplates(item, results));
+  if (value !== null && typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value)
+      .map(([key, item]) => [key, resolveArgumentTemplates(item, results)]));
+  }
+  return value;
+}
+
+function toolCallChunks(script, callIndex = 0, explicitCall, priorMessages = []) {
+  const custom = script.calls !== undefined || explicitCall !== undefined;
   const bash = !custom && script.commands !== undefined;
-  const name = custom ? script.calls[callIndex].name : bash ? 'bash' : 'read';
+  const name = explicitCall ? explicitCall.name : custom ? script.calls[callIndex].name : bash ? 'bash' : 'read';
   const id = custom
     ? `unified-adapter-dsh-direct-call-${callIndex}`
     : bash ? `unified-adapter-dsh-bash-call-${callIndex}` : 'unified-adapter-dsh-read-call';
+  const rawArgs = explicitCall
+    ? explicitCall.arguments
+    : custom
+      ? script.calls[callIndex].arguments
+      : undefined;
   const args = JSON.stringify(custom
-    ? script.calls[callIndex].arguments
+    ? resolveArgumentTemplates(rawArgs, priorToolResults(priorMessages))
     : bash ? { command: script.commands[callIndex] } : {
       file_path: script.filePath,
       ...script.offset === undefined ? {} : { offset: script.offset },
@@ -134,13 +201,37 @@ export async function apply(ctx, config = {}) {
         return;
       }
       options.signal?.throwIfAborted();
+      if (script.rules !== undefined) {
+        let lastUserIndex = -1;
+        for (let index = options.messages.length - 1; index >= 0; index -= 1) {
+          const message = options.messages[index];
+          if (message.role === 'user' && (message.source === undefined || message.source.kind === 'user')) {
+            lastUserIndex = index;
+            break;
+          }
+        }
+        const directUser = options.messages[lastUserIndex];
+        const text = (directUser?.content ?? [])
+          .filter(block => block.type === 'text').map(block => block.text).join('\n');
+        const rule = script.rules.find(candidate => text.includes(candidate.when));
+        if (!rule) {
+          yield* finalTextChunks(script.finalText);
+          return;
+        }
+        const turnMessages = options.messages.slice(lastUserIndex + 1);
+        const toolResults = turnMessages.filter(message => message.role === 'tool').length;
+        yield* toolResults < rule.calls.length
+          ? toolCallChunks(script, toolResults, rule.calls[toolResults], turnMessages)
+          : finalTextChunks(rule.finalText ?? script.finalText);
+        return;
+      }
       const toolResults = options.messages.filter(message => message.role === 'tool').length;
       const callCount = script.calls?.length ?? script.commands?.length;
       const needsTool = callCount === undefined
         ? toolResults === 0
         : toolResults < callCount;
       yield* needsTool
-        ? toolCallChunks(script, toolResults)
+        ? toolCallChunks(script, toolResults, undefined, options.messages)
         : finalTextChunks(script.finalText);
     }
   }

@@ -17,6 +17,7 @@ pub const TOOL_FS_COMPONENT: &str = "adapter.dsh.tool-fs";
 pub const TOOL_BASH_COMPONENT: &str = "adapter.dsh.tool-bash-persistent";
 pub const FS_LOCAL_COMPONENT: &str = "adapter.dsh.fs-local";
 pub const TOOL_REGISTRY_COMPONENT: &str = "adapter.dsh.tool-registry-native";
+pub const TOOL_SCHEDULE_COMPONENT: &str = "adapter.dsh.tool-schedule";
 pub const WORKER_MOUNT_CONTRACT: &str = "adapter.dsh.worker";
 
 /// A method in an explicitly authorized DSH contract.
@@ -183,6 +184,40 @@ pub const TOOL_BASH_CONTRACTS: &[ContractDescriptor] = &[
     WORKING_DIRECTORY_CONTRACT,
 ];
 
+pub const SCHEDULE_METHODS: &[MethodDescriptor] = &[
+    MethodDescriptor {
+        name: "deliveryLimits",
+        sync: true,
+    },
+    MethodDescriptor {
+        name: "create",
+        sync: false,
+    },
+    MethodDescriptor {
+        name: "list",
+        sync: false,
+    },
+    MethodDescriptor {
+        name: "view",
+        sync: false,
+    },
+    MethodDescriptor {
+        name: "edit",
+        sync: false,
+    },
+];
+
+pub const SCHEDULE_CONTRACT: ContractDescriptor = ContractDescriptor {
+    service: "dsh.schedule",
+    version: CONTRACT_VERSION,
+    methods: SCHEDULE_METHODS,
+};
+
+/// Schedule tools keep the Host schedule in B; only their registration and
+/// prompt contributions use the existing shared contracts in A.
+pub const TOOL_SCHEDULE_CONTRACTS: &[ContractDescriptor] =
+    &[TOOLS_CONTRACT, SYSTEM_PROMPT_CONTRACT, SCHEDULE_CONTRACT];
+
 /// Reverse provider split: B calls only these methods on A's original fs-local.
 pub const FS_LOCAL_CONTRACTS: &[ContractDescriptor] = &[FS_CONTRACT];
 
@@ -263,6 +298,31 @@ pub trait DshWorkingDirectory {
     async fn ensure(&self, agent: Value, signal: Option<Value>) -> Result<String>;
 }
 
+/// Host-owned schedule operations used by the original schedule tools.
+#[service(
+    key = "dsh.schedule",
+    version = "1.0",
+    accessor = "dsh_schedule",
+    rename_all = "camelCase"
+)]
+pub trait DshSchedule {
+    async fn delivery_limits(&self) -> Result<Value>;
+    async fn create(
+        &self,
+        request: Value,
+        session_id: String,
+        signal: Option<Value>,
+    ) -> Result<Value>;
+    async fn list(&self, request: Value) -> Result<Value>;
+    async fn view(&self, request: Value) -> Result<Value>;
+    async fn edit(
+        &self,
+        request: Value,
+        session_id: String,
+        signal: Option<Value>,
+    ) -> Result<Value>;
+}
+
 /// Kernel-internal registration of one external direct tool in B's native registry.
 #[service(
     key = "adapter.dsh.directTool",
@@ -332,6 +392,17 @@ mod tests {
             DshTerminalsService::METHODS,
             &["spawn", "startSend", "read", "kill", "list"]
         );
+        assert_eq!(
+            DshScheduleService::METHODS,
+            &["deliveryLimits", "create", "list", "view", "edit"]
+        );
+        assert!(SCHEDULE_CONTRACT.methods[0].sync);
+        assert!(
+            SCHEDULE_CONTRACT.methods[1..]
+                .iter()
+                .all(|method| !method.sync)
+        );
+        assert_eq!(TOOL_SCHEDULE_CONTRACTS.len(), 3);
         assert!(!TERMINALS_CONTRACT.methods[0].sync);
         assert!(TERMINALS_CONTRACT.methods[1].sync);
         assert!(TERMINALS_CONTRACT.methods[2].sync);

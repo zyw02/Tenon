@@ -107,6 +107,65 @@ test('mock provider emits an ordered Bash script before the final text', async (
   assert.equal(final.find(chunk => chunk.type === 'text-delta').text, 'Bash finished.');
 });
 
+test('mock provider resolves prior tool result templates in scripted arguments', async () => {
+  let registration;
+  const ctx = {
+    llm: {
+      registerAdapter(providers, adapter) {
+        registration = { providers, adapter };
+      },
+    },
+  };
+  await apply(ctx, {
+    dshRoot,
+    script: {
+      calls: [
+        { name: 'schedule_create', arguments: { title: 'first', target: 'this_session' } },
+        {
+          name: 'schedule_edit',
+          arguments: {
+            id: '$step0.id',
+            expectedUpdatedAt: '$prev.updatedAt',
+            prompt: 'updated',
+          },
+        },
+      ],
+      finalText: 'done',
+    },
+  });
+  const first = await collect(registration.adapter.stream({
+    messages: [{ role: 'user', content: [] }],
+    signal: new AbortController().signal,
+  }));
+  const firstCall = first.find(chunk => chunk.type === 'block-end').block;
+  assert.equal(JSON.parse(firstCall.arguments).title, 'first');
+
+  const messages = [
+    { role: 'user', content: [] },
+    { role: 'tool', content: [{ type: 'text', text: JSON.stringify({ id: 'schedule-1', updatedAt: 'rev-1' }) }] },
+  ];
+  const second = await collect(registration.adapter.stream({
+    messages,
+    signal: new AbortController().signal,
+  }));
+  const secondCall = second.find(chunk => chunk.type === 'block-end').block;
+  assert.deepEqual(JSON.parse(secondCall.arguments), {
+    id: 'schedule-1',
+    expectedUpdatedAt: 'rev-1',
+    prompt: 'updated',
+  });
+
+  await assert.rejects(async () => {
+    for await (const _ of registration.adapter.stream({
+      messages: [
+        { role: 'user', content: [] },
+        { role: 'tool', content: [{ type: 'text', text: 'non-json result' }] },
+      ],
+      signal: new AbortController().signal,
+    })) void _;
+  }, /has no prior tool result value/);
+});
+
 test('mock provider validates its script without registering a route', async () => {
   let registered = false;
   const ctx = { llm: { registerAdapter() { registered = true; } } };

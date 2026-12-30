@@ -465,13 +465,7 @@ async fn scripted_web_native_and_split_tool_root_with_restart() -> TestResult<()
     let marker = work.join("marker.txt");
     std::fs::write(&marker, format!("web native root\n{MARKER}\n"))?;
 
-    assert_registry_config_admission(
-        &node,
-        &dsh_root,
-        &work,
-        &temp.path().join("config-validation-interop"),
-    )
-    .await?;
+    assert_registry_config_admission(&node, &dsh_root, &work, &temp.path().join("cv")).await?;
 
     // Native baseline: official web profile with root registry enabled (allow
     // omitted by default), standard preset unchanged, scripted mock model.
@@ -480,7 +474,7 @@ async fn scripted_web_native_and_split_tool_root_with_restart() -> TestResult<()
     let native_requests = temp.path().join("native-requests.jsonl");
     let native_overlay =
         generate_web_overlay(temp.path(), true, false, "web-tool-root-native.patch.yml")?;
-    let native_root = temp.path().join("native-interop");
+    let native_root = temp.path().join("n");
     let native_spec = web_spec(
         &node,
         &dsh_root,
@@ -529,7 +523,7 @@ async fn scripted_web_native_and_split_tool_root_with_restart() -> TestResult<()
         &marker,
         &split_requests,
     );
-    let split_root = temp.path().join("split-interop");
+    let split_root = temp.path().join("s");
     let host = DshHost::start_component(
         &split_root,
         plugin_worker_spec(&node, &manifest_path("node/worker.mjs"), &work, &dsh_root),
@@ -801,7 +795,7 @@ async fn real_deepseek_web_native_and_split_tool_root() -> TestResult<()> {
     native_spec
         .env
         .insert("DEEPSEEK_API_KEY".into(), api_key.clone());
-    let native_root = temp.path().join("native-interop");
+    let native_root = temp.path().join("n");
     let (native_interop, native_worker) = start_native_web(&native_root, native_spec).await?;
     let native_pid = native_worker.pid();
     let mut native_guard = KillOnDrop(vec![native_pid]);
@@ -849,7 +843,7 @@ async fn real_deepseek_web_native_and_split_tool_root() -> TestResult<()> {
         "A worker env must never receive the live API key"
     );
 
-    let split_root = temp.path().join("split-interop");
+    let split_root = temp.path().join("s");
     let host = DshHost::start_component(
         &split_root,
         plugin_spec,

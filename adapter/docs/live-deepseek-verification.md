@@ -17,8 +17,8 @@ fixtures, source control, or this report.
 ## Executed live cases
 
 The original seven ignored tests below were explicitly executed and passed.
-Two subsequent Web cases were also explicitly executed and passed on
-`feat/unified-plugin-adapter-20261227`, bringing the executed total to nine.
+Five subsequent Web cases were also explicitly executed and passed on
+`feat/unified-plugin-adapter-20261227`, bringing the executed total to twelve.
 
 | Test | Native evidence | Adapted evidence and restart |
 |---|---|---|
@@ -31,6 +31,9 @@ Two subsequent Web cases were also explicitly executed and passed on
 | `real_deepseek_native_read_image` | Native default `read_image` with a local 8×8 PNG | Native-only by design. The result must contain an image block with PNG media type, non-empty attachment ID, and 8×8 dimensions. No image-split claim is made. |
 | `real_deepseek_web_native_and_split_read` | Official `web` profile (`dsh-base` + `dsh-web-app`), standard preset, and root read-only tool-fs | A runs only original read-only tool-fs; B retains the other native Web components and `fs-sandbox`. Real call/result/marker/final response checked, then repeated after B restart. |
 | `real_deepseek_web_native_and_split_tool_root` | Official `web` profile, standard preset, and the unfiltered unscoped native root | A runs only original `tool-registry-native` with `allow` omitted. Real read/result/final response and full catalog visibility checked, then repeated after B restart with a fresh root selection. |
+| `real_deepseek_web_native_and_split_bash` | Official Web profile, minimal preset, and matching root PTY/backend | A runs only original persistent-bash; B retains the other Web components and native terminal backend. Real command marker/final response checked, then repeated after B restart. |
+| `real_deepseek_web_native_and_split_schedule` | Official Web profile, standard preset, and native Host Schedule service | A runs only original tool-schedule; real `this_session` task creation checked. B restart requires genuine child-fiber/tool recovery before another create. The clarified multiline-RRULE case passed twice consecutively. |
+| `real_deepseek_web_native_and_split_schedule_crud` | Official Web profile, standard preset, and the four original Schedule tools | Native/split/restarted create→view→title edit→view→delete→not-found sequence, exact results and service counts checked. The offline 34-step matrix additionally covers new targets, filters, pagination, pause/resume, conflicts and declared input errors. |
 
 Commands are listed in `adapter/README.md`. They remain `#[ignore]` by default
 so ordinary offline tests never require a credential or external network.
@@ -74,10 +77,11 @@ mock model.
 
 ## Web follow-up regression
 
-The Web slices passed the complete adapter default Rust workspace run, all 52
-Node tests, Clippy with warnings denied, formatting, and the focused offline
-native/split/in-flight/restart integrations. Their live cases passed
-independently with no mock model. The exact comparison seam and the test-only native Agent
+The Web slices passed the complete adapter default Rust workspace run, all 65
+Node tests (including Schedule reference authorization, preserve-undefined and
+scoped release policy), Clippy with warnings denied, formatting, and the
+focused offline native/split/in-flight/restart integrations. Their live cases
+passed independently with no mock model. The exact comparison seam and the test-only native Agent
 driver are documented in [Web profile verification](web-profile-verification.md).
 These results do not change the historical scope of the earlier 60-test/7-live
 baseline recorded above.
@@ -92,9 +96,10 @@ compatible. See [the full component matrix](sdk-minimal-component-matrix.md)
 for every component's status and its exact streaming, event, projection,
 reverse-service, or platform boundary.
 
-The official Web profile separately has two live single-component split
-proofs: root-registered, read-only `tool-fs` and the unfiltered
-`tool-registry-native` root under the standard preset composition. This does
-not establish preset relocation, browser RPC/UI compatibility, `tool-web`, or
-compatibility for the many other base/Web rows. See the
+The official Web profile separately has five live single-component split
+proofs: root-registered read-only `tool-fs`, root-registered persistent Bash
+under the minimal preset, root-registered `tool-schedule` create/list and full
+CRUD, and the unfiltered `tool-registry-native` root. This does not establish
+preset relocation, browser RPC/UI compatibility, `tool-web`, or compatibility
+for the many other base/Web rows. See the
 [Web verification boundary](web-profile-verification.md#not-established-by-this-slice).

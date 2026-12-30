@@ -108,9 +108,8 @@ export class TestHost {
 
   #walkReferences(value, source, target) {
     if (!value || typeof value !== "object") return;
-    if (value.$aiosRef && typeof value.$aiosRef === "object") {
-      const tag = value.$aiosRef;
-      if (tag.owner === source && tag.owner !== target) {
+    const record = tag => {
+      if (tag && typeof tag.owner === "string" && tag.owner === source && tag.owner !== target) {
         const key = `${tag.owner}\0${tag.ownerEpoch}\0${tag.token}`;
         let grantees = this.grants.get(key);
         if (!grantees) {
@@ -118,6 +117,12 @@ export class TestHost {
           this.grants.set(key, grantees);
         }
         grantees.add(target);
+      }
+    };
+    if (value.$aiosRef && typeof value.$aiosRef === "object") record(value.$aiosRef);
+    if (typeof value.kind === "string" && typeof value.owner === "string" && value.snapshot) {
+      for (const entry of Object.values(value.snapshot)) {
+        if (entry && typeof entry === "object" && entry.r) record(entry.r);
       }
     }
     for (const item of Object.values(value)) this.#walkReferences(item, source, target);
@@ -317,7 +322,10 @@ async function connectWithEpoch(options, epoch, handlers, onClose) {
   }
 }
 
-export async function createSyncProviderPair(t, { handlersA = new Map() } = {}) {
+export async function createSyncProviderPair(t, {
+  handlersA = new Map(),
+  providerUrl = new URL("./sync-provider.mjs", import.meta.url),
+} = {}) {
   const hostWorker = new Worker(new URL("./host-worker.mjs", import.meta.url));
   const rpcPending = new Map();
   let nextRpcId = 1;
@@ -354,7 +362,7 @@ export async function createSyncProviderPair(t, { handlersA = new Map() } = {}) 
     },
   };
   const a = await connectWithEpoch(options.optionsA, 11, handlersA);
-  const provider = new Worker(new URL("./sync-provider.mjs", import.meta.url), {
+  const provider = new Worker(providerUrl, {
     workerData: { options: options.optionsB, epoch: 22 },
   });
   await new Promise((resolve, reject) => {
