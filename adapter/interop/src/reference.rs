@@ -273,6 +273,27 @@ impl ReferenceGrants {
                         InteropError::permission("malformed or reserved reference tag")
                     })?;
                     self.authorize_reference(&reference, sender, receiver, current_epoch)?;
+                    if tag.get("kind").and_then(Value::as_str) == Some("handle")
+                        && let Some(snapshot) = tag.get("snapshot").and_then(Value::as_object)
+                    {
+                        for entry in snapshot.values() {
+                            if let Some(child_tag) = entry.get("r") {
+                                let child: Reference =
+                                    parse_reference_tag(child_tag).map_err(|_| {
+                                        InteropError::permission("malformed snapshot reference tag")
+                                    })?;
+                                if !matches!(
+                                    child.kind,
+                                    ReferenceKind::Signal | ReferenceKind::Handle
+                                ) {
+                                    return Err(InteropError::permission(
+                                        "unsupported snapshot reference kind",
+                                    ));
+                                }
+                                self.authorize_reference(&child, sender, receiver, current_epoch)?;
+                            }
+                        }
+                    }
                 }
                 for value in fields.values() {
                     self.authorize_payload(value, sender, receiver, current_epoch)?;

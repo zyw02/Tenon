@@ -8,8 +8,8 @@ use serde_json::{Value, json};
 use unified_adapter_interop::{BoxFuture, ContractInvoker, InteropError, RoutedCall};
 
 use crate::contracts::{
-    ContractDescriptor, DshFsService, DshSystemPromptService, DshTerminalsService,
-    DshToolRootService, DshToolsService, DshWorkingDirectoryService,
+    ContractDescriptor, DshFsService, DshScheduleService, DshSystemPromptService,
+    DshTerminalsService, DshToolRootService, DshToolsService, DshWorkingDirectoryService,
 };
 
 /// One service-specific invoker. There is no operation that accepts an
@@ -337,6 +337,76 @@ impl ContractInvoker for KernelInvoker {
                             })?;
                     DshTerminalsService::bind(&service)
                         .list(owner)
+                        .await
+                        .map_err(component)
+                }
+                ("dsh.schedule", "deliveryLimits") => {
+                    let service =
+                        kernel
+                            .service::<DshScheduleService>(&scope)
+                            .ok_or_else(|| {
+                                failure("dependency_unavailable", "dsh.schedule is not assembled")
+                            })?;
+                    DshScheduleService::bind(&service)
+                        .delivery_limits()
+                        .await
+                        .map_err(component)
+                }
+                ("dsh.schedule", "create") => {
+                    let request = required(&arguments, 0)?;
+                    let session_id = serde_json::from_value(required(&arguments, 1)?)
+                        .map_err(|error| failure("invalid_request", error.to_string()))?;
+                    let signal = optional(&arguments, 2);
+                    let service =
+                        kernel
+                            .service::<DshScheduleService>(&scope)
+                            .ok_or_else(|| {
+                                failure("dependency_unavailable", "dsh.schedule is not assembled")
+                            })?;
+                    DshScheduleService::bind(&service)
+                        .create(request, session_id, signal)
+                        .await
+                        .map_err(component)
+                }
+                ("dsh.schedule", "list") => {
+                    let request = optional(&arguments, 0).unwrap_or_else(|| json!({}));
+                    let service =
+                        kernel
+                            .service::<DshScheduleService>(&scope)
+                            .ok_or_else(|| {
+                                failure("dependency_unavailable", "dsh.schedule is not assembled")
+                            })?;
+                    DshScheduleService::bind(&service)
+                        .list(request)
+                        .await
+                        .map_err(component)
+                }
+                ("dsh.schedule", "view") => {
+                    let request = required(&arguments, 0)?;
+                    let service =
+                        kernel
+                            .service::<DshScheduleService>(&scope)
+                            .ok_or_else(|| {
+                                failure("dependency_unavailable", "dsh.schedule is not assembled")
+                            })?;
+                    DshScheduleService::bind(&service)
+                        .view(request)
+                        .await
+                        .map_err(component)
+                }
+                ("dsh.schedule", "edit") => {
+                    let request = required(&arguments, 0)?;
+                    let session_id = serde_json::from_value(required(&arguments, 1)?)
+                        .map_err(|error| failure("invalid_request", error.to_string()))?;
+                    let signal = optional(&arguments, 2);
+                    let service =
+                        kernel
+                            .service::<DshScheduleService>(&scope)
+                            .ok_or_else(|| {
+                                failure("dependency_unavailable", "dsh.schedule is not assembled")
+                            })?;
+                    DshScheduleService::bind(&service)
+                        .edit(request, session_id, signal)
                         .await
                         .map_err(component)
                 }

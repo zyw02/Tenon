@@ -7,6 +7,7 @@ import { PROTOCOL_CODES } from '../../../interop/node/protocol.mjs';
 import {
   createValueCodec,
   endpointReferenceStats,
+  snapshotReference,
 } from '../../../interop/node/proxy.mjs';
 import { isSyncToolCallback, toolRootValueSync } from './tool-root-sync.mjs';
 
@@ -37,7 +38,17 @@ const SERVICE_SPECS = Object.freeze({
     property: 'workingDirectory',
     methods: [['ensure', false]],
   },
+  'dsh.schedule': {
+    property: 'schedule',
+    methods: [['deliveryLimits', true], ['create', false], ['list', false], ['view', false], ['edit', false]],
+  },
 });
+
+const CALLER_REGISTRATION_ADDRESSES = new Set([
+  'dsh.tools.register',
+  'dsh.tools.root.setRoot',
+  'dsh.systemPrompt.section',
+]);
 
 function invalidRequest(message) {
   return Object.assign(new Error(message), {
@@ -117,6 +128,242 @@ function valueSync(path, value) {
     && semantic.length === 1 && semantic[0] === 'text';
 }
 
+const AGENT_HEADER_SNAPSHOT_FIELDS = [
+  'version', 'id', 'createdAt', 'cwd', 'parentSession', 'isSeeded', 'origin',
+  'delegationDepth', 'agentPreset',
+];
+
+function isToolExecution(value) {
+  return Boolean(value && typeof value === 'object'
+    && typeof value.callId === 'string' && typeof value.token === 'symbol'
+    && typeof value.deferContext === 'function');
+}
+
+function isToolExecutionTag(tag) {
+  const snapshot = tag?.snapshot;
+  return tag?.kind === 'handle' && Boolean(snapshot)
+    && typeof snapshot.callId?.v === 'string'
+    && Object.hasOwn(snapshot, 'arguments')
+    && Object.hasOwn(snapshot, 'host');
+}
+
+function toolExecutionReferenceSnapshot(_path, value, exportReference) {
+  if (!isToolExecution(value)) return undefined;
+  return {
+    callId: value.callId,
+    signal: snapshotReference(exportReference(value.signal, "signal")),
+    rootCallId: value.rootCallId,
+    name: value.name,
+    arguments: value.arguments,
+    host: value.host,
+    schema: value.schema,
+    agent: value.agent === undefined
+      ? undefined
+      : snapshotReference(exportReference(value.agent, "handle", "agent")),
+    ...(value.toolStep === undefined ? { toolStep: undefined } : {}),
+    ...(value.parent === undefined ? { parent: undefined } : {}),
+  };
+}
+
+function skillProviderReferenceSnapshot(_path, value) {
+  if (!value || typeof value !== 'object' || typeof value.name !== 'string'
+    || typeof value.list !== 'function' || typeof value.get !== 'function') {
+    return undefined;
+  }
+  return { name: value.name };
+}
+
+/**
+ * Agent is a class instance, so ordinary reference handles cannot expose its
+ * synchronous data properties. Project only its stable identity/header data;
+ * methods and every unprojected dynamic property remain remote references.
+ */
+function agentReferenceSnapshot(path, value) {
+  if (path.at(-1) !== 'agent' || !value || typeof value !== 'object'
+    || typeof value.id !== 'string' || !value.options || !value.session?.header) {
+    return undefined;
+  }
+  const header = Object.fromEntries(AGENT_HEADER_SNAPSHOT_FIELDS
+    .filter(key => value.session.header[key] !== undefined)
+    .map(key => [key, value.session.header[key]]));
+  return {
+    id: value.id,
+    'options.subagentDepth': value.options.subagentDepth,
+    'session.id': value.session.id,
+    'session.header': header,
+  };
+}
+
+const AGENT_PRESET_SERVICE_SNAPSHOT_KEY = '$agentPresetService';
+
+function isAgentTagWithSession(tag) {
+  const sessionEntry = tag?.kind === 'handle' ? tag.snapshot?.['session.id'] : undefined;
+  return typeof sessionEntry?.v === 'string' && sessionEntry.v.length > 0
+    && Boolean(tag.snapshot['session.header']);
+}
+
+function matchesAgentTag(value, tag) {
+  const sessionId = tag?.snapshot?.['session.id']?.v;
+  return typeof sessionId === 'string' && Boolean(value && typeof value === 'object' && typeof value.id === 'string'
+    && value.options && value.session?.header && value.session.id === sessionId
+    && value.ctx && typeof value.ctx.get === 'function');
+}
+
+function tagKey(tag) {
+  return `${tag.owner}\0${tag.ownerEpoch}\0${tag.token}`;
+}
+
+function agentSessionId(tag) {
+  return isAgentTagWithSession(tag) ? tag.snapshot['session.id'].v : undefined;
+}
+
+function isAgentCtxRef(argRef) {
+  return Boolean(argRef && Array.isArray(argRef.path) && argRef.path.length === 1
+    && argRef.path[0] === 'ctx' && isAgentTagWithSession(argRef.tag));
+}
+
+/**
+ * Per-endpoint reference policy for the two synchronous calls targetFor makes
+ * for a new target: `agent.ctx.get('agentPresets')` and that registry's
+ * `composedPreset(agent.ctx)`. Service tags are associated per session, and the
+ * composedPreset argument must be the exact live Agent's native Context both as
+ * a handle path on the client and as decoded context identity on the owner.
+ */
+export const AGENT_PRESET_SESSION_SNAPSHOT_KEY = '$agentPresetSession';
+
+export function createScheduleContextReferencePolicy({
+  getNativeAgentPresets,
+  getLiveAgent,
+  unwrap = value => value,
+}) {
+  const sessionByServiceTag = new Map();
+  const sameImplementation = (left, right) => left !== undefined && right !== undefined
+    && unwrap(left) === unwrap(right);
+
+  const boundSessionOf = tag => tag?.snapshot?.[AGENT_PRESET_SESSION_SNAPSHOT_KEY]?.v;
+  const isServiceTag = tag => tag?.kind === 'handle'
+    && tag.snapshot?.[AGENT_PRESET_SERVICE_SNAPSHOT_KEY]?.v === true
+    && typeof boundSessionOf(tag) === 'string' && boundSessionOf(tag).length > 0
+    && sessionByServiceTag.get(tagKey(tag)) === boundSessionOf(tag);
+  const matchesSession = (tag, sessionId) => isServiceTag(tag)
+    && boundSessionOf(tag) === sessionId;
+
+  const methodSync = (method, tag, localValue, args, argRefs) => {
+    if (method === 'ctx.get') {
+      if (!Array.isArray(args) || args.length !== 1 || args[0] !== 'agentPresets') return undefined;
+      if (!isAgentTagWithSession(tag)) return undefined;
+      if (localValue !== undefined && !matchesAgentTag(localValue, tag)) return undefined;
+      return true;
+    }
+    if (method === 'composedPreset') {
+      if (!Array.isArray(args) || args.length !== 1) return undefined;
+      if (!Array.isArray(argRefs) || argRefs.length !== 1 || !isAgentCtxRef(argRefs[0])) return undefined;
+      const sessionId = agentSessionId(argRefs[0].tag);
+      if (!matchesSession(tag, sessionId)) return undefined;
+      if (localValue !== undefined) {
+        if (!sameImplementation(localValue, getNativeAgentPresets())
+          || typeof localValue.composedPreset !== 'function') return undefined;
+        if (!argRefs[0].localValue || !matchesAgentTag(argRefs[0].localValue, argRefs[0].tag)
+          || argRefs[0].localValue.session.id !== sessionId) return undefined;
+      }
+      return true;
+    }
+    return undefined;
+  };
+
+  const AGENT_METHOD_ALLOWLIST = new Set([
+    'session.append',
+    'session.eventAt',
+    'signal.throwIfAborted',
+  ]);
+
+  const authorizeCall = (method, tag, localValue, args, argRefs) => {
+    if (method === null) return true;
+    if (method === 'ctx.get') {
+      if (!Array.isArray(args) || args.length !== 1 || args[0] !== 'agentPresets') return false;
+      if (!isAgentTagWithSession(tag) || !matchesAgentTag(localValue, tag)) return false;
+      const live = getLiveAgent(agentSessionId(tag));
+      return Boolean(live && unwrap(live) === unwrap(localValue));
+    }
+    if (method === 'composedPreset') {
+      if (tag?.kind !== 'handle'
+        || tag.snapshot?.[AGENT_PRESET_SERVICE_SNAPSHOT_KEY]?.v !== true) return false;
+      if (!isServiceTag(tag) || !sameImplementation(localValue, getNativeAgentPresets())) return false;
+      if (!Array.isArray(args) || args.length !== 1
+        || args[0] === null || typeof args[0] !== 'object') return false;
+      if (!Array.isArray(argRefs) || argRefs.length !== 1 || !isAgentCtxRef(argRefs[0])) return false;
+      const sessionId = agentSessionId(argRefs[0].tag);
+      if (!matchesSession(tag, sessionId)) return false;
+      const refAgent = argRefs[0].localValue;
+      if (!refAgent || !matchesAgentTag(refAgent, argRefs[0].tag)
+        || refAgent.session.id !== sessionId) return false;
+      const live = getLiveAgent(sessionId);
+      if (!live || unwrap(live) !== unwrap(refAgent) || !live.ctx) return false;
+      return args[0] === refAgent.ctx && unwrap(args[0]) === unwrap(live.ctx)
+        && typeof args[0].get === 'function';
+    }
+    if (isAgentTagWithSession(tag)) {
+      if (method === 'ctx.effect') {
+        return Array.isArray(args) && (args.length === 1 || args.length === 2)
+          && typeof args[0] === 'function'
+          && Array.isArray(argRefs) && argRefs[0]?.tag?.kind === 'callback'
+          && (args.length === 1 || typeof args[1] === 'string');
+      }
+      return AGENT_METHOD_ALLOWLIST.has(method);
+    }
+    if (tag?.kind === 'handle' && tag.snapshot?.[AGENT_PRESET_SERVICE_SNAPSHOT_KEY]?.v === true) {
+      return false;
+    }
+    if (isToolExecutionTag(tag)) {
+      return method === 'deferContext' || method === 'concludeTurn';
+    }
+    return true;
+  };
+
+  const onMethodResult = (method, referenceTag, args, resultTag) => {
+    if (method !== 'ctx.get' || !resultTag) return;
+    if (!Array.isArray(args) || args.length !== 1 || args[0] !== 'agentPresets') return;
+    const sessionId = agentSessionId(referenceTag);
+    const boundSession = boundSessionOf(resultTag);
+    if (!sessionId || boundSession !== sessionId) return;
+    sessionByServiceTag.set(tagKey(resultTag), sessionId);
+  };
+
+  const referenceScopeForResult = (method, referenceTag, args) => {
+    if (method !== 'ctx.get' || !Array.isArray(args) || args.length !== 1 || args[0] !== 'agentPresets') {
+      return undefined;
+    }
+    return agentSessionId(referenceTag);
+  };
+
+  const referenceSnapshot = (path, value, _exportReference, scopeKey) => (
+    path.length === 0 && typeof scopeKey === 'string' && scopeKey.length > 0
+      && sameImplementation(value, getNativeAgentPresets())
+      ? {
+        [AGENT_PRESET_SERVICE_SNAPSHOT_KEY]: true,
+        [AGENT_PRESET_SESSION_SNAPSHOT_KEY]: scopeKey,
+      } : undefined
+  );
+
+  const onReferenceRelease = tag => {
+    if (tag) sessionByServiceTag.delete(tagKey(tag));
+  };
+
+  return {
+    methodSync,
+    authorizeCall,
+    onMethodResult,
+    referenceScopeForResult,
+    onReferenceRelease,
+    get bindingCount() {
+      return sessionByServiceTag.size;
+    },
+    referenceSnapshot,
+    preserveUndefinedMethods: ['ctx.get', 'composedPreset'],
+  };
+}
+
+
 function signalArgument(service, method, args) {
   if (service === 'dsh.fs') {
     if (method === 'resolve') return args[1]?.signal;
@@ -124,6 +371,7 @@ function signalArgument(service, method, args) {
   }
   if (service === 'dsh.terminals' && method === 'spawn') return args[2];
   if (service === 'dsh.workingDirectory' && method === 'ensure') return args[1];
+  if (service === 'dsh.schedule' && (method === 'create' || method === 'edit')) return args[2];
   return undefined;
 }
 
@@ -149,6 +397,8 @@ function derivedSignal(service, method, args) {
     derivedArgs[2] = derived;
   } else if (service === 'dsh.workingDirectory' && method === 'ensure') {
     derivedArgs[1] = derived;
+  } else if (service === 'dsh.schedule' && (method === 'create' || method === 'edit')) {
+    derivedArgs[2] = derived;
   }
   return { args: derivedArgs, derived, controller, parent };
 }
@@ -239,6 +489,26 @@ export async function createServiceMirror({
   const calls = new Map();
   const decodeError = await loadDomainErrorRestorer(dshRoot);
   const { symbols } = createRequire(resolve(dshRoot, 'package.json'))('@deepseek-ai/cordis');
+
+  function nativeAgentPresetsService() {
+    const target = ctx.reflect.get('agentPresets');
+    const raw = ctx.reflect._getImpl('agentPresets')?.value;
+    if (!target || target[REMOTE_PROXY] || raw?.[REMOTE_PROXY]
+      || typeof raw?.composedPreset !== 'function') {
+      return undefined;
+    }
+    return raw;
+  }
+  const unwrapTraceable = value => {
+    let current = value;
+    while (current?.[symbols.original]) current = current[symbols.original];
+    return current;
+  };
+  const scheduleContextReference = createScheduleContextReferencePolicy({
+    getNativeAgentPresets: nativeAgentPresetsService,
+    getLiveAgent: sessionId => ctx.reflect.get('agents')?.get(sessionId),
+    unwrap: unwrapTraceable,
+  });
   let endpoint;
   let listenerDisposer;
   let closed = false;
@@ -301,6 +571,28 @@ export async function createServiceMirror({
           || address.startsWith('dsh.terminals.') ? 305_000 : 30_000,
         cleanupSignals: true,
         operationHandles: address === 'dsh.terminals.startSend',
+        ...(service === 'dsh.tools' && method === 'register'
+          ? {
+            preserveUndefinedMethods: scheduleContextReference.preserveUndefinedMethods,
+            isHandle: (_path, value) => isToolExecution(value),
+            retainRemoteHandle: tag => isToolExecutionTag(tag),
+            isMethodSync: (method, tag, localValue, args, argRefs) => {
+              if (method !== null) {
+                if (method === 'session.append' || method.endsWith('.session.append')
+                  || method === 'session.eventAt' || method.endsWith('.session.eventAt')) return true;
+                if (method === 'signal.throwIfAborted' || method.endsWith('.signal.throwIfAborted')) return true;
+              }
+              return scheduleContextReference.methodSync(method, tag, localValue, args, argRefs);
+            },
+            authorizeMethodCall: scheduleContextReference.authorizeCall,
+            onMethodResult: scheduleContextReference.onMethodResult,
+            referenceScopeForResult: scheduleContextReference.referenceScopeForResult,
+            onReferenceRelease: scheduleContextReference.onReferenceRelease,
+            referenceSnapshot: (path, value, exportReference, scopeKey) =>
+              toolExecutionReferenceSnapshot(path, value, exportReference)
+              ?? scheduleContextReference.referenceSnapshot(path, value, exportReference, scopeKey)
+              ?? agentReferenceSnapshot(path, value),
+          } : {}),
       });
       codecs.set(address, codec);
     }
@@ -457,9 +749,14 @@ export async function createServiceMirror({
             if (closed) throw unavailable(`${address} mirror is closed`);
             calls.set(address, (calls.get(address) ?? 0) + 1);
             const payload = { args: args.map((value, index) => codec.encode(value, ['args', index])) };
+            const independent = CALLER_REGISTRATION_ADDRESSES.has(address)
+              || address === 'dsh.schedule.deliveryLimits';
             let result;
             try {
-              result = endpoint.requestSync(service, method, payload, { timeoutMs: 30_000 }, VERSION);
+              result = endpoint.requestSync(service, method, payload, {
+                timeoutMs: 30_000,
+                ...(independent ? { parentRequestId: null } : {}),
+              }, VERSION);
             } catch (error) {
               throw decodeError(error);
             }
@@ -468,8 +765,7 @@ export async function createServiceMirror({
               trackStartSendOperation(decoded, result?.$aiosRef, codec);
               return decoded;
             }
-            if (!['dsh.tools.register', 'dsh.tools.root.setRoot', 'dsh.systemPrompt.section'].includes(address)
-              || typeof decoded !== 'function') {
+            if (!CALLER_REGISTRATION_ADDRESSES.has(address) || typeof decoded !== 'function') {
               return decoded;
             }
             const fiber = callerCtx.fiber;
@@ -796,6 +1092,13 @@ export async function createServiceMirror({
             process.kill(process.pid, 'SIGSTOP');
           }
         }
+        if (address === 'dsh.schedule.list') {
+          const stopFile = process.env.AIOS_DSH_TEST_STOP_BEFORE_SCHEDULE_LIST;
+          if (stopFile && existsSync(stopFile)) {
+            unlinkSync(stopFile);
+            process.kill(process.pid, 'SIGSTOP');
+          }
+        }
         const result = Reflect.apply(target[method], target, args);
         if (sync) {
           if (result !== null && typeof result === 'object' && typeof result.then === 'function') {
@@ -811,8 +1114,7 @@ export async function createServiceMirror({
               return result(...callbackArgs);
             }
             : result;
-          if (['dsh.tools.register', 'dsh.tools.root.setRoot', 'dsh.systemPrompt.section'].includes(address)
-            && typeof outcome === 'function') {
+          if (CALLER_REGISTRATION_ADDRESSES.has(address) && typeof outcome === 'function') {
             let active = true;
             const tracked = (...callbackArgs) => {
               if (!active) return;

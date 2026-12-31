@@ -11,13 +11,14 @@ use std::{
 use common::{SdkClient, TestResult, assistant_text, tool_events};
 use serde_json::{Value, json};
 use unified_adapter_dsh::{
-    DshHost, ProviderWorkerOptions, SplitComponent, default_dsh_root, plugin_worker_spec,
-    provider_worker_spec,
+    DshHost, ProviderWorkerOptions, SplitComponent, TOOL_BASH_MOUNT_ID, contracts,
+    default_dsh_root, default_tool_bash_config, plugin_worker_spec, provider_worker_spec,
+    tool_bash_mount_payload, worker_lifecycle_contract,
 };
-use unified_adapter_interop::CallOptions;
+use unified_adapter_interop::{CallOptions, Interop};
 
 const FINAL_TEXT: &str = "AIOS_DSH_SCRIPTED_BASH_FINAL_51C2";
-const BASH_CONFIG_YAML: &str = "backendType: shell\n    timeoutMs: 300000\n    maxOutputChars: 16000\n    description: Run commands in a persistent bash shell.";
+const BASH_CONFIG_YAML: &str = "backendType: shell\n    timeoutMs: 300000\n    maxOutputChars: 16000\n    description: Run commands in a persistent bash shell. State, including the current directory and exported environment variables, persists across calls for this agent.";
 
 fn manifest_path(relative: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join(relative)
@@ -269,6 +270,10 @@ async fn scripted_bash_native_and_split_preserve_state_and_cleanup() -> TestResu
         "@deepseek-ai/dsh-tool-bash-persistent"
     );
     assert_eq!(mounts(&description)[0]["fiberState"], 2);
+    assert_eq!(
+        mounts(&description)[0]["config"],
+        default_tool_bash_config()
+    );
     let mut services: Vec<_> = mounts(&description)[0]["services"]
         .as_array()
         .unwrap()
@@ -537,6 +542,52 @@ async fn shutdown_rejects_unhealthy_live_a_without_verified_unmount() -> TestRes
     Ok(())
 }
 
+/// Opt-in live model check that `exit N` resets the shell and the next call
+/// starts with fresh cwd/environment on the same owner session.
+async fn assert_real_shell_exit_and_fresh_turns(
+    sdk: &mut SdkClient,
+    session: &str,
+    work: &Path,
+) -> TestResult<()> {
+    let exit_prompt = "Use the bash tool exactly once to run this exact command: export AIOS_REAL_BASH_RESET_VAR=stale; cd /tmp; printf 'REAL_EXIT_PRE\\n'; exit 6. Do not use any other tool. After receiving the tool result, reply exactly AIOS_REAL_BASH_EXIT6_DONE.";
+    let exit_turn = sdk.run_turn(session, exit_prompt).await?;
+    let exit_results = tool_events(&exit_turn, "tool/result");
+    assert_eq!(exit_results.len(), 1, "expected one exit-6 bash result");
+    assert_eq!(exit_results[0]["data"]["error"], Value::Null);
+    assert_eq!(exit_results[0]["data"]["message"]["isError"], false);
+    let exit_text = exit_results[0]["data"]["message"].to_string();
+    for needle in [
+        "REAL_EXIT_PRE",
+        "[shell exited: code 6]",
+        "The persistent bash shell was reset",
+    ] {
+        assert!(
+            exit_text.contains(needle),
+            "missing {needle} in {exit_text}"
+        );
+    }
+    assert!(assistant_text(&exit_turn).contains("AIOS_REAL_BASH_EXIT6_DONE"));
+
+    let fresh_prompt = "Use the bash tool exactly once to run this exact command: printf 'REAL_FRESH_PWD:%s:VAR:%s\\n' \"$PWD\" \"${AIOS_REAL_BASH_RESET_VAR-unset}\". Do not use any other tool. After receiving the tool result, reply exactly AIOS_REAL_BASH_FRESH_DONE.";
+    let fresh_turn = sdk.run_turn(session, fresh_prompt).await?;
+    let fresh_results = tool_events(&fresh_turn, "tool/result");
+    assert_eq!(
+        fresh_results.len(),
+        1,
+        "expected one fresh-shell bash result"
+    );
+    assert_eq!(fresh_results[0]["data"]["message"]["isError"], false);
+    let expected_fresh = format!("REAL_FRESH_PWD:{}:VAR:unset", work.display());
+    assert!(
+        fresh_results[0]["data"]["message"]
+            .to_string()
+            .contains(&expected_fresh),
+        "expected {expected_fresh} in {fresh_results:?}"
+    );
+    assert!(assistant_text(&fresh_turn).contains("AIOS_REAL_BASH_FRESH_DONE"));
+    Ok(())
+}
+
 /// Opt-in live API evidence for the second independently split component.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "uses the real DeepSeek API and requires DEEPSEEK_API_KEY"]
@@ -577,6 +628,7 @@ async fn real_deepseek_native_and_split_bash() -> TestResult<()> {
         .await?;
     let notifications = sdk.run_turn("real-native-bash", &prompt).await?;
     assert_single_bash_turn(&notifications, marker, final_text);
+    assert_real_shell_exit_and_fresh_turns(&mut sdk, "real-native-bash", &work).await?;
     sdk.request("shutdown", json!({})).await?;
     drop(sdk);
     assert!(native.wait().await?.success());
@@ -621,7 +673,15 @@ async fn real_deepseek_native_and_split_bash() -> TestResult<()> {
         .await?;
     let notifications = sdk.run_turn("real-split-bash", &prompt).await?;
     assert_single_bash_turn(&notifications, marker, final_text);
+    assert_real_shell_exit_and_fresh_turns(&mut sdk, "real-split-bash", &work).await?;
     let provider_description = host.describe_provider().await?;
+    assert!(
+        provider_description["calls"]["dsh.terminals.spawn"]
+            .as_u64()
+            .unwrap_or(0)
+            >= 2,
+        "shell exit reset must spawn a fresh PTY before the next command: {provider_description}"
+    );
     assert!(
         provider_description["calls"]["dsh.terminals.spawn"]
             .as_u64()
@@ -817,5 +877,172 @@ async fn scripted_bash_callback_exceeds_thirty_seconds() -> TestResult<()> {
     assert!(!process_alive(provider_snapshot.pid));
     assert!(!interop_root.join(&plugin.id).exists());
     assert!(!interop_root.join(&provider_snapshot.id).exists());
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn bash_worker_config_admission_and_valid_custom_values() -> TestResult<()> {
+    let node = node_24();
+    let dsh_root = default_dsh_root();
+    let temp = tempfile::tempdir()?;
+    let interop = Interop::new(temp.path().join("interop"))?;
+    let worker = interop
+        .spawn(plugin_worker_spec(
+            &node,
+            &manifest_path("node/worker.mjs"),
+            temp.path(),
+            &dsh_root,
+        ))
+        .await?;
+    interop.bind_remote(worker.id(), worker.id(), worker_lifecycle_contract())?;
+    let call_options = || CallOptions {
+        timeout: Some(Duration::from_secs(15)),
+        parent_request_id: None,
+    };
+    let invalid_configs = vec![
+        Value::Null,
+        json!([]),
+        json!("shell"),
+        json!(42),
+        json!(true),
+        json!({ "unknown": 1 }),
+        json!({ "shellPath": "/bin/bash" }),
+        json!({ "backend": "shell" }),
+        // backendType
+        json!({ "backendType": "" }),
+        json!({ "backendType": "   " }),
+        json!({ "backendType": "\n\t" }),
+        json!({ "backendType": null }),
+        json!({ "backendType": 123 }),
+        json!({ "backendType": true }),
+        json!({ "backendType": [] }),
+        // timeoutMs
+        json!({ "timeoutMs": 0 }),
+        json!({ "timeoutMs": -1 }),
+        json!({ "timeoutMs": 1.5 }),
+        json!({ "timeoutMs": "300000" }),
+        json!({ "timeoutMs": null }),
+        json!({ "timeoutMs": true }),
+        json!({ "timeoutMs": 9007199254740992u64 }),
+        // maxOutputChars
+        json!({ "maxOutputChars": 0 }),
+        json!({ "maxOutputChars": -16 }),
+        json!({ "maxOutputChars": 16.25 }),
+        json!({ "maxOutputChars": "16000" }),
+        json!({ "maxOutputChars": null }),
+        json!({ "maxOutputChars": false }),
+        json!({ "maxOutputChars": 9007199254740992u64 }),
+        // description
+        json!({ "description": "" }),
+        json!({ "description": "   " }),
+        json!({ "description": "\t\n " }),
+        json!({ "description": null }),
+        json!({ "description": 123 }),
+        json!({ "description": true }),
+        json!({ "description": [] }),
+        // Mixed valid defaults with one invalid field must not partially mount.
+        json!({ "backendType": "shell", "timeoutMs": 0, "maxOutputChars": 100, "description": "ok" }),
+    ];
+    for config in invalid_configs {
+        let mut payload = tool_bash_mount_payload();
+        payload["config"] = config.clone();
+        let error = worker
+            .call(
+                contracts::WORKER_MOUNT_CONTRACT,
+                "1",
+                "mount",
+                payload,
+                call_options(),
+            )
+            .await
+            .expect_err("invalid bash config must be rejected: {config}");
+        assert_eq!(error.code(), "invalid_request", "config {config}: {error}");
+    }
+    async fn describe(
+        worker: &unified_adapter_interop::WorkerHandle,
+    ) -> Result<Value, unified_adapter_interop::InteropError> {
+        sdk_call(
+            worker,
+            contracts::WORKER_MOUNT_CONTRACT,
+            "describe",
+            json!({}),
+        )
+        .await
+    }
+    let after_invalid = describe(&worker).await?;
+    assert_eq!(after_invalid["mounts"], json!([]));
+    assert_eq!(after_invalid["nativeDependencies"], json!([]));
+
+    // Valid default (empty override), partial override, and full custom override values.
+    let mut partial_expected = default_tool_bash_config();
+    partial_expected["maxOutputChars"] = json!(2048);
+    let custom = json!({
+        "backendType": "shell",
+        "timeoutMs": 4321,
+        "maxOutputChars": 999,
+        "description": "Custom bash description for admission",
+    });
+    for (supplied, expected) in [
+        (json!({}), default_tool_bash_config()),
+        (json!({ "maxOutputChars": 2048 }), partial_expected),
+        (custom.clone(), custom.clone()),
+    ] {
+        let mut payload = tool_bash_mount_payload();
+        payload["config"] = supplied;
+        let mounted = worker
+            .call(
+                contracts::WORKER_MOUNT_CONTRACT,
+                "1",
+                "mount",
+                payload,
+                call_options(),
+            )
+            .await?;
+        assert_eq!(mounted["instance"], TOOL_BASH_MOUNT_ID);
+        assert_eq!(mounted["config"], expected);
+        let described = describe(&worker).await?;
+        assert_eq!(described["mounts"].as_array().map(Vec::len), Some(1));
+        assert_eq!(described["mounts"][0]["config"], expected);
+        worker
+            .call(
+                contracts::WORKER_MOUNT_CONTRACT,
+                "1",
+                "unmount",
+                json!({ "instance": TOOL_BASH_MOUNT_ID }),
+                call_options(),
+            )
+            .await?;
+        assert_eq!(describe(&worker).await?["mounts"], json!([]));
+    }
+
+    // Rust configured-host admission propagates worker invalid_request and cleans up.
+    let error = DshHost::start_component_configured(
+        temp.path().join("configured-invalid"),
+        plugin_worker_spec(
+            &node,
+            &manifest_path("node/worker.mjs"),
+            temp.path(),
+            &dsh_root,
+        ),
+        plugin_worker_spec(
+            &node,
+            &manifest_path("node/worker.mjs"),
+            temp.path(),
+            &dsh_root,
+        ),
+        SplitComponent::ToolBashPersistent,
+        json!({ "timeoutMs": 0 }),
+    )
+    .await
+    .err()
+    .expect("start_component_configured must reject invalid bash timeoutMs");
+    assert!(
+        error.to_string().contains("timeoutMs") || error.to_string().contains("invalid_request"),
+        "unexpected configured mount error: {error}"
+    );
+
+    let pid = worker.pid();
+    interop.shutdown().await?;
+    assert!(!process_alive(pid));
     Ok(())
 }

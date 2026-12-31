@@ -133,7 +133,12 @@ report cannot be republished after a stop or restart. Endpoint initialization
 has an optional ready gate: the object and sync channel are complete before the
 control hello authorizes host calls, preventing startup-time undefined-endpoint
 requests. Reports use `parentRequestId: null` because they are independent
-control notifications, not children of a just-finished business call.
+control notifications, not children of a just-finished business call. The same
+rule applies to Cordis lifecycle registration (`tools.register`,
+`tools.root.setRoot`, `systemPrompt.section`) and Schedule's activation-time
+`deliveryLimits` read, in both the Node request and the Rust Standin route.
+Schedule create/list/view/edit and other business calls retain the actual
+parent and deadline.
 
 An async contract method is rejected on the sync channel and a synchronous
 method is rejected on the control channel. The synchronous channel uses an I/O
@@ -206,6 +211,25 @@ For every routed payload the host walks tags:
 - disconnect or owner retirement revokes associated grants without allowing
   an old reference to enter a later epoch.
 
+A handle tag may additionally carry an explicit `snapshot` path map when a
+codec opts into `referenceSnapshot`. Each entry is either `{u:true}` for a real
+`undefined`, `{v:<JSON value>}` for projected data, or `{r:<handle|signal tag>}`
+for a nested reference. Nested objects and arrays are validated and forbidden
+prototype paths are rejected; nested reference tags receive the same strict
+owner/epoch/kind authorization as top-level tags. Exact paths such as
+`options.subagentDepth`, `session.id`, and `session.header` let an original
+class-based Agent expose stable identity data to synchronous native code, while
+a ToolExecution snapshot carries its live signal and canonical Agent handle.
+Projection callers mark nested references explicitly (`snapshotReference`) so
+ordinary data objects whose top-level key is `r` remain plain `{v:...}` data.
+Unprojected properties and every method invocation still use the original
+owner/epoch/token reference; snapshots never change invocation targets or
+authorization. The owner verifies that a payload's snapshot metadata exactly
+matches the stored reference before applying the method policy, so stripping or
+forging snapshot metadata cannot downgrade a handle into a more permissive
+class. This is an explicit per-ecosystem projection, not automatic class
+serialization or a snapshot of arbitrary mutable application state.
+
 Sync callback metadata is explicit. DSH marks `execute` asynchronous and native
 sync callbacks (`output.render`, `output.presentationMeta`, `presentCall`,
 `presentResult`, `isConcurrencySafe`, `projectContent`, `finalizeContent`, and
@@ -215,11 +239,26 @@ callable thenable Cordis disposer is not a Promise and remains callable.
 
 Native Promises use a distinct `promise` kind and always use the async channel.
 Handle methods may be dotted paths such as `ctx.effect`; empty,
-`__proto__`, `prototype`, and `constructor` segments are rejected. A
-Promise-valued getter on a synchronous handle is awaited through its dotted
-`done.then` path on the async channel, while `readOutput` and other ordinary
-methods retain the handle's synchronous channel. Promise callbacks are always
-exported asynchronously.
+`__proto__`, `prototype`, and `constructor` segments are rejected. An invoke
+may carry `methodSync: true|false` to override the reference tag's default
+channel for that method. Rust routes on this explicit value, and the receiver
+rejects channel/method mismatches before invoking user code. This allows the
+narrow Schedule Agent-context calls (`ctx.get` for `agentPresets` and
+`composedPreset`) and tool-execution sync helpers without making every handle
+method synchronous. A method-specific `preserveUndefinedMethods` list can
+retain exact `undefined` only for declared return paths; all other methods keep
+the default. Where a native call needs more than channel metadata,
+`authorizeMethodCall` runs after argument decoding but before user code, and
+`onMethodResult` records any scoped service identity. Scoped result tags
+require a non-empty scope key and their session bindings are pruned on
+confirmed release/disposal. This binds `agentPresets.composedPreset` to the same
+Agent, session and exact native Cordis Context rather than allowing arbitrary
+`ctx.get` calls or cross-Agent inputs. Handle property paths are carried as an
+explicit `$aiosPath` alongside `$aiosRef` so a nested `agent.ctx` argument keeps
+its exact native path during authorization. A Promise-valued getter on a
+synchronous handle is awaited through its dotted `done.then` path on the async
+channel, while `readOutput` and other ordinary methods retain the handle's
+synchronous channel. Promise callbacks are always exported asynchronously.
 
 Only references of `kind: "promise"` auto-release continuation arguments: for
 `then`/`catch`/`finally` methods on a `promise` tag they release their direct

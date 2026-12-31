@@ -9,6 +9,7 @@ export const inject = ['agents'];
 const RUN_ADDRESS = 'adapter.dsh.test.webAgent.run';
 const DISPOSE_ADDRESS = 'adapter.dsh.test.webAgent.dispose';
 const DESCRIBE_ADDRESS = 'adapter.dsh.test.webAgent.describe';
+const CANCEL_ADDRESS = 'adapter.dsh.test.webAgent.cancel';
 const RUN_KEYS = new Set([
   'sessionId', 'text', 'cwd', 'provider', 'model',
   'reasoningEffort', 'maxTokens', 'preset',
@@ -227,21 +228,52 @@ export async function apply(ctx, config = {}) {
     return { disposed };
   };
 
-  const describeHandler = () => ({
-    pid: process.pid,
-    sessions: [...sessions.values()]
-      .map(record => ({
-        id: record.sessionId,
-        status: record.agent?.status ?? (record.running ? 'running' : 'idle'),
-        eventCount: record.eventCount,
-        preset: readPreset(record.agent, record.preset),
-      }))
-      .sort((left, right) => (left.id < right.id ? -1 : left.id > right.id ? 1 : 0)),
-  });
+  const cancelHandler = async (payload = {}) => {
+    if (!isPlainObject(payload)) {
+      throw invalidRequest('webAgent cancel payload must be a plain object');
+    }
+    for (const key of Object.keys(payload)) {
+      if (key !== 'sessionId') throw invalidRequest(`unsupported webAgent cancel field: ${key}`);
+    }
+    const sessionId = requireNonEmptyString(payload.sessionId, 'sessionId');
+    const record = sessions.get(sessionId);
+    if (!record) throw invalidRequest(`unknown webAgent cancel sessionId: ${sessionId}`);
+    record.agent.cancel({ kind: 'user' });
+    return { sessionId, cancelled: true, status: record.agent.status };
+  };
+
+  const describeHandler = async () => {
+    const bash = ctx.get('tools')?.getAll?.().find(tool => tool.name === 'bash');
+    return {
+      pid: process.pid,
+      scheduleAvailable: ctx.get('schedule') !== undefined,
+      rootTools: ctx.get('tools')?.getAll?.().map(tool => tool.name).sort() ?? [],
+      bashTool: bash ? {
+        description: bash.description,
+        presentCard: typeof bash.presentCall === 'function'
+          ? await bash.presentCall({ command: 'printf PRESENT_CARD_SAMPLE' })
+          : null,
+      } : null,
+      plugins: [...ctx.registry.values()].flatMap(runtime => [...runtime.fibers].map(fiber => ({
+        name: fiber.name,
+        state: fiber.state,
+        ...(fiber._error ? { error: String(fiber._error.message ?? fiber._error) } : {}),
+      }))),
+      sessions: [...sessions.values()]
+        .map(record => ({
+          id: record.sessionId,
+          status: record.agent?.status ?? (record.running ? 'running' : 'idle'),
+          eventCount: record.eventCount,
+          preset: readPreset(record.agent, record.preset),
+        }))
+        .sort((left, right) => (left.id < right.id ? -1 : left.id > right.id ? 1 : 0)),
+    };
+  };
 
   handlers.set(RUN_ADDRESS, runHandler);
   handlers.set(DISPOSE_ADDRESS, disposeHandler);
   handlers.set(DESCRIBE_ADDRESS, describeHandler);
+  handlers.set(CANCEL_ADDRESS, cancelHandler);
 
   const disposeSessionListener = ctx.on('session/event', (session, event) => {
     const record = sessions.get(session?.id ?? session?.header?.id);

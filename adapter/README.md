@@ -146,14 +146,41 @@ rejection, B restart and stale epochs, root withdrawal/remount, and real
 DeepSeek execution. This does not claim preset-scoped root migration or other
 filter combinations.
 
+The `web-tool-bash` integration applies the same root-comparison discipline to
+the original persistent Bash package from the **minimal** preset. Both sides
+remove only the preset's persistent-bash row and install matching root
+`pty`/`terminal-bash` backends; native keeps persistent-bash in B, while split
+keeps it only in A. The default Linux behavior covers the upstream default
+description and config validation, blank/missing-owner errors, terminal cards,
+exit status and signal reset, fresh cwd/env, output clipping and multi-page
+scrollback, configured timeout, real caller cancellation, per-owner
+serialization, and independent Agents. Existing in-flight `startSend`
+interruption, restart, explicit PTY kill, real DeepSeek calls and cleanup stay
+in the suite. This does not conflate persistent-bash with standard preset's
+separate `tool-bash` package, Windows pwsh, or preset-scoped relocation.
+
+The `web-tool-schedule` integration adds a dedicated `dsh.schedule` contract
+for `deliveryLimits/create/list/view/edit`. The default Web tool behavior is
+covered: all four tools and guidance, `this_session/new_once/new` targets with
+exact cwd/preset data, view/list filtering and pagination, title/prompt/rule/
+target/active edits, optimistic-conflict handling, deletion, selector errors,
+and declared `ScheduleInputError` mappings. A 34-step native/split matrix,
+original in-flight list stop/restart case, and real create/list plus
+create→view→edit→delete→not-found DeepSeek cases all passed. The Agent preset
+service tag is bound to the same Agent/session and exact native Cordis Context;
+direct counterexamples reject cross-Agent contexts, forged tags, wrong channel,
+Promise presets, and unauthorized undefined tags. Automatic delivery and the
+Schedule service implementation, browser UI, and preset-scoped relocation
+remain separate concerns.
+
 Web has no SDK stdio entry point, so a test-only B fixture drives the public
 `ctx.agents.create` / `followup` / `whenIdle` API and returns native Session
 events through a dedicated test contract. It is not a production transport or
-an A-side support plugin. Offline coverage includes an actual in-flight
-`fs.readText`, B termination, A's native `PENDING` state, restart with a new
-epoch, and another successful read. The live case repeats native, split, and
-post-restart split turns with DeepSeek. Only these Web text-read and unfiltered
-native tool-root paths are covered; see
+an A-side support plugin. Offline coverage includes actual in-flight reads and
+B termination, A's native `PENDING` state, restart with a new epoch, and
+another successful call. Live cases repeat native, split, and post-restart
+split turns with DeepSeek. Only the documented Web tool-fs, tool-root,
+persistent Bash and Schedule paths are covered; see
 [Web profile verification](docs/web-profile-verification.md).
 
 `AIOS_DSH_TEST_STOP_BEFORE_READ`,
@@ -195,6 +222,12 @@ cargo test --manifest-path adapter/ecosystems/dsh/Cargo.toml \
   --test sdk-minimal-read-image real_deepseek_native_read_image -- --ignored
 cargo test --manifest-path adapter/ecosystems/dsh/Cargo.toml \
   --test web-tool-fs real_deepseek_web_native_and_split_read -- --ignored
+cargo test --manifest-path adapter/ecosystems/dsh/Cargo.toml \
+  --test web-tool-bash real_deepseek_web_native_and_split_bash -- --ignored
+cargo test --manifest-path adapter/ecosystems/dsh/Cargo.toml \
+  --test web-tool-schedule real_deepseek_web_native_and_split_schedule -- --ignored
+cargo test --manifest-path adapter/ecosystems/dsh/Cargo.toml \
+  --test web-tool-schedule real_deepseek_web_native_and_split_schedule_crud -- --ignored
 cargo test --manifest-path adapter/ecosystems/dsh/Cargo.toml \
   --test web-tool-registry-native real_deepseek_web_native_and_split_tool_root -- --ignored
 cargo test --manifest-path adapter/ecosystems/openclaw/Cargo.toml \
@@ -254,15 +287,16 @@ small generic call/reference/process skeleton** described above. The selected
 **persistent-bash**, reverse **fs-local read**, and allow-filtered
 **tool-registry-native** extensions are additionally verified. The official
 Web (`dsh-base` + `dsh-web-app`) profile also has native/split/restart evidence
-for the read-only **tool-fs** path and the unfiltered **tool-registry-native**
-root. This is not a claim that every sdk-minimal or Web component can already
-be split. The implementation does not claim:
+for root-registered read-only **tool-fs**, **persistent-bash** under the
+minimal preset, **tool-schedule** default CRUD behavior, and the unfiltered
+**tool-registry-native** root. This is not a claim that every sdk-minimal or
+Web component can already be split. The implementation does not claim:
 
 - every DSH service, large streaming reads, images, mutation tools, general
   events, or all hook modes;
 - Web browser RPC/UI compatibility, `tool-web`, general preset relocation, or
-  any Web component beyond the documented root-registered text `read` and
-  unfiltered tool-root cases;
+  any Web component beyond the documented root-registered text `read`,
+  persistent Bash, Schedule default CRUD and unfiltered tool-root cases;
 - general OpenClaw or Claude Code compatibility beyond the two documented
   direct-tool pilots, including gateways, channels, skills, agents, general
   hooks, UI, or MCP support;

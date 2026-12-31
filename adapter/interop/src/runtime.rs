@@ -967,7 +967,10 @@ impl InteropInner {
         let parent_deadline = if let Some(parent) = &call.parent {
             let active = self.active.lock().expect("active calls poisoned");
             let parent = active.get(parent).ok_or_else(|| {
-                InteropError::invalid("parent request is not active on this host")
+                InteropError::invalid(format!(
+                    "parent request {parent} is not active on this host for {}.{} ({} -> {})",
+                    call.contract.service, call.method, call.consumer, call.provider
+                ))
             })?;
             if call.consumer != parent.consumer && call.consumer != parent.provider {
                 return Err(InteropError::permission(
@@ -985,10 +988,12 @@ impl InteropInner {
                 "nested deadline exceeds its parent deadline",
             ));
         }
-        let deadline = call
-            .deadline
-            .unwrap_or_else(|| now.saturating_add(DEFAULT_TIMEOUT.as_millis() as u64));
-        let deadline = parent_deadline.map_or(deadline, |parent| parent.min(deadline));
+        let deadline = match (call.deadline, parent_deadline) {
+            (Some(deadline), Some(parent)) => deadline.min(parent),
+            (Some(deadline), None) => deadline,
+            (None, Some(parent)) => parent,
+            (None, None) => now.saturating_add(DEFAULT_TIMEOUT.as_millis() as u64),
+        };
         if deadline <= now {
             Err(
                 InteropError::new("deadline_exceeded", "request deadline has already elapsed")
@@ -1266,7 +1271,17 @@ impl InteropInner {
                         || method.ends_with(".catch")
                         || method.ends_with(".finally")
                 });
-        let sync = reference.sync && call.method == "invoke" && !promise_method;
+        let method_sync = call
+            .payload
+            .get("methodSync")
+            .map(|value| {
+                value
+                    .as_bool()
+                    .ok_or_else(|| InteropError::invalid("reference methodSync must be a boolean"))
+            })
+            .transpose()?;
+        let sync =
+            call.method == "invoke" && !promise_method && method_sync.unwrap_or(reference.sync);
         let channel = if sync {
             Channel::Sync
         } else {

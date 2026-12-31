@@ -5,6 +5,13 @@ import { hasOwn, protocolError } from "./protocol.mjs";
 
 const REF_KEY = "$aiosRef";
 const BIGINT_KEY = "$aiosBigInt";
+const UNDEFINED_KEY = "$aiosUndefined";
+const SNAPSHOT_REF = Symbol("aios.snapshotReference");
+const FORBIDDEN_METHOD_SEGMENTS = new Set([
+  "__proto__", "prototype", "constructor", "call", "apply", "bind",
+]);
+const HANDLE_PATH_KEY = "$aiosPath";
+const remoteHandlePaths = new WeakMap();
 const REFERENCE_SERVICE = "interop.reference";
 const REFERENCE_VERSION = "1.0";
 const codecRegistries = new WeakMap();
@@ -12,9 +19,36 @@ const callbackScopes = new AsyncLocalStorage();
 
 function trackCallbackSignal(tag) {
   const scope = callbackScopes.getStore();
-  if (scope && tag.kind === "signal") {
+  if (scope && (tag.kind === "signal" || scope.handles === true)) {
     scope.references.set(referenceKey(tag), tag);
   }
+}
+
+function validateHandlePath(value) {
+  if (!Array.isArray(value) || value.length === 0 || value.length > 32
+    || !value.every(segment => typeof segment === "string" && segment.length > 0
+      && !FORBIDDEN_METHOD_SEGMENTS.has(segment))) {
+    throw invalid("Malformed remote handle property path");
+  }
+  return value;
+}
+
+function sameSnapshot(left, right) {
+  if (left === right) return true;
+  if (left === null || right === null
+    || typeof left !== "object" || typeof right !== "object") return false;
+  if (Array.isArray(left) !== Array.isArray(right)) return false;
+  if (Array.isArray(left)) {
+    return left.length === right.length && left.every((item, index) => sameSnapshot(item, right[index]));
+  }
+  const leftKeys = Object.keys(left);
+  const rightKeys = Object.keys(right);
+  return leftKeys.length === rightKeys.length
+    && leftKeys.every(key => hasOwn(right, key) && sameSnapshot(left[key], right[key]));
+}
+
+export function isRemoteHandle(value) {
+  return remoteHandlePaths.has(value);
 }
 
 function isPlainObject(value) {
@@ -41,6 +75,65 @@ function referenceKey(tag) {
   return `${tag.owner}\0${tag.ownerEpoch}\0${tag.token}`;
 }
 
+function validateSnapshot(snapshot) {
+  if (!isPlainObject(snapshot)) throw invalid("Malformed reference snapshot");
+  const clone = value => {
+    if (value === null || typeof value === "string" || typeof value === "boolean") return value;
+    if (typeof value === "number" && Number.isFinite(value)) return value;
+    if (Array.isArray(value)) return value.map(clone);
+    if (!isPlainObject(value)) throw invalid("Reference snapshots must contain JSON values");
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => {
+      if (["__proto__", "prototype", "constructor"].includes(key)) {
+        throw invalid("Reference snapshot contains a forbidden path");
+      }
+      return [key, clone(item)];
+    }));
+  };
+  return Object.fromEntries(Object.entries(snapshot).map(([path, entry]) => {
+    if (path.length === 0 || !isPlainObject(entry)) {
+      throw invalid("Malformed reference snapshot entry");
+    }
+    if (hasOwn(entry, "r")) {
+      if (Object.keys(entry).length !== 1) {
+        throw invalid("Snapshot reference entry cannot be combined with value keys");
+      }
+      return [path, { r: validateSnapshotReferenceTag(entry.r) }];
+    }
+    if ((entry.u !== true && !hasOwn(entry, "v")) || (entry.u === true && Object.keys(entry).length !== 1)
+      || Object.keys(entry).some(key => !["u", "v"].includes(key))) {
+      throw invalid("Malformed reference snapshot entry");
+    }
+    return [path, entry.u === true ? { u: true } : { v: clone(entry.v) }];
+  }));
+}
+
+function validateSnapshotReferenceTag(value) {
+  const tag = validateTag(value);
+  if (tag.kind !== "signal" && tag.kind !== "handle") {
+    throw invalid("Snapshot reference entries only allow signal or handle tags");
+  }
+  return tag;
+}
+
+/** Explicitly mark a nested snapshot handle/signal reference; plain data is never shape-sniffed. */
+export function snapshotReference(tag) {
+  return Object.freeze({ [SNAPSHOT_REF]: tag });
+}
+
+function snapshotValue(value) {
+  if (!isPlainObject(value)) throw invalid("Reference snapshot projection must be a path map");
+  return Object.fromEntries(Object.entries(value).map(([path, item]) => {
+    if (item === undefined) return [path, { u: true }];
+    if (item !== null && typeof item === "object" && hasOwn(item, SNAPSHOT_REF)) {
+      if (Reflect.ownKeys(item).length !== 1) {
+        throw invalid("Snapshot reference entry cannot be combined with value keys");
+      }
+      return [path, { r: item[SNAPSHOT_REF] }];
+    }
+    return [path, { v: item }];
+  }));
+}
+
 function validateTag(tag) {
   if (!isPlainObject(tag) || !["callback", "handle", "promise", "signal"].includes(tag.kind)
     || typeof tag.owner !== "string" || tag.owner.length === 0
@@ -60,6 +153,7 @@ function validateTag(tag) {
     token: tag.token,
     sync: tag.sync,
     ...(tag.kind === "signal" && tag.aborted === true ? { aborted: true } : {}),
+    ...(tag.snapshot === undefined ? {} : { snapshot: validateSnapshot(tag.snapshot) }),
   });
 }
 
@@ -71,6 +165,8 @@ function remoteRegistry(endpoint) {
       remoteTags: new WeakMap(),
       remotes: new Map(),
       remoteSignals: new Map(),
+      localTags: new WeakMap(),
+      localSymbolTags: new Map(),
     };
     codecRegistries.set(endpoint, registry);
   }
@@ -136,6 +232,18 @@ export function createValueCodec(endpoint, {
   cleanupSignals = false,
   continuationReleaseTimeoutMs = 5_000,
   operationHandles = false,
+  cleanupHandleMethods,
+  preserveUndefined = false,
+  preserveUndefinedMethods = [],
+  referenceSnapshot,
+  isMethodSync,
+  authorizeMethodCall,
+  onMethodResult,
+  referenceScopeForResult,
+  onReferenceRelease,
+  isHandle,
+  retainRemoteHandle,
+  resolveHandleProperty,
   decodeError = error => error,
 } = {}) {
   if (!endpoint?.identity || typeof endpoint.request !== "function"
@@ -157,6 +265,45 @@ export function createValueCodec(endpoint, {
   const handleContinuationMethods = operationHandles
     ? new Set(["done.then", "done.catch", "done.finally"])
     : new Set();
+  if (referenceSnapshot !== undefined && typeof referenceSnapshot !== "function") {
+    throw new TypeError("referenceSnapshot must be a function");
+  }
+  if (isHandle !== undefined && typeof isHandle !== "function") {
+    throw new TypeError("isHandle must be a function");
+  }
+  if (retainRemoteHandle !== undefined && typeof retainRemoteHandle !== "function") {
+    throw new TypeError("retainRemoteHandle must be a function");
+  }
+  if (isMethodSync !== undefined && typeof isMethodSync !== "function") {
+    throw new TypeError("isMethodSync must be a function");
+  }
+  if (authorizeMethodCall !== undefined && typeof authorizeMethodCall !== "function") {
+    throw new TypeError("authorizeMethodCall must be a function");
+  }
+  if (onMethodResult !== undefined && typeof onMethodResult !== "function") {
+    throw new TypeError("onMethodResult must be a function");
+  }
+  if (referenceScopeForResult !== undefined && typeof referenceScopeForResult !== "function") {
+    throw new TypeError("referenceScopeForResult must be a function");
+  }
+  if (onReferenceRelease !== undefined && typeof onReferenceRelease !== "function") {
+    throw new TypeError("onReferenceRelease must be a function");
+  }
+  if (resolveHandleProperty !== undefined && typeof resolveHandleProperty !== "function") {
+    throw new TypeError("resolveHandleProperty must be a function");
+  }
+  if (cleanupHandleMethods !== undefined && typeof cleanupHandleMethods !== "function") {
+    throw new TypeError("cleanupHandleMethods must be a function");
+  }
+  if (typeof preserveUndefined !== "boolean") {
+    throw new TypeError("preserveUndefined must be a boolean");
+  }
+  if (!Array.isArray(preserveUndefinedMethods)
+    || !preserveUndefinedMethods.every(method => typeof method === "string")) {
+    throw new TypeError("preserveUndefinedMethods must be an array of method names");
+  }
+  const preserveUndefinedMethodSet = new Set(preserveUndefinedMethods);
+  const keepsUndefined = method => preserveUndefined || preserveUndefinedMethodSet.has(method);
   if (typeof decodeError !== "function") {
     throw new TypeError("decodeError must be a function");
   }
@@ -164,15 +311,17 @@ export function createValueCodec(endpoint, {
   const prefix = randomUUID();
   const syncFor = typeof isSync === "function" ? isSync : () => isSync;
   let sequence = 0;
-  let localTags = new WeakMap();
-  const localSymbolTags = new Map();
-  const { remoteTags, remotes, remoteSignals } = remoteRegistry(endpoint);
+  const {
+    remoteTags, remotes, remoteSignals, localTags, localSymbolTags,
+  } = remoteRegistry(endpoint);
   const locals = new Map();
   const pendingReleaseTags = new Map();
   const failedContinuationReleases = new Map();
   const inFlightReleases = new Set();
   const continuationInvocations = new Set();
   const handleDonePromises = new Map();
+  const strongRemotes = new Map();
+  const releaseRecords = new Map();
   let disposed = false;
 
   function notifyAbort(tag) {
@@ -181,20 +330,24 @@ export function createValueCodec(endpoint, {
     }, REFERENCE_VERSION).catch(() => {});
   }
 
-  function exportReference(value, kind, path, forceAsync = false) {
+  function exportReference(value, kind, path = [], forceAsync = false, trackScope = true, scopeKey = undefined) {
+    if (scopeKey !== undefined && (typeof scopeKey !== "string" || scopeKey.length === 0)) {
+      throw invalid("Reference result scope key must be a non-empty string");
+    }
     const synchronous = kind === "signal" || kind === "promise" || forceAsync
       ? false
       : Boolean(syncFor(path, value));
     const registry = typeof value === "symbol" ? localSymbolTags : localTags;
+    const tagKey = `${kind}:${synchronous}:${scopeKey ?? ""}`;
     let tags = registry.get(value);
-    const existing = tags?.get(synchronous);
+    const existing = tags?.get(tagKey);
     if (existing) {
-      trackCallbackSignal(existing);
+      if (trackScope) trackCallbackSignal(existing);
       if (kind === "signal" && value.aborted) {
         const entry = locals.get(existing.token);
         if (entry && !entry.tag.aborted) {
           entry.tag = Object.freeze({ ...entry.tag, aborted: true });
-          tags.set(synchronous, entry.tag);
+          tags.set(tagKey, entry.tag);
         }
         const current = entry?.tag ?? existing;
         queueMicrotask(() => notifyAbort(current));
@@ -206,6 +359,11 @@ export function createValueCodec(endpoint, {
       tags = new Map();
       registry.set(value, tags);
     }
+    const exportSnapshotReference = (refValue, refKind = "signal", refName = refKind) =>
+      exportReference(refValue, refKind, [...path, refName], false, false);
+    const projected = kind === "handle"
+      ? referenceSnapshot?.(path, value, exportSnapshotReference, scopeKey)
+      : undefined;
     const tag = Object.freeze({
       kind,
       owner: worker,
@@ -213,16 +371,19 @@ export function createValueCodec(endpoint, {
       token: `${prefix}:${++sequence}`,
       sync: synchronous,
       ...(kind === "signal" && value.aborted ? { aborted: true } : {}),
+      ...(projected === undefined
+        ? {}
+        : { snapshot: validateSnapshot(snapshotValue(projected)) }),
     });
-    const entry = { tag, value, onAbort: undefined };
-    trackCallbackSignal(tag);
+    const entry = { tag, value, tagKey, onAbort: undefined };
+    if (trackScope) trackCallbackSignal(tag);
     locals.set(tag.token, entry);
-    tags.set(synchronous, tag);
+    tags.set(tagKey, tag);
     if (kind === "signal") {
       entry.onAbort = () => {
         if (!entry.tag.aborted) {
           entry.tag = Object.freeze({ ...entry.tag, aborted: true });
-          tags.set(synchronous, entry.tag);
+          tags.set(tagKey, entry.tag);
         }
         notifyAbort(entry.tag);
       };
@@ -246,8 +407,9 @@ export function createValueCodec(endpoint, {
     return tag;
   }
 
-  function encode(value, path = [], forceAsync = false) {
-    if (value === null || value === undefined) return null;
+  function encode(value, path = [], forceAsync = false, allowUndefined = preserveUndefined, scopeKey = undefined) {
+    if (value === undefined) return allowUndefined ? { [UNDEFINED_KEY]: true } : null;
+    if (value === null) return null;
     const type = typeof value;
     if (type === "string" || type === "number" || type === "boolean") return value;
     if (type === "bigint") return { [BIGINT_KEY]: String(value) };
@@ -256,7 +418,13 @@ export function createValueCodec(endpoint, {
       throw invalid(`Cannot encode a ${type} value`);
     }
     const returnedTag = remoteTags.get(value);
-    if (returnedTag) return { [REF_KEY]: returnedTag };
+    if (returnedTag) {
+      trackCallbackSignal(returnedTag);
+      const handlePath = remoteHandlePaths.get(value);
+      return handlePath?.length
+        ? { [REF_KEY]: returnedTag, [HANDLE_PATH_KEY]: handlePath }
+        : { [REF_KEY]: returnedTag };
+    }
     if (type === "function") {
       return { [REF_KEY]: exportReference(value, "callback", path, forceAsync) };
     }
@@ -264,11 +432,12 @@ export function createValueCodec(endpoint, {
     if (value instanceof Promise) {
       return { [REF_KEY]: exportReference(value, "promise", path, true) };
     }
-    if (!Array.isArray(value) && !isPlainObject(value)) {
-      return { [REF_KEY]: exportReference(value, "handle", path, forceAsync) };
+    if (isHandle?.(path, value) || (!Array.isArray(value) && !isPlainObject(value))) {
+      return { [REF_KEY]: exportReference(value, "handle", path, forceAsync, true, scopeKey) };
     }
-    if (isPlainObject(value) && (hasOwn(value, REF_KEY) || hasOwn(value, BIGINT_KEY))) {
-      return { [REF_KEY]: exportReference(value, "handle", path, forceAsync) };
+    if (isPlainObject(value) && (hasOwn(value, REF_KEY) || hasOwn(value, BIGINT_KEY)
+      || (allowUndefined && hasOwn(value, UNDEFINED_KEY)))) {
+      return { [REF_KEY]: exportReference(value, "handle", path, forceAsync, true, scopeKey) };
     }
     if (Array.isArray(value)) {
       return value.map((item, index) => encode(item, [...path, index], forceAsync));
@@ -293,10 +462,17 @@ export function createValueCodec(endpoint, {
         started: true,
       });
     }
+    if (!sameSnapshot(entry.tag.snapshot, tag.snapshot)) {
+      throw protocolError("permission_denied", "Reference snapshot does not match the owner identity", {
+        stage: "admission",
+        started: false,
+      });
+    }
     return entry;
   }
 
-  function remoteSignal(tag) {
+  function remoteSignal(tag, trackScope = true) {
+    if (trackScope) trackCallbackSignal(tag);
     const key = referenceKey(tag);
     const previous = remotes.get(key)?.deref();
     if (previous) {
@@ -320,6 +496,9 @@ export function createValueCodec(endpoint, {
     const controllers = [];
     const clones = new WeakMap();
     const visit = value => {
+      if (value !== null && typeof value === "object" && isHandle?.([], value)) {
+        return value;
+      }
       if (value !== null && typeof value === 'object' && clones.has(value)) {
         return clones.get(value);
       }
@@ -384,15 +563,24 @@ export function createValueCodec(endpoint, {
       failure = error;
     }
     const references = new Map(scope.references);
+    // Drop receiver-side remote cache entries synchronously so settled calls do
+    // not depend on cross-socket signalAbort/release delivery order.
+    for (const reference of references.values()) {
+      if (reference.owner === worker) continue;
+      if (reference.kind === "signal") abortRemote({ reference });
+      else remotes.delete(referenceKey(reference));
+    }
     let cleanupFailure;
     for (const reference of references.values()) {
-      try {
-        await endpoint.request(REFERENCE_SERVICE, "signalAbort", { reference }, {
-          timeoutMs: 10_000,
-          parentRequestId: null,
-        }, REFERENCE_VERSION);
-      } catch (error) {
-        cleanupFailure ??= error;
+      if (reference.kind === "signal") {
+        try {
+          await endpoint.request(REFERENCE_SERVICE, "signalAbort", { reference }, {
+            timeoutMs: 10_000,
+            parentRequestId: null,
+          }, REFERENCE_VERSION);
+        } catch (error) {
+          cleanupFailure ??= error;
+        }
       }
       try {
         await endpoint.request(REFERENCE_SERVICE, "release", { references: [reference] }, {
@@ -404,6 +592,14 @@ export function createValueCodec(endpoint, {
       }
     }
     for (const controller of scope.controllers) controller.abort();
+    for (const handle of scope.releaseHandles ?? []) {
+      try {
+        await releaseReference(handle);
+      } catch {
+        // The codec retains a retryable failed release record; a cleanup
+        // failure must not replace an already computed callback outcome.
+      }
+    }
     if (failure && cleanupFailure) {
       throw new AggregateError([failure, cleanupFailure], "callback and signal cleanup failed");
     }
@@ -464,7 +660,7 @@ export function createValueCodec(endpoint, {
     return task;
   }
 
-  async function drainReleases() {
+  async function drainContinuationReleases() {
     await Promise.resolve();
     for (;;) {
       const active = [];
@@ -483,6 +679,36 @@ export function createValueCodec(endpoint, {
     };
   }
 
+  function valueArgRefs(values) {
+    return values.map(value => {
+      if (value === null || (typeof value !== "object" && typeof value !== "function")) {
+        return undefined;
+      }
+      const tag = remoteTags.get(value);
+      if (!tag) return undefined;
+      return { tag, path: remoteHandlePaths.get(value) ?? [] };
+    });
+  }
+
+  function wireArgRefs(wireArgs) {
+    return wireArgs.map(item => {
+      if (item === null || typeof item !== "object" || !item[REF_KEY]) return undefined;
+      const tag = validateTag(item[REF_KEY]);
+      const path = item[HANDLE_PATH_KEY] === undefined
+        ? [] : validateHandlePath(item[HANDLE_PATH_KEY]);
+      let localValue;
+      if (tag.owner === worker) {
+        try { localValue = localReference(tag).value; } catch {}
+      }
+      return { tag, path, localValue };
+    });
+  }
+
+  function resultTagOf(decoded) {
+    return decoded !== null && (typeof decoded === "object" || typeof decoded === "function")
+      ? remoteTags.get(decoded) : undefined;
+  }
+
   function invokeRemote(tag, method, args) {
     if (disposed) {
       throw protocolError("binding_retired", "Reference codec is closed", {
@@ -492,9 +718,26 @@ export function createValueCodec(endpoint, {
     }
     const continuationMethod = (tag.kind === "promise" && isPromiseMethod(method))
       || (tag.kind === "handle" && handleContinuationMethods.has(method));
-    const asynchronous = tag.kind === "promise" || isPromiseMethod(method);
-    const cleanup = cleanupSignals && tag.kind === "callback" && method === null && !tag.sync;
-    const scope = { references: new Map(), controllers: new Set() };
+    const scopedResult = referenceScopeForResult !== undefined
+      && referenceScopeForResult(method, tag, args) !== undefined;
+    const trackResult = decoded => {
+      if (!scopedResult || !decoded || (typeof decoded !== "object" && typeof decoded !== "function")) {
+        return decoded;
+      }
+      const resultTag = remoteTags.get(decoded);
+      const scope = callbackScopes.getStore();
+      if (resultTag?.kind === "handle" && scope?.releaseHandles) scope.releaseHandles.add(decoded);
+      return decoded;
+    };
+    const argRefs = isMethodSync === undefined ? undefined : valueArgRefs(args);
+    const methodSync = isMethodSync?.(method, tag, undefined, args, argRefs);
+    const asynchronous = tag.kind === "promise" || isPromiseMethod(method) || methodSync === false;
+    const synchronous = !asynchronous && (tag.sync || methodSync === true);
+    const cleanupCallback = cleanupSignals && tag.kind === "callback" && method === null && !tag.sync;
+    const cleanupHandle = !synchronous && tag.kind === "handle" && method !== null
+      && !isPromiseMethod(method) && cleanupHandleMethods?.(method) === true;
+    const cleanup = cleanupCallback || cleanupHandle;
+    const scope = { references: new Map(), controllers: new Set(), handles: cleanupHandle, releaseHandles: new Set() };
     const derived = cleanup
       ? callbackScopes.run(scope, () => deriveArguments(args))
       : { args, signals: [], controllers: [] };
@@ -515,9 +758,10 @@ export function createValueCodec(endpoint, {
     const payload = {
       reference: tag,
       method,
+      ...(methodSync === undefined ? {} : { methodSync }),
       args: cleanup ? callbackScopes.run(scope, encodeArgs) : encodeArgs(),
     };
-    if (tag.sync && !asynchronous) {
+    if (synchronous) {
       let result;
       try {
         result = endpoint.requestSync(REFERENCE_SERVICE, "invoke", payload, {
@@ -526,7 +770,9 @@ export function createValueCodec(endpoint, {
       } catch (error) {
         throw decodeError(error);
       }
-      return decode(result);
+      const decoded = trackResult(decode(result, keepsUndefined(method)));
+      onMethodResult?.(method, tag, args, resultTagOf(decoded));
+      return decoded;
     }
     const request = cleanup
       ? callbackScopes.run(scope, () => endpoint.request(REFERENCE_SERVICE, "invoke", payload, {
@@ -540,7 +786,11 @@ export function createValueCodec(endpoint, {
     });
     const pending = (cleanup
       ? settleCallback(remoteRequest, scope)
-      : remoteRequest).then(result => decode(result));
+      : remoteRequest).then(result => {
+        const decoded = trackResult(decode(result, keepsUndefined(method)));
+        onMethodResult?.(method, tag, args, resultTagOf(decoded));
+        return decoded;
+      });
     if (continuationMethod && continuationTags.length > 0) {
       // `pending` settles only after the owner's native continuation (returned
       // by then/catch/finally) settles, not when `then` merely returns. Track
@@ -568,6 +818,7 @@ export function createValueCodec(endpoint, {
 
   function remoteHandle(tag, path = []) {
     const target = path.length === 0 ? Object.create(null) : function () {};
+    const snapshotValues = new Map();
     const traps = {
       get(_target, property) {
         if ((property === "then" && path.length === 0)
@@ -594,7 +845,23 @@ export function createValueCodec(endpoint, {
         if (property === Symbol.toStringTag) return "RemoteHandle";
         if (property === Symbol.for("nodejs.util.inspect.custom")) return () => `[RemoteHandle ${tag.owner}:${tag.token}]`;
         if (typeof property !== "string") return undefined;
-        return remoteHandle(tag, [...path, property]);
+        const next = [...path, property];
+        if (tag.snapshot) {
+          const snapshotPath = next.join(".");
+          const entry = tag.snapshot[snapshotPath];
+          if (entry) {
+            if (!snapshotValues.has(snapshotPath)) {
+              snapshotValues.set(snapshotPath, entry.u === true ? undefined
+              : hasOwn(entry, "r")
+                ? entry.r.kind === "signal" ? remoteSignal(entry.r, false) : decodeReference(entry.r)
+                : entry.v);
+            }
+            return snapshotValues.get(snapshotPath);
+          }
+        }
+        const resolved = resolveHandleProperty?.(path, property, tag);
+        if (resolved !== undefined) return resolved.value;
+        return remoteHandle(tag, next);
       },
     };
     if (path.length > 0) {
@@ -607,6 +874,7 @@ export function createValueCodec(endpoint, {
     }
     const proxy = new Proxy(target, traps);
     remoteTags.set(proxy, tag);
+    remoteHandlePaths.set(proxy, path);
     return proxy;
   }
 
@@ -650,23 +918,31 @@ export function createValueCodec(endpoint, {
       return localReference(tag).value;
     }
     if (tag.kind === "signal") return remoteSignal(tag);
+    trackCallbackSignal(tag);
     const key = referenceKey(tag);
-    const previous = remotes.get(key)?.deref();
-    if (previous) return previous;
-    let proxy;
-    if (tag.kind === "callback") {
-      proxy = (...args) => invokeRemote(tag, null, args);
-    } else if (tag.kind === "promise") {
-      proxy = remotePromise(tag);
-    } else {
-      proxy = remoteHandle(tag);
+    const pinned = strongRemotes.get(key);
+    if (pinned) return pinned;
+    let proxy = remotes.get(key)?.deref();
+    if (!proxy) {
+      if (tag.kind === "callback") {
+        proxy = (...args) => invokeRemote(tag, null, args);
+      } else if (tag.kind === "promise") {
+        proxy = remotePromise(tag);
+      } else {
+        proxy = remoteHandle(tag);
+      }
+      remoteTags.set(proxy, tag);
+      remotes.set(key, new WeakRef(proxy));
     }
-    remoteTags.set(proxy, tag);
-    remotes.set(key, new WeakRef(proxy));
+    if (tag.kind === "handle" && retainRemoteHandle?.(tag)) {
+      strongRemotes.set(key, proxy);
+      const scope = callbackScopes.getStore();
+      if (scope?.releaseHandles) scope.releaseHandles.add(proxy);
+    }
     return proxy;
   }
 
-  function decode(value) {
+  function decode(value, allowUndefined = preserveUndefined) {
     if (value === null || value === undefined) return null;
     if (typeof value !== "object") return value;
     if (Array.isArray(value)) return value.map(item => decode(item));
@@ -682,8 +958,29 @@ export function createValueCodec(endpoint, {
       }
     }
     if (hasOwn(value, REF_KEY)) {
+      if (hasOwn(value, HANDLE_PATH_KEY)) {
+        if (Object.keys(value).length !== 2) throw invalid("Malformed $aiosRef path value");
+        const segments = validateHandlePath(value[HANDLE_PATH_KEY]);
+        let current = decodeReference(value[REF_KEY]);
+        for (let index = 0; index < segments.length; index += 1) {
+          if (index > 0 && typeof current === "function") {
+            throw invalid("Malformed remote handle property path");
+          }
+          current = current?.[segments[index]];
+          if (index < segments.length - 1 && typeof current === "function") {
+            throw invalid("Malformed remote handle property path");
+          }
+        }
+        return current;
+      }
       if (Object.keys(value).length !== 1) throw invalid("Malformed $aiosRef value");
       return decodeReference(value[REF_KEY]);
+    }
+    if (hasOwn(value, UNDEFINED_KEY)) {
+      if (!allowUndefined || value[UNDEFINED_KEY] !== true || Object.keys(value).length !== 1) {
+        throw invalid("Malformed or unauthorized $aiosUndefined value");
+      }
+      return undefined;
     }
     return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, decode(item)]));
   }
@@ -703,18 +1000,23 @@ export function createValueCodec(endpoint, {
     locals.delete(tag.token);
     const registry = typeof entry.value === "symbol" ? localSymbolTags : localTags;
     const tags = registry.get(entry.value);
-    if (tags?.get(entry.tag.sync) === entry.tag) tags.delete(entry.tag.sync);
+    tags?.delete(entry.tagKey);
     if (tags?.size === 0) registry.delete(entry.value);
+    onReferenceRelease?.(entry.tag);
     return { released: true };
+  }
+
+  function forgetRemoteSignal(tag) {
+    const key = referenceKey(tag);
+    remoteSignals.delete(key);
+    remotes.delete(key);
   }
 
   function abortRemote(payload) {
     const tag = validateTag(payload?.reference);
-    const key = referenceKey(tag);
-    const controller = remoteSignals.get(key);
+    const controller = remoteSignals.get(referenceKey(tag));
     if (!controller) return { handled: "ignored" };
-    remoteSignals.delete(key);
-    remotes.delete(key);
+    forgetRemoteSignal(tag);
     controller.abort();
     return { handled: "aborted" };
   }
@@ -728,39 +1030,82 @@ export function createValueCodec(endpoint, {
     }
     const tag = validateTag(payload?.reference);
     const entry = localReference(tag);
-    if (synchronous && !tag.sync) {
+    const method = payload.method;
+    let methodSegments;
+    if (method !== null) {
+      if (typeof method !== "string" || method.length === 0
+        || tag.kind === "callback" || tag.kind === "signal") {
+        throw invalid("Handle invocation requires a method name");
+      }
+      methodSegments = method.split(".");
+      if (methodSegments.some(segment => segment.length === 0
+        || FORBIDDEN_METHOD_SEGMENTS.has(segment))) {
+        throw invalid("Handle invocation contains a forbidden method path");
+      }
+    }
+    if (!Array.isArray(payload.args)) throw invalid("Reference args must be an array");
+    const argRefs = isMethodSync !== undefined || authorizeMethodCall !== undefined
+      ? wireArgRefs(payload.args) : undefined;
+    const declared = isMethodSync?.(method, entry.tag, entry.value, payload.args, argRefs);
+    if (payload.methodSync !== undefined
+      && (typeof payload.methodSync !== 'boolean' || payload.methodSync !== declared)) {
+      throw invalid('Reference invocation methodSync does not match the authorized method contract');
+    }
+    if (synchronous && declared === false) {
+      throw protocolError('unsupported', 'An asynchronous method cannot be invoked on the sync channel', {
+        stage: 'admission',
+        started: false,
+      });
+    }
+    if (!synchronous && declared === true) {
+      throw protocolError('invalid_request', 'A synchronous method cannot be invoked on the control channel', {
+        stage: 'admission',
+        started: false,
+      });
+    }
+    if (synchronous && !tag.sync && declared !== true) {
       throw protocolError("unsupported", "An asynchronous reference cannot be invoked synchronously", {
         stage: "admission",
         started: false,
       });
     }
-    if (!Array.isArray(payload.args)) throw invalid("Reference args must be an array");
     const args = payload.args.map(item => decode(item));
-    const method = payload.method;
+    if (authorizeMethodCall
+      && !authorizeMethodCall(method, entry.tag, entry.value, args, argRefs, synchronous)) {
+      throw protocolError("unsupported", "Reference method call is outside the authorized contract", {
+        stage: "admission",
+        started: false,
+      });
+    }
     if (method === null) {
       if (tag.kind !== "callback" || typeof entry.value !== "function") {
         throw invalid("Local reference is not callable");
       }
-      return { entry, args, invoke: () => Reflect.apply(entry.value, undefined, args) };
-    }
-    if (typeof method !== "string" || method.length === 0 || tag.kind === "callback" || tag.kind === "signal") {
-      throw invalid("Handle invocation requires a method name");
-    }
-    const segments = method.split(".");
-    if (segments.some(segment => segment.length === 0
-      || segment === "__proto__" || segment === "prototype" || segment === "constructor")) {
-      throw invalid("Handle invocation contains a forbidden method path");
+      return { entry, args, invoke: () => Reflect.apply(entry.value, undefined, args), tag: entry.tag };
     }
     let owner = entry.value;
-    for (const segment of segments.slice(0, -1)) owner = owner?.[segment];
-    const target = owner?.[segments.at(-1)];
+    for (const segment of methodSegments.slice(0, -1)) {
+      owner = owner?.[segment];
+      if (typeof owner === "function") {
+        throw protocolError("unsupported", "Handle invocation cannot traverse through a function", {
+          stage: "admission",
+          started: false,
+        });
+      }
+    }
+    const target = owner?.[methodSegments.at(-1)];
     if (typeof target !== "function") {
       throw protocolError("unsupported", `Local reference has no method ${method}`, {
         stage: "execution",
         started: true,
       });
     }
-    return { entry, args, invoke: () => Reflect.apply(target, owner, args) };
+    return { entry, args, invoke: () => Reflect.apply(target, owner, args), tag: entry.tag };
+  }
+
+  function encodeResult(result, method, referenceTag, args) {
+    const scopeKey = referenceScopeForResult?.(method, referenceTag, args);
+    return encode(result, [], false, keepsUndefined(method), scopeKey);
   }
 
   function invokeLocal(payload, context) {
@@ -768,20 +1113,33 @@ export function createValueCodec(endpoint, {
     if (operation === "release") return releaseLocal(payload);
     if (operation === "signalAbort") return abortRemote(payload);
     if (context?.sync) return invokeLocalSync(payload, context);
-    if (cleanupSignals && payload.method === null) {
-      const tag = validateTag(payload.reference);
-      if (tag.kind === 'callback' && !tag.sync) {
-        const scope = { references: new Map(), controllers: new Set() };
-        return callbackScopes.run(scope, () => {
-          const { invoke } = decodeInvocation(payload, false);
-          return settleCallback(Promise.resolve().then(invoke).then(result => encode(result)), scope);
-        });
-      }
+    const tag = validateTag(payload.reference);
+    const cleanupCallback = cleanupSignals && payload.method === null
+      && tag.kind === "callback" && !tag.sync;
+    const cleanupHandle = payload.method !== null && tag.kind === "handle"
+      && !isPromiseMethod(payload.method) && cleanupHandleMethods?.(payload.method) === true;
+    if (cleanupCallback || cleanupHandle) {
+      const scope = { references: new Map(), controllers: new Set(), handles: cleanupHandle, releaseHandles: new Set() };
+      return callbackScopes.run(scope, () => {
+        const { invoke, args, tag: referenceTag } = decodeInvocation(payload, false);
+        const signal = context?.signal;
+        const abort = () => {
+          for (const reference of scope.references.values()) abortRemote({ reference });
+          for (const controller of scope.controllers) controller.abort(signal?.reason);
+        };
+        if (signal?.aborted) abort();
+        else signal?.addEventListener('abort', abort, { once: true });
+        return settleCallback(Promise.resolve().then(invoke).then(result => {
+          const wire = encodeResult(result, payload.method, referenceTag, args);
+          onMethodResult?.(payload.method, referenceTag, args, wire?.[REF_KEY]);
+          return wire;
+        }), scope)
+          .finally(() => signal?.removeEventListener('abort', abort));
+      });
     }
-    const { invoke } = decodeInvocation(payload, false);
+    const { invoke, args, tag: referenceTag } = decodeInvocation(payload, false);
     // Once the native continuation settles, its callback proxies are dead and
     // their consumer-side WeakRef cache entries can be dropped before replying.
-    const tag = validateTag(payload.reference);
     const continuationKeys = ((tag.kind === "promise" && isPromiseMethod(payload.method))
       || (tag.kind === "handle" && handleContinuationMethods.has(payload.method)))
       ? payload.args
@@ -795,7 +1153,9 @@ export function createValueCodec(endpoint, {
     return Promise.resolve().then(invoke).then(
       result => {
         releaseConsumerRemotes();
-        return encode(result);
+        const wire = encodeResult(result, payload.method, referenceTag, args);
+        onMethodResult?.(payload.method, referenceTag, args, wire?.[REF_KEY]);
+        return wire;
       },
       error => {
         releaseConsumerRemotes();
@@ -808,13 +1168,15 @@ export function createValueCodec(endpoint, {
     const operation = operationFor(context);
     if (operation === "release") return releaseLocal(payload);
     if (operation === "signalAbort") return abortRemote(payload);
-    const { invoke } = decodeInvocation(payload, true);
+    const { invoke, args, tag: referenceTag } = decodeInvocation(payload, true);
     const result = invoke();
     if (result !== null && typeof result === "object" && typeof result.then === "function") {
       Promise.resolve(result).catch(() => {});
       throw invalid("A synchronous local reference returned a Promise");
     }
-    return encode(result);
+    const wire = encodeResult(result, payload.method, referenceTag, args);
+    onMethodResult?.(payload.method, referenceTag, args, wire?.[REF_KEY]);
+    return wire;
   }
 
   function ownsReference(tag) {
@@ -834,9 +1196,21 @@ export function createValueCodec(endpoint, {
       if (entry.tag.kind === "signal" && entry.onAbort) {
         entry.value.removeEventListener("abort", entry.onAbort);
       }
+      const registry = typeof entry.value === "symbol" ? localSymbolTags : localTags;
+      const tags = registry.get(entry.value);
+      tags?.delete(entry.tagKey);
+      if (tags?.size === 0) registry.delete(entry.value);
+      onReferenceRelease?.(entry.tag);
+    }
+    if (onReferenceRelease) {
+      for (const reference of remotes.values()) {
+        const proxy = reference.deref();
+        const tag = proxy ? remoteTags.get(proxy) : undefined;
+        if (tag) onReferenceRelease(tag);
+      }
+      for (const record of releaseRecords.values()) onReferenceRelease(record.tag);
     }
     locals.clear();
-    localSymbolTags.clear();
     const registry = codecRegistries.get(endpoint);
     if (!registry || registry.codecs.size === 0) {
       for (const controller of remoteSignals.values()) {
@@ -849,11 +1223,15 @@ export function createValueCodec(endpoint, {
       remoteSignals.clear();
       remotes.clear();
     }
-    localTags = new WeakMap();
+    for (const [key, proxy] of strongRemotes) {
+      if (remotes.get(key)?.deref() === proxy) remotes.delete(key);
+    }
+    strongRemotes.clear();
+    releaseRecords.clear();
     handleDonePromises.clear();
   }
 
-  function releaseReference(value) {
+  function releaseContinuationReference(value) {
     if (value === null || (typeof value !== "object" && typeof value !== "function")) {
       return Promise.resolve(true);
     }
@@ -884,17 +1262,154 @@ export function createValueCodec(endpoint, {
     for (const entry of locals.values()) {
       if (entry.tag.kind === "signal") localSignals += 1;
     }
+    let pendingContinuationReleases = pendingReleaseTags.size;
+    let failedContinuationReleasesCount = failedContinuationReleases.size;
+    for (const record of releaseRecords.values()) {
+      if (record.inflight) pendingContinuationReleases += 1;
+      else if (record.lastError) failedContinuationReleasesCount += 1;
+    }
     return {
       localSignals,
       remoteSignals: remoteSignals.size,
       localReferences: locals.size,
       remoteReferences: remotes.size,
-      pendingContinuationReleases: pendingReleaseTags.size,
-      failedContinuationReleases: failedContinuationReleases.size,
+      pendingContinuationReleases,
+      failedContinuationReleases: failedContinuationReleasesCount,
     };
   }
 
+  function createReleaseRecord(key, tag, releaseSnapshotHandles = false) {
+    const children = tag?.snapshot
+      ? Object.values(tag.snapshot)
+        .filter(entry => entry?.r && (entry.r.kind === "signal"
+          || (releaseSnapshotHandles && entry.r.kind === "handle")))
+        .map(entry => entry.r)
+      : [];
+    const tags = [tag];
+    for (const child of children) {
+      if (!tags.some(existing => referenceKey(existing) === referenceKey(child))) tags.push(child);
+    }
+    return { key, tag, tags, inflight: undefined, lastError: undefined, attempts: 0 };
+  }
+
+  function confirmRelease(record) {
+    for (const childTag of record.tags.slice(1)) {
+      if (childTag.kind === "signal") forgetRemoteSignal(childTag);
+      else remotes.delete(referenceKey(childTag));
+    }
+    strongRemotes.delete(record.key);
+    remotes.delete(record.key);
+    releaseRecords.delete(record.key);
+    if (onReferenceRelease) {
+      for (const tag of record.tags) onReferenceRelease(tag);
+    }
+  }
+
+  function startRelease(record) {
+    if (record.inflight) return record.inflight;
+    record.attempts += 1;
+    const attempt = Promise.resolve().then(() => endpoint.request(REFERENCE_SERVICE, "release", {
+      references: record.tags,
+    }, {
+      timeoutMs: 10_000,
+      parentRequestId: null,
+    }, REFERENCE_VERSION)).then(value => {
+      record.inflight = undefined;
+      confirmRelease(record);
+      return true;
+    }, error => {
+      record.inflight = undefined;
+      if (error?.code === "binding_retired") {
+        confirmRelease(record);
+        return true;
+      }
+      record.lastError = error;
+      throw error;
+    });
+    record.inflight = attempt;
+    return attempt;
+  }
+
+  function releaseReference(value, { releaseSnapshotHandles = false, includeCallbacks = false } = {}) {
+    if (disposed || value === null || (typeof value !== "object" && typeof value !== "function")) {
+      return Promise.resolve(true);
+    }
+    let tag = remoteTags.get(value);
+    if (!tag) {
+      const candidate = hasOwn(value, REF_KEY) ? value[REF_KEY] : value;
+      try {
+        tag = validateTag(candidate);
+      } catch {
+        return Promise.resolve(true);
+      }
+    }
+    if (tag.kind !== "handle" && !(includeCallbacks && tag.kind === "callback")) {
+      return releaseContinuationReference(value);
+    }
+    if (tag.owner === worker) return Promise.resolve(false);
+    const key = referenceKey(tag);
+    if (!remotes.has(key) && !strongRemotes.has(key)) return Promise.resolve(true);
+    let record = releaseRecords.get(key);
+    if (!record) {
+      record = createReleaseRecord(key, tag, releaseSnapshotHandles);
+      releaseRecords.set(key, record);
+    }
+    return startRelease(record);
+  }
+
+  async function drainReleases() {
+    const continuationStats = await drainContinuationReleases();
+    const inFlight = [...releaseRecords.values()]
+      .filter(record => record.inflight)
+      .map(record => record.inflight);
+    if (inFlight.length > 0) await Promise.allSettled(inFlight);
+
+    // Each drain gives remaining failures one fresh attempt; it never reuses a
+    // settled rejected Promise. Pins without a prior listener release are also
+    // drained here during quiescent teardown.
+    const retryTasks = [];
+    for (const record of [...releaseRecords.values()]) {
+      if (!record.inflight) retryTasks.push(startRelease(record));
+    }
+    for (const [key, proxy] of [...strongRemotes]) {
+      if (releaseRecords.has(key)) continue;
+      const tag = remoteTags.get(proxy);
+      if (!tag) continue;
+      const record = createReleaseRecord(key, tag, true);
+      releaseRecords.set(key, record);
+      retryTasks.push(startRelease(record));
+    }
+    if (retryTasks.length > 0) await Promise.allSettled(retryTasks);
+    let pendingContinuationReleases = continuationStats.pendingContinuationReleases;
+    let failedContinuationReleasesCount = continuationStats.failedContinuationReleases;
+    for (const record of releaseRecords.values()) {
+      if (record.inflight) pendingContinuationReleases += 1;
+      else if (record.lastError) failedContinuationReleasesCount += 1;
+    }
+    return {
+      pendingContinuationReleases,
+      failedContinuationReleases: failedContinuationReleasesCount,
+    };
+  }
+
+  function releaseDiagnostics() {
+    return [...releaseRecords.values()]
+      .filter(record => record.lastError)
+      .map(record => ({
+        tag: {
+          kind: record.tag.kind,
+          owner: record.tag.owner,
+          ownerEpoch: record.tag.ownerEpoch,
+          token: record.tag.token,
+        },
+        attempts: record.attempts,
+        code: record.lastError?.code,
+        message: String(record.lastError?.message ?? record.lastError),
+      }));
+  }
+
   const codec = {
+    referenceTagOf: value => remoteTags.get(value),
     encode,
     decode,
     invokeLocal,
@@ -904,6 +1419,7 @@ export function createValueCodec(endpoint, {
     drainReleases,
     releaseReference,
     decodeLocalReference: tag => localReference(tag).value,
+    releaseDiagnostics,
     dispose,
   };
   installCodec(endpoint, codec);

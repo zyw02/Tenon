@@ -64,6 +64,33 @@ native, split, and post-restart split read with real `deepseek-flash`. This is
 root-selection evidence; it does not claim preset-scoped migration or other
 `allow` filter combinations.
 
+## Persistent Bash and Schedule slices
+
+`web-tool-bash` compares persistent Bash under the official Web minimal preset.
+Both native and split overlays remove only the preset's persistent-bash row and
+install matching root `pty`/`terminal-bash` backends; native keeps the original
+persistent-bash component in B, split mounts it only in A. The component's
+default config/description, custom config admission and replay, blank and
+missing-owner errors, terminal cards, exit/signal reset, fresh cwd/env, output
+clipping and multi-page scrollback, configured timeout, real caller cancel,
+per-owner serialization and independent Agents are checked. The suite also
+covers in-flight `startSend` interruption, restart, explicit PTY kill and
+cleanup. Per-execution ToolExecution/signal/scoped-service references are
+released when the tool callback settles; the canonical Agent reference remains
+cached for the Agent lifetime so persistent Bash owner identity survives turns.
+
+`web-tool-schedule` adds a dedicated `dsh.schedule` contract for
+`deliveryLimits/create/list/view/edit` while the Host Schedule service remains
+native in B. It verifies the four original tools and guidance, exact
+`this_session/new_once/new` target data, list filtering/pagination, edit/conflict/
+delete/selector errors, and native `ScheduleInputError` mappings. The 34-step
+native/split matrix compares default behavior side by side. Schedule's
+`agentPresets` service is bound to the same Agent/session and exact native
+Cordis Context; direct unit counterexamples reject cross-Agent contexts,
+forged tags, wrong channel, Promise presets and unauthorized `undefined`
+values. Automatic task delivery and the Host Schedule implementation remain
+native B concerns.
+
 ## Test-only Agent driver
 
 The Web profile does not contain the sdk-minimal stdio JSON-RPC server.
@@ -128,6 +155,55 @@ requires at least one browser-driven A→Rust→B call, and shuts down both
 workers. A successful run ends with the test passing. Closing the browser tab
 alone does not stop the runner.
 
+### Browser entries for persistent Bash and Schedule
+
+`manual_web_browser_bash_split` and `manual_web_browser_schedule_split` follow
+the same manual rules: real `DEEPSEEK_API_KEY` is injected only into B (A keeps
+its dummy credential), B boots the official `web` profile with `pipe_stdio=true`
+and forwards its tokenized `dsh web:` URL, and neither overlay mounts `mock-llm`
+or `dsh-web-test-driver`.
+
+Persistent Bash (split `persistent-bash` in A; `minimal` preset in B):
+
+```sh
+export DEEPSEEK_API_KEY='...'
+RUSTUP_TOOLCHAIN=1.97.1 CARGO_TARGET_DIR=/tmp/unified-adapter-pr02 \
+cargo test --manifest-path adapter/Cargo.toml -p unified-adapter-dsh \
+  --test web-tool-bash manual_web_browser_bash_split -- --ignored --exact --nocapture
+```
+
+Open the complete tokenized URL, select the `minimal` preset and
+`deepseek-official / deepseek-flash`, and start a new chat. The terminal prints
+two exact prompts: Prompt 1 exports `AIOS_BASH_MANUAL_STATE`, runs `cd /tmp`, and
+prints a first marker via one `bash` call; Prompt 2 prints a second marker with
+`$PWD` and that variable via one `bash` call. Submit Prompt 2 in the **same** chat
+after Prompt 1 completes and verify the expected second output line
+(`AIOS_MANUAL_BASH_SECOND_OK_20261227:/tmp:AIOS_MANUAL_BASH_ENV_OK_20261227`). Then press **Enter** in the runner
+terminal (not Ctrl+C): it requires B `dsh.terminals.spawn >= 1` and
+`dsh.terminals.startSend >= 2`, then stops/shuts down both workers and checks
+process and interop socket cleanup.
+
+Schedule (split `tool-schedule` in A; `standard` preset in B):
+
+```sh
+export DEEPSEEK_API_KEY='...'
+RUSTUP_TOOLCHAIN=1.97.1 CARGO_TARGET_DIR=/tmp/unified-adapter-pr02 \
+cargo test --manifest-path adapter/Cargo.toml -p unified-adapter-dsh \
+  --test web-tool-schedule manual_web_browser_schedule_split -- --ignored --exact --nocapture
+```
+
+Open the complete tokenized URL, keep the `standard` preset and
+`deepseek-official / deepseek-flash`, and submit the single printed prompt in a
+new chat. It calls `schedule_create` once with `target="this_session"` and the
+two-real-line future `2099-12-31` yearly `rrule`, calls `schedule_view` on the
+returned id, then calls `schedule_edit` with `action="delete"` on that same id so
+no test task remains. Wait for the printed final marker
+`AIOS_MANUAL_WEB_SCHEDULE_DONE_20261227` in the browser, then press **Enter** in
+the runner terminal. The runner requires B `dsh.schedule.create`,
+`dsh.schedule.view`, and `dsh.schedule.edit` each `>= 1`, then performs the same
+orderly shutdown and process/socket cleanup assertions. Each run uses a fresh
+temporary `DSH_HOME` that is removed on exit.
+
 ## Not established by this slice
 
 - splitting any preset-scoped component while retaining per-Agent scope;
@@ -137,10 +213,10 @@ alone does not stop the runner.
   `agents`/credential/provider event family;
 - browser HTTP/WebSocket/Typert RPC, authentication cookies, UI bundles, HMR,
   Session projection streams, or remote client behavior;
-- `read_image`, attachments/blob transport, file mutation, Bash, or any other
-  Web/base component;
+- `read_image`, attachments/blob transport, file mutation, non-persistent
+  standard Bash, automatic Schedule delivery, or any other Web/base component;
 - Windows PowerShell or platform-specific UI/sandbox behavior;
 - replacing B's native Agent Loop or Web host with Rust implementations.
 
 Those paths require their own contracts and behavioral evidence. This document
-does not promote the single text-read result into general Web compatibility.
+does not promote these slices into general Web compatibility.

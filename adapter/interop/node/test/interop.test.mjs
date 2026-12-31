@@ -7,6 +7,7 @@ import {
   createServiceProxy,
   describeService,
   endpointReferenceStats,
+  snapshotReference,
 } from "../proxy.mjs";
 import { errorObject, remoteError } from "../protocol.mjs";
 import { createEndpointPair, createSyncProviderPair } from "./host.mjs";
@@ -237,6 +238,77 @@ test("references return to their owner and remote proxies retain their tags", TE
   assert.equal(encodedCollision.$aiosRef.kind, "handle");
   const returnedCollision = aCodec.decode(await a.request("refs", "echo", encodedCollision));
   assert.strictEqual(returnedCollision, collision);
+});
+
+test("projected handle snapshots preserve data reads and original method identity", TEST_OPTIONS, async t => {
+  const { host, a, b, handlersB } = await createEndpointPair(t);
+  const aCodec = createValueCodec(a);
+  const bCodec = createValueCodec(b, {
+    referenceSnapshot(path, value) {
+      if (path.at(-1) !== "agent") return undefined;
+      return {
+        id: value.id,
+        "options.subagentDepth": value.options.subagentDepth,
+        "session.id": value.session.id,
+        "session.header": { ...value.session.header },
+      };
+    },
+  });
+  class Agent {
+    id = "agent-real";
+    options = {};
+    session = {
+      id: "session-real",
+      header: { id: "session-real", cwd: "/work", delegationDepth: 1 },
+      append: event => `${this.session.id}:${event}`,
+    };
+  }
+  handlersB.set("refs.makeAgent", () => bCodec.encode({ agent: new Agent() }));
+  host.provide("refs", "b");
+
+  const { agent } = aCodec.decode(await a.request("refs", "makeAgent", null));
+  assert.equal(agent.id, "agent-real");
+  assert.equal(agent.options.subagentDepth, undefined);
+  assert.equal(agent.session.id, "session-real");
+  assert.equal(agent.session.header.cwd, "/work");
+  assert.equal(agent.session.header.delegationDepth, 1);
+  assert.equal(await agent.session.append("todo"), "session-real:todo");
+  const returned = aCodec.encode(agent);
+  assert.equal(returned.$aiosRef.owner, "b");
+  assert.strictEqual(aCodec.decode(returned), agent);
+});
+
+test("snapshot projections keep top-level r data distinct from nested references", TEST_OPTIONS, async t => {
+  const { host, a, b, handlersB } = await createEndpointPair(t);
+  const bCodec = createValueCodec(b, {
+    referenceSnapshot(path, value, exportReference) {
+      if (path.at(-1) !== "projected") return undefined;
+      return {
+        arguments: value.arguments,
+        host: value.host,
+        signal: snapshotReference(exportReference(value.signal, "signal")),
+      };
+    },
+  });
+  const aCodec = createValueCodec(a);
+  const controller = new AbortController();
+  class Projected {
+    constructor() {
+      this.arguments = { r: 1, nested: { r: { ok: true } } };
+      this.host = { r: "configured-host" };
+      this.signal = controller.signal;
+    }
+  }
+  handlersB.set("refs.projected", () => bCodec.encode({ projected: new Projected() }));
+  host.provide("refs", "b");
+  const { projected } = aCodec.decode(await a.request("refs", "projected", null));
+  assert.deepEqual({ ...projected.arguments }, { r: 1, nested: { r: { ok: true } } });
+  assert.deepEqual({ ...projected.host }, { r: "configured-host" });
+  assert.equal(projected.signal.aborted, false);
+  const aborted = once(projected.signal, "abort");
+  controller.abort();
+  await aborted;
+  assert.equal(projected.signal.aborted, true);
 });
 
 test("path-sensitive sync tags preserve async execute and encode ToolExecution values", TEST_OPTIONS, () => {

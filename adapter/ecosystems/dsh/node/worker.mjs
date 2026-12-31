@@ -9,12 +9,14 @@ const COMPONENT_MODULES = Object.freeze({
   'persistent-bash': '@deepseek-ai/dsh-tool-bash-persistent',
   filesystem: '@deepseek-ai/dsh-fs-local',
   'tool-registry-native': '@deepseek-ai/dsh-tool-registry-native',
+  'tool-schedule': '@deepseek-ai/dsh-tool-schedule',
 });
 const COMPONENT_SERVICES = Object.freeze({
   'tool-fs': ['dsh.fs', 'dsh.tools', 'dsh.systemPrompt', 'dsh.workingDirectory'],
   'persistent-bash': ['dsh.tools', 'dsh.terminals', 'dsh.workingDirectory'],
   filesystem: [],
   'tool-registry-native': ['dsh.tools.root'],
+  'tool-schedule': ['dsh.tools', 'dsh.systemPrompt', 'dsh.schedule'],
 });
 const COMPONENT_EXPORTS = Object.freeze({
   filesystem: [{
@@ -39,9 +41,39 @@ const PERSISTENT_BASH_CONFIG = Object.freeze({
   backendType: 'shell',
   timeoutMs: 300_000,
   maxOutputChars: 16_000,
-  description: 'Run commands in a persistent bash shell.',
+  description: 'Run commands in a persistent bash shell. State, including the current directory and exported environment variables, persists across calls for this agent.',
 });
+
+function persistentBashConfig(supplied) {
+  if (supplied === undefined) return { ...PERSISTENT_BASH_CONFIG };
+  if (!isPlainObject(supplied)) throw invalidRequest('persistent-bash config must be a plain object');
+  const allowed = new Set(['backendType', 'timeoutMs', 'maxOutputChars', 'description']);
+  for (const key of Object.keys(supplied)) {
+    if (!allowed.has(key)) throw invalidRequest(`unsupported persistent-bash config field: ${key}`);
+  }
+  const pick = field => supplied[field] === undefined ? PERSISTENT_BASH_CONFIG[field] : supplied[field];
+  const result = {
+    backendType: pick('backendType'),
+    timeoutMs: pick('timeoutMs'),
+    maxOutputChars: pick('maxOutputChars'),
+    description: pick('description'),
+  };
+  if (typeof result.backendType !== 'string' || result.backendType.trim().length === 0) {
+    throw invalidRequest('persistent-bash backendType must be a nonempty string');
+  }
+  if (!Number.isSafeInteger(result.timeoutMs) || result.timeoutMs <= 0) {
+    throw invalidRequest('persistent-bash timeoutMs must be a positive safe integer');
+  }
+  if (!Number.isSafeInteger(result.maxOutputChars) || result.maxOutputChars <= 0) {
+    throw invalidRequest('persistent-bash maxOutputChars must be a positive safe integer');
+  }
+  if (typeof result.description !== 'string' || result.description.trim().length === 0) {
+    throw invalidRequest('persistent-bash description must be a nonempty string');
+  }
+  return result;
+}
 const TOOL_REGISTRY_CONFIG = Object.freeze({ allow: ['read'] });
+const TOOL_SCHEDULE_CONFIG = Object.freeze({});
 
 function isPlainObject(value) {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
@@ -67,6 +99,7 @@ function registryConfigOverride(supplied) {
 }
 
 function componentConfig(instance, supplied) {
+  if (instance === 'persistent-bash') return persistentBashConfig(supplied);
   if (supplied !== undefined) {
     if (instance !== 'tool-registry-native') {
       throw invalidRequest(`config override is unsupported for DSH component: ${instance}`);
@@ -78,7 +111,8 @@ function componentConfig(instance, supplied) {
     case 'persistent-bash': return PERSISTENT_BASH_CONFIG;
     case 'filesystem': return {};
     case 'tool-registry-native': return TOOL_REGISTRY_CONFIG;
-    default: return READ_ONLY_CONFIG;
+    case 'tool-schedule': return TOOL_SCHEDULE_CONFIG;
+    default: throw invalidRequest(`missing explicit config for DSH component: ${instance}`);
   }
 }
 
@@ -156,6 +190,28 @@ function exportsFrom(payload, instance) {
   return required;
 }
 
+function fiberDescription(fiber) {
+  return {
+    name: fiber.name,
+    state: fiber.state,
+    ...(fiber._error ? { error: String(fiber._error.stack ?? fiber._error) } : {}),
+  };
+}
+
+function isFiberDescendant(root, candidate) {
+  const unwrapped = Object.getPrototypeOf(root);
+  for (let fiber = candidate; fiber?.runtime; fiber = fiber.parent?.fiber) {
+    if (fiber === root || fiber === unwrapped) return true;
+  }
+  return false;
+}
+
+function mountedFibers(mounted) {
+  return [...mounted.fiber.ctx.registry.values()]
+    .flatMap(runtime => [...runtime.fibers])
+    .filter(fiber => isFiberDescendant(mounted.fiber, fiber));
+}
+
 function mountDescription(instance, mounted) {
   return {
     instance,
@@ -169,6 +225,7 @@ function mountDescription(instance, mounted) {
       methods: descriptor.methods,
     })),
     fiberState: mounted.fiber.state,
+    fibers: mountedFibers(mounted).map(fiberDescription),
     cleanup: mounted.cleanup ?? (mounted.fiber.state === 2 ? 'active' : 'pending'),
     ...(mounted.fiber._error ? { startupError: String(mounted.fiber._error.stack ?? mounted.fiber._error) } : {}),
     ...(mounted.disposeError ? { disposeError: mounted.disposeError } : {}),
