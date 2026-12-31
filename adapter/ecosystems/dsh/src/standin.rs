@@ -9,9 +9,11 @@ use unified_adapter_interop::{
 };
 
 use crate::contracts::{
-    ContractDescriptor, DshFs, DshSchedule, DshSystemPrompt, DshTerminals, DshToolRoot, DshTools,
-    DshWorkingDirectory, FS_CONTRACT, SCHEDULE_CONTRACT, SYSTEM_PROMPT_CONTRACT,
-    TERMINALS_CONTRACT, TOOLS_CONTRACT, TOOLS_ROOT_CONTRACT, WORKING_DIRECTORY_CONTRACT,
+    AGENT_PRE_STEP_CONTRACT, ContractDescriptor, DshAgentPreStep, DshFs, DshSchedule,
+    DshSessionProjections, DshSystemPrompt, DshTerminals, DshToolRoot, DshTools, DshToolsLookup,
+    DshWeb, DshWorkingDirectory, FS_CONTRACT, SCHEDULE_CONTRACT, SESSION_PROJECTIONS_CONTRACT,
+    SYSTEM_PROMPT_CONTRACT, TERMINALS_CONTRACT, TOOLS_CONTRACT, TOOLS_LOOKUP_CONTRACT,
+    TOOLS_ROOT_CONTRACT, WEB_CONTRACT, WORKING_DIRECTORY_CONTRACT,
 };
 
 /// Convert one static DSH allowlist to the runtime-neutral interop representation.
@@ -56,9 +58,13 @@ impl Standin {
         let independent = matches!(
             (descriptor.service, method),
             ("dsh.tools", "register")
+                | ("dsh.tools.lookup", "get")
                 | ("dsh.tools.root", "setRoot")
                 | ("dsh.systemPrompt", "section")
                 | ("dsh.schedule", "deliveryLimits")
+                | ("dsh.web", "registerFetchProvider")
+                | ("dsh.sessionProjections", "register" | "ready" | "dispose")
+                | ("dsh.agent.preStep", "subscribe")
         );
         self.interop
             .call_remote(RoutedCall {
@@ -115,6 +121,14 @@ impl DshFs for Standin {
 impl DshTools for Standin {
     async fn register(&self, tool: Value) -> Result<Value> {
         self.call(&TOOLS_CONTRACT, "register", json!([tool]))
+            .await
+            .map_err(Into::into)
+    }
+}
+
+impl DshToolsLookup for Standin {
+    async fn get(&self, name: String, scope: Option<Value>) -> Result<Value> {
+        self.call(&TOOLS_LOOKUP_CONTRACT, "get", json!([name, scope]))
             .await
             .map_err(Into::into)
     }
@@ -231,6 +245,53 @@ impl DshSchedule for Standin {
                 json!([request, session_id, signal]),
             )
             .await?)
+    }
+}
+
+impl DshWeb for Standin {
+    async fn register_fetch_provider(&self, provider: Value) -> Result<Value> {
+        Ok(self
+            .call(&WEB_CONTRACT, "registerFetchProvider", json!([provider]))
+            .await?)
+    }
+}
+
+impl DshSessionProjections for Standin {
+    async fn register(&self, definition: Value) -> Result<String> {
+        self.string(
+            &SESSION_PROJECTIONS_CONTRACT,
+            "register",
+            json!([definition]),
+        )
+        .await
+    }
+
+    async fn ready(&self, token: String) -> Result<Value> {
+        Ok(self
+            .call(&SESSION_PROJECTIONS_CONTRACT, "ready", json!([token]))
+            .await?)
+    }
+
+    async fn dispose(&self, token: String, is_final: bool) -> Result<Value> {
+        Ok(self
+            .call(
+                &SESSION_PROJECTIONS_CONTRACT,
+                "dispose",
+                json!([token, { "final": is_final }]),
+            )
+            .await?)
+    }
+}
+
+impl DshAgentPreStep for Standin {
+    async fn subscribe(&self, listener: Value, options: Option<Value>) -> Result<Value> {
+        self.call(
+            &AGENT_PRE_STEP_CONTRACT,
+            "subscribe",
+            json!([listener, options]),
+        )
+        .await
+        .map_err(Into::into)
     }
 }
 

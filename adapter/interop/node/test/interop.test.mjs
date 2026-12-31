@@ -311,6 +311,52 @@ test("snapshot projections keep top-level r data distinct from nested references
   assert.equal(projected.signal.aborted, true);
 });
 
+test("per-method sync rules do not widen asynchronous handle defaults", TEST_OPTIONS, async t => {
+  const { host, a } = await createSyncProviderPair(t, {
+    providerUrl: new URL("./method-sync-provider.mjs", import.meta.url),
+  });
+  const aCodec = createValueCodec(a, { isMethodSync: method => method === "session.append" });
+  host.provide("refs", "b");
+  const owner = aCodec.decode(await a.request("refs", "makeOwner", null));
+  const appended = owner.session.append("todo");
+  assert.equal(appended, "committed:todo");
+  assert.equal(appended instanceof Promise, false);
+  const pending = owner.session.readEvents();
+  assert.equal(pending instanceof Promise, true);
+  assert.deepEqual(await pending, ["later"]);
+});
+
+test("sync invocation rejects a method declared asynchronous before side effects", TEST_OPTIONS, () => {
+  const endpoint = {
+    identity: { worker: "b", epoch: 22 },
+    request() { return Promise.resolve(null); },
+    requestSync() { throw new Error("not used"); },
+  };
+  const codec = createValueCodec(endpoint, {
+    isSync: true,
+    isMethodSync: method => method === "session.append",
+  });
+  let calls = 0;
+  class Owner {
+    session = {
+      readEvents() {
+        calls += 1;
+        return ["must-not-run"];
+      },
+    };
+  }
+  const tag = codec.encode(new Owner()).$aiosRef;
+  assert.throws(
+    () => codec.invokeLocalSync({
+      reference: tag,
+      method: "session.readEvents",
+      args: [],
+    }, { sync: true }),
+    /asynchronous method cannot be invoked on the sync channel/,
+  );
+  assert.equal(calls, 0);
+});
+
 test("path-sensitive sync tags preserve async execute and encode ToolExecution values", TEST_OPTIONS, () => {
   const calls = [];
   const endpoint = {
@@ -673,6 +719,54 @@ test("AbortSignal references propagate abort and ignore duplicate notification",
   assert.deepEqual(bCodec.invokeLocal({
     reference: aCodec.encode(controller.signal).$aiosRef,
   }, { method: "signalAbort" }), { handled: "ignored" });
+});
+
+test("codec dispose removes local AbortSignal abort listeners", TEST_OPTIONS, async t => {
+  const { a } = await createEndpointPair(t);
+  const codec = createValueCodec(a);
+  const controller = new AbortController();
+  const add = controller.signal.addEventListener.bind(controller.signal);
+  const remove = controller.signal.removeEventListener.bind(controller.signal);
+  let added = 0;
+  let removed = 0;
+  controller.signal.addEventListener = (type, listener, options) => {
+    if (type === "abort") added += 1;
+    return add(type, listener, options);
+  };
+  controller.signal.removeEventListener = (type, listener, options) => {
+    if (type === "abort") removed += 1;
+    return remove(type, listener, options);
+  };
+  codec.encode(controller.signal);
+  assert.equal(added, 1);
+  codec.dispose();
+  assert.equal(removed, 1, "codec disposal must detach exported signal abort listeners");
+  controller.abort(new Error("after dispose"));
+});
+
+test("callback cancellation aborts the derived argument signal", TEST_OPTIONS, async t => {
+  const { host, a, b, handlersB } = await createEndpointPair(t);
+  const aCodec = createValueCodec(a, { cleanupSignals: true });
+  const bCodec = createValueCodec(b, { cleanupSignals: true });
+  let observeAbort;
+  const aborted = new Promise(resolve => { observeAbort = resolve; });
+  handlersB.set("work.callback", async (payload, context) => {
+    const callback = bCodec.decode(payload);
+    await callback(context.signal);
+  });
+  host.provide("work", "b");
+  const controller = new AbortController();
+  const pending = a.request("work", "callback", aCodec.encode(signal => {
+    return new Promise((resolve, reject) => {
+      signal.addEventListener("abort", () => {
+        observeAbort("cancelled");
+        reject(signal.reason);
+      }, { once: true });
+    });
+  }), { signal: controller.signal, timeoutMs: 1_000 });
+  setTimeout(() => controller.abort(Object.assign(new Error("cancelled"), { code: "cancelled" })), 10);
+  await assert.rejects(pending);
+  assert.equal(await aborted, "cancelled");
 });
 
 test("release revokes both the owner object and its remote grant", TEST_OPTIONS, async t => {

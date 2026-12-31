@@ -24,10 +24,13 @@ use unified_adapter_interop::{
 
 use crate::{
     contracts::{
-        ContractDescriptor, DshFsService, DshScheduleService, DshSystemPromptService,
-        DshTerminalsService, DshToolRootService, DshToolsService, DshWorkingDirectoryService,
-        FS_CONTRACT, SCHEDULE_CONTRACT, SYSTEM_PROMPT_CONTRACT, TERMINALS_CONTRACT, TOOLS_CONTRACT,
-        TOOLS_ROOT_CONTRACT, WORKING_DIRECTORY_CONTRACT, WireContractDescriptor,
+        AGENT_PRE_STEP_CONTRACT, ContractDescriptor, DshAgentPreStepService, DshFsService,
+        DshScheduleService, DshSessionProjectionsService, DshSystemPromptService,
+        DshTerminalsService, DshToolRootService, DshToolsLookupService, DshToolsService,
+        DshWebService, DshWorkingDirectoryService, FS_CONTRACT, SCHEDULE_CONTRACT,
+        SESSION_PROJECTIONS_CONTRACT, SYSTEM_PROMPT_CONTRACT, TERMINALS_CONTRACT, TOOLS_CONTRACT,
+        TOOLS_LOOKUP_CONTRACT, TOOLS_ROOT_CONTRACT, WEB_CONTRACT, WORKING_DIRECTORY_CONTRACT,
+        WireContractDescriptor,
     },
     standin::Standin,
 };
@@ -53,6 +56,7 @@ pub fn mirror_contract() -> Contract {
             Method::new("flush", false),
             Method::new("replace", false),
             Method::new("describe", false),
+            Method::new("drainReleases", false),
             Method::new("close", false),
         ],
     )
@@ -90,33 +94,45 @@ impl MirrorDirection {
 pub enum MirrorService {
     Fs,
     Tools,
+    ToolsLookup,
     ToolRoot,
     SystemPrompt,
     Terminals,
     WorkingDirectory,
     Schedule,
+    Web,
+    SessionProjections,
+    AgentPreStep,
 }
 
 impl MirrorService {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 11] = [
         Self::Fs,
         Self::Tools,
+        Self::ToolsLookup,
         Self::ToolRoot,
         Self::SystemPrompt,
         Self::Terminals,
         Self::WorkingDirectory,
         Self::Schedule,
+        Self::Web,
+        Self::SessionProjections,
+        Self::AgentPreStep,
     ];
 
     pub fn descriptor(self) -> &'static ContractDescriptor {
         match self {
             Self::Fs => &FS_CONTRACT,
             Self::Tools => &TOOLS_CONTRACT,
+            Self::ToolsLookup => &TOOLS_LOOKUP_CONTRACT,
             Self::ToolRoot => &TOOLS_ROOT_CONTRACT,
             Self::SystemPrompt => &SYSTEM_PROMPT_CONTRACT,
             Self::Terminals => &TERMINALS_CONTRACT,
             Self::WorkingDirectory => &WORKING_DIRECTORY_CONTRACT,
             Self::Schedule => &SCHEDULE_CONTRACT,
+            Self::Web => &WEB_CONTRACT,
+            Self::SessionProjections => &SESSION_PROJECTIONS_CONTRACT,
+            Self::AgentPreStep => &AGENT_PRE_STEP_CONTRACT,
         }
     }
 
@@ -124,11 +140,15 @@ impl MirrorService {
         let service = match wire.service.as_str() {
             "dsh.fs" => Self::Fs,
             "dsh.tools" => Self::Tools,
+            "dsh.tools.lookup" => Self::ToolsLookup,
             "dsh.tools.root" => Self::ToolRoot,
             "dsh.systemPrompt" => Self::SystemPrompt,
             "dsh.terminals" => Self::Terminals,
             "dsh.workingDirectory" => Self::WorkingDirectory,
             "dsh.schedule" => Self::Schedule,
+            "dsh.web" => Self::Web,
+            "dsh.sessionProjections" => Self::SessionProjections,
+            "dsh.agent.preStep" => Self::AgentPreStep,
             _ => {
                 return Err(invalid(format!(
                     "unsupported mirrored service: {}",
@@ -157,6 +177,9 @@ impl MirrorRoute {
         match (self.direction, self.service) {
             (MirrorDirection::ToA, MirrorService::Fs) => "adapter.dsh.mirror.to-a.fs",
             (MirrorDirection::ToA, MirrorService::Tools) => "adapter.dsh.mirror.to-a.tools",
+            (MirrorDirection::ToA, MirrorService::ToolsLookup) => {
+                "adapter.dsh.mirror.to-a.tools-lookup"
+            }
             (MirrorDirection::ToA, MirrorService::ToolRoot) => "adapter.dsh.mirror.to-a.tools-root",
             (MirrorDirection::ToA, MirrorService::SystemPrompt) => {
                 "adapter.dsh.mirror.to-a.system-prompt"
@@ -167,6 +190,9 @@ impl MirrorRoute {
             }
             (MirrorDirection::ToB, MirrorService::Fs) => "adapter.dsh.mirror.to-b.fs",
             (MirrorDirection::ToB, MirrorService::Tools) => "adapter.dsh.mirror.to-b.tools",
+            (MirrorDirection::ToB, MirrorService::ToolsLookup) => {
+                "adapter.dsh.mirror.to-b.tools-lookup"
+            }
             (MirrorDirection::ToB, MirrorService::ToolRoot) => "adapter.dsh.mirror.to-b.tools-root",
             (MirrorDirection::ToB, MirrorService::SystemPrompt) => {
                 "adapter.dsh.mirror.to-b.system-prompt"
@@ -177,6 +203,20 @@ impl MirrorRoute {
             }
             (MirrorDirection::ToA, MirrorService::Schedule) => "adapter.dsh.mirror.to-a.schedule",
             (MirrorDirection::ToB, MirrorService::Schedule) => "adapter.dsh.mirror.to-b.schedule",
+            (MirrorDirection::ToA, MirrorService::Web) => "adapter.dsh.mirror.to-a.web",
+            (MirrorDirection::ToB, MirrorService::Web) => "adapter.dsh.mirror.to-b.web",
+            (MirrorDirection::ToA, MirrorService::SessionProjections) => {
+                "adapter.dsh.mirror.to-a.session-projections"
+            }
+            (MirrorDirection::ToB, MirrorService::SessionProjections) => {
+                "adapter.dsh.mirror.to-b.session-projections"
+            }
+            (MirrorDirection::ToA, MirrorService::AgentPreStep) => {
+                "adapter.dsh.mirror.to-a.agent-pre-step"
+            }
+            (MirrorDirection::ToB, MirrorService::AgentPreStep) => {
+                "adapter.dsh.mirror.to-b.agent-pre-step"
+            }
         }
     }
 }
@@ -343,11 +383,15 @@ pub fn register_proxy_components(
             match service {
                 MirrorService::Fs => register!(DshFsService),
                 MirrorService::Tools => register!(DshToolsService),
+                MirrorService::ToolsLookup => register!(DshToolsLookupService),
                 MirrorService::ToolRoot => register!(DshToolRootService),
                 MirrorService::SystemPrompt => register!(DshSystemPromptService),
                 MirrorService::Terminals => register!(DshTerminalsService),
                 MirrorService::WorkingDirectory => register!(DshWorkingDirectoryService),
                 MirrorService::Schedule => register!(DshScheduleService),
+                MirrorService::Web => register!(DshWebService),
+                MirrorService::SessionProjections => register!(DshSessionProjectionsService),
+                MirrorService::AgentPreStep => register!(DshAgentPreStepService),
             }
         }
     }
@@ -607,6 +651,20 @@ impl ServiceMirror {
             .expect("mirror state poisoned")
             .set_native(origin, snapshot);
         self.reconcile_locked().await
+    }
+
+    pub async fn drain_releases(&self, worker: &WorkerHandle) -> InteropResult<Value> {
+        self.interop
+            .call_remote(RoutedCall {
+                consumer: HOST_CONSUMER.into(),
+                provider: worker.id().into(),
+                contract: mirror_contract(),
+                method: "drainReleases".into(),
+                payload: json!({}),
+                parent: None,
+                deadline: None,
+            })
+            .await
     }
 
     pub async fn flush(&self, worker: &WorkerHandle) -> InteropResult<Value> {

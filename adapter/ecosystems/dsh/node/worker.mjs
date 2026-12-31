@@ -10,6 +10,8 @@ const COMPONENT_MODULES = Object.freeze({
   filesystem: '@deepseek-ai/dsh-fs-local',
   'tool-registry-native': '@deepseek-ai/dsh-tool-registry-native',
   'tool-schedule': '@deepseek-ai/dsh-tool-schedule',
+  'web-fetch-http': '@deepseek-ai/dsh-web-fetch-http',
+  'tool-todo': '@deepseek-ai/dsh-tool-todo',
 });
 const COMPONENT_SERVICES = Object.freeze({
   'tool-fs': ['dsh.fs', 'dsh.tools', 'dsh.systemPrompt', 'dsh.workingDirectory'],
@@ -17,6 +19,8 @@ const COMPONENT_SERVICES = Object.freeze({
   filesystem: [],
   'tool-registry-native': ['dsh.tools.root'],
   'tool-schedule': ['dsh.tools', 'dsh.systemPrompt', 'dsh.schedule'],
+  'web-fetch-http': ['dsh.web'],
+  'tool-todo': ['dsh.tools', 'dsh.tools.lookup', 'dsh.sessionProjections', 'dsh.agent.preStep'],
 });
 const COMPONENT_EXPORTS = Object.freeze({
   filesystem: [{
@@ -74,6 +78,67 @@ function persistentBashConfig(supplied) {
 }
 const TOOL_REGISTRY_CONFIG = Object.freeze({ allow: ['read'] });
 const TOOL_SCHEDULE_CONFIG = Object.freeze({});
+const WEB_FETCH_HTTP_DEFAULT_CONFIG = Object.freeze({
+  maxResponseBytes: 5_000_000,
+  maxBodyChars: 100_000,
+  timeoutMs: 30_000,
+  maxRedirects: 5,
+  userAgent: 'deepseek-harness/0.0.1 (+https://github.com/deepseek-ai)',
+});
+// service-mirror bounds dsh.web.registerFetchProvider callbacks at 65_000ms. Keep
+// a 5s margin so the bridge callback timer can never cut a provider timeout.
+const WEB_FETCH_HTTP_MAX_TIMEOUT_MS = 60_000;
+const TOOL_TODO_MIN_REMINDER_CHARS = 702;
+const TOOL_TODO_DEFAULT_REMINDER = Object.freeze({
+  enabled: false,
+  intervalSteps: 64,
+  maxReminderChars: 16 * 1024,
+});
+
+function toolTodoConfig(supplied) {
+  if (supplied === undefined) {
+    return { allowParallelInProgress: true, reminder: { ...TOOL_TODO_DEFAULT_REMINDER } };
+  }
+  if (!isPlainObject(supplied)) {
+    throw invalidRequest('tool-todo config must be a plain object');
+  }
+  for (const key of Object.keys(supplied)) {
+    if (key !== 'allowParallelInProgress' && key !== 'reminder') {
+      throw invalidRequest(`unsupported tool-todo config field: ${key}`);
+    }
+  }
+  if (typeof supplied.allowParallelInProgress !== 'boolean') {
+    throw invalidRequest('tool-todo allowParallelInProgress must be a boolean');
+  }
+  const reminderInput = supplied.reminder === undefined ? {} : supplied.reminder;
+  if (!isPlainObject(reminderInput)) {
+    throw invalidRequest('tool-todo reminder must be a plain object');
+  }
+  for (const key of Object.keys(reminderInput)) {
+    if (!['enabled', 'intervalSteps', 'maxReminderChars'].includes(key)) {
+      throw invalidRequest(`unsupported tool-todo reminder field: ${key}`);
+    }
+  }
+  const enabled = reminderInput.enabled === undefined
+    ? TOOL_TODO_DEFAULT_REMINDER.enabled : reminderInput.enabled;
+  const intervalSteps = reminderInput.intervalSteps === undefined
+    ? TOOL_TODO_DEFAULT_REMINDER.intervalSteps : reminderInput.intervalSteps;
+  const maxReminderChars = reminderInput.maxReminderChars === undefined
+    ? TOOL_TODO_DEFAULT_REMINDER.maxReminderChars : reminderInput.maxReminderChars;
+  if (typeof enabled !== 'boolean') {
+    throw invalidRequest('tool-todo reminder.enabled must be a boolean');
+  }
+  if (!Number.isSafeInteger(intervalSteps) || intervalSteps < 1) {
+    throw invalidRequest('tool-todo reminder.intervalSteps must be a positive safe integer');
+  }
+  if (!Number.isSafeInteger(maxReminderChars) || maxReminderChars < TOOL_TODO_MIN_REMINDER_CHARS) {
+    throw invalidRequest(`tool-todo reminder.maxReminderChars must be a safe integer >= ${TOOL_TODO_MIN_REMINDER_CHARS}`);
+  }
+  return {
+    allowParallelInProgress: supplied.allowParallelInProgress,
+    reminder: { enabled, intervalSteps, maxReminderChars },
+  };
+}
 
 function isPlainObject(value) {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
@@ -98,8 +163,47 @@ function registryConfigOverride(supplied) {
   return supplied.allow === undefined ? {} : { allow: supplied.allow.slice() };
 }
 
+function webFetchHttpConfig(supplied) {
+  if (supplied === undefined) return { ...WEB_FETCH_HTTP_DEFAULT_CONFIG };
+  if (!isPlainObject(supplied)) {
+    throw invalidRequest('web-fetch-http config must be a plain object');
+  }
+  const allowed = new Set([
+    'maxResponseBytes', 'maxBodyChars', 'timeoutMs', 'maxRedirects', 'userAgent',
+  ]);
+  for (const key of Object.keys(supplied)) {
+    if (!allowed.has(key)) throw invalidRequest(`unsupported web-fetch-http config field: ${key}`);
+  }
+  const pick = field => supplied[field] === undefined
+    ? WEB_FETCH_HTTP_DEFAULT_CONFIG[field] : supplied[field];
+  const result = {
+    maxResponseBytes: pick('maxResponseBytes'),
+    maxBodyChars: pick('maxBodyChars'),
+    timeoutMs: pick('timeoutMs'),
+    maxRedirects: pick('maxRedirects'),
+    userAgent: pick('userAgent'),
+  };
+  for (const field of ['maxResponseBytes', 'maxBodyChars', 'timeoutMs']) {
+    if (typeof result[field] !== 'number' || !Number.isFinite(result[field]) || result[field] <= 0) {
+      throw invalidRequest(`web-fetch-http ${field} must be a positive finite number`);
+    }
+  }
+  if (result.timeoutMs > WEB_FETCH_HTTP_MAX_TIMEOUT_MS) {
+    throw invalidRequest(`web-fetch-http timeoutMs must be no greater than ${WEB_FETCH_HTTP_MAX_TIMEOUT_MS}ms (bridge callback budget)`);
+  }
+  if (!Number.isInteger(result.maxRedirects) || result.maxRedirects < 0) {
+    throw invalidRequest('web-fetch-http maxRedirects must be a non-negative integer');
+  }
+  if (typeof result.userAgent !== 'string') {
+    throw invalidRequest('web-fetch-http userAgent must be a string');
+  }
+  return result;
+}
+
 function componentConfig(instance, supplied) {
+  if (instance === 'web-fetch-http') return webFetchHttpConfig(supplied);
   if (instance === 'persistent-bash') return persistentBashConfig(supplied);
+  if (instance === 'tool-todo') return toolTodoConfig(supplied);
   if (supplied !== undefined) {
     if (instance !== 'tool-registry-native') {
       throw invalidRequest(`config override is unsupported for DSH component: ${instance}`);
@@ -109,9 +213,9 @@ function componentConfig(instance, supplied) {
   switch (instance) {
     case 'tool-fs': return READ_ONLY_CONFIG;
     case 'persistent-bash': return PERSISTENT_BASH_CONFIG;
-    case 'filesystem': return {};
     case 'tool-registry-native': return TOOL_REGISTRY_CONFIG;
     case 'tool-schedule': return TOOL_SCHEDULE_CONFIG;
+    case 'filesystem': return {};
     default: throw invalidRequest(`missing explicit config for DSH component: ${instance}`);
   }
 }

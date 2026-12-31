@@ -21,8 +21,9 @@ start is not treated as compatibility evidence for those components.
 
 ## Exact native/split seam
 
-The current vertical slice is the original `dsh-tool-fs` text `read` path with
-image/write/edit/apply-patch disabled.
+The first vertical slice is the original `dsh-tool-fs` text `read` path with
+image/write/edit/apply-patch disabled. Later sections in this document cover
+persistent Bash, Schedule, the HTTP fetch provider and Todo/Projection slices.
 
 The standard Web preset normally owns a scoped `tool-fs` row. To compare the
 same registration seam on both sides, the test overlay is generated from the
@@ -204,15 +205,41 @@ the runner terminal. The runner requires B `dsh.schedule.create`,
 orderly shutdown and process/socket cleanup assertions. Each run uses a fresh
 temporary `DSH_HOME` that is removed on exit.
 
+## HTTP Fetch provider and Todo/Projection slices
+
+`web-fetch-http` mounts the original `@deepseek-ai/dsh-web-fetch-http` provider
+in A and registers it through the mirrored `dsh.web.registerFetchProvider`
+contract while the untouched Web standard preset's `tool-web` runs in B. The
+native and split paths cover provider selection/readiness callbacks, sync
+`available` versus async `fetch`, redirects/encoding/caps, transport failures,
+real HTTP socket cancellation, B restart, config admission/replay and unmount
+with exact zero reference baselines after drain.
+
+`web-tool-todo` mounts the original `@deepseek-ai/dsh-tool-todo` in A and
+mirrors `dsh.sessionProjections`, the restricted `dsh.tools.lookup.get` lookup and a minimal synthetic
+`dsh.agent.preStep.subscribe` to B's native standard-preset session/projection
+agents. Tests compare native and split `todo_write`, persisted projections,
+reminder threshold/truncation/reset behavior, rejected and aborted pre-steps,
+B restart, unmount cleanup and reference baselines. The tests also assert that
+`prepend` ordering keeps the reminder after regular pre-step context and that
+the `todos` projection change feed matches native exactly (no spurious changes
+from unrelated events). The reminder/change-feed overlay disables the two
+unrelated ptc/cordis preset declarations whose eager tool-todo registration
+would otherwise shadow A's `todos` definition; the other todo split tests keep
+those presets enabled to verify that A unmount releases only A's projection
+reference.
+
 ## Not established by this slice
 
 - splitting any preset-scoped component while retaining per-Agent scope;
 - preset-scoped or filtered `tool-registry-native` variants beyond the
   unfiltered Web root;
-- `tool-web`, `ctx.web` provider selection/readiness, Web search/fetch, or the
-  `agents`/credential/provider event family;
+- Web search provider selection/readiness or Web search itself, or the
+  `agents`/credential/provider event family beyond the HTTP fetch and
+  Todo/Projection paths above;
 - browser HTTP/WebSocket/Typert RPC, authentication cookies, UI bundles, HMR,
-  Session projection streams, or remote client behavior;
+  browser Session projection stream transport beyond the Todo/Projection
+  registration path, or remote client behavior;
 - `read_image`, attachments/blob transport, file mutation, non-persistent
   standard Bash, automatic Schedule delivery, or any other Web/base component;
 - Windows PowerShell or platform-specific UI/sandbox behavior;

@@ -1,4 +1,5 @@
 import { appendFileSync, existsSync, unlinkSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -22,6 +23,10 @@ const SERVICE_SPECS = Object.freeze({
     property: 'tools',
     methods: [['register', true]],
   },
+  'dsh.tools.lookup': {
+    property: 'tools',
+    methods: [['get', true]],
+  },
   'dsh.tools.root': {
     property: 'tools',
     methods: [['setRoot', true]],
@@ -38,9 +43,23 @@ const SERVICE_SPECS = Object.freeze({
     property: 'workingDirectory',
     methods: [['ensure', false]],
   },
+  'dsh.agent.preStep': {
+    property: 'agents',
+    methods: [['subscribe', true]],
+    nativeMethods: [['turnBoundaryOf', true]],
+  },
   'dsh.schedule': {
     property: 'schedule',
     methods: [['deliveryLimits', true], ['create', false], ['list', false], ['view', false], ['edit', false]],
+  },
+  'dsh.web': {
+    property: 'web',
+    methods: [['registerFetchProvider', true]],
+  },
+  'dsh.sessionProjections': {
+    property: 'sessionProjections',
+    methods: [['register', true], ['ready', false], ['dispose', false]],
+    nativeMethods: [['register', true]],
   },
 });
 
@@ -48,7 +67,20 @@ const CALLER_REGISTRATION_ADDRESSES = new Set([
   'dsh.tools.register',
   'dsh.tools.root.setRoot',
   'dsh.systemPrompt.section',
+  'dsh.web.registerFetchProvider',
+  'dsh.sessionProjections.register',
+  'dsh.agent.preStep.subscribe',
 ]);
+const INCOMING_CALLBACK_ADDRESSES = new Set([
+  'dsh.tools.register',
+  'dsh.systemPrompt.section',
+  'dsh.tools.root.setRoot',
+  'dsh.web.registerFetchProvider',
+  'dsh.sessionProjections.register',
+  'dsh.agent.preStep.subscribe',
+]);
+const PROJECTION_UNCHANGED_KEY = '$aiosUnchangedMarker';
+const RETIRED_PROJECTION_READY_LIMIT = 128;
 
 function invalidRequest(message) {
   return Object.assign(new Error(message), {
@@ -95,6 +127,206 @@ function validateDescriptors(services) {
   });
 }
 
+function freshenRegistrationValue(value, seenObjects = new WeakMap(), seenFunctions = new WeakMap()) {
+  if (typeof value === 'function') {
+    if (seenFunctions.has(value)) return seenFunctions.get(value);
+    const original = value;
+    const wrapper = function (...args) {
+      return Reflect.apply(original, this, args);
+    };
+    seenFunctions.set(value, wrapper);
+    return wrapper;
+  }
+  if (value === null || typeof value !== 'object') return value;
+  if (seenObjects.has(value)) return seenObjects.get(value);
+  if (Array.isArray(value)) {
+    const copy = [];
+    seenObjects.set(value, copy);
+    for (const item of value) {
+      copy.push(freshenRegistrationValue(item, seenObjects, seenFunctions));
+    }
+    return copy;
+  }
+  const prototype = Object.getPrototypeOf(value);
+  if (prototype !== Object.prototype && prototype !== null) return value;
+  const copy = Object.create(prototype);
+  seenObjects.set(value, copy);
+  for (const [key, item] of Object.entries(value)) {
+    copy[key] = freshenRegistrationValue(item, seenObjects, seenFunctions);
+  }
+  return copy;
+}
+
+function preStepSubscribeOptions(value) {
+  if (value === undefined || value === null) return {};
+  if (typeof value !== 'object' || Array.isArray(value)) {
+    throw invalidRequest('dsh.agent.preStep.subscribe options must be a plain object');
+  }
+  for (const key of Object.keys(value)) {
+    if (key !== 'prepend' && key !== 'global') {
+      throw invalidRequest(`unsupported dsh.agent.preStep.subscribe option: ${key}`);
+    }
+    if (typeof value[key] !== 'boolean') {
+      throw invalidRequest(`dsh.agent.preStep.subscribe option ${key} must be a boolean`);
+    }
+  }
+  return {
+    ...(value.prepend === true ? { prepend: true } : {}),
+    ...(value.global === true ? { global: true } : {}),
+  };
+}
+
+function collectIncomingCallbacks(wireArgs, ownWorker) {
+  const tags = new Map();
+  const visit = value => {
+    if (Array.isArray(value)) {
+      for (const item of value) visit(item);
+      return;
+    }
+    if (!value || typeof value !== 'object') return;
+    if (Object.hasOwn(value, '$aiosRef')) {
+      const tag = value.$aiosRef;
+      if (tag && typeof tag === 'object' && tag.kind === 'callback'
+        && tag.owner !== ownWorker && typeof tag.token === 'string') {
+        tags.set(`${tag.owner}\0${tag.ownerEpoch}\0${tag.token}`, tag);
+      }
+      return;
+    }
+    for (const item of Object.values(value)) visit(item);
+  };
+  for (const arg of wireArgs) visit(arg);
+  return [...tags.values()];
+}
+
+function collectOwnedCallbacks(wireArgs, ownWorker) {
+  const tags = new Map();
+  const visit = value => {
+    if (Array.isArray(value)) {
+      for (const item of value) visit(item);
+      return;
+    }
+    if (!value || typeof value !== 'object') return;
+    if (Object.hasOwn(value, '$aiosRef')) {
+      const tag = value.$aiosRef;
+      if (tag && typeof tag === 'object' && tag.kind === 'callback'
+        && tag.owner === ownWorker && typeof tag.token === 'string') {
+        tags.set(`${tag.owner}\0${tag.ownerEpoch}\0${tag.token}`, tag);
+      }
+      return;
+    }
+    for (const item of Object.values(value)) visit(item);
+  };
+  for (const arg of wireArgs) visit(arg);
+  return [...tags.values()];
+}
+
+function releaseIncomingCallbacks(codec, tags) {
+  if (!tags || tags.length === 0) return;
+  for (const tag of tags) {
+    try {
+      const pending = codec.releaseReference(tag, { includeCallbacks: true });
+      pending?.catch?.(() => {});
+    } catch {
+      // Release failures remain recorded by the codec for drainReleases().
+    }
+  }
+}
+
+function wrapProjectionSchema(schema) {
+  if (!schema || typeof schema !== 'object' || typeof schema.parse !== 'function') return schema;
+  const parse = schema.parse;
+  return {
+    parse(value) {
+      return Reflect.apply(parse, schema, [value]);
+    },
+  };
+}
+
+function prepareProjectionDefinition(definition) {
+  if (!definition || typeof definition !== 'object' || Array.isArray(definition)
+    || typeof definition.apply !== 'function') {
+    return definition;
+  }
+  const marker = randomUUID();
+  const originalApply = definition.apply;
+  const originalWire = definition.wire && typeof definition.wire === 'object'
+    && typeof definition.wire.view === 'function'
+    ? { wire: definition.wire, view: definition.wire.view }
+    : undefined;
+  const wrapped = {
+    ...definition,
+    ...(definition.stateSchema === undefined
+      ? {}
+      : { stateSchema: wrapProjectionSchema(definition.stateSchema) }),
+    apply: (state, event) => {
+      const result = Reflect.apply(originalApply, definition, [state, event]);
+      return result === state ? { [PROJECTION_UNCHANGED_KEY]: marker } : result;
+    },
+    [PROJECTION_UNCHANGED_KEY]: marker,
+  };
+  if (definition.wire && typeof definition.wire === 'object'
+    && definition.wire.viewSchema !== undefined) {
+    wrapped.wire = {
+      ...wrapped.wire,
+      viewSchema: wrapProjectionSchema(definition.wire.viewSchema),
+    };
+  }
+  if (originalWire) {
+    wrapped.wire = {
+      ...wrapped.wire,
+      view: state => {
+        const result = Reflect.apply(originalWire.view, originalWire.wire, [state]);
+        return result === state ? { [PROJECTION_UNCHANGED_KEY]: marker } : result;
+      },
+    };
+  }
+  return wrapped;
+}
+
+function wrapProjectionIdentity(definition, marker) {
+  if (marker === undefined) return definition;
+  if (typeof marker !== 'string' || marker.length < 16 || marker.length > 128) {
+    throw invalidRequest('invalid sessionProjections state identity marker');
+  }
+  if (!definition || typeof definition !== 'object' || Array.isArray(definition)) {
+    throw invalidRequest('sessionProjections.register requires a definition object');
+  }
+  const unchanged = value => value !== null && typeof value === 'object' && !Array.isArray(value)
+    && Object.keys(value).length === 1 && value[PROJECTION_UNCHANGED_KEY] === marker;
+  if (typeof definition.apply === 'function') {
+    const originalApply = definition.apply;
+    definition.apply = (state, event) => {
+      const result = originalApply(state, event);
+      return unchanged(result) ? state : result;
+    };
+  }
+  if (definition.wire && typeof definition.wire === 'object'
+    && typeof definition.wire.view === 'function') {
+    const originalView = definition.wire.view;
+    definition.wire = {
+      ...definition.wire,
+      view: state => {
+        const result = originalView(state);
+        return unchanged(result) ? state : result;
+      },
+    };
+  }
+  return definition;
+}
+
+function projectionDisposeOptions(value) {
+  if (value === undefined || value === null) return { final: false };
+  if (typeof value !== 'object' || Array.isArray(value)) {
+    throw invalidRequest('sessionProjections.dispose options must be a plain object');
+  }
+  for (const key of Object.keys(value)) {
+    if (key !== 'final' || typeof value.final !== 'boolean') {
+      throw invalidRequest('unsupported sessionProjections.dispose option');
+    }
+  }
+  return { final: value.final === true };
+}
+
 /** Restore B's exact ToolDefinition objects after A's native root selects them. */
 function preserveToolIdentity(root) {
   let registrations;
@@ -124,8 +356,36 @@ function valueSync(path, value) {
     return true;
   }
   if (service === 'dsh.tools' && method === 'register') return isSyncToolCallback(nested);
+  if (service === 'dsh.web' && method === 'registerFetchProvider') {
+    return semantic.length === 1 && semantic[0] === 'available';
+  }
+  if (service === 'dsh.sessionProjections' && method === 'register') {
+    if (semantic.length === 1 && ['init', 'apply'].includes(semantic[0])) return true;
+    if (semantic.length === 2 && semantic[0] === 'wire' && semantic[1] === 'view') return true;
+    if (semantic.length === 2 && semantic[0] === 'stateSchema' && semantic[1] === 'parse') return true;
+    return semantic.length === 3
+      && semantic[0] === 'wire'
+      && semantic[1] === 'viewSchema'
+      && semantic[2] === 'parse';
+  }
+  if (service === 'dsh.sessionProjections' && method === 'ready') {
+    return semantic.length === 1 && semantic[0] === 'stateOf' && typeof value === 'function';
+  }
+  if (service === 'dsh.agent.preStep' && method === 'subscribe') return false;
   return service === 'dsh.systemPrompt' && method === 'section'
     && semantic.length === 1 && semantic[0] === 'text';
+}
+
+function plainFetchProvider(provider) {
+  if (!provider || typeof provider !== 'object') return provider;
+  return {
+    id: provider.id,
+    ...(provider.title === undefined ? {} : { title: provider.title }),
+    ...(provider.description === undefined ? {} : { description: provider.description }),
+    available: () => provider.available(),
+    ...(typeof provider.ready === 'function' ? { ready: route => provider.ready(route) } : {}),
+    fetch: (request, signal) => provider.fetch(request, signal),
+  };
 }
 
 const AGENT_HEADER_SNAPSHOT_FIELDS = [
@@ -412,6 +672,16 @@ async function loadNativeProvider(dshRoot) {
   return module.default;
 }
 
+async function loadScopeFacade(dshRoot) {
+  try {
+    const require = createRequire(resolve(dshRoot, 'package.json'));
+    const module = await import(pathToFileURL(require.resolve('@deepseek-ai/dsh-scope')).href);
+    return typeof module.scopeTarget === 'function' ? module : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 async function loadDomainErrorRestorer(dshRoot) {
   const require = createRequire(resolve(dshRoot, 'package.json'));
   const loadClass = async (packageName, exportName) => {
@@ -483,11 +753,14 @@ export async function createServiceMirror({
   const operationHandles = new Set();
   const settledOperationReleases = new Set();
   const nativeRegistrations = new Set();
+  const projectionRegistrations = new Map();
+  const retiredProjectionReady = new Map();
   const callerRegistrations = new Map();
   const allCallerRegistrations = new Set();
   const codecs = new Map();
   const calls = new Map();
   const decodeError = await loadDomainErrorRestorer(dshRoot);
+  const scopeFacade = await loadScopeFacade(dshRoot);
   const { symbols } = createRequire(resolve(dshRoot, 'package.json'))('@deepseek-ai/cordis');
 
   function nativeAgentPresetsService() {
@@ -511,6 +784,8 @@ export async function createServiceMirror({
   });
   let endpoint;
   let listenerDisposer;
+  let preStepListenerDisposer;
+  let lastReleaseFailure;
   let closed = false;
   let closePromise;
   let flushed = false;
@@ -542,7 +817,8 @@ export async function createServiceMirror({
       if (!Object.hasOwn(ctx.reflect.props, spec.property)) continue;
       const target = nativeTarget(spec);
       if (!target) continue;
-      if (spec.methods.every(([method]) => typeof target[method] === 'function')) {
+      const methods = spec.nativeMethods ?? spec.methods;
+      if (methods.every(([method]) => typeof target[method] === 'function')) {
         services.push(descriptor(service));
       }
     }
@@ -550,7 +826,11 @@ export async function createServiceMirror({
   }
 
   function codecFor(service, method, sync) {
-    const address = `${service}.${method}`;
+    const sharesToolsCodec = service === 'dsh.agent.preStep' && method === 'subscribe';
+    const address = sharesToolsCodec ? 'dsh.tools.register' : `${service}.${method}`;
+    const [baseService, baseMethod] = sharesToolsCodec
+      ? ['dsh.tools', 'register']
+      : [service, method];
     let codec = codecs.get(address);
     if (!codec) {
       codec = createValueCodec(endpoint, {
@@ -565,25 +845,39 @@ export async function createServiceMirror({
           if (typeof path[0] === 'string' && path[0].startsWith('dsh.')) {
             return valueSync(path, value);
           }
-          return valueSync([service, method, ...path], value);
+          if (path[0] === 'args' && path.length === 2 && typeof value === 'function') {
+            return false;
+          }
+          return valueSync([baseService, baseMethod, ...path], value);
         },
-        requestTimeoutMs: address === 'dsh.tools.register'
-          || address.startsWith('dsh.terminals.') ? 305_000 : 30_000,
+        requestTimeoutMs: address === 'dsh.web.registerFetchProvider' ? 65_000
+          : address === 'dsh.tools.register' || address.startsWith('dsh.terminals.') ? 305_000 : 30_000,
         cleanupSignals: true,
         operationHandles: address === 'dsh.terminals.startSend',
-        ...(service === 'dsh.tools' && method === 'register'
+        preserveUndefined: baseService === 'dsh.tools.lookup' && baseMethod === 'get',
+        callbackScopeKey: (_tag, args) => {
+          const dispatch = args?.[2];
+          return dispatch && typeof dispatch === 'object'
+            && typeof dispatch.preStepScopeKey === 'string'
+            && dispatch.preStepScopeKey.length > 0
+            ? dispatch.preStepScopeKey : undefined;
+        },
+        isMethodSync: baseService === 'dsh.tools' && baseMethod === 'register'
+          ? (method, tag, localValue, args, argRefs) => {
+            if (method !== null) {
+              if (method === 'session.append' || method.endsWith('.session.append')
+                || method === 'session.eventAt' || method.endsWith('.session.eventAt')) return true;
+              if (method === 'signal.throwIfAborted' || method.endsWith('.signal.throwIfAborted')) return true;
+            }
+            return scheduleContextReference.methodSync(method, tag, localValue, args, argRefs);
+          }
+          : service === 'dsh.sessionProjections'
+            ? name => name === null ? undefined : name === 'parse' : undefined,
+        ...(baseService === 'dsh.tools' && baseMethod === 'register'
           ? {
             preserveUndefinedMethods: scheduleContextReference.preserveUndefinedMethods,
             isHandle: (_path, value) => isToolExecution(value),
             retainRemoteHandle: tag => isToolExecutionTag(tag),
-            isMethodSync: (method, tag, localValue, args, argRefs) => {
-              if (method !== null) {
-                if (method === 'session.append' || method.endsWith('.session.append')
-                  || method === 'session.eventAt' || method.endsWith('.session.eventAt')) return true;
-                if (method === 'signal.throwIfAborted' || method.endsWith('.signal.throwIfAborted')) return true;
-              }
-              return scheduleContextReference.methodSync(method, tag, localValue, args, argRefs);
-            },
             authorizeMethodCall: scheduleContextReference.authorizeCall,
             onMethodResult: scheduleContextReference.onMethodResult,
             referenceScopeForResult: scheduleContextReference.referenceScopeForResult,
@@ -728,6 +1022,82 @@ export async function createServiceMirror({
     }
   }
 
+  function rememberRetiredProjection(token, ready) {
+    retiredProjectionReady.delete(token);
+    retiredProjectionReady.set(token, ready);
+    while (retiredProjectionReady.size > RETIRED_PROJECTION_READY_LIMIT) {
+      const oldest = retiredProjectionReady.keys().next().value;
+      retiredProjectionReady.delete(oldest);
+    }
+  }
+
+  function registerProjection(disposer, callbacks = [], codec) {
+    if (typeof disposer !== 'function' || typeof disposer.then !== 'function') {
+      throw invalidRequest('sessionProjections.register did not return its native thenable disposer');
+    }
+    const token = randomUUID();
+    const ready = Promise.resolve(disposer);
+    ready.catch(() => {});
+    projectionRegistrations.set(token, {
+      ready,
+      readyRequested: false,
+      disposer: () => {
+        const failFile = process.env.AIOS_DSH_TEST_DISPOSE_ERROR;
+        if (failFile && existsSync(failFile)) {
+          unlinkSync(failFile);
+          throw new Error('injected projection disposer failure');
+        }
+        return disposer();
+      },
+      callbacks,
+      codec,
+      final: false,
+      inflight: undefined,
+      error: undefined,
+    });
+    return token;
+  }
+
+  function projectionRegistration(token) {
+    if (typeof token !== 'string' || token.length === 0) {
+      throw invalidRequest('projection registration token must be a non-empty string');
+    }
+    return projectionRegistrations.get(token);
+  }
+
+  async function disposeProjection(token, final = false) {
+    const record = projectionRegistration(token);
+    // Native disposers are idempotent. A token already released by this
+    // process therefore completes without recreating the registration.
+    if (!record) {
+      if (final) retiredProjectionReady.delete(token);
+      return false;
+    }
+    if (final) record.final = true;
+    if (record.inflight) return record.inflight;
+    record.inflight = (async () => {
+      try {
+        await record.disposer();
+        projectionRegistrations.delete(token);
+        if (record.final) retiredProjectionReady.delete(token);
+        else if (record.readyRequested) rememberRetiredProjection(token, record.ready);
+        releaseIncomingCallbacks(record.codec, record.callbacks);
+        return true;
+      } catch (error) {
+        if (error?.code !== 'binding_retired') throw error;
+        projectionRegistrations.delete(token);
+        if (record.final) retiredProjectionReady.delete(token);
+        releaseIncomingCallbacks(record.codec, record.callbacks);
+        return false;
+      }
+    })();
+    const inflight = record.inflight;
+    inflight.finally(() => {
+      if (record.inflight === inflight) record.inflight = undefined;
+    }).catch(() => {});
+    return inflight;
+  }
+
   function makeProxy(services) {
     const proxy = Object.create(null);
     Object.defineProperty(proxy, REMOTE_PROXY, { value: true });
@@ -748,19 +1118,92 @@ export async function createServiceMirror({
             const callerCtx = this.ctx ?? ctx;
             if (closed) throw unavailable(`${address} mirror is closed`);
             calls.set(address, (calls.get(address) ?? 0) + 1);
-            const payload = { args: args.map((value, index) => codec.encode(value, ['args', index])) };
             const independent = CALLER_REGISTRATION_ADDRESSES.has(address)
               || address === 'dsh.schedule.deliveryLimits';
             let result;
+            let encodedArgs = [];
+            let localCallbacks = [];
             try {
-              result = endpoint.requestSync(service, method, payload, {
+              let values = args;
+              if (address === 'dsh.web.registerFetchProvider') {
+                values = args.map((value, index) => index === 0 ? plainFetchProvider(value) : value);
+              } else if (address === 'dsh.sessionProjections.register') {
+                values = args.map((value, index) => index === 0 ? prepareProjectionDefinition(value) : value);
+              }
+              if (INCOMING_CALLBACK_ADDRESSES.has(address)) {
+                const seenObjects = new WeakMap();
+                const seenFunctions = new WeakMap();
+                values = values.map(value =>
+                  freshenRegistrationValue(value, seenObjects, seenFunctions));
+              }
+              encodedArgs = values.map((value, index) => codec.encode(value, ['args', index]));
+              if (INCOMING_CALLBACK_ADDRESSES.has(address)) {
+                localCallbacks = collectOwnedCallbacks(encodedArgs, endpoint.identity.worker);
+              }
+              result = endpoint.requestSync(service, method, {
+                args: encodedArgs,
+              }, {
                 timeoutMs: 30_000,
                 ...(independent ? { parentRequestId: null } : {}),
               }, VERSION);
             } catch (error) {
+              if (localCallbacks.length > 0) codec.releaseOwnedCallbacks(localCallbacks);
               throw decodeError(error);
             }
-            const decoded = codec.decode(result);
+            let decoded = codec.decode(result);
+            let projectionFinalize;
+            let projectionRecordDispose;
+            let projectionRegistrationRecord;
+            const projectionReadyReferences = new Map();
+            if (address === 'dsh.sessionProjections.register') {
+              const token = decoded;
+              const trackReady = value => {
+                const tags = [];
+                if (value && typeof value === 'object') {
+                  for (const item of Object.values(value)) {
+                    const referenceTag = codec.referenceTagOf(item);
+                    if (referenceTag?.kind === 'callback') tags.push(referenceTag);
+                  }
+                }
+                const record = projectionRegistrationRecord;
+                if (record && !record.active) {
+                  return Promise.all(tags.map(async referenceTag => {
+                    try {
+                      await codec.releaseReference(referenceTag, { includeCallbacks: true });
+                    } catch (error) {
+                      lastReleaseFailure = {
+                        code: error?.code ?? null,
+                        message: String(error?.message ?? error),
+                      };
+                    }
+                  })).then(() => value);
+                }
+                for (const referenceTag of tags) {
+                  projectionReadyReferences.set(
+                    `${referenceTag.owner}\0${referenceTag.ownerEpoch}\0${referenceTag.token}`,
+                    referenceTag,
+                  );
+                }
+                return value;
+              };
+              const request = (method, options) => {
+                const requestArgs = options === undefined ? [token] : [token, options];
+                return endpoint.request(service, method, { args: requestArgs }, {
+                  timeoutMs: 30_000,
+                  parentRequestId: null,
+                }, VERSION).then(value => trackReady(codec.decode(value)), error => {
+                  throw decodeError(error);
+                });
+              };
+              const disposer = () => projectionRecordDispose
+                ? projectionRecordDispose()
+                : request('dispose', { final: true });
+              disposer.then = (onFulfilled, onRejected) => request('ready').then(onFulfilled, onRejected);
+              disposer.catch = onRejected => request('ready').catch(onRejected);
+              disposer.finally = onFinally => request('ready').finally(onFinally);
+              projectionFinalize = () => request('dispose', { final: true });
+              decoded = disposer;
+            }
             if (address === 'dsh.terminals.startSend' && decoded !== null && typeof decoded === 'object') {
               trackStartSendOperation(decoded, result?.$aiosRef, codec);
               return decoded;
@@ -776,13 +1219,20 @@ export async function createServiceMirror({
               callerRegistrations.set(fiberKey, registrations);
             }
             const tag = result?.$aiosRef;
-            const record = { active: true, nativeDisposed: false, inflight: undefined, error: undefined };
+            const record = {
+              active: true,
+              nativeDisposed: false,
+              inflight: undefined,
+              error: undefined,
+            };
+            projectionRegistrationRecord = record;
             const complete = () => {
               record.active = false;
               registrations.delete(record);
               allCallerRegistrations.delete(record);
               dropEmptyCallerRegistration(registrations);
             };
+            projectionRecordDispose = () => record.dispose();
             record.dispose = () => {
               if (!record.active) return;
               if (record.inflight) return record.inflight;
@@ -791,20 +1241,34 @@ export async function createServiceMirror({
                 try {
                   if (!record.nativeDisposed) {
                     try {
-                      await decoded();
+                      await (projectionFinalize ? projectionFinalize() : decoded());
                     } catch (error) {
-                      // A revoked owner epoch has already withdrawn the native
-                      // binding; other failures leave native disposal retryable.
-                      if (error?.code !== 'binding_retired') throw error;
+                      const revoked = error?.code === 'binding_retired'
+                        || error?.code === 'dependency_unavailable'
+                        || (closed && error?.code === 'outcome_unknown');
+                      if (!revoked) throw error;
+                      // The host has already revoked this exact owner epoch, or
+                      // the provider connection is gone. Do not confuse a live
+                      // native disposer failure with an already withdrawn grant.
                     }
                     record.nativeDisposed = true;
                   }
+                  if (localCallbacks.length > 0) codec.releaseOwnedCallbacks(localCallbacks);
                   const released = await codec.releaseReference(tag ?? decoded);
                   if (!released) {
                     throw Object.assign(
                       new Error(`failed to release remote disposer reference for ${address}`),
                       { code: 'dependency_unavailable' },
                     );
+                  }
+                  for (const readyTag of projectionReadyReferences.values()) {
+                    const readyReleased = await codec.releaseReference(readyTag, { includeCallbacks: true });
+                    if (!readyReleased) {
+                      throw Object.assign(
+                        new Error(`failed to release remote projection handle reference for ${address}`),
+                        { code: 'dependency_unavailable' },
+                      );
+                    }
                   }
                   complete();
                 } catch (error) {
@@ -819,7 +1283,8 @@ export async function createServiceMirror({
             };
             registrations.add(record);
             allCallerRegistrations.add(record);
-            return callerCtx.effect(() => record.dispose, `unified-adapter-dsh.${address}`);
+            const effect = callerCtx.effect(() => record.dispose, `unified-adapter-dsh.${address}`);
+            return address === 'dsh.sessionProjections.register' ? decoded : effect;
           };
         } else {
           proxy[method] = async (...args) => {
@@ -960,6 +1425,47 @@ export async function createServiceMirror({
     return describe();
   }
 
+  function preStepScopeCarrier(payload) {
+    const agent = payload?.agent;
+    if (!scopeFacade || !agent
+      || (typeof agent !== 'object' && typeof agent !== 'function')) {
+      return undefined;
+    }
+    try {
+      return scopeFacade.scopeTarget(agent, agent);
+    } catch {
+      return undefined;
+    }
+  }
+
+  async function runPreStepListener(listener, thisArg, payload, next) {
+    const sharedCodec = codecFor('dsh.agent.preStep', 'subscribe', true);
+    const agentReference = payload?.agent;
+    const agentTag = sharedCodec.referenceTagOf(agentReference);
+    let outcome;
+    let failure;
+    let failed = false;
+    try {
+      outcome = await Reflect.apply(listener, thisArg, [payload ?? {}, next]);
+    } catch (error) {
+      failed = true;
+      failure = error;
+    }
+    for (const reference of [next, agentTag ? agentReference : undefined]) {
+      if (reference === undefined) continue;
+      try {
+        await sharedCodec.releaseReference(reference, { includeCallbacks: true });
+      } catch (error) {
+        lastReleaseFailure = {
+          code: error?.code ?? null,
+          message: String(error?.message ?? error),
+        };
+      }
+    }
+    if (failed) throw failure;
+    return outcome;
+  }
+
   async function disposeCaller(fiber) {
     let registrations = callerRegistrations.get(fiber);
     if (!registrations && fiber?.uid !== undefined && fiber.uid !== null) {
@@ -999,10 +1505,12 @@ export async function createServiceMirror({
         localSignals: 0,
         remoteSignals: 0,
       },
+      ...(lastReleaseFailure ? { lastReleaseFailure } : {}),
       callerRegistrations: allCallerRegistrations.size,
       callerRegistrationOwners: callerRegistrations.size,
       trackedOperations: operationHandles.size,
-      nativeRegistrations: nativeRegistrations.size,
+      nativeRegistrations: nativeRegistrations.size + projectionRegistrations.size,
+      retiredProjectionReady: retiredProjectionReady.size,
       flushed,
       dirty,
       visibleTools: (() => {
@@ -1075,104 +1583,191 @@ export async function createServiceMirror({
         const target = nativeTarget(spec);
         if (!target) throw unavailable(`native ${spec.property} is unavailable`);
         const codec = codecFor(service, method, sync);
-        const args = payload.args.map(value => codec.decode(value));
-        if (address === 'dsh.tools.root.setRoot') args[0] = preserveToolIdentity(args[0]);
-        calls.set(address, (calls.get(address) ?? 0) + 1);
-        if (address === 'dsh.fs.readText') {
-          const stopFile = process.env.AIOS_DSH_TEST_STOP_BEFORE_READ;
-          if (stopFile && existsSync(stopFile)) {
-            unlinkSync(stopFile);
-            process.kill(process.pid, 'SIGSTOP');
+        const incomingCallbacks = INCOMING_CALLBACK_ADDRESSES.has(address)
+          ? collectIncomingCallbacks(payload.args, endpoint.identity.worker)
+          : [];
+        let args;
+        try {
+          args = payload.args.map(value => codec.decode(value));
+          if (address === 'dsh.agent.preStep.subscribe' && typeof args[0] !== 'function') {
+            throw invalidRequest('dsh.agent.preStep.subscribe requires a listener function');
           }
-        }
-        if (address === 'dsh.terminals.startSend') {
-          const stopFile = process.env.AIOS_DSH_TEST_STOP_BEFORE_TERMINAL_SEND;
-          if (stopFile && existsSync(stopFile)) {
-            unlinkSync(stopFile);
-            process.kill(process.pid, 'SIGSTOP');
-          }
-        }
-        if (address === 'dsh.schedule.list') {
-          const stopFile = process.env.AIOS_DSH_TEST_STOP_BEFORE_SCHEDULE_LIST;
-          if (stopFile && existsSync(stopFile)) {
-            unlinkSync(stopFile);
-            process.kill(process.pid, 'SIGSTOP');
-          }
-        }
-        const result = Reflect.apply(target[method], target, args);
-        if (sync) {
-          if (result !== null && typeof result === 'object' && typeof result.then === 'function') {
-            throw invalidRequest(`${address} returned a Promise on the sync contract`);
-          }
-          const outcome = address === 'dsh.tools.register' && typeof result === 'function'
-            ? (...callbackArgs) => {
-              const failFile = process.env.AIOS_DSH_TEST_DISPOSE_ERROR;
-              if (failFile && existsSync(failFile)) {
-                unlinkSync(failFile);
-                throw new Error('injected disposer failure');
-              }
-              return result(...callbackArgs);
+          if (address === 'dsh.tools.root.setRoot') args[0] = preserveToolIdentity(args[0]);
+          calls.set(address, (calls.get(address) ?? 0) + 1);
+          if (address === 'dsh.fs.readText') {
+            const stopFile = process.env.AIOS_DSH_TEST_STOP_BEFORE_READ;
+            if (stopFile && existsSync(stopFile)) {
+              unlinkSync(stopFile);
+              process.kill(process.pid, 'SIGSTOP');
             }
-            : result;
-          if (CALLER_REGISTRATION_ADDRESSES.has(address) && typeof outcome === 'function') {
-            let active = true;
-            const tracked = (...callbackArgs) => {
-              if (!active) return;
-              const retire = () => {
-                active = false;
-                nativeRegistrations.delete(tracked);
+          }
+          if (address === 'dsh.terminals.startSend') {
+            const stopFile = process.env.AIOS_DSH_TEST_STOP_BEFORE_TERMINAL_SEND;
+            if (stopFile && existsSync(stopFile)) {
+              unlinkSync(stopFile);
+              process.kill(process.pid, 'SIGSTOP');
+            }
+          }
+          if (address === 'dsh.schedule.list') {
+            const stopFile = process.env.AIOS_DSH_TEST_STOP_BEFORE_SCHEDULE_LIST;
+            if (stopFile && existsSync(stopFile)) {
+              unlinkSync(stopFile);
+              process.kill(process.pid, 'SIGSTOP');
+            }
+          }
+          if (service === 'dsh.sessionProjections' && (method === 'ready' || method === 'dispose')) {
+            if (method === 'ready') {
+              const record = projectionRegistration(args[0]);
+              if (record) record.readyRequested = true;
+              const ready = record?.ready ?? retiredProjectionReady.get(args[0]);
+              if (!ready) throw invalidRequest('projection registration is already retired');
+              return ready.then(handle => codec.encode(handle));
+            }
+            const { final } = projectionDisposeOptions(args[1]);
+            return disposeProjection(args[0], final).then(value => codec.encode(value));
+          }
+          if (service === 'dsh.sessionProjections' && method === 'register') {
+            const definition = args[0];
+            const marker = definition && typeof definition === 'object' && !Array.isArray(definition)
+              ? definition[PROJECTION_UNCHANGED_KEY] : undefined;
+            if (definition && typeof definition === 'object' && !Array.isArray(definition)) {
+              delete definition[PROJECTION_UNCHANGED_KEY];
+              if (marker !== undefined) args[0] = wrapProjectionIdentity(definition, marker);
+            }
+          }
+          let result;
+          if (address === 'dsh.agent.preStep.subscribe') {
+            const options = preStepSubscribeOptions(args[1]);
+            result = ctx.on('agent/pre-step', function(payload, next) {
+              return args[0]({ ...payload }, next, {
+                scopeCarrier: this !== undefined && this !== null && typeof this === 'object',
+                preStepScopeKey: randomUUID(),
+              });
+            }, options);
+          } else if (address === 'dsh.tools.lookup.get') {
+            const tool = Reflect.apply(target.get, target, args);
+            result = tool === undefined
+              ? undefined
+              : {
+                ...(typeof tool?.name === 'string' ? { name: tool.name } : {}),
+                ...(typeof tool?.description === 'string' ? { description: tool.description } : {}),
               };
-              let value;
-              try {
-                value = outcome(...callbackArgs);
-              } catch (error) {
-                if (error?.code === 'binding_retired') retire();
-                throw error;
+          } else {
+            result = Reflect.apply(target[method], target, args);
+          }
+          if (service === 'dsh.sessionProjections' && method === 'register') {
+            return registerProjection(result, incomingCallbacks, codec);
+          }
+          if (sync) {
+            if (result !== null && typeof result === 'object' && typeof result.then === 'function') {
+              throw invalidRequest(`${address} returned a Promise on the sync contract`);
+            }
+            const outcome = address === 'dsh.tools.register' && typeof result === 'function'
+              ? (...callbackArgs) => {
+                const failFile = process.env.AIOS_DSH_TEST_DISPOSE_ERROR;
+                if (failFile && existsSync(failFile)) {
+                  unlinkSync(failFile);
+                  throw new Error('injected disposer failure');
+                }
+                return result(...callbackArgs);
               }
-              if (value && typeof value.then === 'function') {
-                return Promise.resolve(value).then(result => {
-                  retire();
-                  return result;
-                }, error => {
+              : result;
+            if (CALLER_REGISTRATION_ADDRESSES.has(address) && typeof outcome === 'function') {
+              let active = true;
+              const tracked = (...callbackArgs) => {
+                if (!active) return;
+                const retire = () => {
+                  active = false;
+                  nativeRegistrations.delete(tracked);
+                  releaseIncomingCallbacks(codec, incomingCallbacks);
+                };
+                let value;
+                try {
+                  value = outcome(...callbackArgs);
+                } catch (error) {
                   if (error?.code === 'binding_retired') retire();
                   throw error;
-                });
-              }
-              retire();
-              return value;
-            };
-            nativeRegistrations.add(tracked);
-            return codec.encode(tracked);
+                }
+                if (value && typeof value.then === 'function') {
+                  return Promise.resolve(value).then(result => {
+                    retire();
+                    return result;
+                  }, error => {
+                    if (error?.code === 'binding_retired') retire();
+                    throw error;
+                  });
+                }
+                retire();
+                return value;
+              };
+              nativeRegistrations.add(tracked);
+              return codec.encode(tracked);
+            }
+            if (incomingCallbacks.length > 0) releaseIncomingCallbacks(codec, incomingCallbacks);
+            return codec.encode(outcome);
           }
-          return codec.encode(outcome);
+          return Promise.resolve(result).then(value => {
+            if (address === 'dsh.terminals.kill' && process.env.AIOS_DSH_TEST_KILL_RECORD_FILE) {
+              appendFileSync(
+                process.env.AIOS_DSH_TEST_KILL_RECORD_FILE,
+                `${JSON.stringify({
+                  service: 'dsh.terminals',
+                  method: 'kill',
+                  pid: process.pid,
+                  epoch: endpoint.identity.epoch,
+                })}\n`,
+              );
+            }
+            return codec.encode(value);
+          });
+        } catch (error) {
+          releaseIncomingCallbacks(codec, incomingCallbacks);
+          throw error;
         }
-        return Promise.resolve(result).then(value => {
-          if (address === 'dsh.terminals.kill' && process.env.AIOS_DSH_TEST_KILL_RECORD_FILE) {
-            appendFileSync(
-              process.env.AIOS_DSH_TEST_KILL_RECORD_FILE,
-              `${JSON.stringify({
-                service: 'dsh.terminals',
-                method: 'kill',
-                pid: process.pid,
-                epoch: endpoint.identity.epoch,
-              })}\n`,
-            );
-          }
-          return codec.encode(value);
-        });
       });
     }
   }
 
   install('adapter.dsh.mirror.flush', flush);
   install('adapter.dsh.mirror.replace', replace);
+  async function drainMirrorReleases() {
+    try {
+      const stats = await drainReleases();
+      return { drained: true, ...stats };
+    } catch (error) {
+      if (error instanceof AggregateError) throw error;
+      throw new AggregateError([error], 'DSH mirror reference release drain failed');
+    }
+  }
   install('adapter.dsh.mirror.describe', describe);
+  install('adapter.dsh.mirror.drainReleases', drainMirrorReleases);
   install('adapter.dsh.mirror.close', close);
   install('adapter.dsh.test.nativeProvider.mount', mountNative);
   install('adapter.dsh.test.nativeProvider.unmount', unmountNative);
   install('adapter.dsh.test.nativeProvider.describe', describe);
 
   const ready = Promise.withResolvers();
+  preStepListenerDisposer = ctx.on('internal/listener', function(name, listener, options) {
+    if (name !== 'agent/pre-step') return undefined;
+    const current = remoteProxies.get('agents');
+    if (!current || current.proxy[REMOTE_PROXY] !== true
+      || !current.descriptors.some(item => item.service === 'dsh.agent.preStep')
+      || typeof current.proxy.subscribe !== 'function') {
+      return undefined;
+    }
+    const callerContext = this?.fiber ? this : ctx;
+    const subscriptionOptions = typeof options === 'object' && options !== null
+      ? options
+      : { prepend: options === true };
+    const forwardedOptions = {
+      ...(subscriptionOptions.prepend === true ? { prepend: true } : {}),
+      ...(subscriptionOptions.global === true ? { global: true } : {}),
+    };
+    return current.proxy.subscribe.call({ ctx: callerContext }, function(payload, next, dispatch) {
+      const thisArg = dispatch?.scopeCarrier === true ? preStepScopeCarrier(payload) : undefined;
+      return runPreStepListener(listener, thisArg, payload, next);
+    }, forwardedOptions);
+  });
   listenerDisposer = ctx.on('internal/service', () => {
     // The event value can be an old or inactive implementation. Always take a
     // fresh strict snapshot instead of trusting the payload.
@@ -1199,10 +1794,12 @@ export async function createServiceMirror({
         if (record.error) record.inflight = undefined;
         record.error = undefined;
       }
-      try {
-        await listenerDisposer?.();
-      } catch (error) {
-        failures.push(error);
+      for (const disposeListener of [listenerDisposer, preStepListenerDisposer]) {
+        try {
+          await disposeListener?.();
+        } catch (error) {
+          failures.push(error);
+        }
       }
       for (const [property, current] of [...remoteProxies].reverse()) {
         try {
@@ -1214,6 +1811,13 @@ export async function createServiceMirror({
       for (const record of [...allCallerRegistrations].reverse()) {
         try {
           await record.dispose();
+        } catch (error) {
+          failures.push(error);
+        }
+      }
+      for (const token of [...projectionRegistrations.keys()]) {
+        try {
+          await disposeProjection(token);
         } catch (error) {
           failures.push(error);
         }

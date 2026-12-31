@@ -41,6 +41,8 @@ pub fn web_agent_test_contract() -> Contract {
             Method::new("dispose", false),
             Method::new("describe", false),
             Method::new("cancel", false),
+            Method::new("webFetch", false),
+            Method::new("todoProbe", false),
         ],
     )
 }
@@ -55,6 +57,8 @@ pub enum SplitComponent {
     ToolRegistryNative,
     ToolRegistryNativeWeb,
     ToolSchedule,
+    WebFetchHttp,
+    ToolTodo,
 }
 
 impl SplitComponent {
@@ -92,6 +96,19 @@ impl SplitComponent {
                             | MirrorService::Schedule
                     )
             }
+            Self::WebFetchHttp => {
+                direction == MirrorDirection::ToA && service == MirrorService::Web
+            }
+            Self::ToolTodo => {
+                direction == MirrorDirection::ToA
+                    && matches!(
+                        service,
+                        MirrorService::Tools
+                            | MirrorService::ToolsLookup
+                            | MirrorService::SessionProjections
+                            | MirrorService::AgentPreStep
+                    )
+            }
         }
     }
 
@@ -101,10 +118,14 @@ impl SplitComponent {
         timeout: Duration,
         config: Option<&Value>,
     ) -> Result<Value, unified_adapter_interop::InteropError> {
-        if config.is_some() && self != Self::ToolBashPersistent {
+        if config.is_some()
+            && self != Self::ToolBashPersistent
+            && self != Self::WebFetchHttp
+            && self != Self::ToolTodo
+        {
             return Err(unified_adapter_interop::InteropError::new(
                 "invalid_request",
-                "configured mounts are only supported for persistent-bash",
+                "configured mounts are only supported for persistent-bash, web-fetch-http and tool-todo",
             ));
         }
         match self {
@@ -123,6 +144,18 @@ impl SplitComponent {
             Self::ToolRegistryNative => crate::tool_registry::mount(worker, timeout).await,
             Self::ToolRegistryNativeWeb => crate::tool_registry::mount_web(worker, timeout).await,
             Self::ToolSchedule => crate::tool_schedule::mount(worker, timeout).await,
+            Self::WebFetchHttp => match config {
+                Some(config) => {
+                    crate::tool_web_fetch::mount_with_config(worker, timeout, config.clone()).await
+                }
+                None => crate::tool_web_fetch::mount(worker, timeout).await,
+            },
+            Self::ToolTodo => match config {
+                Some(config) => {
+                    crate::tool_todo::mount_with_config(worker, timeout, config.clone()).await
+                }
+                None => crate::tool_todo::mount(worker, timeout).await,
+            },
         }
     }
 
@@ -139,6 +172,8 @@ impl SplitComponent {
                 crate::tool_registry::unmount(worker, timeout).await
             }
             Self::ToolSchedule => crate::tool_schedule::unmount(worker, timeout).await,
+            Self::WebFetchHttp => crate::tool_web_fetch::unmount(worker, timeout).await,
+            Self::ToolTodo => crate::tool_todo::unmount(worker, timeout).await,
         }
     }
 }
@@ -259,7 +294,7 @@ impl DshHost {
     }
 
     /// Start a component with an explicit validated worker mount config.
-    /// Only `persistent-bash` supports a configured mount in this slice.
+    /// `persistent-bash`, `web-fetch-http` and `tool-todo` support configured mounts in this slice.
     pub async fn start_component_configured(
         root: impl AsRef<Path>,
         plugin_spec: WorkerSpec,
@@ -267,9 +302,13 @@ impl DshHost {
         component: SplitComponent,
         config: Value,
     ) -> DshResult<Self> {
-        if component != SplitComponent::ToolBashPersistent {
+        if component != SplitComponent::ToolBashPersistent
+            && component != SplitComponent::WebFetchHttp
+            && component != SplitComponent::ToolTodo
+        {
             return Err(
-                "configured mounts are only supported for persistent-bash in this slice".into(),
+                "configured mounts are only supported for persistent-bash, web-fetch-http and tool-todo in this slice"
+                    .into(),
             );
         }
         Self::start_component_internal(root, plugin_spec, provider_spec, component, Some(config))
@@ -298,6 +337,8 @@ impl DshHost {
         }
         .await;
         if let Err(error) = mounted {
+            // A rejected mount must not strand supervised B processes whose
+            // background monitor tasks still hold InteropInner references.
             let _ = host.shutdown().await;
             return Err(error);
         }
@@ -684,6 +725,18 @@ impl DshHost {
         }
     }
 
+    /// Await and retry listener-triggered handle releases on both live workers.
+    pub async fn drain_mirror_releases(&self) -> DshResult<()> {
+        let provider = self.provider_handle().await;
+        for worker in [self.plugin.clone(), provider] {
+            if !worker.healthy() {
+                continue;
+            }
+            self.mirror.drain_releases(&worker).await?;
+        }
+        Ok(())
+    }
+
     /// Advance B's epoch and synchronize its fresh native snapshot. A keeps
     /// its existing pending fiber and Cordis performs any native reactivation.
     pub async fn restart_provider(&self) -> DshResult<WorkerSnapshot> {
@@ -865,5 +918,22 @@ mod tests {
             SplitComponent::ToolRegistryNativeWeb
                 .allows(MirrorDirection::ToA, MirrorService::ToolRoot,)
         );
+    }
+
+    #[test]
+    fn only_tool_todo_is_authorized_for_tools_lookup() {
+        assert!(SplitComponent::ToolTodo.allows(MirrorDirection::ToA, MirrorService::ToolsLookup));
+        for component in [
+            SplitComponent::ToolFs,
+            SplitComponent::ToolBashPersistent,
+            SplitComponent::FsLocal,
+            SplitComponent::ToolRegistryNative,
+            SplitComponent::ToolRegistryNativeWeb,
+            SplitComponent::ToolSchedule,
+            SplitComponent::WebFetchHttp,
+        ] {
+            assert!(!component.allows(MirrorDirection::ToA, MirrorService::ToolsLookup));
+            assert!(!component.allows(MirrorDirection::ToB, MirrorService::ToolsLookup));
+        }
     }
 }
