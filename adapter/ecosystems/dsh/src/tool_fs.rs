@@ -26,12 +26,37 @@ pub fn worker_lifecycle_contract() -> Contract {
     )
 }
 
-/// Mount configuration for the read-only M0. Mutation tools and the optional
-/// attachment-dependent image tool are not silently enabled by missing services.
+/// Default tool-fs mount keeps text tools enabled and `readImage` opt-in via config.
+pub fn default_tool_fs_config() -> Value {
+    json!({
+        "read": true,
+        "readImage": false,
+        "write": true,
+        "edit": true,
+        "applyPatch": true,
+    })
+}
+
+/// Read-only Web comparison configuration retained by [`crate::DshHost::start_in_scope`].
+pub(crate) fn read_only_tool_fs_config() -> Value {
+    json!({
+        "read": true,
+        "readImage": false,
+        "write": false,
+        "edit": false,
+        "applyPatch": false,
+    })
+}
+
 pub fn tool_fs_mount_payload() -> Value {
+    tool_fs_mount_payload_with_config(&default_tool_fs_config())
+}
+
+pub fn tool_fs_mount_payload_with_config(config: &Value) -> Value {
     json!({
         "instance": TOOL_FS_MOUNT_ID,
         "descriptors": TOOL_FS_CONTRACTS,
+        "config": config,
     })
 }
 
@@ -48,12 +73,20 @@ pub async fn mount(
     worker: &WorkerHandle,
     timeout: Duration,
 ) -> std::result::Result<Value, InteropError> {
+    mount_with_config(worker, timeout, default_tool_fs_config()).await
+}
+
+pub async fn mount_with_config(
+    worker: &WorkerHandle,
+    timeout: Duration,
+    config: Value,
+) -> std::result::Result<Value, InteropError> {
     worker
         .call(
             WORKER_MOUNT_CONTRACT,
             "1",
             WORKER_MOUNT_METHOD,
-            tool_fs_mount_payload(),
+            tool_fs_mount_payload_with_config(&config),
             call_options(timeout),
         )
         .await
@@ -101,13 +134,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn mount_is_read_only_and_contains_the_complete_explicit_contracts() {
+    fn mount_has_text_mutation_config_and_explicit_contracts() {
         let payload = tool_fs_mount_payload();
         assert_eq!(payload["instance"], TOOL_FS_MOUNT_ID);
+        assert_eq!(payload["config"], default_tool_fs_config());
         let descriptors = payload["descriptors"].as_array().unwrap();
-        assert_eq!(descriptors.len(), 4);
+        assert_eq!(descriptors.len(), 10);
         assert_eq!(descriptors[0]["methods"][3]["name"], "processPath");
         assert_eq!(descriptors[0]["methods"][3]["sync"], true);
+        assert_eq!(descriptors[1]["service"], "dsh.fs.mutations");
+        assert_eq!(descriptors[5]["service"], "dsh.fs.events");
+        assert_eq!(descriptors[6]["service"], "dsh.fs.stream");
+        assert_eq!(descriptors[7]["service"], "dsh.fs.bytes");
+        assert_eq!(descriptors[8]["service"], "dsh.attachments");
+        assert_eq!(descriptors[9]["service"], "dsh.llm");
+        assert_eq!(descriptors[5]["methods"][0]["sync"], true);
         assert!(
             descriptors
                 .iter()

@@ -1,6 +1,7 @@
 //! Real kernel assembly and independent process supervision for DSH splits.
 
 use std::{
+    collections::BTreeSet,
     path::Path,
     sync::{
         Arc, Weak,
@@ -49,6 +50,20 @@ pub fn web_agent_test_contract() -> Contract {
 
 pub type DshResult<T> = std::result::Result<T, plugin_sdk::ComponentError>;
 
+pub(crate) fn allowed_mirror_routes(
+    component: SplitComponent,
+) -> BTreeSet<(MirrorDirection, MirrorService)> {
+    let mut routes = BTreeSet::new();
+    for direction in [MirrorDirection::ToA, MirrorDirection::ToB] {
+        for service in MirrorService::ALL {
+            if component.allows(direction, service) {
+                routes.insert((direction, service));
+            }
+        }
+    }
+    routes
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SplitComponent {
     ToolFs,
@@ -69,6 +84,12 @@ impl SplitComponent {
                     && matches!(
                         service,
                         MirrorService::Fs
+                            | MirrorService::FsMutations
+                            | MirrorService::FsEvents
+                            | MirrorService::FsStream
+                            | MirrorService::FsBytes
+                            | MirrorService::Attachments
+                            | MirrorService::Llm
                             | MirrorService::Tools
                             | MirrorService::SystemPrompt
                             | MirrorService::WorkingDirectory
@@ -119,17 +140,23 @@ impl SplitComponent {
         config: Option<&Value>,
     ) -> Result<Value, unified_adapter_interop::InteropError> {
         if config.is_some()
+            && self != Self::ToolFs
             && self != Self::ToolBashPersistent
             && self != Self::WebFetchHttp
             && self != Self::ToolTodo
         {
             return Err(unified_adapter_interop::InteropError::new(
                 "invalid_request",
-                "configured mounts are only supported for persistent-bash, web-fetch-http and tool-todo",
+                "configured mounts are only supported for tool-fs, persistent-bash, web-fetch-http and tool-todo",
             ));
         }
         match self {
-            Self::ToolFs => crate::tool_fs::mount(worker, timeout).await,
+            Self::ToolFs => match config {
+                Some(config) => {
+                    crate::tool_fs::mount_with_config(worker, timeout, config.clone()).await
+                }
+                None => crate::tool_fs::mount(worker, timeout).await,
+            },
             Self::ToolBashPersistent => {
                 crate::tool_bash::mount(
                     worker,
@@ -294,7 +321,7 @@ impl DshHost {
     }
 
     /// Start a component with an explicit validated worker mount config.
-    /// `persistent-bash`, `web-fetch-http` and `tool-todo` support configured mounts in this slice.
+    /// `tool-fs`, `persistent-bash`, `web-fetch-http` and `tool-todo` support configured mounts in this slice.
     pub async fn start_component_configured(
         root: impl AsRef<Path>,
         plugin_spec: WorkerSpec,
@@ -302,12 +329,13 @@ impl DshHost {
         component: SplitComponent,
         config: Value,
     ) -> DshResult<Self> {
-        if component != SplitComponent::ToolBashPersistent
+        if component != SplitComponent::ToolFs
+            && component != SplitComponent::ToolBashPersistent
             && component != SplitComponent::WebFetchHttp
             && component != SplitComponent::ToolTodo
         {
             return Err(
-                "configured mounts are only supported for persistent-bash, web-fetch-http and tool-todo in this slice"
+                "configured mounts are only supported for tool-fs, persistent-bash, web-fetch-http and tool-todo in this slice"
                     .into(),
             );
         }
@@ -370,6 +398,17 @@ impl DshHost {
         component: SplitComponent,
         mount_config: Option<Value>,
     ) -> DshResult<Self> {
+        if mount_config.is_some()
+            && component != SplitComponent::ToolFs
+            && component != SplitComponent::ToolBashPersistent
+            && component != SplitComponent::WebFetchHttp
+            && component != SplitComponent::ToolTodo
+        {
+            return Err(
+                "configured mounts are only supported for tool-fs, persistent-bash, web-fetch-http and tool-todo"
+                    .into(),
+            );
+        }
         let mut host = Self::start_component_unmounted_in_scope(
             root,
             plugin_spec,
@@ -390,7 +429,7 @@ impl DshHost {
         scope: impl Into<String>,
         timeout: Duration,
     ) -> DshResult<Self> {
-        let host = Self::start_component_unmounted_in_scope(
+        let mut host = Self::start_component_unmounted_in_scope(
             root,
             plugin_spec,
             provider_spec,
@@ -399,6 +438,7 @@ impl DshHost {
             timeout,
         )
         .await?;
+        host.mount_config = Some(crate::tool_fs::read_only_tool_fs_config());
         host.mount_plugin().await?;
         host.wait_plugin_active().await?;
         Ok(host)
@@ -455,40 +495,33 @@ impl DshHost {
         let kernel = Arc::new(builder.build());
         let empty = kernel.set_target_async(&scope, Target::default()).await?;
         ensure_mounted(&empty)?;
+        let allowed_routes = allowed_mirror_routes(component);
         let mirror = Arc::new(ServiceMirror::new(
             interop.clone(),
             kernel.clone(),
             scope.clone(),
             plugin.clone(),
             provider.clone(),
+            allowed_routes.clone(),
         ));
         mirror.install_bindings()?;
 
-        for service in MirrorService::ALL {
-            if !component.allows(MirrorDirection::ToA, service)
-                && !component.allows(MirrorDirection::ToB, service)
-            {
-                continue;
-            }
+        for (direction, service) in &allowed_routes {
+            let (consumer, provider) = match direction {
+                MirrorDirection::ToA => (&plugin_id, &provider_id),
+                MirrorDirection::ToB => (&provider_id, &plugin_id),
+            };
             let descriptor = service.descriptor();
-            for (direction, consumer, provider) in [
-                (MirrorDirection::ToA, &plugin_id, &provider_id),
-                (MirrorDirection::ToB, &provider_id, &plugin_id),
-            ] {
-                if !component.allows(direction, service) {
-                    continue;
-                }
-                interop.bind(
-                    consumer.clone(),
-                    provider.clone(),
-                    interop_contract(descriptor),
-                    Arc::new(KernelInvoker::new(
-                        kernel.clone(),
-                        mirror.scope(direction),
-                        descriptor,
-                    )),
-                )?;
-            }
+            interop.bind(
+                consumer.clone(),
+                provider.clone(),
+                interop_contract(descriptor),
+                Arc::new(KernelInvoker::new(
+                    kernel.clone(),
+                    mirror.scope(*direction),
+                    descriptor,
+                )),
+            )?;
         }
         interop.bind_remote(
             provider_id.clone(),
@@ -934,6 +967,46 @@ mod tests {
         ] {
             assert!(!component.allows(MirrorDirection::ToA, MirrorService::ToolsLookup));
             assert!(!component.allows(MirrorDirection::ToB, MirrorService::ToolsLookup));
+        }
+    }
+
+    #[test]
+    fn tool_fs_authorization_includes_mutation_stream_and_image_services_only_to_a() {
+        for service in [
+            MirrorService::Fs,
+            MirrorService::FsMutations,
+            MirrorService::FsEvents,
+            MirrorService::FsStream,
+            MirrorService::FsBytes,
+            MirrorService::Attachments,
+            MirrorService::Llm,
+            MirrorService::Tools,
+            MirrorService::SystemPrompt,
+            MirrorService::WorkingDirectory,
+        ] {
+            assert!(SplitComponent::ToolFs.allows(MirrorDirection::ToA, service));
+            assert!(!SplitComponent::ToolFs.allows(MirrorDirection::ToB, service));
+        }
+        for service in [
+            MirrorService::FsMutations,
+            MirrorService::FsEvents,
+            MirrorService::FsStream,
+            MirrorService::FsBytes,
+            MirrorService::Attachments,
+            MirrorService::Llm,
+        ] {
+            for component in [
+                SplitComponent::ToolBashPersistent,
+                SplitComponent::FsLocal,
+                SplitComponent::ToolRegistryNative,
+                SplitComponent::ToolRegistryNativeWeb,
+                SplitComponent::ToolSchedule,
+                SplitComponent::WebFetchHttp,
+                SplitComponent::ToolTodo,
+            ] {
+                assert!(!component.allows(MirrorDirection::ToA, service));
+                assert!(!component.allows(MirrorDirection::ToB, service));
+            }
         }
     }
 }

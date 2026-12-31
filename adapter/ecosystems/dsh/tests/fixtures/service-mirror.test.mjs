@@ -27,6 +27,7 @@ const FS_DESCRIPTOR = {
     { name: 'stat', sync: false },
     { name: 'readText', sync: false },
     { name: 'processPath', sync: true },
+    { name: 'lstat', sync: false },
   ],
 };
 const TOOLS_DESCRIPTOR = {
@@ -38,6 +39,41 @@ const TOOLS_LOOKUP_DESCRIPTOR = {
   service: 'dsh.tools.lookup',
   version: 1,
   methods: [{ name: 'get', sync: true }],
+};
+const FS_MUTATIONS_DESCRIPTOR = {
+  service: 'dsh.fs.mutations',
+  version: 1,
+  methods: [
+    { name: 'writeText', sync: false },
+    { name: 'editText', sync: false },
+    { name: 'patchText', sync: false },
+    { name: 'deleteFile', sync: false },
+    { name: 'moveFile', sync: false },
+  ],
+};
+const FS_EVENTS_DESCRIPTOR = {
+  service: 'dsh.fs.events',
+  version: 1,
+  methods: [
+    { name: 'observed', sync: true },
+    { name: 'writeIntent', sync: false },
+    { name: 'editIntent', sync: false },
+    { name: 'deleteIntent', sync: false },
+  ],
+};
+const FS_STREAM_DESCRIPTOR = {
+  service: 'dsh.fs.stream',
+  version: 1,
+  methods: [
+    { name: 'streamText', sync: false },
+    { name: 'next', sync: false },
+    { name: 'close', sync: false },
+  ],
+};
+const FS_BYTES_DESCRIPTOR = {
+  service: 'dsh.fs.bytes',
+  version: 1,
+  methods: [{ name: 'readBytes', sync: false }],
 };
 const TOOLS_ROOT_DESCRIPTOR = {
   service: 'dsh.tools.root',
@@ -227,7 +263,13 @@ test('flush gates reports and real fs-local drives native snapshots', TEST_OPTIO
 
   await controller('mount')({ cwd: process.cwd() });
   await mirror.flush();
-  assert.deepEqual(lastServices(reports), [FS_DESCRIPTOR]);
+  assert.deepEqual(lastServices(reports), [
+    FS_DESCRIPTOR,
+    FS_MUTATIONS_DESCRIPTOR,
+    FS_EVENTS_DESCRIPTOR,
+    FS_STREAM_DESCRIPTOR,
+    FS_BYTES_DESCRIPTOR,
+  ]);
   assert.equal(mirror.describe().controller.state, 'mounted');
 
   await controller('unmount')();

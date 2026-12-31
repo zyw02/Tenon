@@ -14,7 +14,7 @@ const COMPONENT_MODULES = Object.freeze({
   'tool-todo': '@deepseek-ai/dsh-tool-todo',
 });
 const COMPONENT_SERVICES = Object.freeze({
-  'tool-fs': ['dsh.fs', 'dsh.tools', 'dsh.systemPrompt', 'dsh.workingDirectory'],
+  'tool-fs': ['dsh.fs', 'dsh.fs.mutations', 'dsh.tools', 'dsh.systemPrompt', 'dsh.workingDirectory', 'dsh.fs.events', 'dsh.fs.stream', 'dsh.fs.bytes', 'dsh.attachments', 'dsh.llm'],
   'persistent-bash': ['dsh.tools', 'dsh.terminals', 'dsh.workingDirectory'],
   filesystem: [],
   'tool-registry-native': ['dsh.tools.root'],
@@ -31,16 +31,49 @@ const COMPONENT_EXPORTS = Object.freeze({
       { name: 'stat', sync: false },
       { name: 'readText', sync: false },
       { name: 'processPath', sync: true },
+      { name: 'lstat', sync: false },
     ],
   }],
 });
-const READ_ONLY_CONFIG = Object.freeze({
+const TOOL_FS_DEFAULT_CONFIG = Object.freeze({
   read: true,
   readImage: false,
-  write: false,
-  edit: false,
-  applyPatch: false,
+  write: true,
+  edit: true,
+  applyPatch: true,
 });
+
+export function toolFsConfig(supplied) {
+  if (supplied === undefined) return { ...TOOL_FS_DEFAULT_CONFIG };
+  if (!isPlainObject(supplied)) throw invalidRequest('tool-fs config must be a plain object');
+  const booleanFields = ['read', 'readImage', 'write', 'edit', 'applyPatch'];
+  const integerFields = ['readLimit', 'readMaxLineLength', 'readMaxBytes', 'readStreamMinSize'];
+  const allowed = new Set([...booleanFields, ...integerFields]);
+  for (const key of Object.keys(supplied)) {
+    if (!allowed.has(key)) throw invalidRequest(`unsupported tool-fs config field: ${key}`);
+  }
+  const result = {
+    read: supplied.read === undefined ? TOOL_FS_DEFAULT_CONFIG.read : supplied.read,
+    readImage: supplied.readImage === undefined ? TOOL_FS_DEFAULT_CONFIG.readImage : supplied.readImage,
+    write: supplied.write === undefined ? TOOL_FS_DEFAULT_CONFIG.write : supplied.write,
+    edit: supplied.edit === undefined ? TOOL_FS_DEFAULT_CONFIG.edit : supplied.edit,
+    applyPatch: supplied.applyPatch === undefined ? undefined : supplied.applyPatch,
+  };
+  for (const field of booleanFields) {
+    if (result[field] !== undefined && typeof result[field] !== 'boolean') {
+      throw invalidRequest(`tool-fs ${field} must be a boolean`);
+    }
+  }
+  if (result.applyPatch === undefined) result.applyPatch = result.edit;
+  for (const field of integerFields) {
+    if (supplied[field] === undefined) continue;
+    if (!Number.isSafeInteger(supplied[field]) || supplied[field] < 1) {
+      throw invalidRequest(`tool-fs ${field} must be a positive safe integer`);
+    }
+    result[field] = supplied[field];
+  }
+  return result;
+}
 const PERSISTENT_BASH_CONFIG = Object.freeze({
   backendType: 'shell',
   timeoutMs: 300_000,
@@ -201,6 +234,7 @@ function webFetchHttpConfig(supplied) {
 }
 
 function componentConfig(instance, supplied) {
+  if (instance === 'tool-fs') return toolFsConfig(supplied);
   if (instance === 'web-fetch-http') return webFetchHttpConfig(supplied);
   if (instance === 'persistent-bash') return persistentBashConfig(supplied);
   if (instance === 'tool-todo') return toolTodoConfig(supplied);
@@ -211,7 +245,6 @@ function componentConfig(instance, supplied) {
     return registryConfigOverride(supplied);
   }
   switch (instance) {
-    case 'tool-fs': return READ_ONLY_CONFIG;
     case 'persistent-bash': return PERSISTENT_BASH_CONFIG;
     case 'tool-registry-native': return TOOL_REGISTRY_CONFIG;
     case 'tool-schedule': return TOOL_SCHEDULE_CONFIG;

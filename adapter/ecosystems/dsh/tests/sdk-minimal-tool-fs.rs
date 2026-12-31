@@ -11,8 +11,8 @@ use std::{
 use common::{SdkClient, TestResult, assistant_text, tool_events};
 use serde_json::{Value, json};
 use unified_adapter_dsh::{
-    DshFsService, DshHost, ProviderWorkerOptions, default_dsh_root, mirror::MirrorDirection,
-    plugin_worker_spec, provider_worker_spec,
+    DshFsService, DshHost, ProviderWorkerOptions, SplitComponent, default_dsh_root,
+    mirror::MirrorDirection, plugin_worker_spec, provider_worker_spec,
 };
 use unified_adapter_interop::CallOptions;
 
@@ -33,6 +33,31 @@ fn node_24() -> PathBuf {
     } else {
         "node".into()
     }
+}
+
+fn read_only_config() -> Value {
+    json!({
+        "read": true,
+        "readImage": false,
+        "write": false,
+        "edit": false,
+        "applyPatch": false,
+    })
+}
+
+async fn start_read_only(
+    root: &Path,
+    plugin: unified_adapter_interop::WorkerSpec,
+    provider: unified_adapter_interop::WorkerSpec,
+) -> TestResult<DshHost> {
+    DshHost::start_component_configured(
+        root,
+        plugin,
+        provider,
+        SplitComponent::ToolFs,
+        read_only_config(),
+    )
+    .await
 }
 
 fn generate_native_overlay(directory: &Path) -> TestResult<PathBuf> {
@@ -194,7 +219,7 @@ async fn scripted_read_failure_restart_and_cleanup() -> TestResult<()> {
         stop_before_read.display().to_string(),
     );
 
-    let host = match DshHost::start(
+    let host = match start_read_only(
         &interop_root,
         plugin_worker_spec(&node, &worker_script, &work, &dsh_root),
         provider_spec,
@@ -252,7 +277,13 @@ async fn scripted_read_failure_restart_and_cleanup() -> TestResult<()> {
     assert_eq!(
         services,
         [
+            "dsh.attachments",
             "dsh.fs",
+            "dsh.fs.bytes",
+            "dsh.fs.events",
+            "dsh.fs.mutations",
+            "dsh.fs.stream",
+            "dsh.llm",
             "dsh.systemPrompt",
             "dsh.tools",
             "dsh.workingDirectory"
@@ -302,8 +333,7 @@ async fn scripted_read_failure_restart_and_cleanup() -> TestResult<()> {
         json!(marker.canonicalize()?.display().to_string())
     );
 
-    // Neither an undeclared method on a known service nor a generic forwarding
-    // slot is authorized by the four strict bindings.
+    // Undeclared methods and read-only dsh.fs mutations are outside its contracts.
     let error = sdk_call(
         &plugin_handle,
         "dsh.fs",
@@ -494,7 +524,7 @@ async fn disposal_failure_remains_observable_and_does_not_fake_cleanup() -> Test
         "AIOS_DSH_TEST_DISPOSE_ERROR".into(),
         dispose_error.display().to_string(),
     );
-    let host = DshHost::start(
+    let host = start_read_only(
         &interop_root,
         plugin_worker_spec(&node, &worker_script, &work, &dsh_root),
         provider,
@@ -576,7 +606,7 @@ async fn caller_close_failure_is_retryable() -> TestResult<()> {
         "AIOS_DSH_TEST_DISPOSE_ERROR".into(),
         dispose_error.display().to_string(),
     );
-    let host = DshHost::start(
+    let host = start_read_only(
         &interop_root,
         plugin_worker_spec(&node, &worker_script, &work, &dsh_root),
         provider,
@@ -1144,7 +1174,7 @@ async fn real_deepseek_native_and_split_read() -> TestResult<()> {
     provider
         .env
         .insert("DEEPSEEK_API_KEY".into(), api_key.clone());
-    let host = DshHost::start(
+    let host = start_read_only(
         &interop_root,
         plugin_worker_spec(&node, &manifest_path("node/worker.mjs"), &work, &dsh_root),
         provider,

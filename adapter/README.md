@@ -136,6 +136,49 @@ it only in A. The complete remaining Web host and preset stay native in B.
 Assertions require `profile=web`, active `webApp`/`webServer`, the standard
 preset, and other preset tools alongside exactly one `read` tool.
 
+The `sdk-minimal-tool-fs-mutations` integration adds text write/edit/apply_patch
+with official `fs-observation-policy` mounted on both sides. A dedicated
+`dsh.fs.mutations` contract exposes the five mutation methods only to ToolFs;
+reverse fs-local and other fs consumers keep their read-only contract
+and denial tests. The synthetic `dsh.fs.events` seam forwards active
+`ctx.emit`/`ctx.waterfall` operations without duplicating them, preserving
+observed/intent ordering, original ToolExecution identity, stale-version and
+patch-mismatch behavior, synchronous observer failures, and exact `undefined`
+intent results when no policy applies. Add/update/delete/move, bare no-policy
+writes and patch, disposer retry, reference baselines and process cleanup are
+covered. Large streaming reads, images/attachments, sandbox escalation and
+preset-scoped migration remain separate phases.
+
+The `sdk-minimal-tool-fs-stream` integration adds `dsh.fs.stream` with explicit
+open/next/close stream sessions. B pulls real decoded chunks from the native
+iterator; A exposes a local async iterator rather than buffering the whole
+file. Cross-chunk UTF-8, the default 10 MiB threshold, read windows/caps,
+binary/absent errors, early `return`/`throw`, mid-stream cancellation,
+provider unload, B stop/restart and mirror close/retry are covered. Stream
+close works from tracked ids even after native fs withdrawal, and direct
+signals live through the whole consumption period. Attachments and images
+remain outside this phase.
+
+The `sdk-minimal-tool-fs-image` integration completes `read_image`. Base64 is
+used only at the adapter boundary: A receives a pure `Uint8Array`, while B's
+native attachment store persists the real bytes and returns the actual
+`ImageAttachmentRef`. `dsh.attachments.imageLimits` is a frozen synchronous
+projection, `saveImage` converts back to bytes on B, and
+`dsh.llm.resolveModelInfo` supplies `inputModalities` for the native route
+gate. Tests cover PNG/JPEG/WebP/GIF magic and extension handling, caps,
+missing files, non-image models, missing attachments, synchronous
+`session.requestHeader`, duplicate reads, B store integrity, restart and
+unmount. The real DeepSeek native and split/restarted cases are opt-in and were
+not rerun during this PR extraction. Confining sandbox escalation and remote
+execution hosts are not claimed.
+
+Two known event boundaries are inherited from the reference lineage and kept
+explicit: a missing fs actor crosses the wire as `null` (the codec's default
+`undefined -> null`), so a B listener distinguishing `actor === undefined`
+would diverge from native, and if the A side dies mid-stream, B keeps its open
+iterators until the adapter lifecycle stops B; both cases are bounded and the
+latter self-heals on mirror close.
+
 The `web-tool-registry-native` integration splits only the unfiltered Web
 root registry. Native B runs the official Web profile with the root row
 enabled; split B disables only that root and A mounts the original
@@ -257,6 +300,12 @@ cargo test --manifest-path adapter/ecosystems/dsh/Cargo.toml \
 cargo test --manifest-path adapter/ecosystems/dsh/Cargo.toml \
   --test sdk-minimal-read-image real_deepseek_native_read_image -- --ignored
 cargo test --manifest-path adapter/ecosystems/dsh/Cargo.toml \
+  --test sdk-minimal-read-image real_deepseek_native_split_and_restarted_read_image -- --ignored
+cargo test --manifest-path adapter/ecosystems/dsh/Cargo.toml \
+  --test sdk-minimal-tool-fs-mutations real_deepseek_native_split_and_restarted_text_mutations -- --ignored
+cargo test --manifest-path adapter/ecosystems/dsh/Cargo.toml \
+  --test sdk-minimal-tool-fs-stream real_deepseek_large_file_read_uses_stream_text -- --ignored
+cargo test --manifest-path adapter/ecosystems/dsh/Cargo.toml \
   --test web-tool-fs real_deepseek_web_native_and_split_read -- --ignored
 cargo test --manifest-path adapter/ecosystems/dsh/Cargo.toml \
   --test web-tool-bash real_deepseek_web_native_and_split_bash -- --ignored
@@ -322,8 +371,9 @@ OpenClaw or Claude Code plugin-system compatibility.
 
 ## M0 scope limit
 
-The M0 baseline supports the **sdk-minimal read-only tool-fs path and the
-small generic call/reference/process skeleton** described above. The selected
+The baseline supports the **sdk-minimal tool-fs text read, text mutations,
+streamText large-file read, and read_image split paths plus the small generic
+call/reference/process skeleton** described above. The selected
 **persistent-bash**, reverse **fs-local read**, and allow-filtered
 **tool-registry-native** extensions are additionally verified. The official
 Web (`dsh-base` + `dsh-web-app`) profile also has native/split/restart evidence
@@ -334,7 +384,7 @@ root **tool-todo** with native projection/reminder behavior. This is not a
 claim that every sdk-minimal or Web component can already be split. The
 implementation does not claim:
 
-- every DSH service, large streaming reads, images, mutation tools, general
+- every DSH service, sandbox escalation/execution-host confinement, general
   events, or all hook modes;
 - Web browser RPC/UI compatibility, splitting `tool-web` itself, general preset
   relocation, or any Web component beyond the documented root-registered text

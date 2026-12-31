@@ -8,9 +8,11 @@ use serde_json::{Value, json};
 use unified_adapter_interop::{BoxFuture, ContractInvoker, InteropError, RoutedCall};
 
 use crate::contracts::{
-    ContractDescriptor, DshAgentPreStepService, DshFsService, DshScheduleService,
-    DshSessionProjectionsService, DshSystemPromptService, DshTerminalsService, DshToolRootService,
-    DshToolsLookupService, DshToolsService, DshWebService, DshWorkingDirectoryService,
+    ContractDescriptor, DshAgentPreStepService, DshAttachmentsService, DshFsBytesService,
+    DshFsEventsService, DshFsMutationsService, DshFsService, DshFsStreamService, DshLlmService,
+    DshScheduleService, DshSessionProjectionsService, DshSystemPromptService, DshTerminalsService,
+    DshToolRootService, DshToolsLookupService, DshToolsService, DshWebService,
+    DshWorkingDirectoryService,
 };
 
 /// One service-specific invoker. There is no operation that accepts an
@@ -207,6 +209,251 @@ impl ContractInvoker for KernelInvoker {
                         .await
                         .map_err(component)?;
                     Ok(Value::String(path))
+                }
+                ("dsh.fs", "lstat") => {
+                    let path = serde_json::from_value(required(&arguments, 0)?)
+                        .map_err(|error| failure("invalid_request", error.to_string()))?;
+                    let options = optional(&arguments, 1).unwrap_or_else(|| json!({}));
+                    let signal = optional(&arguments, 2);
+                    let service = kernel.service::<DshFsService>(&scope).ok_or_else(|| {
+                        failure("dependency_unavailable", "dsh.fs is not assembled")
+                    })?;
+                    DshFsService::bind(&service)
+                        .lstat(path, options, signal)
+                        .await
+                        .map_err(component)
+                }
+                ("dsh.fs.mutations", "writeText") => {
+                    let target = required(&arguments, 0)?;
+                    let content = serde_json::from_value(required(&arguments, 1)?)
+                        .map_err(|error| failure("invalid_request", error.to_string()))?;
+                    let expected = optional(&arguments, 2);
+                    let signal = optional(&arguments, 3);
+                    let sandbox_policy = optional(&arguments, 4);
+                    let service =
+                        kernel
+                            .service::<DshFsMutationsService>(&scope)
+                            .ok_or_else(|| {
+                                failure(
+                                    "dependency_unavailable",
+                                    "dsh.fs.mutations is not assembled",
+                                )
+                            })?;
+                    DshFsMutationsService::bind(&service)
+                        .write_text(target, content, expected, signal, sandbox_policy)
+                        .await
+                        .map_err(component)
+                }
+                ("dsh.fs.mutations", "editText") => {
+                    let target = required(&arguments, 0)?;
+                    let edit = required(&arguments, 1)?;
+                    let expected = optional(&arguments, 2);
+                    let signal = optional(&arguments, 3);
+                    let sandbox_policy = optional(&arguments, 4);
+                    let service =
+                        kernel
+                            .service::<DshFsMutationsService>(&scope)
+                            .ok_or_else(|| {
+                                failure(
+                                    "dependency_unavailable",
+                                    "dsh.fs.mutations is not assembled",
+                                )
+                            })?;
+                    DshFsMutationsService::bind(&service)
+                        .edit_text(target, edit, expected, signal, sandbox_policy)
+                        .await
+                        .map_err(component)
+                }
+                ("dsh.fs.mutations", "patchText") => {
+                    let target = required(&arguments, 0)?;
+                    let hunks = required(&arguments, 1)?;
+                    let expected = optional(&arguments, 2);
+                    let signal = optional(&arguments, 3);
+                    let sandbox_policy = optional(&arguments, 4);
+                    let service =
+                        kernel
+                            .service::<DshFsMutationsService>(&scope)
+                            .ok_or_else(|| {
+                                failure(
+                                    "dependency_unavailable",
+                                    "dsh.fs.mutations is not assembled",
+                                )
+                            })?;
+                    DshFsMutationsService::bind(&service)
+                        .patch_text(target, hunks, expected, signal, sandbox_policy)
+                        .await
+                        .map_err(component)
+                }
+                ("dsh.fs.mutations", "deleteFile") => {
+                    let target = required(&arguments, 0)?;
+                    let expected = optional(&arguments, 1);
+                    let signal = optional(&arguments, 2);
+                    let sandbox_policy = optional(&arguments, 3);
+                    let service =
+                        kernel
+                            .service::<DshFsMutationsService>(&scope)
+                            .ok_or_else(|| {
+                                failure(
+                                    "dependency_unavailable",
+                                    "dsh.fs.mutations is not assembled",
+                                )
+                            })?;
+                    DshFsMutationsService::bind(&service)
+                        .delete_file(target, expected, signal, sandbox_policy)
+                        .await
+                        .map_err(component)
+                }
+                ("dsh.fs.mutations", "moveFile") => {
+                    let source = required(&arguments, 0)?;
+                    let destination = required(&arguments, 1)?;
+                    let options = optional(&arguments, 2).unwrap_or_else(|| json!({}));
+                    let signal = optional(&arguments, 3);
+                    let sandbox_policy = optional(&arguments, 4);
+                    let service =
+                        kernel
+                            .service::<DshFsMutationsService>(&scope)
+                            .ok_or_else(|| {
+                                failure(
+                                    "dependency_unavailable",
+                                    "dsh.fs.mutations is not assembled",
+                                )
+                            })?;
+                    DshFsMutationsService::bind(&service)
+                        .move_file(source, destination, options, signal, sandbox_policy)
+                        .await
+                        .map_err(component)
+                }
+                (
+                    "dsh.fs.events",
+                    method @ ("observed" | "writeIntent" | "editIntent" | "deleteIntent"),
+                ) => {
+                    let target = required(&arguments, 0)?;
+                    let service =
+                        kernel
+                            .service::<DshFsEventsService>(&scope)
+                            .ok_or_else(|| {
+                                failure("dependency_unavailable", "dsh.fs.events is not assembled")
+                            })?;
+                    let service = DshFsEventsService::bind(&service);
+                    if method == "observed" {
+                        let observation = required(&arguments, 1)?;
+                        service
+                            .observed(target, observation, optional(&arguments, 2))
+                            .await
+                    } else {
+                        let actor = optional(&arguments, 1);
+                        let next = required(&arguments, 2)?;
+                        match method {
+                            "writeIntent" => service.write_intent(target, actor, next).await,
+                            "editIntent" => service.edit_intent(target, actor, next).await,
+                            _ => service.delete_intent(target, actor, next).await,
+                        }
+                    }
+                    .map_err(component)
+                }
+                ("dsh.fs.stream", "streamText") => {
+                    let target = required(&arguments, 0)?;
+                    let signal = optional(&arguments, 1);
+                    let service =
+                        kernel
+                            .service::<DshFsStreamService>(&scope)
+                            .ok_or_else(|| {
+                                failure("dependency_unavailable", "dsh.fs.stream is not assembled")
+                            })?;
+                    DshFsStreamService::bind(&service)
+                        .stream_text(target, signal)
+                        .await
+                        .map_err(component)
+                }
+                ("dsh.fs.stream", "next") => {
+                    let id = serde_json::from_value(required(&arguments, 0)?)
+                        .map_err(|error| failure("invalid_request", error.to_string()))?;
+                    let service =
+                        kernel
+                            .service::<DshFsStreamService>(&scope)
+                            .ok_or_else(|| {
+                                failure("dependency_unavailable", "dsh.fs.stream is not assembled")
+                            })?;
+                    DshFsStreamService::bind(&service)
+                        .next(id)
+                        .await
+                        .map_err(component)
+                }
+                ("dsh.fs.stream", "close") => {
+                    let id = serde_json::from_value(required(&arguments, 0)?)
+                        .map_err(|error| failure("invalid_request", error.to_string()))?;
+                    let service =
+                        kernel
+                            .service::<DshFsStreamService>(&scope)
+                            .ok_or_else(|| {
+                                failure("dependency_unavailable", "dsh.fs.stream is not assembled")
+                            })?;
+                    DshFsStreamService::bind(&service)
+                        .close(id)
+                        .await
+                        .map_err(component)
+                }
+                ("dsh.fs.bytes", "readBytes") => {
+                    let target = required(&arguments, 0)?;
+                    let signal = optional(&arguments, 1);
+                    let max_bytes: u64 = serde_json::from_value(required(&arguments, 2)?)
+                        .map_err(|error| failure("invalid_request", error.to_string()))?;
+                    if max_bytes == 0 {
+                        return Err(failure("invalid_request", "maxBytes must be positive"));
+                    }
+                    let service = kernel.service::<DshFsBytesService>(&scope).ok_or_else(|| {
+                        failure("dependency_unavailable", "dsh.fs.bytes is not assembled")
+                    })?;
+                    let encoded = DshFsBytesService::bind(&service)
+                        .read_bytes(target, signal, max_bytes)
+                        .await
+                        .map_err(component)?;
+                    Ok(Value::String(encoded))
+                }
+                ("dsh.attachments", "imageLimits") => {
+                    let service =
+                        kernel
+                            .service::<DshAttachmentsService>(&scope)
+                            .ok_or_else(|| {
+                                failure(
+                                    "dependency_unavailable",
+                                    "dsh.attachments is not assembled",
+                                )
+                            })?;
+                    DshAttachmentsService::bind(&service)
+                        .image_limits()
+                        .await
+                        .map_err(component)
+                }
+                ("dsh.attachments", "saveImage") => {
+                    let input = required(&arguments, 0)?;
+                    let service =
+                        kernel
+                            .service::<DshAttachmentsService>(&scope)
+                            .ok_or_else(|| {
+                                failure(
+                                    "dependency_unavailable",
+                                    "dsh.attachments is not assembled",
+                                )
+                            })?;
+                    DshAttachmentsService::bind(&service)
+                        .save_image(input)
+                        .await
+                        .map_err(component)
+                }
+                ("dsh.llm", "resolveModelInfo") => {
+                    let provider: String = serde_json::from_value(required(&arguments, 0)?)
+                        .map_err(|error| failure("invalid_request", error.to_string()))?;
+                    let model: String = serde_json::from_value(required(&arguments, 1)?)
+                        .map_err(|error| failure("invalid_request", error.to_string()))?;
+                    let signal = optional(&arguments, 2);
+                    let service = kernel.service::<DshLlmService>(&scope).ok_or_else(|| {
+                        failure("dependency_unavailable", "dsh.llm is not assembled")
+                    })?;
+                    DshLlmService::bind(&service)
+                        .resolve_model_info(provider, model, signal)
+                        .await
+                        .map_err(component)
                 }
                 ("dsh.tools", "register") => {
                     let tool = required(&arguments, 0)?;

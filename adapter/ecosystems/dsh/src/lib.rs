@@ -18,9 +18,11 @@ mod tool_web_fetch;
 
 pub use contracts::{
     DirectToolRegistration, DirectToolRegistrationService, DshAgentPreStep, DshAgentPreStepService,
-    DshFs, DshFsService, DshSchedule, DshScheduleService, DshSessionProjections,
-    DshSessionProjectionsService, DshSystemPrompt, DshSystemPromptService, DshTerminals,
-    DshTerminalsService, DshToolRoot, DshToolRootService, DshTools, DshToolsLookup,
+    DshAttachments, DshAttachmentsService, DshFs, DshFsBytes, DshFsBytesService, DshFsEvents,
+    DshFsEventsService, DshFsMutations, DshFsMutationsService, DshFsService, DshFsStream,
+    DshFsStreamService, DshLlm, DshLlmService, DshSchedule, DshScheduleService,
+    DshSessionProjections, DshSessionProjectionsService, DshSystemPrompt, DshSystemPromptService,
+    DshTerminals, DshTerminalsService, DshToolRoot, DshToolRootService, DshTools, DshToolsLookup,
     DshToolsLookupService, DshToolsService, DshWeb, DshWebService, DshWorkingDirectory,
     DshWorkingDirectoryService,
 };
@@ -39,7 +41,10 @@ pub use tool_bash::{
     DEFAULT_TOOL_BASH_DESCRIPTION, TOOL_BASH_MOUNT_ID, default_tool_bash_config,
     tool_bash_mount_payload, tool_bash_mount_payload_with_config,
 };
-pub use tool_fs::{TOOL_FS_MOUNT_ID, tool_fs_mount_payload, worker_lifecycle_contract};
+pub use tool_fs::{
+    TOOL_FS_MOUNT_ID, default_tool_fs_config, tool_fs_mount_payload,
+    tool_fs_mount_payload_with_config, worker_lifecycle_contract,
+};
 pub use tool_registry::{
     TOOL_REGISTRY_MOUNT_ID, tool_registry_mount_payload, tool_registry_web_mount_payload,
 };

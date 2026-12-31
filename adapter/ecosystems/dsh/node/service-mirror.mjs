@@ -1,4 +1,4 @@
-import { appendFileSync, existsSync, unlinkSync } from 'node:fs';
+import { appendFileSync, existsSync, unlinkSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
@@ -14,10 +14,52 @@ import { isSyncToolCallback, toolRootValueSync } from './tool-root-sync.mjs';
 
 const VERSION = '1';
 const REMOTE_PROXY = Symbol('aios.dsh.remoteProxy');
+const FS_METHOD_SPECS = [['resolve', false], ['stat', false], ['readText', false], ['processPath', true], ['lstat', false]];
+const FS_MUTATION_SPECS = [['writeText', false], ['editText', false], ['patchText', false], ['deleteFile', false], ['moveFile', false]];
+const FS_ALL_METHOD_SPECS = [...FS_METHOD_SPECS, ...FS_MUTATION_SPECS];
+const FS_STREAM_SPECS = [['streamText', false], ['next', false], ['close', false]];
+const FS_NATIVE_STREAM_METHOD_SPECS = [...FS_METHOD_SPECS, ['streamText', false]];
+const FS_EVENT_PRESERVE_UNDEFINED_METHODS = Object.freeze(['observed', 'writeIntent', 'editIntent', 'deleteIntent']);
+const FS_INTENT_METHODS = Object.freeze({
+  'fs/write-intent': 'writeIntent',
+  'fs/edit-intent': 'editIntent',
+  'fs/delete-intent': 'deleteIntent',
+});
+
 const SERVICE_SPECS = Object.freeze({
   'dsh.fs': {
     property: 'fs',
-    methods: [['resolve', false], ['stat', false], ['readText', false], ['processPath', true]],
+    methods: FS_METHOD_SPECS,
+  },
+  'dsh.fs.mutations': {
+    property: 'fs',
+    methods: FS_MUTATION_SPECS,
+    nativeMethods: FS_ALL_METHOD_SPECS,
+  },
+  'dsh.fs.events': {
+    property: 'fs',
+    methods: [['observed', true], ['writeIntent', false], ['editIntent', false], ['deleteIntent', false]],
+    nativeMethods: FS_ALL_METHOD_SPECS,
+  },
+  'dsh.fs.stream': {
+    property: 'fs',
+    methods: FS_STREAM_SPECS,
+    proxyMethods: [['streamText', false]],
+    nativeMethods: FS_NATIVE_STREAM_METHOD_SPECS,
+  },
+  'dsh.fs.bytes': {
+    property: 'fs',
+    methods: [['readBytes', false]],
+    nativeMethods: [...FS_NATIVE_STREAM_METHOD_SPECS, ['readBytes', false]],
+  },
+  'dsh.attachments': {
+    property: 'attachments',
+    methods: [['imageLimits', true], ['saveImage', false]],
+    proxyMethods: [['saveImage', false]],
+  },
+  'dsh.llm': {
+    property: 'llm',
+    methods: [['resolveModelInfo', false]],
   },
   'dsh.tools': {
     property: 'tools',
@@ -125,6 +167,27 @@ function validateDescriptors(services) {
     seen.add(actual.service);
     return expected;
   });
+}
+
+function keepsFsEventUndefined(service, method) {
+  return service === 'dsh.fs.events' && FS_EVENT_PRESERVE_UNDEFINED_METHODS.includes(method);
+}
+
+function nativeSurfaceReady(service, spec, target) {
+  const methods = spec.nativeMethods ?? spec.methods;
+  return methods.every(([method]) => service === 'dsh.attachments' && method === 'imageLimits'
+    ? Boolean(target.imageLimits && typeof target.imageLimits === 'object' && Array.isArray(target.imageLimits.mediaTypes))
+    : typeof target[method] === 'function');
+}
+
+function saveImageInputForWire(input) {
+  if (!input || typeof input !== 'object' || Array.isArray(input) || !(input.data instanceof Uint8Array)) {
+    throw invalidRequest('dsh.attachments.saveImage requires Uint8Array data');
+  }
+  return {
+    ...input,
+    data: Buffer.from(input.data.buffer, input.data.byteOffset, input.data.byteLength).toString('base64'),
+  };
 }
 
 function freshenRegistrationValue(value, seenObjects = new WeakMap(), seenFunctions = new WeakMap()) {
@@ -372,6 +435,9 @@ function valueSync(path, value) {
     return semantic.length === 1 && semantic[0] === 'stateOf' && typeof value === 'function';
   }
   if (service === 'dsh.agent.preStep' && method === 'subscribe') return false;
+  // Intent continuations are remote callbacks invoked asynchronously by B's
+  // native waterfall; never mark them as synchronous local callbacks.
+  if (service === 'dsh.fs.events') return false;
   return service === 'dsh.systemPrompt' && method === 'section'
     && semantic.length === 1 && semantic[0] === 'text';
 }
@@ -534,6 +600,7 @@ export function createScheduleContextReferencePolicy({
   const AGENT_METHOD_ALLOWLIST = new Set([
     'session.append',
     'session.eventAt',
+    'session.requestHeader',
     'signal.throwIfAborted',
   ]);
 
@@ -625,9 +692,15 @@ export function createScheduleContextReferencePolicy({
 
 
 function signalArgument(service, method, args) {
-  if (service === 'dsh.fs') {
+  if (service === 'dsh.fs.stream' && method === 'streamText') return args[1];
+  if (service === 'dsh.fs.bytes' && method === 'readBytes') return args[1];
+  if (service === 'dsh.llm' && method === 'resolveModelInfo') return args[2];
+  if (service === 'dsh.fs' || service === 'dsh.fs.mutations') {
     if (method === 'resolve') return args[1]?.signal;
     if (method === 'stat' || method === 'readText') return args[1];
+    if (method === 'lstat') return args[2];
+    if (method === 'writeText' || method === 'editText' || method === 'patchText' || method === 'moveFile') return args[3];
+    if (method === 'deleteFile') return args[2];
   }
   if (service === 'dsh.terminals' && method === 'spawn') return args[2];
   if (service === 'dsh.workingDirectory' && method === 'ensure') return args[1];
@@ -650,9 +723,24 @@ function derivedSignal(service, method, args) {
   }
   const derived = controller.signal;
   const derivedArgs = [...args];
-  if (service === 'dsh.fs') {
+  if (service === 'dsh.fs.stream' && method === 'streamText') {
+    derivedArgs[1] = derived;
+  } else if (service === 'dsh.fs.bytes' && method === 'readBytes') {
+    derivedArgs[1] = derived;
+  } else if (service === 'dsh.llm' && method === 'resolveModelInfo') {
+    derivedArgs[2] = derived;
+  } else if (service === 'dsh.fs' || service === 'dsh.fs.mutations') {
     if (method === 'resolve') derivedArgs[1] = { ...args[1], signal: derived };
     if (method === 'stat' || method === 'readText') derivedArgs[1] = derived;
+    if (method === 'lstat') {
+      // Keep the caller's remote exec.signal out of nested options too: encoding
+      // it inside a tool callback scope would make callback teardown abort and
+      // release a signal owned by B after per-exec cleanup already released it.
+      derivedArgs[1] = { ...(args[1] ?? {}), signal: derived };
+      derivedArgs[2] = derived;
+    }
+    if (method === 'writeText' || method === 'editText' || method === 'patchText' || method === 'moveFile') derivedArgs[3] = derived;
+    if (method === 'deleteFile') derivedArgs[2] = derived;
   } else if (service === 'dsh.terminals' && method === 'spawn') {
     derivedArgs[2] = derived;
   } else if (service === 'dsh.workingDirectory' && method === 'ensure') {
@@ -695,12 +783,13 @@ async function loadDomainErrorRestorer(dshRoot) {
       return undefined;
     }
   };
-  const [FsError, ScheduleInputError, WebError, TerminalError, HarnessError] = await Promise.all([
+  const [FsError, ScheduleInputError, WebError, TerminalError, HarnessError, AttachmentError] = await Promise.all([
     loadClass('@deepseek-ai/dsh-fs', 'FsError'),
     loadClass('@deepseek-ai/dsh-schedule', 'ScheduleInputError'),
     loadClass('@deepseek-ai/dsh-web', 'WebError'),
     loadClass('@deepseek-ai/dsh-terminal', 'TerminalError'),
     loadClass('@deepseek-ai/dsh-error', 'HarnessError'),
+    loadClass('@deepseek-ai/dsh-attachment', 'AttachmentError'),
   ]);
   const constructors = new Map();
   if (FsError) constructors.set('FsError', (message, code) => new FsError(message, code));
@@ -710,6 +799,7 @@ async function loadDomainErrorRestorer(dshRoot) {
   if (WebError) constructors.set('WebError', (message, code) => new WebError(message, code));
   if (TerminalError) constructors.set('TerminalError', (message, code) => new TerminalError(message, code));
   if (HarnessError) constructors.set('HarnessError', (message, code) => new HarnessError(message, code));
+  if (AttachmentError) constructors.set('AttachmentError', (message, code) => new AttachmentError(message, code));
 
   return error => {
     if (error?.code !== 'internal' || typeof error.domainCode !== 'string'
@@ -734,6 +824,23 @@ async function loadDomainErrorRestorer(dshRoot) {
   };
 }
 
+// Named handle methods carry the continuation path into preserveUndefinedMethods;
+// a bare callback reference would invoke with method=null and lose undefined.
+class FsIntentContinuation {
+  constructor(next) {
+    this._next = next;
+  }
+  writeIntent(...args) {
+    return Reflect.apply(this._next, undefined, args);
+  }
+  editIntent(...args) {
+    return Reflect.apply(this._next, undefined, args);
+  }
+  deleteIntent(...args) {
+    return Reflect.apply(this._next, undefined, args);
+  }
+}
+
 export async function createServiceMirror({
   ctx,
   handlers = new Map(),
@@ -753,6 +860,8 @@ export async function createServiceMirror({
   const operationHandles = new Set();
   const settledOperationReleases = new Set();
   const nativeRegistrations = new Set();
+  const liveStreams = new Map();
+  const liveLocalStreams = new Set();
   const projectionRegistrations = new Map();
   const retiredProjectionReady = new Map();
   const callerRegistrations = new Map();
@@ -762,6 +871,9 @@ export async function createServiceMirror({
   const decodeError = await loadDomainErrorRestorer(dshRoot);
   const scopeFacade = await loadScopeFacade(dshRoot);
   const { symbols } = createRequire(resolve(dshRoot, 'package.json'))('@deepseek-ai/cordis');
+  const nativeEventsService = ctx.events;
+  const nativeEmit = nativeEventsService.emit;
+  const nativeWaterfall = nativeEventsService.waterfall;
 
   function nativeAgentPresetsService() {
     const target = ctx.reflect.get('agentPresets');
@@ -803,6 +915,78 @@ export async function createServiceMirror({
     handlers.set(address, handler);
   }
 
+  function authorizedFsEventsProxy() {
+    const current = remoteProxies.get('fs');
+    if (!current?.proxy?.[REMOTE_PROXY]
+      || !current.descriptors.some(item => item.service === 'dsh.fs.events')) {
+      return undefined;
+    }
+    return current.proxy;
+  }
+
+  // Tool-fs dispatches ctx.emit/ctx.waterfall itself. Forward only the four fs
+  // operations to the authorized remote proxy; never also run local dispatch.
+  function wrappedFsEmit(...args) {
+    if (args[0] === 'fs/observed') {
+      const remote = authorizedFsEventsProxy();
+      if (remote) return Reflect.apply(remote.observed, remote, [args[1], args[2], args[3]]);
+    }
+    return Reflect.apply(nativeEmit, nativeEventsService, args);
+  }
+
+  function wrappedFsWaterfall(...args) {
+    const method = Object.hasOwn(FS_INTENT_METHODS, args[0]) ? FS_INTENT_METHODS[args[0]] : undefined;
+    if (method) {
+      const remote = authorizedFsEventsProxy();
+      if (remote) {
+        return Promise.resolve(Reflect.apply(remote[method], remote, [args[1], args[2], args[3]]));
+      }
+    }
+    return Reflect.apply(nativeWaterfall, nativeEventsService, args);
+  }
+
+  const previousOwnEmit = Object.getOwnPropertyDescriptor(ctx, 'emit');
+  const previousOwnWaterfall = Object.getOwnPropertyDescriptor(ctx, 'waterfall');
+  Object.defineProperty(ctx, 'emit', { configurable: true, writable: true, value: wrappedFsEmit });
+  Object.defineProperty(ctx, 'waterfall', { configurable: true, writable: true, value: wrappedFsWaterfall });
+
+  function restoreFsEventSeam() {
+    if (Object.getOwnPropertyDescriptor(ctx, 'emit')?.value === wrappedFsEmit) {
+      if (previousOwnEmit) Object.defineProperty(ctx, 'emit', previousOwnEmit);
+      else delete ctx.emit;
+    }
+    if (Object.getOwnPropertyDescriptor(ctx, 'waterfall')?.value === wrappedFsWaterfall) {
+      if (previousOwnWaterfall) Object.defineProperty(ctx, 'waterfall', previousOwnWaterfall);
+      else delete ctx.waterfall;
+    }
+  }
+
+  async function runFsIntent(method, args, codec) {
+    const eventName = method === 'writeIntent' ? 'fs/write-intent'
+      : method === 'editIntent' ? 'fs/edit-intent' : 'fs/delete-intent';
+    const continuation = args[2];
+    const next = (...nextArgs) => Reflect.apply(continuation[method], continuation, nextArgs);
+    let outcome;
+    let failure;
+    let failed = false;
+    try {
+      outcome = await Reflect.apply(nativeWaterfall, nativeEventsService, [eventName, args[0], args[1], next]);
+    } catch (error) {
+      failed = true;
+      failure = error;
+    }
+    try {
+      await codec.releaseReference(continuation, { includeCallbacks: true });
+    } catch (error) {
+      lastReleaseFailure = {
+        code: error?.code ?? null,
+        message: String(error?.message ?? error),
+      };
+    }
+    if (failed) throw failure;
+    return outcome;
+  }
+
   function nativeTarget(spec) {
     const target = ctx.reflect.get(spec.property);
     if (!target) return undefined;
@@ -817,8 +1001,7 @@ export async function createServiceMirror({
       if (!Object.hasOwn(ctx.reflect.props, spec.property)) continue;
       const target = nativeTarget(spec);
       if (!target) continue;
-      const methods = spec.nativeMethods ?? spec.methods;
-      if (methods.every(([method]) => typeof target[method] === 'function')) {
+      if (nativeSurfaceReady(service, spec, target)) {
         services.push(descriptor(service));
       }
     }
@@ -826,8 +1009,11 @@ export async function createServiceMirror({
   }
 
   function codecFor(service, method, sync) {
-    const sharesToolsCodec = service === 'dsh.agent.preStep' && method === 'subscribe';
-    const address = sharesToolsCodec ? 'dsh.tools.register' : `${service}.${method}`;
+    const sharesToolsCodec = (service === 'dsh.agent.preStep' && method === 'subscribe')
+      || service === 'dsh.fs.events';
+    const address = sharesToolsCodec
+      ? 'dsh.tools.register'
+      : service === 'dsh.fs.stream' ? 'dsh.fs.stream.streamText' : `${service}.${method}`;
     const [baseService, baseMethod] = sharesToolsCodec
       ? ['dsh.tools', 'register']
       : [service, method];
@@ -854,7 +1040,9 @@ export async function createServiceMirror({
           : address === 'dsh.tools.register' || address.startsWith('dsh.terminals.') ? 305_000 : 30_000,
         cleanupSignals: true,
         operationHandles: address === 'dsh.terminals.startSend',
-        preserveUndefined: baseService === 'dsh.tools.lookup' && baseMethod === 'get',
+        preserveUndefined: baseService === 'dsh.fs' || baseService === 'dsh.fs.mutations'
+          || baseService === 'dsh.fs.stream'
+          || (baseService === 'dsh.tools.lookup' && baseMethod === 'get'),
         callbackScopeKey: (_tag, args) => {
           const dispatch = args?.[2];
           return dispatch && typeof dispatch === 'object'
@@ -866,7 +1054,8 @@ export async function createServiceMirror({
           ? (method, tag, localValue, args, argRefs) => {
             if (method !== null) {
               if (method === 'session.append' || method.endsWith('.session.append')
-                || method === 'session.eventAt' || method.endsWith('.session.eventAt')) return true;
+                || method === 'session.eventAt' || method.endsWith('.session.eventAt')
+                || method === 'session.requestHeader' || method.endsWith('.session.requestHeader')) return true;
               if (method === 'signal.throwIfAborted' || method.endsWith('.signal.throwIfAborted')) return true;
             }
             return scheduleContextReference.methodSync(method, tag, localValue, args, argRefs);
@@ -875,7 +1064,10 @@ export async function createServiceMirror({
             ? name => name === null ? undefined : name === 'parse' : undefined,
         ...(baseService === 'dsh.tools' && baseMethod === 'register'
           ? {
-            preserveUndefinedMethods: scheduleContextReference.preserveUndefinedMethods,
+            preserveUndefinedMethods: [
+              ...scheduleContextReference.preserveUndefinedMethods,
+              ...FS_EVENT_PRESERVE_UNDEFINED_METHODS,
+            ],
             isHandle: (_path, value) => isToolExecution(value),
             retainRemoteHandle: tag => isToolExecutionTag(tag),
             authorizeMethodCall: scheduleContextReference.authorizeCall,
@@ -893,16 +1085,9 @@ export async function createServiceMirror({
     return codec;
   }
 
-  async function withDerivedCleanup(codec, controller, derived, operation) {
-    if (!derived) return operation();
+  async function cleanupDerivedSignal(codec, controller, derived) {
+    if (!derived) return undefined;
     const reference = codec.encode(derived).$aiosRef;
-    let outcome;
-    let failure;
-    try {
-      outcome = await operation();
-    } catch (error) {
-      failure = error;
-    }
     let cleanupFailure;
     try {
       await endpoint.request('interop.reference', 'signalAbort', { reference }, {
@@ -921,6 +1106,19 @@ export async function createServiceMirror({
       cleanupFailure ??= error;
     }
     controller.abort();
+    return cleanupFailure;
+  }
+
+  async function withDerivedCleanup(codec, controller, derived, operation) {
+    if (!derived) return operation();
+    let outcome;
+    let failure;
+    try {
+      outcome = await operation();
+    } catch (error) {
+      failure = error;
+    }
+    const cleanupFailure = await cleanupDerivedSignal(codec, controller, derived);
     if (failure && cleanupFailure) {
       throw new AggregateError([failure, cleanupFailure], 'call and derived signal cleanup failed');
     }
@@ -1015,6 +1213,296 @@ export async function createServiceMirror({
     if (remoteProxies.get(property) === current) remoteProxies.delete(property);
   }
 
+  function streamIdArgument(args, method) {
+    if (!Array.isArray(args) || args.length !== 1 || typeof args[0] !== 'string'
+      || args[0].length === 0 || args[0].length > 256) {
+      throw invalidRequest(`dsh.fs.stream.${method} requires one non-empty stream id string`);
+    }
+    return args[0];
+  }
+
+  function validatedStreamStep(value) {
+    if (value === null || typeof value !== 'object' || Array.isArray(value)
+      || typeof value.done !== 'boolean'
+      || (!value.done && typeof value.value !== 'string')) {
+      throw invalidRequest('dsh.fs.stream pull result must be { done: boolean, value?: string }');
+    }
+    return value.done ? { done: true } : { done: false, value: value.value };
+  }
+
+  async function openNativeStream(target, args) {
+    if (!target || typeof target.streamText !== 'function' || args.length > 2) {
+      throw invalidRequest('dsh.fs.stream.streamText requires a target and optional signal');
+    }
+    const signal = args[1] === null ? undefined : args[1];
+    if (signal !== undefined && (typeof signal !== 'object' || typeof signal.aborted !== 'boolean')) {
+      throw invalidRequest('dsh.fs.stream.streamText signal must be an AbortSignal or undefined');
+    }
+    const iterable = await Reflect.apply(target.streamText, target, [args[0], signal]);
+    if (!iterable || typeof iterable[Symbol.asyncIterator] !== 'function') {
+      throw invalidRequest('native fs.streamText did not return an AsyncIterable');
+    }
+    const iterator = iterable[Symbol.asyncIterator]();
+    if (!iterator || typeof iterator.next !== 'function') {
+      throw invalidRequest('native fs.streamText AsyncIterable returned an invalid iterator');
+    }
+    const id = randomUUID();
+    liveStreams.set(id, { iterator, closing: undefined });
+    return id;
+  }
+
+  async function nextNativeStream(args, signal) {
+    const id = streamIdArgument(args, 'next');
+    const record = liveStreams.get(id);
+    if (!record) throw invalidRequest('dsh.fs.stream.next received an unknown or closed stream id');
+    const holdFile = process.env.AIOS_DSH_TEST_STREAM_NEXT_HOLD;
+    if (holdFile && existsSync(holdFile)) {
+      unlinkSync(holdFile);
+      writeFileSync(`${holdFile}.entered`, 'entered');
+      while (!existsSync(`${holdFile}.release`) && !closed && !signal?.aborted) {
+        await new Promise(resolve => setTimeout(resolve, 20));
+      }
+    }
+    return validatedStreamStep(await record.iterator.next());
+  }
+
+  async function closeNativeStreamById(id) {
+    const record = liveStreams.get(id);
+    if (!record) return true;
+    if (record.closing) return record.closing;
+    const pending = (async () => {
+      if (typeof record.iterator.return === 'function') {
+        const result = await record.iterator.return();
+        if (result === null || typeof result !== 'object' || result.done !== true) {
+          throw invalidRequest('dsh.fs.stream iterator.return returned an invalid shape');
+        }
+      }
+      if (liveStreams.get(id) === record) liveStreams.delete(id);
+      return true;
+    })();
+    record.closing = pending;
+    try {
+      return await pending;
+    } finally {
+      if (record.closing === pending) record.closing = undefined;
+    }
+  }
+
+  function closeNativeStream(args) {
+    return closeNativeStreamById(streamIdArgument(args, 'close'));
+  }
+
+  function isRevokedStreamCloseError(error) {
+    if (!error || typeof error !== 'object') return false;
+    if (error.code === 'binding_retired') return true;
+    if (error.code === 'outcome_unknown') {
+      const message = String(error.message ?? '');
+      return error.stage === 'transport' || error.started === null
+        || /Endpoint closed|provider connection closed|provider was revoked|connection closed|transport closed/i.test(message);
+    }
+    if (error.code === 'dependency_unavailable') {
+      if (error.started === true) return false;
+      const message = String(error.message ?? '');
+      const routeMounted = Boolean(remoteProxies.get('fs')?.descriptors
+        ?.some(item => item.service === 'dsh.fs.stream'));
+      return !routeMounted
+        || /provider .* is not connected|Provider .* is disconnected|No test route for|not assembled/i.test(message);
+    }
+    return false;
+  }
+
+  async function openLocalTextStream(target, signal, codec, owner = {}) {
+    // ToolExecution signals are remote signals owned by B; deriving a local
+    // child keeps the exec signal's identity and grant untouched while still
+    // propagating its abort across open -> pulls -> close.
+    const request = derivedSignal('dsh.fs.stream', 'streamText', [target, signal ?? undefined]);
+    const encodedSignal = request.args[1] === undefined
+      ? null
+      : codec.encode(request.args[1], ['dsh.fs.stream', 'streamText', 'args', 1]);
+    let id;
+    try {
+      const rawId = await endpoint.request('dsh.fs.stream', 'streamText', {
+        args: [
+          codec.encode(request.args[0], ['dsh.fs.stream', 'streamText', 'args', 0]),
+          encodedSignal,
+        ],
+      }, { timeoutMs: 30_000, parentRequestId: null }, VERSION);
+      id = codec.decode(rawId);
+      if (typeof id !== 'string' || id.length === 0 || id.length > 256) {
+        throw invalidRequest('dsh.fs.stream.streamText returned an invalid stream id');
+      }
+    } catch (error) {
+      const openFailure = decodeError(error);
+      const signalFailure = await cleanupDerivedSignal(codec, request.controller, request.derived);
+      if (signalFailure) {
+        throw new AggregateError([openFailure, signalFailure], 'stream open and derived signal cleanup failed');
+      }
+      throw openFailure;
+    }
+
+    // 'open' means B's close has not been confirmed. Only a decoded `true` from
+    // B transitions to 'closed'; revoked routes/epochs transition to 'revoked'
+    // and clean local state without claiming remote close succeeded.
+    let remoteState = 'open';
+    let signalCleaned = !request.derived;
+    const liveRecord = {
+      inflight: undefined,
+      cleanup: undefined,
+      proxy: owner.proxy,
+      callerCtx: owner.callerCtx,
+      callerFiber: owner.callerCtx?.fiber,
+    };
+    const cleanup = () => {
+      if (remoteState !== 'open' && signalCleaned) {
+        liveLocalStreams.delete(liveRecord);
+        return Promise.resolve();
+      }
+      if (liveRecord.inflight) return liveRecord.inflight;
+      const pending = (async () => {
+        const failures = [];
+        if (remoteState === 'open') {
+          const address = 'dsh.fs.stream.close';
+          calls.set(address, (calls.get(address) ?? 0) + 1);
+          try {
+            const rawClosed = await endpoint.request('dsh.fs.stream', 'close', { args: [id] }, {
+              timeoutMs: 30_000,
+              parentRequestId: null,
+            }, VERSION);
+            if (codec.decode(rawClosed) !== true) {
+              throw invalidRequest('dsh.fs.stream.close returned an invalid result');
+            }
+            remoteState = 'closed';
+          } catch (error) {
+            const closeFailure = decodeError(error);
+            if (isRevokedStreamCloseError(closeFailure)) remoteState = 'revoked';
+            else failures.push(closeFailure);
+          }
+        }
+        if (!signalCleaned) {
+          const signalFailure = await cleanupDerivedSignal(codec, request.controller, request.derived);
+          if (!signalFailure || signalFailure?.code === 'binding_retired') signalCleaned = true;
+          else failures.push(signalFailure);
+        }
+        if (remoteState !== 'open' && signalCleaned) liveLocalStreams.delete(liveRecord);
+        if (failures.length === 1) throw failures[0];
+        if (failures.length > 1) throw new AggregateError(failures, 'stream close and signal cleanup failed');
+      })();
+      liveRecord.inflight = pending;
+      return pending.finally(() => {
+        if (liveRecord.inflight === pending) liveRecord.inflight = undefined;
+      });
+    };
+    liveRecord.cleanup = cleanup;
+    liveLocalStreams.add(liveRecord);
+
+    const inner = (async function* chunks() {
+      while (true) {
+        const address = 'dsh.fs.stream.next';
+        calls.set(address, (calls.get(address) ?? 0) + 1);
+        let rawStep;
+        try {
+          rawStep = await endpoint.request('dsh.fs.stream', 'next', { args: [id] }, {
+            timeoutMs: 30_000,
+            parentRequestId: null,
+          }, VERSION);
+        } catch (error) {
+          throw decodeError(error);
+        }
+        const step = validatedStreamStep(codec.decode(rawStep));
+        if (step.done) return;
+        yield step.value;
+      }
+    })();
+
+    // Async generator finally blocks do not run on return() before first next().
+    // Wrap the generator so return()/throw() always run cleanup directly while
+    // preserving native return values, throw values, and original errors.
+    const wrapper = {
+      [Symbol.asyncIterator]() {
+        return wrapper;
+      },
+      async next(...args) {
+        let result;
+        try {
+          result = await inner.next(...args);
+        } catch (error) {
+          let closeFailure;
+          try {
+            await cleanup();
+          } catch (closeError) {
+            closeFailure = closeError;
+          }
+          if (closeFailure) {
+            throw new AggregateError([error, closeFailure], 'stream iteration and close failed');
+          }
+          throw error;
+        }
+        if (result.done) await cleanup();
+        return result;
+      },
+      async return(value) {
+        let innerResult;
+        let innerFailure;
+        try {
+          innerResult = await inner.return(value);
+        } catch (error) {
+          innerFailure = error;
+        }
+        let closeFailure;
+        try {
+          await cleanup();
+        } catch (error) {
+          closeFailure = error;
+        }
+        if (innerFailure && closeFailure) {
+          throw new AggregateError([innerFailure, closeFailure], 'stream return and close failed');
+        }
+        if (innerFailure) throw innerFailure;
+        if (closeFailure) throw closeFailure;
+        return innerResult ?? { value, done: true };
+      },
+      async throw(error) {
+        let step;
+        let innerFailed = true;
+        let thrownValue = error;
+        try {
+          step = await inner.throw(error);
+          innerFailed = false;
+        } catch (caught) {
+          thrownValue = caught;
+        }
+        let closeFailure;
+        try {
+          await cleanup();
+        } catch (closeError) {
+          closeFailure = closeError;
+        }
+        if (innerFailed) {
+          if (closeFailure) {
+            throw new AggregateError([thrownValue, closeFailure], 'stream throw and close failed');
+          }
+          throw thrownValue;
+        }
+        if (closeFailure) throw closeFailure;
+        return step;
+      },
+    };
+    return wrapper;
+  }
+
+  async function cleanupMatchingLocalStreams(predicate) {
+    const failures = [];
+    for (const record of [...liveLocalStreams]) {
+      if (!predicate(record)) continue;
+      try {
+        await record.cleanup();
+      } catch (error) {
+        failures.push(error);
+      }
+    }
+    return failures;
+  }
+
   function dropEmptyCallerRegistration(registrations) {
     if (registrations.size > 0) return;
     for (const [key, value] of callerRegistrations) {
@@ -1107,13 +1595,20 @@ export async function createServiceMirror({
     });
     for (const { service } of services) {
       const spec = SERVICE_SPECS[service];
-      for (const [method, sync] of spec.methods) {
+      for (const [method, sync] of spec.proxyMethods ?? spec.methods) {
         if (proxy[method] !== undefined) {
           throw invalidRequest(`duplicate proxied method ${method} on ${spec.property}`);
         }
         const address = `${service}.${method}`;
         const codec = codecFor(service, method, sync);
-        if (sync) {
+        if (service === 'dsh.fs.stream' && method === 'streamText') {
+          proxy[method] = async function (...args) {
+            if (closed) throw unavailable(`${address} mirror is closed`);
+            calls.set(address, (calls.get(address) ?? 0) + 1);
+            const callerCtx = this?.ctx ?? ctx;
+            return openLocalTextStream(args[0], args[1] ?? undefined, codec, { proxy, callerCtx });
+          };
+        } else if (sync) {
           proxy[method] = function (...args) {
             const callerCtx = this.ctx ?? ctx;
             if (closed) throw unavailable(`${address} mirror is closed`);
@@ -1150,7 +1645,8 @@ export async function createServiceMirror({
               if (localCallbacks.length > 0) codec.releaseOwnedCallbacks(localCallbacks);
               throw decodeError(error);
             }
-            let decoded = codec.decode(result);
+            let decoded = keepsFsEventUndefined(service, method)
+              ? codec.decode(result, true) : codec.decode(result);
             let projectionFinalize;
             let projectionRecordDispose;
             let projectionRegistrationRecord;
@@ -1290,19 +1786,59 @@ export async function createServiceMirror({
           proxy[method] = async (...args) => {
             if (closed) throw unavailable(`${address} mirror is closed`);
             calls.set(address, (calls.get(address) ?? 0) + 1);
-            const request = derivedSignal(service, method, args);
+            const callArgs = service === 'dsh.fs.events' && method !== 'observed'
+              ? [args[0], args[1], new FsIntentContinuation(args[2])]
+              : address === 'dsh.attachments.saveImage'
+                ? [saveImageInputForWire(args[0])]
+                : args;
+            const request = derivedSignal(service, method, callArgs);
             const payload = { args: request.args.map((value, index) => codec.encode(value, ['args', index])) };
             const outcome = await withDerivedCleanup(codec, request.controller, request.derived, async () => {
               const result = await endpoint.request(service, method, payload, { timeoutMs: 30_000 }, VERSION)
                 .then(value => value, error => {
                   throw decodeError(error);
                 });
-              return codec.decode(result);
+              return keepsFsEventUndefined(service, method)
+                ? codec.decode(result, true) : codec.decode(result);
             });
+            if (service === 'dsh.fs.bytes' && method === 'readBytes') {
+              if (typeof outcome !== 'string' || outcome.length % 4 !== 0) {
+                throw invalidRequest('dsh.fs.bytes.readBytes returned invalid base64 text');
+              }
+              return Uint8Array.from(Buffer.from(outcome, 'base64'));
+            }
             return outcome;
           };
         }
       }
+    }
+    if (services.some(item => item.service === 'dsh.attachments')) {
+      // Static native image limits are read once per replacement, before the
+      // Cordis service is published, so ctx.inject callbacks and property reads
+      // both see a plain synchronous object.
+      const limitsCodec = codecFor('dsh.attachments', 'imageLimits', true);
+      const limitsAddress = 'dsh.attachments.imageLimits';
+      calls.set(limitsAddress, (calls.get(limitsAddress) ?? 0) + 1);
+      let limits;
+      try {
+        const rawLimits = endpoint.requestSync('dsh.attachments', 'imageLimits', { args: [] }, {
+          timeoutMs: 30_000,
+          parentRequestId: null,
+        }, VERSION);
+        limits = limitsCodec.decode(rawLimits);
+      } catch (error) {
+        throw decodeError(error);
+      }
+      if (!limits || typeof limits !== 'object' || Array.isArray(limits)
+        || !Array.isArray(limits.mediaTypes)
+        || typeof limits.maxImageBytes !== 'number'
+        || typeof limits.maxMessageImageBytes !== 'number') {
+        throw invalidRequest('dsh.attachments.imageLimits returned an invalid limits snapshot');
+      }
+      Object.defineProperty(proxy, 'imageLimits', {
+        value: Object.freeze({ ...limits, mediaTypes: Object.freeze([...limits.mediaTypes]) }),
+        enumerable: true,
+      });
     }
     return proxy;
   }
@@ -1373,6 +1909,7 @@ export async function createServiceMirror({
     const failures = [];
     for (const [property, current] of [...remoteProxies]) {
       if (desired.has(property)) continue;
+      failures.push(...await cleanupMatchingLocalStreams(record => record.proxy === current.proxy));
       try {
         await withdrawProxy(property, current);
       } catch (error) {
@@ -1385,6 +1922,8 @@ export async function createServiceMirror({
       const current = remoteProxies.get(property);
       if (current && JSON.stringify(current.descriptors) === JSON.stringify(next)) continue;
       if (current) {
+        const failureCount = failures.length;
+        failures.push(...await cleanupMatchingLocalStreams(record => record.proxy === current.proxy));
         try {
           await withdrawProxy(property, current);
         } catch (error) {
@@ -1392,6 +1931,7 @@ export async function createServiceMirror({
           // Keep the still-provided old proxy tracked; do not provide over it.
           continue;
         }
+        if (failures.length > failureCount) continue;
       }
       try {
         const stored = ctx.reflect.get(property, false);
@@ -1411,6 +1951,7 @@ export async function createServiceMirror({
       for (const property of added.reverse()) {
         const current = remoteProxies.get(property);
         if (!current) continue;
+        failures.push(...await cleanupMatchingLocalStreams(record => record.proxy === current.proxy));
         try {
           await withdrawProxy(property, current);
         } catch (cleanupError) {
@@ -1475,18 +2016,33 @@ export async function createServiceMirror({
       registrations = callerRegistrations.get(Object.getPrototypeOf(fiber));
     }
     if (registrations) callerRegistrations.set(fiber, registrations);
-    if (!registrations) return;
     const failures = [];
-    for (const record of [...registrations].reverse()) {
-      if (record.error) record.inflight = undefined;
-      record.error = undefined;
+    if (registrations) {
+      for (const record of [...registrations].reverse()) {
+        if (record.error) record.inflight = undefined;
+        record.error = undefined;
+        try {
+          await record.dispose();
+        } catch (error) {
+          failures.push(error);
+        }
+      }
+      dropEmptyCallerRegistration(registrations);
+    }
+    failures.push(...await cleanupMatchingLocalStreams(record => {
+      if (record.callerFiber && (record.callerFiber === fiber
+        || (fiber?.uid !== undefined && fiber?.uid !== null && record.callerFiber.uid === fiber.uid))) {
+        return true;
+      }
+      return record.callerCtx === fiber || record.callerCtx?.fiber === fiber;
+    }));
+    if (failures.length === 0) {
       try {
-        await record.dispose();
+        await drainMirrorReleases();
       } catch (error) {
         failures.push(error);
       }
     }
-    dropEmptyCallerRegistration(registrations);
     if (failures.length) {
       throw new AggregateError(failures, `caller registration cleanup failed: ${failures.map(error => error?.message ?? error).join('; ')}`);
     }
@@ -1509,6 +2065,8 @@ export async function createServiceMirror({
       callerRegistrations: allCallerRegistrations.size,
       callerRegistrationOwners: callerRegistrations.size,
       trackedOperations: operationHandles.size,
+      liveStreams: liveStreams.size,
+      liveLocalStreams: liveLocalStreams.size,
       nativeRegistrations: nativeRegistrations.size + projectionRegistrations.size,
       retiredProjectionReady: retiredProjectionReady.size,
       flushed,
@@ -1580,6 +2138,16 @@ export async function createServiceMirror({
         if (!payload || !Array.isArray(payload.args)) {
           throw invalidRequest(`${address} requires an args array`);
         }
+        if (service === 'dsh.fs.stream' && method === 'close') {
+          // Close owns only the stored iterator: native fs may already be
+          // unloaded or its provider gone, and must never be required or opened.
+          const closeCodec = codecFor(service, method, sync);
+          const closeArgs = payload.args.map(value => closeCodec.decode(value));
+          calls.set(address, (calls.get(address) ?? 0) + 1);
+          return Promise.resolve()
+            .then(() => closeNativeStream(closeArgs))
+            .then(value => closeCodec.encode(value));
+        }
         const target = nativeTarget(spec);
         if (!target) throw unavailable(`native ${spec.property} is unavailable`);
         const codec = codecFor(service, method, sync);
@@ -1592,10 +2160,60 @@ export async function createServiceMirror({
           if (address === 'dsh.agent.preStep.subscribe' && typeof args[0] !== 'function') {
             throw invalidRequest('dsh.agent.preStep.subscribe requires a listener function');
           }
+          if (service === 'dsh.fs' && method === 'readText' && args[1] === null) {
+            args[1] = undefined;
+          }
+          if (service === 'dsh.fs' && method === 'lstat') {
+            if (args[1] === null) args[1] = undefined;
+            if (args[2] === null) args[2] = undefined;
+          }
+          if (service === 'dsh.fs.mutations' && (method === 'writeText' || method === 'editText' || method === 'patchText')) {
+            for (const index of [2, 3, 4]) if (args[index] === null) args[index] = undefined;
+          }
+          if (service === 'dsh.fs.mutations' && method === 'deleteFile') {
+            for (const index of [1, 2, 3]) if (args[index] === null) args[index] = undefined;
+          }
+          if (service === 'dsh.fs.mutations' && method === 'moveFile') {
+            if (args[2] === null) args[2] = {};
+            for (const index of [3, 4]) if (args[index] === null) args[index] = undefined;
+          }
+          if (service === 'dsh.fs.bytes' && method === 'readBytes') {
+            if (args[1] === null) args[1] = undefined;
+            if (!Number.isSafeInteger(args[2]) || args[2] < 1) {
+              throw invalidRequest('dsh.fs.bytes.readBytes maxBytes must be a positive safe integer');
+            }
+          }
+          if (service === 'dsh.llm' && method === 'resolveModelInfo') {
+            if (args[2] === null) args[2] = undefined;
+            if (typeof args[0] !== 'string' || args[0].length === 0
+              || typeof args[1] !== 'string' || args[1].length === 0) {
+              throw invalidRequest('dsh.llm.resolveModelInfo requires non-empty provider and model strings');
+            }
+          }
+          if (address === 'dsh.attachments.saveImage') {
+            const input = args[0];
+            if (!input || typeof input !== 'object' || Array.isArray(input)
+              || typeof input.data !== 'string' || input.data.length === 0
+              || input.data.length % 4 !== 0) {
+              throw invalidRequest('dsh.attachments.saveImage requires canonical base64 data');
+            }
+            const bytes = Buffer.from(input.data, 'base64');
+            if (bytes.toString('base64') !== input.data) {
+              throw invalidRequest('dsh.attachments.saveImage data must be canonical base64');
+            }
+            args[0] = { ...input, data: Uint8Array.from(bytes) };
+          }
           if (address === 'dsh.tools.root.setRoot') args[0] = preserveToolIdentity(args[0]);
           calls.set(address, (calls.get(address) ?? 0) + 1);
           if (address === 'dsh.fs.readText') {
             const stopFile = process.env.AIOS_DSH_TEST_STOP_BEFORE_READ;
+            if (stopFile && existsSync(stopFile)) {
+              unlinkSync(stopFile);
+              process.kill(process.pid, 'SIGSTOP');
+            }
+          }
+          if (address === 'dsh.fs.lstat') {
+            const stopFile = process.env.AIOS_DSH_TEST_STOP_BEFORE_LSTAT;
             if (stopFile && existsSync(stopFile)) {
               unlinkSync(stopFile);
               process.kill(process.pid, 'SIGSTOP');
@@ -1626,6 +2244,10 @@ export async function createServiceMirror({
             const { final } = projectionDisposeOptions(args[1]);
             return disposeProjection(args[0], final).then(value => codec.encode(value));
           }
+          if (service === 'dsh.fs.events' && method !== 'observed'
+            && (!args[2] || typeof args[2] !== 'object' || typeof args[2][method] !== 'function')) {
+            throw invalidRequest(`${address} requires a continuation handle`);
+          }
           if (service === 'dsh.sessionProjections' && method === 'register') {
             const definition = args[0];
             const marker = definition && typeof definition === 'object' && !Array.isArray(definition)
@@ -1635,8 +2257,22 @@ export async function createServiceMirror({
               if (marker !== undefined) args[0] = wrapProjectionIdentity(definition, marker);
             }
           }
+          if (service === 'dsh.fs.stream') {
+            // close already returned above without nativeTarget; only open/pull
+            // require a currently live native filesystem.
+            const pending = method === 'streamText'
+              ? openNativeStream(target, args)
+              : nextNativeStream(args, requestContext.signal);
+            return pending.then(value => codec.encode(value));
+          }
           let result;
-          if (address === 'dsh.agent.preStep.subscribe') {
+          if (address === 'dsh.attachments.imageLimits') {
+            result = target.imageLimits;
+          } else if (service === 'dsh.fs.events') {
+            result = method === 'observed'
+              ? Reflect.apply(nativeEmit, nativeEventsService, ['fs/observed', args[0], args[1], args[2]])
+              : runFsIntent(method, args, codec);
+          } else if (address === 'dsh.agent.preStep.subscribe') {
             const options = preStepSubscribeOptions(args[1]);
             result = ctx.on('agent/pre-step', function(payload, next) {
               return args[0]({ ...payload }, next, {
@@ -1704,9 +2340,17 @@ export async function createServiceMirror({
               return codec.encode(tracked);
             }
             if (incomingCallbacks.length > 0) releaseIncomingCallbacks(codec, incomingCallbacks);
-            return codec.encode(outcome);
+            return keepsFsEventUndefined(service, method)
+              ? codec.encode(outcome, [], false, true)
+              : codec.encode(outcome);
           }
           return Promise.resolve(result).then(value => {
+            if (service === 'dsh.fs.bytes' && method === 'readBytes') {
+              if (!(value instanceof Uint8Array)) {
+                throw invalidRequest('native fs.readBytes did not return a Uint8Array');
+              }
+              return codec.encode(Buffer.from(value.buffer, value.byteOffset, value.byteLength).toString('base64'));
+            }
             if (address === 'dsh.terminals.kill' && process.env.AIOS_DSH_TEST_KILL_RECORD_FILE) {
               appendFileSync(
                 process.env.AIOS_DSH_TEST_KILL_RECORD_FILE,
@@ -1718,7 +2362,9 @@ export async function createServiceMirror({
                 })}\n`,
               );
             }
-            return codec.encode(value);
+            return keepsFsEventUndefined(service, method)
+              ? codec.encode(value, [], false, true)
+              : codec.encode(value);
           });
         } catch (error) {
           releaseIncomingCallbacks(codec, incomingCallbacks);
@@ -1788,8 +2434,10 @@ export async function createServiceMirror({
   async function close() {
     if (closePromise) return closePromise;
     closed = true;
+    let endpointClosed = false;
     closePromise = (async () => {
       const failures = [];
+      const streamFailures = [];
       for (const record of allCallerRegistrations) {
         if (record.error) record.inflight = undefined;
         record.error = undefined;
@@ -1799,6 +2447,16 @@ export async function createServiceMirror({
           await disposeListener?.();
         } catch (error) {
           failures.push(error);
+        }
+      }
+      for (const failure of await cleanupMatchingLocalStreams(() => true)) {
+        streamFailures.push(failure);
+      }
+      for (const id of [...liveStreams.keys()]) {
+        try {
+          await closeNativeStreamById(id);
+        } catch (error) {
+          streamFailures.push(error);
         }
       }
       for (const [property, current] of [...remoteProxies].reverse()) {
@@ -1857,19 +2515,32 @@ export async function createServiceMirror({
       } catch (error) {
         failures.push(error);
       }
-      if (failures.length) {
-        throw new AggregateError(failures, `failed to close service mirror: ${failures.map(error => error?.stack ?? error).join('\n')}`);
+      // Non-stream disposers/release records need a live endpoint to retry, so
+      // keep the transport open when they fail. Stream close records stay in
+      // liveLocalStreams for local convergence even after endpoint.close().
+      if (failures.length === 0) {
+        try {
+          await endpoint.close();
+          endpointClosed = true;
+        } catch (error) {
+          failures.push(error);
+        }
       }
+      const allFailures = [...streamFailures, ...failures];
+      if (allFailures.length) {
+        throw new AggregateError(allFailures, `failed to close service mirror: ${allFailures.map(error => error?.stack ?? error).join('\n')}`);
+      }
+      restoreFsEventSeam();
+      remoteProxies.clear();
       callerRegistrations.clear();
-      await endpoint.close();
     })();
     try {
       await closePromise;
     } catch (error) {
-      // Keep failed registration records and the live endpoint so a later
-      // close can perform the actual cleanup instead of replaying a cached error.
+      // Keep retry state instead of replaying a cached error. Once endpoint.close
+      // ran, later close retries converge remaining records on binding_retired.
       closePromise = undefined;
-      closed = false;
+      closed = endpointClosed;
       throw error;
     }
   }

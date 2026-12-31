@@ -86,6 +86,33 @@ pub const FS_METHODS: &[MethodDescriptor] = &[
         name: "processPath",
         sync: true,
     },
+    MethodDescriptor {
+        name: "lstat",
+        sync: false,
+    },
+];
+
+pub const FS_MUTATIONS_METHODS: &[MethodDescriptor] = &[
+    MethodDescriptor {
+        name: "writeText",
+        sync: false,
+    },
+    MethodDescriptor {
+        name: "editText",
+        sync: false,
+    },
+    MethodDescriptor {
+        name: "patchText",
+        sync: false,
+    },
+    MethodDescriptor {
+        name: "deleteFile",
+        sync: false,
+    },
+    MethodDescriptor {
+        name: "moveFile",
+        sync: false,
+    },
 ];
 
 pub const TOOLS_METHODS: &[MethodDescriptor] = &[MethodDescriptor {
@@ -118,6 +145,61 @@ pub const FS_CONTRACT: ContractDescriptor = ContractDescriptor {
     service: "dsh.fs",
     version: CONTRACT_VERSION,
     methods: FS_METHODS,
+};
+
+pub const FS_EVENTS_METHODS: &[MethodDescriptor] = &[
+    MethodDescriptor {
+        name: "observed",
+        sync: true,
+    },
+    MethodDescriptor {
+        name: "writeIntent",
+        sync: false,
+    },
+    MethodDescriptor {
+        name: "editIntent",
+        sync: false,
+    },
+    MethodDescriptor {
+        name: "deleteIntent",
+        sync: false,
+    },
+];
+
+/// ToolFs-only text mutation methods; other fs consumers remain read-only.
+pub const FS_MUTATIONS_CONTRACT: ContractDescriptor = ContractDescriptor {
+    service: "dsh.fs.mutations",
+    version: CONTRACT_VERSION,
+    methods: FS_MUTATIONS_METHODS,
+};
+
+/// Synthetic active-dispatch surface for tool-fs's fs/* Cordis events.
+pub const FS_EVENTS_CONTRACT: ContractDescriptor = ContractDescriptor {
+    service: "dsh.fs.events",
+    version: CONTRACT_VERSION,
+    methods: FS_EVENTS_METHODS,
+};
+
+pub const FS_STREAM_METHODS: &[MethodDescriptor] = &[
+    MethodDescriptor {
+        name: "streamText",
+        sync: false,
+    },
+    MethodDescriptor {
+        name: "next",
+        sync: false,
+    },
+    MethodDescriptor {
+        name: "close",
+        sync: false,
+    },
+];
+
+/// ToolFs-only pull-based text stream seam; native iterators stay on B.
+pub const FS_STREAM_CONTRACT: ContractDescriptor = ContractDescriptor {
+    service: "dsh.fs.stream",
+    version: CONTRACT_VERSION,
+    methods: FS_STREAM_METHODS,
 };
 
 pub const TOOLS_CONTRACT: ContractDescriptor = ContractDescriptor {
@@ -185,11 +267,59 @@ pub const TERMINALS_CONTRACT: ContractDescriptor = ContractDescriptor {
     methods: TERMINALS_METHODS,
 };
 
+/// ToolFs-only bounded binary read; A decodes B's base64 text to Uint8Array.
+pub const FS_BYTES_METHODS: &[MethodDescriptor] = &[MethodDescriptor {
+    name: "readBytes",
+    sync: false,
+}];
+
+pub const FS_BYTES_CONTRACT: ContractDescriptor = ContractDescriptor {
+    service: "dsh.fs.bytes",
+    version: CONTRACT_VERSION,
+    methods: FS_BYTES_METHODS,
+};
+
+/// Narrow attachment-store seam for read_image: static limits snapshot and image save.
+pub const ATTACHMENTS_METHODS: &[MethodDescriptor] = &[
+    MethodDescriptor {
+        name: "imageLimits",
+        sync: true,
+    },
+    MethodDescriptor {
+        name: "saveImage",
+        sync: false,
+    },
+];
+
+pub const ATTACHMENTS_CONTRACT: ContractDescriptor = ContractDescriptor {
+    service: "dsh.attachments",
+    version: CONTRACT_VERSION,
+    methods: ATTACHMENTS_METHODS,
+};
+
+/// Narrow model metadata lookup for the image route capability check.
+pub const LLM_METHODS: &[MethodDescriptor] = &[MethodDescriptor {
+    name: "resolveModelInfo",
+    sync: false,
+}];
+
+pub const LLM_CONTRACT: ContractDescriptor = ContractDescriptor {
+    service: "dsh.llm",
+    version: CONTRACT_VERSION,
+    methods: LLM_METHODS,
+};
+
 pub const TOOL_FS_CONTRACTS: &[ContractDescriptor] = &[
     FS_CONTRACT,
+    FS_MUTATIONS_CONTRACT,
     TOOLS_CONTRACT,
     SYSTEM_PROMPT_CONTRACT,
     WORKING_DIRECTORY_CONTRACT,
+    FS_EVENTS_CONTRACT,
+    FS_STREAM_CONTRACT,
+    FS_BYTES_CONTRACT,
+    ATTACHMENTS_CONTRACT,
+    LLM_CONTRACT,
 ];
 
 pub const TOOL_BASH_CONTRACTS: &[ContractDescriptor] = &[
@@ -305,6 +435,138 @@ pub trait DshFs {
     async fn stat(&self, target: Value, signal: Option<Value>) -> Result<Value>;
     async fn read_text(&self, target: Value, signal: Option<Value>) -> Result<String>;
     async fn process_path(&self, target: Value) -> Result<String>;
+    async fn lstat(&self, path: String, options: Value, signal: Option<Value>) -> Result<Value>;
+}
+
+/// Text mutation methods isolated to ToolFs's dedicated provider contract.
+#[service(
+    key = "dsh.fs.mutations",
+    version = "1.0",
+    accessor = "dsh_fs_mutations",
+    rename_all = "camelCase"
+)]
+pub trait DshFsMutations {
+    async fn write_text(
+        &self,
+        target: Value,
+        content: String,
+        expected: Option<Value>,
+        signal: Option<Value>,
+        sandbox_policy: Option<Value>,
+    ) -> Result<Value>;
+    async fn edit_text(
+        &self,
+        target: Value,
+        edit: Value,
+        expected: Option<Value>,
+        signal: Option<Value>,
+        sandbox_policy: Option<Value>,
+    ) -> Result<Value>;
+    async fn patch_text(
+        &self,
+        target: Value,
+        hunks: Value,
+        expected: Option<Value>,
+        signal: Option<Value>,
+        sandbox_policy: Option<Value>,
+    ) -> Result<Value>;
+    async fn delete_file(
+        &self,
+        target: Value,
+        expected: Option<Value>,
+        signal: Option<Value>,
+        sandbox_policy: Option<Value>,
+    ) -> Result<Value>;
+    async fn move_file(
+        &self,
+        source: Value,
+        destination: Value,
+        options: Value,
+        signal: Option<Value>,
+        sandbox_policy: Option<Value>,
+    ) -> Result<Value>;
+}
+
+/// Active `fs/observed` and `fs/*-intent` dispatch owned by native B Cordis.
+#[service(
+    key = "dsh.fs.events",
+    version = "1.0",
+    accessor = "dsh_fs_events",
+    rename_all = "camelCase"
+)]
+pub trait DshFsEvents {
+    async fn observed(
+        &self,
+        target: Value,
+        observation: Value,
+        actor: Option<Value>,
+    ) -> Result<Value>;
+    async fn write_intent(&self, target: Value, actor: Option<Value>, next: Value)
+    -> Result<Value>;
+    async fn edit_intent(&self, target: Value, actor: Option<Value>, next: Value) -> Result<Value>;
+    async fn delete_intent(
+        &self,
+        target: Value,
+        actor: Option<Value>,
+        next: Value,
+    ) -> Result<Value>;
+}
+
+/// ToolFs-only stream handle/pull/close protocol over B's native streamText.
+#[service(
+    key = "dsh.fs.stream",
+    version = "1.0",
+    accessor = "dsh_fs_stream",
+    rename_all = "camelCase"
+)]
+pub trait DshFsStream {
+    async fn stream_text(&self, target: Value, signal: Option<Value>) -> Result<Value>;
+    async fn next(&self, id: String) -> Result<Value>;
+    async fn close(&self, id: String) -> Result<Value>;
+}
+
+/// ToolFs-only bounded byte read returning base64 text from B's native fs.
+#[service(
+    key = "dsh.fs.bytes",
+    version = "1.0",
+    accessor = "dsh_fs_bytes",
+    rename_all = "camelCase"
+)]
+pub trait DshFsBytes {
+    async fn read_bytes(
+        &self,
+        target: Value,
+        signal: Option<Value>,
+        max_bytes: u64,
+    ) -> Result<String>;
+}
+
+/// Attachment limits projection and durable image save on B's native store.
+#[service(
+    key = "dsh.attachments",
+    version = "1.0",
+    accessor = "dsh_attachments",
+    rename_all = "camelCase"
+)]
+pub trait DshAttachments {
+    async fn image_limits(&self) -> Result<Value>;
+    async fn save_image(&self, input: Value) -> Result<Value>;
+}
+
+/// Exact model metadata lookup on B's native LlmRuntime.
+#[service(
+    key = "dsh.llm",
+    version = "1.0",
+    accessor = "dsh_llm",
+    rename_all = "camelCase"
+)]
+pub trait DshLlm {
+    async fn resolve_model_info(
+        &self,
+        provider: String,
+        model: String,
+        signal: Option<Value>,
+    ) -> Result<Value>;
 }
 
 /// Tool registration, including tagged callback and disposer references.
@@ -458,9 +720,28 @@ mod tests {
 
     #[test]
     fn mount_descriptors_are_specific_and_mark_only_native_sync_methods() {
-        assert_eq!(TOOL_FS_CONTRACTS.len(), 4);
+        assert_eq!(TOOL_FS_CONTRACTS.len(), 10);
+        assert_eq!(FS_CONTRACT.methods.len(), 5);
+        assert_eq!(FS_MUTATIONS_CONTRACT.methods.len(), 5);
+        assert_eq!(FS_STREAM_CONTRACT.methods.len(), 3);
+        assert_eq!(FS_BYTES_CONTRACT.methods.len(), 1);
+        assert!(!FS_BYTES_CONTRACT.methods[0].sync);
+        assert_eq!(ATTACHMENTS_CONTRACT.methods.len(), 2);
+        assert!(ATTACHMENTS_CONTRACT.methods[0].sync);
+        assert!(!ATTACHMENTS_CONTRACT.methods[1].sync);
+        assert_eq!(LLM_CONTRACT.methods.len(), 1);
+        assert!(!LLM_CONTRACT.methods[0].sync);
+        assert!(FS_STREAM_CONTRACT.methods.iter().all(|method| !method.sync));
+        assert!(
+            FS_MUTATIONS_CONTRACT
+                .methods
+                .iter()
+                .all(|method| !method.sync)
+        );
         assert_eq!(FS_CONTRACT.methods[3].name, "processPath");
         assert!(FS_CONTRACT.methods[3].sync);
+        assert_eq!(FS_CONTRACT.methods[4].name, "lstat");
+        assert!(!FS_CONTRACT.methods[4].sync);
         assert!(FS_CONTRACT.methods[..3].iter().all(|method| !method.sync));
         assert!(TOOLS_CONTRACT.methods.iter().all(|method| method.sync));
         assert!(
@@ -486,7 +767,37 @@ mod tests {
     fn rust_contract_method_names_match_the_worker_descriptors() {
         assert_eq!(
             DshFsService::METHODS,
-            &["resolve", "stat", "readText", "processPath"]
+            &["resolve", "stat", "readText", "processPath", "lstat"]
+        );
+        assert_eq!(
+            DshFsMutationsService::METHODS,
+            &[
+                "writeText",
+                "editText",
+                "patchText",
+                "deleteFile",
+                "moveFile"
+            ]
+        );
+        assert_eq!(
+            DshFsEventsService::METHODS,
+            &["observed", "writeIntent", "editIntent", "deleteIntent"]
+        );
+        assert_eq!(
+            DshFsStreamService::METHODS,
+            &["streamText", "next", "close"]
+        );
+        assert_eq!(DshFsBytesService::METHODS, &["readBytes"]);
+        assert_eq!(
+            DshAttachmentsService::METHODS,
+            &["imageLimits", "saveImage"]
+        );
+        assert_eq!(DshLlmService::METHODS, &["resolveModelInfo"]);
+        assert!(FS_EVENTS_CONTRACT.methods[0].sync);
+        assert!(
+            FS_EVENTS_CONTRACT.methods[1..]
+                .iter()
+                .all(|method| !method.sync)
         );
         assert_eq!(DshToolsService::METHODS, &["register"]);
         assert_eq!(DshToolsLookupService::METHODS, &["get"]);

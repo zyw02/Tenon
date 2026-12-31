@@ -175,3 +175,33 @@ test('mock provider validates its script without registering a route', async () 
   );
   assert.equal(registered, false);
 });
+
+test('mock provider resolves configured inputModalities and records model lookups', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'unified-adapter-dsh-mock-models-'));
+  try {
+    const modelInfoFile = join(directory, 'model-info.jsonl');
+    let registration;
+    await apply({ llm: { registerAdapter(_p, adapter) { registration = { adapter }; } } }, {
+      dshRoot,
+      modelInfoFile,
+      models: {
+        'vision-model': { inputModalities: ['text', 'image'] },
+        'text-model': { inputModalities: ['text'] },
+      },
+      script: { calls: [{ name: 'read_image', arguments: { file_path: 'a.png' } }], finalText: 'done' },
+    });
+    const vision = await registration.adapter.resolveModel('mock', 'vision-model', undefined);
+    assert.deepEqual(vision, { provider: 'mock', id: 'vision-model', name: 'vision-model', inputModalities: ['text', 'image'] });
+    const text = await registration.adapter.resolveModel('mock', 'text-model', undefined);
+    assert.deepEqual(text.inputModalities, ['text']);
+    const records = readFileSync(modelInfoFile, 'utf8').trim().split('\n').map(JSON.parse);
+    assert.deepEqual(records, [{ provider: 'mock', model: 'vision-model' }, { provider: 'mock', model: 'text-model' }]);
+
+    await assert.rejects(
+      apply({ llm: { registerAdapter() {} } }, { dshRoot, models: { bad: { inputModalities: ['audio'] } }, script: { filePath: 'x' } }),
+      /invalid models/,
+    );
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});

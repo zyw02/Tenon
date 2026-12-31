@@ -9,11 +9,13 @@ use unified_adapter_interop::{
 };
 
 use crate::contracts::{
-    AGENT_PRE_STEP_CONTRACT, ContractDescriptor, DshAgentPreStep, DshFs, DshSchedule,
-    DshSessionProjections, DshSystemPrompt, DshTerminals, DshToolRoot, DshTools, DshToolsLookup,
-    DshWeb, DshWorkingDirectory, FS_CONTRACT, SCHEDULE_CONTRACT, SESSION_PROJECTIONS_CONTRACT,
-    SYSTEM_PROMPT_CONTRACT, TERMINALS_CONTRACT, TOOLS_CONTRACT, TOOLS_LOOKUP_CONTRACT,
-    TOOLS_ROOT_CONTRACT, WEB_CONTRACT, WORKING_DIRECTORY_CONTRACT,
+    AGENT_PRE_STEP_CONTRACT, ATTACHMENTS_CONTRACT, ContractDescriptor, DshAgentPreStep,
+    DshAttachments, DshFs, DshFsBytes, DshFsEvents, DshFsMutations, DshFsStream, DshLlm,
+    DshSchedule, DshSessionProjections, DshSystemPrompt, DshTerminals, DshToolRoot, DshTools,
+    DshToolsLookup, DshWeb, DshWorkingDirectory, FS_BYTES_CONTRACT, FS_CONTRACT,
+    FS_EVENTS_CONTRACT, FS_MUTATIONS_CONTRACT, FS_STREAM_CONTRACT, LLM_CONTRACT, SCHEDULE_CONTRACT,
+    SESSION_PROJECTIONS_CONTRACT, SYSTEM_PROMPT_CONTRACT, TERMINALS_CONTRACT, TOOLS_CONTRACT,
+    TOOLS_LOOKUP_CONTRACT, TOOLS_ROOT_CONTRACT, WEB_CONTRACT, WORKING_DIRECTORY_CONTRACT,
 };
 
 /// Convert one static DSH allowlist to the runtime-neutral interop representation.
@@ -65,6 +67,8 @@ impl Standin {
                 | ("dsh.web", "registerFetchProvider")
                 | ("dsh.sessionProjections", "register" | "ready" | "dispose")
                 | ("dsh.agent.preStep", "subscribe")
+                | ("dsh.fs.stream", "streamText" | "next" | "close")
+                | ("dsh.attachments", "imageLimits")
         );
         self.interop
             .call_remote(RoutedCall {
@@ -115,6 +119,222 @@ impl DshFs for Standin {
     async fn process_path(&self, target: Value) -> Result<String> {
         self.string(&FS_CONTRACT, "processPath", json!([target]))
             .await
+    }
+
+    async fn lstat(&self, path: String, options: Value, signal: Option<Value>) -> Result<Value> {
+        self.call(&FS_CONTRACT, "lstat", json!([path, options, signal]))
+            .await
+            .map_err(Into::into)
+    }
+}
+
+impl DshFsMutations for Standin {
+    async fn write_text(
+        &self,
+        target: Value,
+        content: String,
+        expected: Option<Value>,
+        signal: Option<Value>,
+        sandbox_policy: Option<Value>,
+    ) -> Result<Value> {
+        self.call(
+            &FS_MUTATIONS_CONTRACT,
+            "writeText",
+            json!([target, content, expected, signal, sandbox_policy]),
+        )
+        .await
+        .map_err(Into::into)
+    }
+
+    async fn edit_text(
+        &self,
+        target: Value,
+        edit: Value,
+        expected: Option<Value>,
+        signal: Option<Value>,
+        sandbox_policy: Option<Value>,
+    ) -> Result<Value> {
+        self.call(
+            &FS_MUTATIONS_CONTRACT,
+            "editText",
+            json!([target, edit, expected, signal, sandbox_policy]),
+        )
+        .await
+        .map_err(Into::into)
+    }
+
+    async fn patch_text(
+        &self,
+        target: Value,
+        hunks: Value,
+        expected: Option<Value>,
+        signal: Option<Value>,
+        sandbox_policy: Option<Value>,
+    ) -> Result<Value> {
+        self.call(
+            &FS_MUTATIONS_CONTRACT,
+            "patchText",
+            json!([target, hunks, expected, signal, sandbox_policy]),
+        )
+        .await
+        .map_err(Into::into)
+    }
+
+    async fn delete_file(
+        &self,
+        target: Value,
+        expected: Option<Value>,
+        signal: Option<Value>,
+        sandbox_policy: Option<Value>,
+    ) -> Result<Value> {
+        self.call(
+            &FS_MUTATIONS_CONTRACT,
+            "deleteFile",
+            json!([target, expected, signal, sandbox_policy]),
+        )
+        .await
+        .map_err(Into::into)
+    }
+
+    async fn move_file(
+        &self,
+        source: Value,
+        destination: Value,
+        options: Value,
+        signal: Option<Value>,
+        sandbox_policy: Option<Value>,
+    ) -> Result<Value> {
+        self.call(
+            &FS_MUTATIONS_CONTRACT,
+            "moveFile",
+            json!([source, destination, options, signal, sandbox_policy]),
+        )
+        .await
+        .map_err(Into::into)
+    }
+}
+
+impl DshFsEvents for Standin {
+    async fn observed(
+        &self,
+        target: Value,
+        observation: Value,
+        actor: Option<Value>,
+    ) -> Result<Value> {
+        self.call(
+            &FS_EVENTS_CONTRACT,
+            "observed",
+            json!([target, observation, actor]),
+        )
+        .await
+        .map_err(Into::into)
+    }
+
+    async fn write_intent(
+        &self,
+        target: Value,
+        actor: Option<Value>,
+        next: Value,
+    ) -> Result<Value> {
+        self.call(
+            &FS_EVENTS_CONTRACT,
+            "writeIntent",
+            json!([target, actor, next]),
+        )
+        .await
+        .map_err(Into::into)
+    }
+
+    async fn edit_intent(&self, target: Value, actor: Option<Value>, next: Value) -> Result<Value> {
+        self.call(
+            &FS_EVENTS_CONTRACT,
+            "editIntent",
+            json!([target, actor, next]),
+        )
+        .await
+        .map_err(Into::into)
+    }
+
+    async fn delete_intent(
+        &self,
+        target: Value,
+        actor: Option<Value>,
+        next: Value,
+    ) -> Result<Value> {
+        self.call(
+            &FS_EVENTS_CONTRACT,
+            "deleteIntent",
+            json!([target, actor, next]),
+        )
+        .await
+        .map_err(Into::into)
+    }
+}
+
+impl DshFsStream for Standin {
+    async fn stream_text(&self, target: Value, signal: Option<Value>) -> Result<Value> {
+        self.call(&FS_STREAM_CONTRACT, "streamText", json!([target, signal]))
+            .await
+            .map_err(Into::into)
+    }
+
+    async fn next(&self, id: String) -> Result<Value> {
+        self.call(&FS_STREAM_CONTRACT, "next", json!([id]))
+            .await
+            .map_err(Into::into)
+    }
+
+    async fn close(&self, id: String) -> Result<Value> {
+        self.call(&FS_STREAM_CONTRACT, "close", json!([id]))
+            .await
+            .map_err(Into::into)
+    }
+}
+
+impl DshFsBytes for Standin {
+    async fn read_bytes(
+        &self,
+        target: Value,
+        signal: Option<Value>,
+        max_bytes: u64,
+    ) -> Result<String> {
+        self.string(
+            &FS_BYTES_CONTRACT,
+            "readBytes",
+            json!([target, signal, max_bytes]),
+        )
+        .await
+    }
+}
+
+impl DshAttachments for Standin {
+    async fn image_limits(&self) -> Result<Value> {
+        self.call(&ATTACHMENTS_CONTRACT, "imageLimits", json!([]))
+            .await
+            .map_err(Into::into)
+    }
+
+    async fn save_image(&self, input: Value) -> Result<Value> {
+        self.call(&ATTACHMENTS_CONTRACT, "saveImage", json!([input]))
+            .await
+            .map_err(Into::into)
+    }
+}
+
+impl DshLlm for Standin {
+    async fn resolve_model_info(
+        &self,
+        provider: String,
+        model: String,
+        signal: Option<Value>,
+    ) -> Result<Value> {
+        self.call(
+            &LLM_CONTRACT,
+            "resolveModelInfo",
+            json!([provider, model, signal]),
+        )
+        .await
+        .map_err(Into::into)
     }
 }
 
