@@ -243,6 +243,30 @@ async fn scripted_fs_local_read_failure_restart_and_cleanup() -> TestResult<()> 
     assert_eq!(error.code(), "permission_denied");
     let error = stale_provider
         .call(
+            "dsh.fs.mutations",
+            "1",
+            "writeText",
+            json!({"args": []}),
+            CallOptions::default(),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.code(), "permission_denied");
+    for method in ["streamText", "next", "close"] {
+        let error = stale_provider
+            .call(
+                "dsh.fs.stream",
+                "1",
+                method,
+                json!({"args": ["unknown-stream"]}),
+                CallOptions::default(),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), "permission_denied");
+    }
+    let error = stale_provider
+        .call(
             "remote.call",
             "1",
             "call",

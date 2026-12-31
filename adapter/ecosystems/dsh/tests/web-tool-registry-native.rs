@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use unified_adapter_dsh::{
     DshHost, SplitComponent, TOOL_REGISTRY_MOUNT_ID, WEB_AGENT_TEST_CONTRACT,
     WebProviderWorkerOptions,
-    contracts::{TOOL_FS_CONTRACTS, TOOL_REGISTRY_CONTRACTS, WORKER_MOUNT_CONTRACT},
+    contracts::{TOOL_REGISTRY_CONTRACTS, TOOL_SCHEDULE_CONTRACTS, WORKER_MOUNT_CONTRACT},
     default_dsh_root, plugin_worker_spec, web_agent_test_contract, web_provider_worker_spec,
 };
 use unified_adapter_interop::{CallOptions, Interop, WorkerHandle, WorkerSpec};
@@ -412,9 +412,9 @@ async fn assert_registry_config_admission(
             "1",
             "mount",
             json!({
-                "instance": "tool-fs",
+                "instance": "tool-schedule",
                 "config": {},
-                "descriptors": TOOL_FS_CONTRACTS,
+                "descriptors": TOOL_SCHEDULE_CONTRACTS,
             }),
             call_options(),
         )

@@ -24,10 +24,13 @@ use unified_adapter_interop::{
 
 use crate::{
     contracts::{
-        AGENT_PRE_STEP_CONTRACT, ContractDescriptor, DshAgentPreStepService, DshFsService,
-        DshScheduleService, DshSessionProjectionsService, DshSystemPromptService,
-        DshTerminalsService, DshToolRootService, DshToolsLookupService, DshToolsService,
-        DshWebService, DshWorkingDirectoryService, FS_CONTRACT, SCHEDULE_CONTRACT,
+        AGENT_PRE_STEP_CONTRACT, ATTACHMENTS_CONTRACT, ContractDescriptor, DshAgentPreStepService,
+        DshAttachmentsService, DshFsBytesService, DshFsEventsService, DshFsMutationsService,
+        DshFsService, DshFsStreamService, DshLlmService, DshScheduleService,
+        DshSessionProjectionsService, DshSystemPromptService, DshTerminalsService,
+        DshToolRootService, DshToolsLookupService, DshToolsService, DshWebService,
+        DshWorkingDirectoryService, FS_BYTES_CONTRACT, FS_CONTRACT, FS_EVENTS_CONTRACT,
+        FS_MUTATIONS_CONTRACT, FS_STREAM_CONTRACT, LLM_CONTRACT, SCHEDULE_CONTRACT,
         SESSION_PROJECTIONS_CONTRACT, SYSTEM_PROMPT_CONTRACT, TERMINALS_CONTRACT, TOOLS_CONTRACT,
         TOOLS_LOOKUP_CONTRACT, TOOLS_ROOT_CONTRACT, WEB_CONTRACT, WORKING_DIRECTORY_CONTRACT,
         WireContractDescriptor,
@@ -93,6 +96,9 @@ impl MirrorDirection {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub enum MirrorService {
     Fs,
+    FsMutations,
+    FsEvents,
+    FsStream,
     Tools,
     ToolsLookup,
     ToolRoot,
@@ -103,11 +109,17 @@ pub enum MirrorService {
     Web,
     SessionProjections,
     AgentPreStep,
+    FsBytes,
+    Attachments,
+    Llm,
 }
 
 impl MirrorService {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 17] = [
         Self::Fs,
+        Self::FsMutations,
+        Self::FsEvents,
+        Self::FsStream,
         Self::Tools,
         Self::ToolsLookup,
         Self::ToolRoot,
@@ -118,11 +130,17 @@ impl MirrorService {
         Self::Web,
         Self::SessionProjections,
         Self::AgentPreStep,
+        Self::FsBytes,
+        Self::Attachments,
+        Self::Llm,
     ];
 
     pub fn descriptor(self) -> &'static ContractDescriptor {
         match self {
             Self::Fs => &FS_CONTRACT,
+            Self::FsMutations => &FS_MUTATIONS_CONTRACT,
+            Self::FsEvents => &FS_EVENTS_CONTRACT,
+            Self::FsStream => &FS_STREAM_CONTRACT,
             Self::Tools => &TOOLS_CONTRACT,
             Self::ToolsLookup => &TOOLS_LOOKUP_CONTRACT,
             Self::ToolRoot => &TOOLS_ROOT_CONTRACT,
@@ -133,12 +151,18 @@ impl MirrorService {
             Self::Web => &WEB_CONTRACT,
             Self::SessionProjections => &SESSION_PROJECTIONS_CONTRACT,
             Self::AgentPreStep => &AGENT_PRE_STEP_CONTRACT,
+            Self::FsBytes => &FS_BYTES_CONTRACT,
+            Self::Attachments => &ATTACHMENTS_CONTRACT,
+            Self::Llm => &LLM_CONTRACT,
         }
     }
 
     fn from_wire(wire: &WireContractDescriptor) -> InteropResult<Self> {
         let service = match wire.service.as_str() {
             "dsh.fs" => Self::Fs,
+            "dsh.fs.mutations" => Self::FsMutations,
+            "dsh.fs.events" => Self::FsEvents,
+            "dsh.fs.stream" => Self::FsStream,
             "dsh.tools" => Self::Tools,
             "dsh.tools.lookup" => Self::ToolsLookup,
             "dsh.tools.root" => Self::ToolRoot,
@@ -149,6 +173,9 @@ impl MirrorService {
             "dsh.web" => Self::Web,
             "dsh.sessionProjections" => Self::SessionProjections,
             "dsh.agent.preStep" => Self::AgentPreStep,
+            "dsh.fs.bytes" => Self::FsBytes,
+            "dsh.attachments" => Self::Attachments,
+            "dsh.llm" => Self::Llm,
             _ => {
                 return Err(invalid(format!(
                     "unsupported mirrored service: {}",
@@ -176,6 +203,16 @@ impl MirrorRoute {
     fn component_id(self) -> &'static str {
         match (self.direction, self.service) {
             (MirrorDirection::ToA, MirrorService::Fs) => "adapter.dsh.mirror.to-a.fs",
+            (MirrorDirection::ToA, MirrorService::FsMutations) => {
+                "adapter.dsh.mirror.to-a.fs-mutations"
+            }
+            (MirrorDirection::ToA, MirrorService::FsEvents) => "adapter.dsh.mirror.to-a.fs-events",
+            (MirrorDirection::ToA, MirrorService::FsStream) => "adapter.dsh.mirror.to-a.fs-stream",
+            (MirrorDirection::ToA, MirrorService::FsBytes) => "adapter.dsh.mirror.to-a.fs-bytes",
+            (MirrorDirection::ToA, MirrorService::Attachments) => {
+                "adapter.dsh.mirror.to-a.attachments"
+            }
+            (MirrorDirection::ToA, MirrorService::Llm) => "adapter.dsh.mirror.to-a.llm",
             (MirrorDirection::ToA, MirrorService::Tools) => "adapter.dsh.mirror.to-a.tools",
             (MirrorDirection::ToA, MirrorService::ToolsLookup) => {
                 "adapter.dsh.mirror.to-a.tools-lookup"
@@ -189,6 +226,16 @@ impl MirrorRoute {
                 "adapter.dsh.mirror.to-a.working-directory"
             }
             (MirrorDirection::ToB, MirrorService::Fs) => "adapter.dsh.mirror.to-b.fs",
+            (MirrorDirection::ToB, MirrorService::FsMutations) => {
+                "adapter.dsh.mirror.to-b.fs-mutations"
+            }
+            (MirrorDirection::ToB, MirrorService::FsEvents) => "adapter.dsh.mirror.to-b.fs-events",
+            (MirrorDirection::ToB, MirrorService::FsStream) => "adapter.dsh.mirror.to-b.fs-stream",
+            (MirrorDirection::ToB, MirrorService::FsBytes) => "adapter.dsh.mirror.to-b.fs-bytes",
+            (MirrorDirection::ToB, MirrorService::Attachments) => {
+                "adapter.dsh.mirror.to-b.attachments"
+            }
+            (MirrorDirection::ToB, MirrorService::Llm) => "adapter.dsh.mirror.to-b.llm",
             (MirrorDirection::ToB, MirrorService::Tools) => "adapter.dsh.mirror.to-b.tools",
             (MirrorDirection::ToB, MirrorService::ToolsLookup) => {
                 "adapter.dsh.mirror.to-b.tools-lookup"
@@ -250,9 +297,11 @@ impl MirrorState {
         }
     }
 
-    fn desired(&self, route: MirrorRoute) -> bool {
-        self.native(route.direction.source())
-            .contains_key(&route.service)
+    fn desired(&self, route: MirrorRoute, allowed: &BTreeSet<MirrorRoute>) -> bool {
+        allowed.contains(&route)
+            && self
+                .native(route.direction.source())
+                .contains_key(&route.service)
     }
 
     fn mirrored(&self, direction: MirrorDirection) -> &BTreeMap<MirrorService, ContractDescriptor> {
@@ -280,12 +329,12 @@ struct ReconcilePlan {
     removals: Vec<MirrorRoute>,
 }
 
-fn plan(state: &MirrorState) -> ReconcilePlan {
+fn plan(state: &MirrorState, allowed: &BTreeSet<MirrorRoute>) -> ReconcilePlan {
     let mut result = ReconcilePlan::default();
     for direction in [MirrorDirection::ToA, MirrorDirection::ToB] {
         for service in MirrorService::ALL {
             let route = MirrorRoute { direction, service };
-            let desired = state.desired(route);
+            let desired = state.desired(route, allowed);
             let selected = state.selected.contains(&route);
             if desired && !selected {
                 result.additions.push(route);
@@ -382,6 +431,9 @@ pub fn register_proxy_components(
             }
             match service {
                 MirrorService::Fs => register!(DshFsService),
+                MirrorService::FsMutations => register!(DshFsMutationsService),
+                MirrorService::FsEvents => register!(DshFsEventsService),
+                MirrorService::FsStream => register!(DshFsStreamService),
                 MirrorService::Tools => register!(DshToolsService),
                 MirrorService::ToolsLookup => register!(DshToolsLookupService),
                 MirrorService::ToolRoot => register!(DshToolRootService),
@@ -392,6 +444,9 @@ pub fn register_proxy_components(
                 MirrorService::Web => register!(DshWebService),
                 MirrorService::SessionProjections => register!(DshSessionProjectionsService),
                 MirrorService::AgentPreStep => register!(DshAgentPreStepService),
+                MirrorService::FsBytes => register!(DshFsBytesService),
+                MirrorService::Attachments => register!(DshAttachmentsService),
+                MirrorService::Llm => register!(DshLlmService),
             }
         }
     }
@@ -406,6 +461,7 @@ pub struct ServiceMirror {
     plugin: WorkerHandle,
     provider: WorkerHandle,
     current_provider: Arc<Mutex<WorkerHandle>>,
+    allowed: BTreeSet<MirrorRoute>,
     state: Arc<Mutex<MirrorState>>,
     reconcile: Arc<AsyncMutex<()>>,
     withdrawal_fault: Arc<AtomicBool>,
@@ -418,6 +474,7 @@ impl ServiceMirror {
         scope: impl Into<String>,
         plugin: WorkerHandle,
         provider: WorkerHandle,
+        allowed: BTreeSet<(MirrorDirection, MirrorService)>,
     ) -> Self {
         Self {
             interop,
@@ -426,6 +483,10 @@ impl ServiceMirror {
             plugin,
             provider: provider.clone(),
             current_provider: Arc::new(Mutex::new(provider)),
+            allowed: allowed
+                .into_iter()
+                .map(|(direction, service)| MirrorRoute { direction, service })
+                .collect(),
             state: Arc::new(Mutex::new(MirrorState::default())),
             reconcile: Arc::new(AsyncMutex::new(())),
             withdrawal_fault: Arc::new(AtomicBool::new(false)),
@@ -499,16 +560,20 @@ impl ServiceMirror {
     fn snapshot_for(
         &self,
         direction: MirrorDirection,
+        allowed: &BTreeSet<MirrorRoute>,
     ) -> BTreeMap<MirrorService, ContractDescriptor> {
         let state = self.state.lock().expect("mirror state poisoned");
         state
             .native(direction.source())
             .iter()
             .filter(|(service, _)| {
-                state.desired(MirrorRoute {
-                    direction,
-                    service: **service,
-                })
+                state.desired(
+                    MirrorRoute {
+                        direction,
+                        service: **service,
+                    },
+                    allowed,
+                )
             })
             .map(|(service, descriptor)| (*service, *descriptor))
             .collect()
@@ -523,7 +588,7 @@ impl ServiceMirror {
                 .set_mirrored(direction, BTreeMap::new());
             return Ok(());
         }
-        let snapshot = self.snapshot_for(direction);
+        let snapshot = self.snapshot_for(direction, &self.allowed);
         let services = snapshot.values().collect::<Vec<_>>();
         self.interop
             .call_remote(RoutedCall {
@@ -546,7 +611,7 @@ impl ServiceMirror {
     async fn reconcile_locked(&self) -> InteropResult<()> {
         let current_plan = {
             let state = self.state.lock().expect("mirror state poisoned");
-            plan(&state)
+            plan(&state, &self.allowed)
         };
         if !current_plan.additions.is_empty() {
             let next_selected = {
@@ -841,6 +906,18 @@ mod tests {
         assert!(parse_snapshot(json!({ "services": [{"service": "dsh.fs"}] })).is_err());
     }
 
+    fn all_routes() -> BTreeSet<MirrorRoute> {
+        MirrorService::ALL
+            .iter()
+            .flat_map(|service| {
+                [MirrorDirection::ToA, MirrorDirection::ToB].map(|direction| MirrorRoute {
+                    direction,
+                    service: *service,
+                })
+            })
+            .collect()
+    }
+
     #[test]
     fn an_identical_snapshot_has_no_reconcile_work() {
         let mut state = MirrorState::default();
@@ -850,10 +927,10 @@ mod tests {
             service: MirrorService::Fs,
         };
         state.selected.insert(route);
-        let repeated = plan(&state);
+        let repeated = plan(&state, &all_routes());
         assert!(repeated.additions.is_empty());
         assert!(repeated.removals.is_empty());
-        assert_eq!(plan(&state).additions.len(), 0);
+        assert_eq!(plan(&state, &all_routes()).additions.len(), 0);
     }
 
     #[test]
@@ -864,15 +941,15 @@ mod tests {
             direction: MirrorDirection::ToA,
             service: MirrorService::Fs,
         };
-        assert_eq!(plan(&state).additions, vec![route]);
+        assert_eq!(plan(&state, &all_routes()).additions, vec![route]);
         // A failed Kernel commit leaves selected untouched, so the same
         // addition must be attempted by a later snapshot.
-        assert_eq!(plan(&state).additions, vec![route]);
+        assert_eq!(plan(&state, &all_routes()).additions, vec![route]);
         state.selected.insert(route);
         state.native_b.clear();
-        assert_eq!(plan(&state).removals, vec![route]);
+        assert_eq!(plan(&state, &all_routes()).removals, vec![route]);
         // The same rule applies when the removal commit fails.
-        assert_eq!(plan(&state).removals, vec![route]);
+        assert_eq!(plan(&state, &all_routes()).removals, vec![route]);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -899,6 +976,10 @@ mod tests {
             "mirror-test",
             plugin.clone(),
             provider.clone(),
+            all_routes()
+                .into_iter()
+                .map(|route| (route.direction, route.service))
+                .collect(),
         );
         interop.stop(plugin.id()).await.unwrap();
         interop.stop(provider.id()).await.unwrap();
@@ -945,6 +1026,10 @@ mod tests {
             "mirror-test",
             plugin,
             provider.clone(),
+            all_routes()
+                .into_iter()
+                .map(|route| (route.direction, route.service))
+                .collect(),
         );
         let next = interop.restart(provider.id()).await.unwrap();
         mirror.provider_restarted(next).await.unwrap();
@@ -990,6 +1075,10 @@ mod tests {
             "mirror-test",
             plugin.clone(),
             provider.clone(),
+            all_routes()
+                .into_iter()
+                .map(|route| (route.direction, route.service))
+                .collect(),
         );
         let next = interop.restart(provider.id()).await.unwrap();
         mirror.provider_restarted(next.clone()).await.unwrap();

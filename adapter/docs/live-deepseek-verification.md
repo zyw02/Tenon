@@ -19,6 +19,8 @@ fixtures, source control, or this report.
 The original seven ignored tests below were explicitly executed and passed.
 Seven subsequent Web cases were also explicitly executed and passed on
 `feat/unified-plugin-adapter-20261227`, bringing the executed total to fourteen.
+Three additional PR04 cases in the table are carried as opt-in tests but were
+not rerun during this PR extraction and are not included in that count.
 
 | Test | Native evidence | Adapted evidence and restart |
 |---|---|---|
@@ -29,6 +31,9 @@ Seven subsequent Web cases were also explicitly executed and passed on
 | `real_deepseek_native_and_reverse_split_fs_local_read` | Native tool-fs over native fs-local | B keeps native tool-fs while A runs only original fs-local. Both sides record the real read; repeated after B restart. |
 | `real_deepseek_native_and_split_tool_root_read` | Complete native root registry | A runs only the original allow-filtered native root. Real tool enumeration and execution preserve ToolDefinition identity; repeated after B restart. |
 | `real_deepseek_native_read_image` | Native default `read_image` with a local 8×8 PNG | Native-only by design. The result must contain an image block with PNG media type, non-empty attachment ID, and 8×8 dimensions. No image-split claim is made. |
+| `real_deepseek_native_split_and_restarted_read_image` | Native and split `read_image` with B's real attachment store | Opt-in case carried by PR04; not rerun in this PR extraction. A runs original tool-fs with readImage enabled; image block/attachment ID/dimensions and store bytes are asserted, then repeated after B restart. |
+| `real_deepseek_native_split_and_restarted_text_mutations` | Native sdk-minimal with official `fs-observation-policy` | Opt-in case carried by PR04; not rerun in this PR extraction. A runs original tool-fs with read/write/edit/apply_patch enabled; write→read→edit→apply_patch content and final response are asserted, then repeated after B restart. |
+| `real_deepseek_large_file_read_uses_stream_text` | Native sdk-minimal with a large text file and real incremental stream | Opt-in case carried by PR04; not rerun in this PR extraction. A runs original tool-fs with a forced small stream threshold; large-read result/final response and streamed chunks are asserted without readText fallback. |
 | `real_deepseek_web_native_and_split_read` | Official `web` profile (`dsh-base` + `dsh-web-app`), standard preset, and root read-only tool-fs | A runs only original read-only tool-fs; B retains the other native Web components and `fs-sandbox`. Real call/result/marker/final response checked, then repeated after B restart. |
 | `real_deepseek_web_native_and_split_tool_root` | Official `web` profile, standard preset, and the unfiltered unscoped native root | A runs only original `tool-registry-native` with `allow` omitted. Real read/result/final response and full catalog visibility checked, then repeated after B restart with a fresh root selection. |
 | `real_deepseek_web_native_and_split_bash` | Official Web profile, minimal preset, and matching root PTY/backend | A runs only original persistent-bash; B retains the other Web components and native terminal backend. Real command marker/final response checked, then repeated after B restart. |
@@ -79,25 +84,31 @@ mock model.
 
 ## Web follow-up regression
 
-The Web slices passed the complete adapter default Rust workspace run, all 79
-Node tests (including Schedule reference authorization, preserve-undefined,
-scoped release policy, per-method sync, projection lifecycle retry, callback
-signal cancellation and fetch transport failure classification), Clippy with
-warnings denied, formatting, and the focused offline
-native/split/in-flight/restart integrations. Their live cases
-passed independently with no mock model. The exact comparison seam and the test-only native Agent
-driver are documented in [Web profile verification](web-profile-verification.md).
+The Web and PR04 filesystem slices passed the complete adapter default Rust
+workspace run, all 98 Node tests (including Schedule reference authorization,
+preserve-undefined, scoped release policy, per-method sync, projection
+lifecycle retry, callback signal cancellation, fetch transport failure
+classification, fs mutation/event seams, cancellable stream sessions,
+attachments/LLM image services and mock model metadata), Clippy with warnings
+denied, formatting, and the focused offline native/split/in-flight/restart
+integrations. Earlier live Web cases passed independently with no mock model;
+the three PR04 opt-in live cases in the table were not rerun during this PR
+extraction. The exact comparison seam and the test-only native Agent driver
+are documented in [Web profile verification](web-profile-verification.md).
 These results do not change the historical scope of the earlier 60-test/7-live
 baseline recorded above.
 
 ## Boundary
 
-Four sdk-minimal components have live single-component split evidence:
-`tool-fs` (text read), `persistent-bash`, `fs-local` (read path), and
-`tool-registry-native` (allow-filter root). The image case is native-only.
-This is not a claim that all 37 Linux-enabled components are split or fully
-compatible. See [the full component matrix](sdk-minimal-component-matrix.md)
-for every component's status and its exact streaming, event, projection,
+Four sdk-minimal components have offline single-component split evidence:
+`tool-fs` (text read, text mutations, streamText large-file read, and
+read_image), `persistent-bash`, `fs-local` (read path), and
+`tool-registry-native` (allow-filter root). The carried live cases include the
+additional mutation, large-stream, and split/restarted image scenarios; this
+PR extraction did not rerun those opt-in live cases. This is not a claim that
+all 37 Linux-enabled components are split or fully compatible. See
+[the full component matrix](sdk-minimal-component-matrix.md) for every
+component's status and its exact streaming, event, projection,
 reverse-service, or platform boundary.
 
 The official Web profile separately has seven live single-component split

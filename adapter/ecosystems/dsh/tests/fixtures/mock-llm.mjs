@@ -71,6 +71,37 @@ function resolveScript(script) {
   };
 }
 
+function resolveModels(models, modelInfoFile) {
+  if (models === undefined) {
+    if (modelInfoFile !== undefined) {
+      throw new Error('mock-llm: config.modelInfoFile requires config.models');
+    }
+    return undefined;
+  }
+  if (!models || typeof models !== 'object' || Array.isArray(models)) {
+    throw new Error('mock-llm: config.models must be an object');
+  }
+  if (modelInfoFile !== undefined && (typeof modelInfoFile !== 'string' || modelInfoFile.length === 0)) {
+    throw new Error('mock-llm: config.modelInfoFile must be a non-empty path');
+  }
+  const resolved = {};
+  for (const [id, entry] of Object.entries(models)) {
+    if (id.length === 0 || !entry || typeof entry !== 'object' || Array.isArray(entry)
+      || !Array.isArray(entry.inputModalities) || entry.inputModalities.length === 0
+      || !entry.inputModalities.every(item => item === 'text' || item === 'image')
+      || new Set(entry.inputModalities).size !== entry.inputModalities.length) {
+      throw new Error(`mock-llm: invalid models[${id}] entry`);
+    }
+    resolved[id] = { inputModalities: entry.inputModalities.slice() };
+  }
+  return resolved;
+}
+
+function recordModelInfo(path, entry) {
+  if (path === undefined) return;
+  appendFileSync(path, `${JSON.stringify(entry)}\n`);
+}
+
 function recordRequest(path, options) {
   if (path === undefined) return;
   if (typeof path !== 'string' || path.length === 0) {
@@ -191,9 +222,25 @@ async function loadLlmAdapter(dshRoot) {
 /** Register a deterministic provider that never opens a network connection. */
 export async function apply(ctx, config = {}) {
   const script = resolveScript(config.script);
+  const models = resolveModels(config.models, config.modelInfoFile);
   const LlmAdapter = await loadLlmAdapter(config.dshRoot);
 
   class ScriptedReadAdapter extends LlmAdapter {
+    async resolveModel(provider, model, signal) {
+      if (models === undefined) return super.resolveModel(provider, model, signal);
+      signal?.throwIfAborted();
+      recordModelInfo(config.modelInfoFile, { provider, model });
+      const base = await super.resolveModel(provider, model, signal);
+      const modalities = models[model]?.inputModalities;
+      return {
+        ...base,
+        provider,
+        id: model,
+        name: model,
+        ...(modalities === undefined ? {} : { inputModalities: [...modalities] }),
+      };
+    }
+
     async *stream(options) {
       recordRequest(config.requestsFile, options);
       if (options.purpose === 'session-title') {
