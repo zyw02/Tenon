@@ -13,11 +13,15 @@ mod tool_bash;
 mod tool_fs;
 mod tool_registry;
 mod tool_schedule;
+mod tool_todo;
+mod tool_web_fetch;
 
 pub use contracts::{
-    DirectToolRegistration, DirectToolRegistrationService, DshFs, DshFsService, DshSchedule,
-    DshScheduleService, DshSystemPrompt, DshSystemPromptService, DshTerminals, DshTerminalsService,
-    DshToolRoot, DshToolRootService, DshTools, DshToolsService, DshWorkingDirectory,
+    DirectToolRegistration, DirectToolRegistrationService, DshAgentPreStep, DshAgentPreStepService,
+    DshFs, DshFsService, DshSchedule, DshScheduleService, DshSessionProjections,
+    DshSessionProjectionsService, DshSystemPrompt, DshSystemPromptService, DshTerminals,
+    DshTerminalsService, DshToolRoot, DshToolRootService, DshTools, DshToolsLookup,
+    DshToolsLookupService, DshToolsService, DshWeb, DshWebService, DshWorkingDirectory,
     DshWorkingDirectoryService,
 };
 pub use direct_tool::DirectToolHost;
@@ -40,3 +44,12 @@ pub use tool_registry::{
     TOOL_REGISTRY_MOUNT_ID, tool_registry_mount_payload, tool_registry_web_mount_payload,
 };
 pub use tool_schedule::{TOOL_SCHEDULE_MOUNT_ID, tool_schedule_mount_payload};
+pub use tool_todo::{
+    DEFAULT_TOOL_TODO_MAX_REMINDER_CHARS, TOOL_TODO_MIN_REMINDER_CHARS, TOOL_TODO_MOUNT_ID,
+    default_tool_todo_config, tool_todo_mount_payload, tool_todo_mount_payload_with_config,
+};
+pub use tool_web_fetch::{
+    DEFAULT_WEB_FETCH_HTTP_USER_AGENT, MAX_WEB_FETCH_HTTP_TIMEOUT_MS, WEB_FETCH_HTTP_MOUNT_ID,
+    default_web_fetch_http_config, web_fetch_http_mount_payload,
+    web_fetch_http_mount_payload_with_config,
+};

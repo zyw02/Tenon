@@ -31,7 +31,7 @@ repository's scripted model.
 | `tool-fs` | `dsh-tool-fs` | Text `read`; default `read_image` | **Live text native/split passed, including B restart**, in `real_deepseek_native_and_split_read`; **live native image passed** in `real_deepseek_native_read_image`. Image split and write/edit remain uncovered. |
 | `working-directory` | owner-scoped cwd service | Indirect tool cwd | Needs reverse service plus projection handles and exact Session identity. |
 | `working-directory-context` | prompt context contribution | System prompt | Listens to `system-prompt/assemble`; requires ordered event forwarding. |
-| `session-projection` | projection registry | Indirect | Core reverse service; schemas, projection handles, and events are not a simple method proxy. |
+| `session-projection` | projection registry | Indirect | Core reverse service; schemas, projection handles, and events are not a simple method proxy. A separate Web `tool-todo` split path covers registration, schema sync `parse`, handle lifetime and change-feed identity; that is not an `sdk-minimal` profile result. |
 | `token-meter` | token accounting | Compaction | Depends on projections/Session events; one ordinary turn is not split evidence. |
 | `compaction-basic` | compaction engine | Summary requests | Requires LLM streaming plus agent/session event and interception semantics. |
 | `image-offload` | image compaction/offload | Image error paths | Requires image fixtures, event forwarding, and attachment routing. |

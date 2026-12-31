@@ -553,11 +553,40 @@ async fn reference_grants_are_scanned_scoped_and_revocable() -> Result<()> {
         .call_provider(reference_call(
             &worker,
             "invoke",
-            json!({"reference": sync_tag, "method": "render", "args": ["ok"]}),
+            json!({"reference": sync_tag.clone(), "method": "render", "args": ["ok"]}),
         ))
         .await?;
     assert_eq!(sync_result["syncCallback"], true);
     assert_eq!(sync_result["method"], "render");
+
+    let mixed_channel = interop
+        .call_provider(reference_call(
+            &worker,
+            "invoke",
+            json!({
+                "reference": sync_tag.clone(),
+                "methodSync": false,
+                "method": "render",
+                "args": ["mixed-async"],
+            }),
+        ))
+        .await?;
+    assert_eq!(mixed_channel["syncCallback"], true);
+    assert_eq!(mixed_channel["method"], "render");
+    let invalid_metadata = interop
+        .call_provider(reference_call(
+            &worker,
+            "invoke",
+            json!({
+                "reference": sync_tag,
+                "methodSync": "not-a-boolean",
+                "method": "render",
+                "args": [],
+            }),
+        ))
+        .await
+        .expect_err("reference methodSync must be a boolean");
+    assert!(invalid_metadata.to_string().contains("must be a boolean"));
 
     let signal = interop
         .call_provider(RoutedCall {

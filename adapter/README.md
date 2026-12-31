@@ -173,6 +173,42 @@ Promise presets, and unauthorized undefined tags. Automatic delivery and the
 Schedule service implementation, browser UI, and preset-scoped relocation
 remain separate concerns.
 
+The `web-fetch-http` integration moves only the anonymous HTTP provider into
+A. A single synchronous `dsh.web.registerFetchProvider` contract installs a
+plain provider into B's native WebRuntime; `available` stays synchronous,
+`fetch` stays asynchronous, and the caller fiber owns the disposer. B's
+original `tool-web`, route readiness, and provider events remain native.
+Native/split matrices cover provider metadata, URL policy, redirects and
+budgets, content decoding and malformed UTF-8, byte/character limits, custom
+User-Agent, timeout and real socket cleanup, cancellation, and connection
+errors. Configured mounts replay on restart; values above 60 seconds are
+rejected to preserve the 65-second callback boundary. Additional focused
+transport-failure tests cover DNS, certificates, unreachable/interrupted
+networks and aggregate error classification. Search, credentialed providers,
+`tool-web` itself, browser UI, and longer timeout configurations are not
+claimed.
+
+The `web-tool-todo` integration adds `dsh.sessionProjections` lifecycle
+methods. Registration returns a token whose ready/dispose paths preserve the
+native callable-thenable contract and caller-fiber ownership. Per-method sync
+rules allow Zod `parse`, `session.append`, the restricted `dsh.tools.lookup.get`, and projection
+`stateOf` without changing other handle methods into synchronous calls;
+projection schema `parse` callbacks are also explicitly synchronous. Tests
+cover single/parallel policy, empty/latest-write/turn reset, validation,
+counts and presentation, plus opt-in reminder thresholds, counter reset,
+rejected/aborted steps, tool visibility, truncation, restart, and disposal
+retry. Reminder messages use the real preStep waterfall with forwarded
+`prepend`/`global` options and a payload-Agent scope carrier; they are not
+injected by the test driver. Registration argument callbacks are normalized per registration and, with
+ready-handle references, released on disposal (zero caller callback/remote
+consumer references after unmount and drain; PR02's canonical ToolExecution
+Agent handle remains for the Agent lifetime), and unchanged projection
+apply/view results preserve native state identity so the isolated `todos`
+change feed matches native. The reminder/change-feed overlay disables the two
+unrelated ptc/cordis preset declarations so A's `todos` definition is
+authoritative; other tests keep those eager preset registrations native to
+verify unmount removes exactly A's projection references and listeners.
+
 Web has no SDK stdio entry point, so a test-only B fixture drives the public
 `ctx.agents.create` / `followup` / `whenIdle` API and returns native Session
 events through a dedicated test contract. It is not a production transport or
@@ -180,7 +216,7 @@ an A-side support plugin. Offline coverage includes actual in-flight reads and
 B termination, A's native `PENDING` state, restart with a new epoch, and
 another successful call. Live cases repeat native, split, and post-restart
 split turns with DeepSeek. Only the documented Web tool-fs, tool-root,
-persistent Bash and Schedule paths are covered; see
+persistent Bash, Schedule, HTTP fetch-provider and todo paths are covered; see
 [Web profile verification](docs/web-profile-verification.md).
 
 `AIOS_DSH_TEST_STOP_BEFORE_READ`,
@@ -228,6 +264,10 @@ cargo test --manifest-path adapter/ecosystems/dsh/Cargo.toml \
   --test web-tool-schedule real_deepseek_web_native_and_split_schedule -- --ignored
 cargo test --manifest-path adapter/ecosystems/dsh/Cargo.toml \
   --test web-tool-schedule real_deepseek_web_native_and_split_schedule_crud -- --ignored
+cargo test --manifest-path adapter/ecosystems/dsh/Cargo.toml \
+  --test web-fetch-http real_deepseek_web_native_and_split_fetch -- --ignored
+cargo test --manifest-path adapter/ecosystems/dsh/Cargo.toml \
+  --test web-tool-todo real_deepseek_web_native_and_split_todo -- --ignored
 cargo test --manifest-path adapter/ecosystems/dsh/Cargo.toml \
   --test web-tool-registry-native real_deepseek_web_native_and_split_tool_root -- --ignored
 cargo test --manifest-path adapter/ecosystems/openclaw/Cargo.toml \
@@ -288,15 +328,18 @@ small generic call/reference/process skeleton** described above. The selected
 **tool-registry-native** extensions are additionally verified. The official
 Web (`dsh-base` + `dsh-web-app`) profile also has native/split/restart evidence
 for root-registered read-only **tool-fs**, **persistent-bash** under the
-minimal preset, **tool-schedule** default CRUD behavior, and the unfiltered
-**tool-registry-native** root. This is not a claim that every sdk-minimal or
-Web component can already be split. The implementation does not claim:
+minimal preset, **tool-schedule** default CRUD behavior, the unfiltered
+**tool-registry-native** root, the anonymous **web-fetch-http** provider, and
+root **tool-todo** with native projection/reminder behavior. This is not a
+claim that every sdk-minimal or Web component can already be split. The
+implementation does not claim:
 
 - every DSH service, large streaming reads, images, mutation tools, general
   events, or all hook modes;
-- Web browser RPC/UI compatibility, `tool-web`, general preset relocation, or
-  any Web component beyond the documented root-registered text `read`,
-  persistent Bash, Schedule default CRUD and unfiltered tool-root cases;
+- Web browser RPC/UI compatibility, splitting `tool-web` itself, general preset
+  relocation, or any Web component beyond the documented root-registered text
+  `read`, persistent Bash, Schedule default CRUD, unfiltered tool-root, HTTP
+  fetch-provider and todo cases;
 - general OpenClaw or Claude Code compatibility beyond the two documented
   direct-tool pilots, including gateways, channels, skills, agents, general
   hooks, UI, or MCP support;

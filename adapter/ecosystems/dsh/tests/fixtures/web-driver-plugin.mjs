@@ -10,6 +10,9 @@ const RUN_ADDRESS = 'adapter.dsh.test.webAgent.run';
 const DISPOSE_ADDRESS = 'adapter.dsh.test.webAgent.dispose';
 const DESCRIBE_ADDRESS = 'adapter.dsh.test.webAgent.describe';
 const CANCEL_ADDRESS = 'adapter.dsh.test.webAgent.cancel';
+const WEB_FETCH_ADDRESS = 'adapter.dsh.test.webAgent.webFetch';
+const TODO_PROBE_ADDRESS = 'adapter.dsh.test.webAgent.todoProbe';
+const WEB_FETCH_KEYS = new Set(['url', 'abortAfterMs']);
 const RUN_KEYS = new Set([
   'sessionId', 'text', 'cwd', 'provider', 'model',
   'reasoningEffort', 'maxTokens', 'preset',
@@ -27,6 +30,22 @@ function isPlainObject(value) {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
   const prototype = Object.getPrototypeOf(value);
   return prototype === Object.prototype || prototype === null;
+}
+
+function validateWebFetchPayload(payload) {
+  if (!isPlainObject(payload)) {
+    throw invalidRequest('webAgent webFetch payload must be a plain object');
+  }
+  for (const key of Object.keys(payload)) {
+    if (!WEB_FETCH_KEYS.has(key)) throw invalidRequest(`unsupported webAgent webFetch field: ${key}`);
+  }
+  requireNonEmptyString(payload.url, 'webFetch url');
+  if (payload.abortAfterMs !== undefined
+    && (!Number.isSafeInteger(payload.abortAfterMs)
+      || payload.abortAfterMs < 1 || payload.abortAfterMs > 60_000)) {
+    throw invalidRequest('webFetch abortAfterMs must be an integer in 1..60000');
+  }
+  return payload;
 }
 
 function requireNonEmptyString(value, field) {
@@ -88,12 +107,27 @@ function errorWithOriginal(failure) {
 
 export async function apply(ctx, config = {}) {
   const dshRoot = config.dshRoot ?? process.env.AIOS_DSH_ROOT;
+  const require = createRequire(resolve(dshRoot, 'package.json'));
+  const { WebError } = await import(pathToFileURL(require.resolve('@deepseek-ai/dsh-web')).href);
   const createUserMessage = await loadCreateUserMessage(dshRoot);
   const handlers = new Map();
   const sessions = new Map();
   const inFlight = new Set();
   let closing = false;
   let closePromise;
+  let preStepGateMode = 'off';
+  let disposePreStepGate;
+  const projectionChanges = [];
+  ctx.inject(['sessionProjections'], scope => {
+    const dispose = scope.sessionProjections.onChanged((session, key, _value, seq) => {
+      projectionChanges.push({
+        sessionId: session?.id ?? session?.header?.id ?? null,
+        key,
+        seq,
+      });
+    });
+    scope.effect(() => dispose, 'unified-adapter-dsh.test-driver.projection-changes');
+  });
 
   const runHandler = async rawPayload => {
     const payload = validateRunPayload(rawPayload);
@@ -242,9 +276,49 @@ export async function apply(ctx, config = {}) {
     return { sessionId, cancelled: true, status: record.agent.status };
   };
 
+  const webFetchHandler = async rawPayload => {
+    const payload = validateWebFetchPayload(rawPayload);
+    const web = ctx.get('web');
+    if (!web || typeof web.fetch !== 'function') {
+      throw Object.assign(new Error('native ctx.web is unavailable'), {
+        code: 'dependency_unavailable',
+      });
+    }
+    const controller = new AbortController();
+    const timer = payload.abortAfterMs === undefined
+      ? undefined
+      : setTimeout(() => controller.abort(new Error('webFetch driver abort')), payload.abortAfterMs);
+    try {
+      return jsonSnapshot(await web.fetch({ url: payload.url }, controller.signal));
+    } catch (error) {
+      return {
+        name: typeof error?.name === 'string' ? error.name : 'Error',
+        code: typeof error?.code === 'string' ? error.code : null,
+        isWebError: error instanceof WebError,
+        message: typeof error?.message === 'string' ? error.message : String(error),
+      };
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  };
+
   const describeHandler = async () => {
     const bash = ctx.get('tools')?.getAll?.().find(tool => tool.name === 'bash');
+    const web = ctx.get('web');
+    const webDescription = web ? {
+      fetchProviders: web.listProviders().fetch.map(info => {
+        const provider = web.fetchProviders?.get(info.id);
+        return {
+          ...jsonSnapshot(info),
+          available: typeof provider?.available === 'function' ? provider.available() : null,
+        };
+      }),
+      fetchReady: await web.fetchReady(),
+      fetchReadyForMockRoute: await web.fetchReady('mock'),
+    } : null;
     return {
+      web: webDescription,
+      projectionChanges: projectionChanges.map(entry => ({ ...entry })),
       pid: process.pid,
       scheduleAvailable: ctx.get('schedule') !== undefined,
       rootTools: ctx.get('tools')?.getAll?.().map(tool => tool.name).sort() ?? [],
@@ -265,6 +339,31 @@ export async function apply(ctx, config = {}) {
           status: record.agent?.status ?? (record.running ? 'running' : 'idle'),
           eventCount: record.eventCount,
           preset: readPreset(record.agent, record.preset),
+          todoProjection: (() => {
+            try {
+              return ctx.get('sessionProjections')?.stateOf(record.agent.session, 'todos') ?? null;
+            } catch {
+              return { unregistered: true };
+            }
+          })(),
+          todoProjectionRefs: ctx.get('sessionProjections')?.viewCells?.get('todos')?.refs ?? 0,
+          todoProjectionStateVersion: ctx.get('sessionProjections')?.viewCells?.get('todos')?.def?.stateVersion ?? null,
+          todoReminderProjection: (() => {
+            try {
+              return ctx.get('sessionProjections')?.stateOf(record.agent.session, 'todoReminder') ?? null;
+            } catch {
+              return null;
+            }
+          })(),
+          todoReminderRefs: ctx.get('sessionProjections')?.viewCells?.get('todoReminder')?.refs ?? 0,
+          todoReminderStateVersion: ctx.get('sessionProjections')?.viewCells?.get('todoReminder')?.def?.stateVersion ?? null,
+          todoWriteVisible: (() => {
+            try {
+              return ctx.get('tools')?.get('todo_write', record.agent) !== undefined;
+            } catch {
+              return false;
+            }
+          })(),
         }))
         .sort((left, right) => (left.id < right.id ? -1 : left.id > right.id ? 1 : 0)),
     };
@@ -274,6 +373,94 @@ export async function apply(ctx, config = {}) {
   handlers.set(DISPOSE_ADDRESS, disposeHandler);
   handlers.set(DESCRIBE_ADDRESS, describeHandler);
   handlers.set(CANCEL_ADDRESS, cancelHandler);
+  handlers.set(WEB_FETCH_ADDRESS, webFetchHandler);
+
+  const setPreStepGate = mode => {
+    disposePreStepGate?.();
+    disposePreStepGate = undefined;
+    preStepGateMode = mode;
+    if (mode === 'reject') {
+      disposePreStepGate = ctx.on('agent/pre-step', async (_payload, next) => {
+        await next();
+        return { kind: 'reject' };
+      });
+    } else if (mode === 'abort') {
+      disposePreStepGate = ctx.on('agent/pre-step', async (payload, next) => {
+        payload.agent.cancel({ kind: 'user' });
+        return next();
+      });
+    } else if (mode === 'marker') {
+      disposePreStepGate = ctx.on('agent/pre-step', async (_payload, next) => {
+        const decision = await next();
+        if (decision.kind === 'reject') return decision;
+        return {
+          ...decision,
+          messages: [...decision.messages, createUserMessage({
+            content: [{ type: 'text', text: 'AIOS_PRE_STEP_MARKER' }],
+            source: {
+              kind: 'pre-step-marker',
+              form: 'snapshot',
+              sections: [{ name: 'pre-step-marker', text: 'AIOS_PRE_STEP_MARKER' }],
+            },
+          })],
+        };
+      });
+    }
+  };
+
+  const todoProbeHandler = async payload => {
+    if (!isPlainObject(payload) || typeof payload.op !== 'string') {
+      throw invalidRequest('todoProbe requires a plain object with op');
+    }
+    const tools = ctx.get('tools');
+    const record = payload.sessionId === undefined
+      ? undefined : sessions.get(payload.sessionId);
+    if (payload.sessionId !== undefined && !record) {
+      throw invalidRequest(`unknown todoProbe sessionId: ${payload.sessionId}`);
+    }
+    const findTodoTool = () => tools?.get?.('todo_write', record?.agent)
+      ?? tools?.getAll?.()?.find(tool => tool.name === 'todo_write');
+    if (payload.op === 'toolDescription') {
+      return { description: findTodoTool()?.description ?? null };
+    }
+    if (payload.op === 'presentCall') {
+      const tool = findTodoTool();
+      const presented = await tool?.presentCall?.(payload.args ?? {});
+      return { result: presented === undefined ? null : jsonSnapshot(presented) };
+    }
+    if (payload.op === 'nonAgentExecute') {
+      const tool = findTodoTool();
+      try {
+        const value = await tool.execute(payload.args, { agent: undefined });
+        return { ok: true, value: jsonSnapshot(value) };
+      } catch (error) {
+        return {
+          ok: false,
+          error: {
+            name: error?.domainName ?? error?.name ?? null,
+            code: error?.domainCode ?? error?.code ?? null,
+            message: typeof error?.message === 'string' ? error.message : String(error),
+          },
+        };
+      }
+    }
+    if (payload.op === 'seedTodoWrite') {
+      if (!record || !Array.isArray(payload.todos)) {
+        throw invalidRequest('seedTodoWrite requires sessionId and todos array');
+      }
+      record.agent.session.append('todo/write', { todos: payload.todos });
+      return { ok: true };
+    }
+    if (payload.op === 'setPreStepGate') {
+      if (!['off', 'reject', 'abort', 'marker'].includes(payload.mode)) {
+        throw invalidRequest('setPreStepGate mode must be off, reject, abort or marker');
+      }
+      setPreStepGate(payload.mode);
+      return { mode: preStepGateMode };
+    }
+    throw invalidRequest(`unsupported todoProbe op: ${payload.op}`);
+  };
+  handlers.set(TODO_PROBE_ADDRESS, todoProbeHandler);
 
   const disposeSessionListener = ctx.on('session/event', (session, event) => {
     const record = sessions.get(session?.id ?? session?.header?.id);
@@ -304,6 +491,7 @@ export async function apply(ctx, config = {}) {
     try {
       disposeSessionListener();
       disposeErrorListener();
+      disposePreStepGate?.();
     } catch (listenerError) {
       throw new AggregateError([error, listenerError], 'web test driver listener rollback failed');
     }
@@ -315,9 +503,9 @@ export async function apply(ctx, config = {}) {
     closing = true;
     closePromise = (async () => {
       const failures = [];
-      for (const remove of [disposeSessionListener, disposeErrorListener]) {
+      for (const remove of [disposeSessionListener, disposeErrorListener, disposePreStepGate]) {
         try {
-          remove();
+          if (remove) remove();
         } catch (error) {
           failures.push(error);
         }

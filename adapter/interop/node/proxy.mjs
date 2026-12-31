@@ -240,6 +240,7 @@ export function createValueCodec(endpoint, {
   authorizeMethodCall,
   onMethodResult,
   referenceScopeForResult,
+  callbackScopeKey,
   onReferenceRelease,
   isHandle,
   retainRemoteHandle,
@@ -291,6 +292,9 @@ export function createValueCodec(endpoint, {
   }
   if (resolveHandleProperty !== undefined && typeof resolveHandleProperty !== "function") {
     throw new TypeError("resolveHandleProperty must be a function");
+  }
+  if (callbackScopeKey !== undefined && typeof callbackScopeKey !== "function") {
+    throw new TypeError("callbackScopeKey must be a function");
   }
   if (cleanupHandleMethods !== undefined && typeof cleanupHandleMethods !== "function") {
     throw new TypeError("cleanupHandleMethods must be a function");
@@ -440,11 +444,11 @@ export function createValueCodec(endpoint, {
       return { [REF_KEY]: exportReference(value, "handle", path, forceAsync, true, scopeKey) };
     }
     if (Array.isArray(value)) {
-      return value.map((item, index) => encode(item, [...path, index], forceAsync));
+      return value.map((item, index) => encode(item, [...path, index], forceAsync, undefined, scopeKey));
     }
     return Object.fromEntries(Object.entries(value)
       .filter(([, item]) => item !== undefined)
-      .map(([key, item]) => [key, encode(item, [...path, key], forceAsync)]));
+      .map(([key, item]) => [key, encode(item, [...path, key], forceAsync, undefined, scopeKey)]));
   }
 
   function localReference(tag) {
@@ -736,8 +740,19 @@ export function createValueCodec(endpoint, {
     const cleanupCallback = cleanupSignals && tag.kind === "callback" && method === null && !tag.sync;
     const cleanupHandle = !synchronous && tag.kind === "handle" && method !== null
       && !isPromiseMethod(method) && cleanupHandleMethods?.(method) === true;
+    const invocationScopeKey = method === null && tag.kind === "callback"
+      && typeof callbackScopeKey === "function" ? callbackScopeKey(tag, args) : undefined;
+    if (invocationScopeKey !== undefined
+      && (typeof invocationScopeKey !== "string" || invocationScopeKey.length === 0)) {
+      throw invalid("callbackScopeKey must return a non-empty string or undefined");
+    }
     const cleanup = cleanupCallback || cleanupHandle;
-    const scope = { references: new Map(), controllers: new Set(), handles: cleanupHandle, releaseHandles: new Set() };
+    const scope = {
+      references: new Map(),
+      controllers: new Set(),
+      handles: cleanupHandle || invocationScopeKey !== undefined,
+      releaseHandles: new Set(),
+    };
     const derived = cleanup
       ? callbackScopes.run(scope, () => deriveArguments(args))
       : { args, signals: [], controllers: [] };
@@ -754,7 +769,8 @@ export function createValueCodec(endpoint, {
         continuationTags.push(freshTag);
         return { [REF_KEY]: freshTag };
       })
-      : derived.args.map((item, index) => encode(item, ["args", index], asynchronous));
+      : derived.args.map((item, index) =>
+        encode(item, ["args", index], asynchronous, undefined, invocationScopeKey));
     const payload = {
       reference: tag,
       method,
@@ -1257,6 +1273,36 @@ export function createValueCodec(endpoint, {
     return runContinuationRelease([tag]);
   }
 
+  function releaseOwnedCallbacks(values) {
+    if (!Array.isArray(values)) return 0;
+    let released = 0;
+    for (const value of values) {
+      let tag;
+      if (value && typeof value === "object" && typeof value.token === "string") {
+        tag = value;
+      } else {
+        const candidate = value && (typeof value === "object" || typeof value === "function")
+          && hasOwn(value, REF_KEY) ? value[REF_KEY] : value;
+        try {
+          tag = validateTag(candidate);
+        } catch {
+          continue;
+        }
+      }
+      if (tag.owner !== worker || tag.ownerEpoch !== epoch || tag.kind !== "callback") continue;
+      const entry = locals.get(tag.token);
+      if (!entry || entry.tag.kind !== "callback" || entry.tag.ownerEpoch !== epoch) continue;
+      const registry = typeof entry.value === "symbol" ? localSymbolTags : localTags;
+      const tags = registry.get(entry.value);
+      tags?.delete(entry.tagKey);
+      if (tags?.size === 0) registry.delete(entry.value);
+      locals.delete(tag.token);
+      onReferenceRelease?.(entry.tag);
+      released += 1;
+    }
+    return released;
+  }
+
   function referenceStats() {
     let localSignals = 0;
     for (const entry of locals.values()) {
@@ -1416,6 +1462,7 @@ export function createValueCodec(endpoint, {
     invokeLocalSync,
     ownsReference,
     referenceStats,
+    releaseOwnedCallbacks,
     drainReleases,
     releaseReference,
     decodeLocalReference: tag => localReference(tag).value,

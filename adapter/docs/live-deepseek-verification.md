@@ -17,8 +17,8 @@ fixtures, source control, or this report.
 ## Executed live cases
 
 The original seven ignored tests below were explicitly executed and passed.
-Five subsequent Web cases were also explicitly executed and passed on
-`feat/unified-plugin-adapter-20261227`, bringing the executed total to twelve.
+Seven subsequent Web cases were also explicitly executed and passed on
+`feat/unified-plugin-adapter-20261227`, bringing the executed total to fourteen.
 
 | Test | Native evidence | Adapted evidence and restart |
 |---|---|---|
@@ -34,6 +34,8 @@ Five subsequent Web cases were also explicitly executed and passed on
 | `real_deepseek_web_native_and_split_bash` | Official Web profile, minimal preset, and matching root PTY/backend | A runs only original persistent-bash; B retains the other Web components and native terminal backend. Real command marker/final response checked, then repeated after B restart. |
 | `real_deepseek_web_native_and_split_schedule` | Official Web profile, standard preset, and native Host Schedule service | A runs only original tool-schedule; real `this_session` task creation checked. B restart requires genuine child-fiber/tool recovery before another create. The clarified multiline-RRULE case passed twice consecutively. |
 | `real_deepseek_web_native_and_split_schedule_crud` | Official Web profile, standard preset, and the four original Schedule tools | Native/split/restarted create→view→title edit→view→delete→not-found sequence, exact results and service counts checked. The offline 34-step matrix additionally covers new targets, filters, pagination, pause/resume, conflicts and declared input errors. |
+| `real_deepseek_web_native_and_split_fetch` | Official Web profile, standard preset, native tool-web, and a local HTTP endpoint | A runs only original web-fetch-http; B's native WebRuntime selects the mirrored provider. Real status/marker/final response checked, then repeated after B restart without duplicate provider registration. |
+| `real_deepseek_web_native_and_split_todo` | Official Web profile, standard preset, and native Session Projection infrastructure | A runs only original tool-todo; real `todo_write` counts, trimmed items, projection, and final response checked. B restart requires fresh projection/tool registration without duplicates. |
 
 Commands are listed in `adapter/README.md`. They remain `#[ignore]` by default
 so ordinary offline tests never require a credential or external network.
@@ -77,10 +79,12 @@ mock model.
 
 ## Web follow-up regression
 
-The Web slices passed the complete adapter default Rust workspace run, all 65
-Node tests (including Schedule reference authorization, preserve-undefined and
-scoped release policy), Clippy with warnings denied, formatting, and the
-focused offline native/split/in-flight/restart integrations. Their live cases
+The Web slices passed the complete adapter default Rust workspace run, all 79
+Node tests (including Schedule reference authorization, preserve-undefined,
+scoped release policy, per-method sync, projection lifecycle retry, callback
+signal cancellation and fetch transport failure classification), Clippy with
+warnings denied, formatting, and the focused offline
+native/split/in-flight/restart integrations. Their live cases
 passed independently with no mock model. The exact comparison seam and the test-only native Agent
 driver are documented in [Web profile verification](web-profile-verification.md).
 These results do not change the historical scope of the earlier 60-test/7-live
@@ -96,10 +100,12 @@ compatible. See [the full component matrix](sdk-minimal-component-matrix.md)
 for every component's status and its exact streaming, event, projection,
 reverse-service, or platform boundary.
 
-The official Web profile separately has five live single-component split
+The official Web profile separately has seven live single-component split
 proofs: root-registered read-only `tool-fs`, root-registered persistent Bash
 under the minimal preset, root-registered `tool-schedule` create/list and full
-CRUD, and the unfiltered `tool-registry-native` root. This does not establish
-preset relocation, browser RPC/UI compatibility, `tool-web`, or compatibility
-for the many other base/Web rows. See the
-[Web verification boundary](web-profile-verification.md#not-established-by-this-slice).
+CRUD, the unfiltered `tool-registry-native` root, the anonymous
+`web-fetch-http` provider registered into B's native WebRuntime, and
+root-registered `tool-todo` with native projection/reminder behavior. This
+does not establish preset relocation, splitting `tool-web` itself, browser
+RPC/UI compatibility, or compatibility for the many other base/Web rows. See
+the [Web verification boundary](web-profile-verification.md#not-established-by-this-slice).

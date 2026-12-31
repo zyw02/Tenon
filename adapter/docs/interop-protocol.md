@@ -135,7 +135,8 @@ control hello authorizes host calls, preventing startup-time undefined-endpoint
 requests. Reports use `parentRequestId: null` because they are independent
 control notifications, not children of a just-finished business call. The same
 rule applies to Cordis lifecycle registration (`tools.register`,
-`tools.root.setRoot`, `systemPrompt.section`) and Schedule's activation-time
+`tools.root.setRoot`, `systemPrompt.section`, and `web.registerFetchProvider`)
+and Schedule's activation-time
 `deliveryLimits` read, in both the Node request and the Rust Standin route.
 Schedule create/list/view/edit and other business calls retain the actual
 parent and deadline.
@@ -244,10 +245,11 @@ may carry `methodSync: true|false` to override the reference tag's default
 channel for that method. Rust routes on this explicit value, and the receiver
 rejects channel/method mismatches before invoking user code. This allows the
 narrow Schedule Agent-context calls (`ctx.get` for `agentPresets` and
-`composedPreset`) and tool-execution sync helpers without making every handle
-method synchronous. A method-specific `preserveUndefinedMethods` list can
-retain exact `undefined` only for declared return paths; all other methods keep
-the default. Where a native call needs more than channel metadata,
+`composedPreset`), Session Projection `stateOf`/schema `parse`,
+and tool-execution sync helpers without making every handle method
+synchronous. A method-specific `preserveUndefinedMethods` list or
+`preserveUndefined` option can retain exact `undefined` only for declared
+return paths; all other methods keep the default. Where a native call needs more than channel metadata,
 `authorizeMethodCall` runs after argument decoding but before user code, and
 `onMethodResult` records any scoped service identity. Scoped result tags
 require a non-empty scope key and their session bindings are pruned on
@@ -327,6 +329,59 @@ frame), and returns remaining pending/failed counts. One `drainReleases()`
 restores settled tracking and baselines; mirror `close()` checks remaining
 handles and pending/failed release counts and throws an honest error (keeping
 real retry via a later `close()`) when releases remain unfinished.
+
+Session Projection registration has a dedicated lifecycle mapping:
+`register` synchronously installs the native unit and returns an opaque UUID,
+`ready(token)` awaits its ProjectionHandle, and `dispose(token)` releases it.
+The JS proxy preserves the native callable-thenable shape while binding the
+disposer to the caller fiber. Definition callbacks, schema `parse` callbacks and
+registration argument callbacks are normalized to fresh wrappers per
+registration so two registrations sharing a module-level function never share
+a retirable tag; they are released after native disposal from both consumer
+and caller-owner sides. Ready-handle callbacks are released by the caller
+record (including a late `ready` response racing disposal), and final fiber
+cleanup clears the retired-token handle cache (direct protocol callers keep a
+bounded cache for early dispose/ready compatibility). Failed disposal can be
+retried, and stale in-flight promises are not reused. Projection
+`apply`/`wire.view` returns use a per-registration marker when the A callback
+returns its input state unchanged, so B restores the exact native state
+reference and preserves `Object.is` change-feed semantics instead of emitting
+spurious projection changes (including `wire.viewSchema.parse` runs) on
+unrelated events. DSH defines projection folds as pure; a callback that
+mutates its input state and returns the same object is outside that
+pure-fold contract and is not treated as an unchanged return. The dedicated
+`dsh.tools.lookup` contract is authorized only for the todo component and
+exposes one `get` method returning non-callable `{ name, description }`
+metadata (or preserved `undefined`) so `tool-todo` can check `todo_write`
+visibility without gaining access to other tools' callbacks. Other tool
+components keep the original `dsh.tools` register-only allowlist.
+
+The `dsh.web.registerFetchProvider` contract accepts a plain provider whose
+`available` callback is synchronous, whose `fetch` callback is asynchronous,
+and whose returned disposer is owned by the caller fiber; `tool-web`, route
+readiness and provider events remain native in B. Callback cancellation aborts
+the derived argument `AbortSignal` and releases scoped references instead of
+leaking the remote listener. Caller-owner credential cleanup is limited to
+declared registration addresses (tools, system prompt, tool root, fetch
+provider, session projection, pre-step subscription); A drops its own local
+callback tags only after native disposal succeeds (or its owner epoch is
+revoked), while B releases its consumer records and host grants.
+
+The synthetic `dsh.agent.preStep` contract exposes only synchronous
+`subscribe(listener, options)` over B's native `agent/pre-step` waterfall.
+The `prepend`/`global` listener options are forwarded to B's native `ctx.on`
+registration so waterfall ordering matches native DSH; the listener receives a
+local scope carrier keyed by the payload's Agent and `next`. Each B callback
+invocation exports the payload Agent handle under a per-invocation callback
+scope key, so overlapping A-side listeners get distinct retirable tags and an
+inner listener settling cannot revoke an outer listener's Agent handle. B's
+callback cleanup scope tracks that handle as well, while A releases its
+receiver tag and `next` after its listener settles; the synthetic session
+snapshot telemetry has been removed. Scope admission for A-side listeners
+registered inside a DSH scope is not reconstructed by this root-level
+synthetic contract: the recreated `this` carrier carries the payload Agent
+binding, but registration filtering remains unscoped. No generic event or
+`remote.call` surface is exposed.
 
 Mirrored service replacement (`replace`) and mirror `close()` never remove a
 `remoteProxies` entry before its Cordis disposer resolves and `reflect._getImpl`

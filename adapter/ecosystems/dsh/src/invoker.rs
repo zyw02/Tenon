@@ -8,8 +8,9 @@ use serde_json::{Value, json};
 use unified_adapter_interop::{BoxFuture, ContractInvoker, InteropError, RoutedCall};
 
 use crate::contracts::{
-    ContractDescriptor, DshFsService, DshScheduleService, DshSystemPromptService,
-    DshTerminalsService, DshToolRootService, DshToolsService, DshWorkingDirectoryService,
+    ContractDescriptor, DshAgentPreStepService, DshFsService, DshScheduleService,
+    DshSessionProjectionsService, DshSystemPromptService, DshTerminalsService, DshToolRootService,
+    DshToolsLookupService, DshToolsService, DshWebService, DshWorkingDirectoryService,
 };
 
 /// One service-specific invoker. There is no operation that accepts an
@@ -217,6 +218,24 @@ impl ContractInvoker for KernelInvoker {
                         .await
                         .map_err(component)
                 }
+                ("dsh.tools.lookup", "get") => {
+                    let name = serde_json::from_value(required(&arguments, 0)?)
+                        .map_err(|error| failure("invalid_request", error.to_string()))?;
+                    let tool_scope = optional(&arguments, 1);
+                    let service =
+                        kernel
+                            .service::<DshToolsLookupService>(&scope)
+                            .ok_or_else(|| {
+                                failure(
+                                    "dependency_unavailable",
+                                    "dsh.tools.lookup is not assembled",
+                                )
+                            })?;
+                    DshToolsLookupService::bind(&service)
+                        .get(name, tool_scope)
+                        .await
+                        .map_err(component)
+                }
                 ("dsh.tools.root", "setRoot") => {
                     let registry = required(&arguments, 0)?;
                     let service =
@@ -407,6 +426,100 @@ impl ContractInvoker for KernelInvoker {
                             })?;
                     DshScheduleService::bind(&service)
                         .edit(request, session_id, signal)
+                        .await
+                        .map_err(component)
+                }
+                ("dsh.web", "registerFetchProvider") => {
+                    let provider = required(&arguments, 0)?;
+                    let service = kernel.service::<DshWebService>(&scope).ok_or_else(|| {
+                        failure("dependency_unavailable", "dsh.web is not assembled")
+                    })?;
+                    DshWebService::bind(&service)
+                        .register_fetch_provider(provider)
+                        .await
+                        .map_err(component)
+                }
+                ("dsh.sessionProjections", "register") => {
+                    let definition = required(&arguments, 0)?;
+                    let service = kernel
+                        .service::<DshSessionProjectionsService>(&scope)
+                        .ok_or_else(|| {
+                            failure(
+                                "dependency_unavailable",
+                                "dsh.sessionProjections is not assembled",
+                            )
+                        })?;
+                    let token = DshSessionProjectionsService::bind(&service)
+                        .register(definition)
+                        .await
+                        .map_err(component)?;
+                    Ok(Value::String(token))
+                }
+                ("dsh.sessionProjections", "ready" | "dispose") => {
+                    let token = serde_json::from_value(required(&arguments, 0)?)
+                        .map_err(|error| failure("invalid_request", error.to_string()))?;
+                    let service = kernel
+                        .service::<DshSessionProjectionsService>(&scope)
+                        .ok_or_else(|| {
+                            failure(
+                                "dependency_unavailable",
+                                "dsh.sessionProjections is not assembled",
+                            )
+                        })?;
+                    let final_dispose = if method == "dispose" {
+                        match optional(&arguments, 1) {
+                            None => false,
+                            Some(value) => {
+                                let object = value.as_object().ok_or_else(|| {
+                                    failure(
+                                        "invalid_request",
+                                        "sessionProjections.dispose options must be an object",
+                                    )
+                                })?;
+                                if object.len() > 1 || object.keys().any(|key| key != "final") {
+                                    return Err(failure(
+                                        "invalid_request",
+                                        "unsupported sessionProjections.dispose option",
+                                    ));
+                                }
+                                match object.get("final") {
+                                    None => false,
+                                    Some(Value::Bool(final_flag)) => *final_flag,
+                                    _ => {
+                                        return Err(failure(
+                                            "invalid_request",
+                                            "sessionProjections.dispose final must be a boolean",
+                                        ));
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        false
+                    };
+                    let service = DshSessionProjectionsService::bind(&service);
+                    if method == "ready" {
+                        service.ready(token).await.map_err(component)
+                    } else {
+                        service
+                            .dispose(token, final_dispose)
+                            .await
+                            .map_err(component)
+                    }
+                }
+                ("dsh.agent.preStep", "subscribe") => {
+                    let listener = required(&arguments, 0)?;
+                    let options = optional(&arguments, 1);
+                    let service = kernel
+                        .service::<DshAgentPreStepService>(&scope)
+                        .ok_or_else(|| {
+                            failure(
+                                "dependency_unavailable",
+                                "dsh.agent.preStep is not assembled",
+                            )
+                        })?;
+                    DshAgentPreStepService::bind(&service)
+                        .subscribe(listener, options)
                         .await
                         .map_err(component)
                 }

@@ -18,6 +18,8 @@ pub const TOOL_BASH_COMPONENT: &str = "adapter.dsh.tool-bash-persistent";
 pub const FS_LOCAL_COMPONENT: &str = "adapter.dsh.fs-local";
 pub const TOOL_REGISTRY_COMPONENT: &str = "adapter.dsh.tool-registry-native";
 pub const TOOL_SCHEDULE_COMPONENT: &str = "adapter.dsh.tool-schedule";
+pub const WEB_FETCH_HTTP_COMPONENT: &str = "adapter.dsh.web-fetch-http";
+pub const TOOL_TODO_COMPONENT: &str = "adapter.dsh.tool-todo";
 pub const WORKER_MOUNT_CONTRACT: &str = "adapter.dsh.worker";
 
 /// A method in an explicitly authorized DSH contract.
@@ -91,6 +93,11 @@ pub const TOOLS_METHODS: &[MethodDescriptor] = &[MethodDescriptor {
     sync: true,
 }];
 
+pub const TOOLS_LOOKUP_METHODS: &[MethodDescriptor] = &[MethodDescriptor {
+    name: "get",
+    sync: true,
+}];
+
 pub const SYSTEM_PROMPT_METHODS: &[MethodDescriptor] = &[
     MethodDescriptor {
         name: "section",
@@ -117,6 +124,13 @@ pub const TOOLS_CONTRACT: ContractDescriptor = ContractDescriptor {
     service: "dsh.tools",
     version: CONTRACT_VERSION,
     methods: TOOLS_METHODS,
+};
+
+/// Read-only, non-callable tool lookup used only by the todo component.
+pub const TOOLS_LOOKUP_CONTRACT: ContractDescriptor = ContractDescriptor {
+    service: "dsh.tools.lookup",
+    version: CONTRACT_VERSION,
+    methods: TOOLS_LOOKUP_METHODS,
 };
 
 pub const TOOLS_ROOT_METHODS: &[MethodDescriptor] = &[MethodDescriptor {
@@ -218,6 +232,61 @@ pub const SCHEDULE_CONTRACT: ContractDescriptor = ContractDescriptor {
 pub const TOOL_SCHEDULE_CONTRACTS: &[ContractDescriptor] =
     &[TOOLS_CONTRACT, SYSTEM_PROMPT_CONTRACT, SCHEDULE_CONTRACT];
 
+pub const WEB_METHODS: &[MethodDescriptor] = &[MethodDescriptor {
+    name: "registerFetchProvider",
+    sync: true,
+}];
+
+pub const WEB_CONTRACT: ContractDescriptor = ContractDescriptor {
+    service: "dsh.web",
+    version: CONTRACT_VERSION,
+    methods: WEB_METHODS,
+};
+
+/// A fetch provider registers into B's native WebRuntime; tool-web and all
+/// readiness events remain native in B.
+pub const WEB_FETCH_HTTP_CONTRACTS: &[ContractDescriptor] = &[WEB_CONTRACT];
+
+pub const SESSION_PROJECTION_METHODS: &[MethodDescriptor] = &[
+    MethodDescriptor {
+        name: "register",
+        sync: true,
+    },
+    MethodDescriptor {
+        name: "ready",
+        sync: false,
+    },
+    MethodDescriptor {
+        name: "dispose",
+        sync: false,
+    },
+];
+
+pub const SESSION_PROJECTIONS_CONTRACT: ContractDescriptor = ContractDescriptor {
+    service: "dsh.sessionProjections",
+    version: CONTRACT_VERSION,
+    methods: SESSION_PROJECTION_METHODS,
+};
+
+pub const AGENT_PRE_STEP_METHODS: &[MethodDescriptor] = &[MethodDescriptor {
+    name: "subscribe",
+    sync: true,
+}];
+
+/// Synthetic subscription seam over B's native `agent/pre-step` waterfall.
+pub const AGENT_PRE_STEP_CONTRACT: ContractDescriptor = ContractDescriptor {
+    service: "dsh.agent.preStep",
+    version: CONTRACT_VERSION,
+    methods: AGENT_PRE_STEP_METHODS,
+};
+
+pub const TOOL_TODO_CONTRACTS: &[ContractDescriptor] = &[
+    TOOLS_CONTRACT,
+    TOOLS_LOOKUP_CONTRACT,
+    SESSION_PROJECTIONS_CONTRACT,
+    AGENT_PRE_STEP_CONTRACT,
+];
+
 /// Reverse provider split: B calls only these methods on A's original fs-local.
 pub const FS_LOCAL_CONTRACTS: &[ContractDescriptor] = &[FS_CONTRACT];
 
@@ -247,6 +316,17 @@ pub trait DshFs {
 )]
 pub trait DshTools {
     async fn register(&self, tool: Value) -> Result<Value>;
+}
+
+/// Restricted tool-presence lookup; returns only non-callable metadata.
+#[service(
+    key = "dsh.tools.lookup",
+    version = "1.0",
+    accessor = "dsh_tools_lookup",
+    rename_all = "camelCase"
+)]
+pub trait DshToolsLookup {
+    async fn get(&self, name: String, scope: Option<Value>) -> Result<Value>;
 }
 
 /// Replacement of the native root registry, including its synchronous object graph.
@@ -323,6 +403,41 @@ pub trait DshSchedule {
     ) -> Result<Value>;
 }
 
+/// Registration of an anonymous or credentialed fetch provider in B's WebRuntime.
+#[service(
+    key = "dsh.web",
+    version = "1.0",
+    accessor = "dsh_web",
+    rename_all = "camelCase"
+)]
+pub trait DshWeb {
+    async fn register_fetch_provider(&self, provider: Value) -> Result<Value>;
+}
+
+/// Registration lifecycle for a native Session Projection unit.
+#[service(
+    key = "dsh.sessionProjections",
+    version = "1.0",
+    accessor = "dsh_session_projections",
+    rename_all = "camelCase"
+)]
+pub trait DshSessionProjections {
+    async fn register(&self, definition: Value) -> Result<String>;
+    async fn ready(&self, token: String) -> Result<Value>;
+    async fn dispose(&self, token: String, is_final: bool) -> Result<Value>;
+}
+
+/// Synchronous subscription to B's native `agent/pre-step` async waterfall.
+#[service(
+    key = "dsh.agent.preStep",
+    version = "1.0",
+    accessor = "dsh_agent_pre_step",
+    rename_all = "camelCase"
+)]
+pub trait DshAgentPreStep {
+    async fn subscribe(&self, listener: Value, options: Option<Value>) -> Result<Value>;
+}
+
 /// Kernel-internal registration of one external direct tool in B's native registry.
 #[service(
     key = "adapter.dsh.directTool",
@@ -374,6 +489,9 @@ mod tests {
             &["resolve", "stat", "readText", "processPath"]
         );
         assert_eq!(DshToolsService::METHODS, &["register"]);
+        assert_eq!(DshToolsLookupService::METHODS, &["get"]);
+        assert!(TOOLS_LOOKUP_CONTRACT.methods[0].sync);
+        assert_eq!(TOOLS_LOOKUP_CONTRACT.service, "dsh.tools.lookup");
         assert_eq!(DshToolRootService::METHODS, &["setRoot"]);
         assert!(TOOLS_ROOT_CONTRACT.methods[0].sync);
         assert_eq!(TOOL_REGISTRY_CONTRACTS.len(), 1);
@@ -403,6 +521,34 @@ mod tests {
                 .all(|method| !method.sync)
         );
         assert_eq!(TOOL_SCHEDULE_CONTRACTS.len(), 3);
+        assert_eq!(DshWebService::METHODS, &["registerFetchProvider"]);
+        assert!(WEB_CONTRACT.methods[0].sync);
+        assert_eq!(WEB_FETCH_HTTP_CONTRACTS.len(), 1);
+        assert_eq!(
+            DshSessionProjectionsService::METHODS,
+            &["register", "ready", "dispose"]
+        );
+        assert!(SESSION_PROJECTIONS_CONTRACT.methods[0].sync);
+        assert!(
+            SESSION_PROJECTIONS_CONTRACT.methods[1..]
+                .iter()
+                .all(|method| !method.sync)
+        );
+        assert_eq!(TOOL_TODO_CONTRACTS.len(), 4);
+        for contracts in [
+            TOOL_FS_CONTRACTS,
+            TOOL_BASH_CONTRACTS,
+            TOOL_SCHEDULE_CONTRACTS,
+        ] {
+            assert!(
+                contracts
+                    .iter()
+                    .all(|contract| contract.service != "dsh.tools.lookup")
+            );
+        }
+        assert_eq!(DshAgentPreStepService::METHODS, &["subscribe"]);
+        assert_eq!(AGENT_PRE_STEP_CONTRACT.service, "dsh.agent.preStep");
+        assert!(AGENT_PRE_STEP_CONTRACT.methods[0].sync);
         assert!(!TERMINALS_CONTRACT.methods[0].sync);
         assert!(TERMINALS_CONTRACT.methods[1].sync);
         assert!(TERMINALS_CONTRACT.methods[2].sync);

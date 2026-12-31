@@ -15,6 +15,9 @@ const DSH_ROOT = fileURLToPath(new URL('../../../../../../dsh-releases/0.3.0-rc.
 const require = createRequire(resolve(DSH_ROOT, 'package.json'));
 const { Context } = require('@deepseek-ai/cordis');
 const { FsError } = await import(pathToFileURL(require.resolve('@deepseek-ai/dsh-fs')).href);
+const { carrierKeyOf, isScopeCarrier } = await import(
+  pathToFileURL(require.resolve('@deepseek-ai/dsh-scope')).href
+);
 const TEST_OPTIONS = { timeout: 10_000, concurrency: false };
 const FS_DESCRIPTOR = {
   service: 'dsh.fs',
@@ -30,6 +33,11 @@ const TOOLS_DESCRIPTOR = {
   service: 'dsh.tools',
   version: 1,
   methods: [{ name: 'register', sync: true }],
+};
+const TOOLS_LOOKUP_DESCRIPTOR = {
+  service: 'dsh.tools.lookup',
+  version: 1,
+  methods: [{ name: 'get', sync: true }],
 };
 const TOOLS_ROOT_DESCRIPTOR = {
   service: 'dsh.tools.root',
@@ -54,6 +62,25 @@ const TERMINALS_DESCRIPTOR = {
     { name: 'kill', sync: false },
     { name: 'list', sync: true },
   ],
+};
+const WEB_DESCRIPTOR = {
+  service: 'dsh.web',
+  version: 1,
+  methods: [{ name: 'registerFetchProvider', sync: true }],
+};
+const SESSION_PROJECTIONS_DESCRIPTOR = {
+  service: 'dsh.sessionProjections',
+  version: 1,
+  methods: [
+    { name: 'register', sync: true },
+    { name: 'ready', sync: false },
+    { name: 'dispose', sync: false },
+  ],
+};
+const AGENT_PRE_STEP_DESCRIPTOR = {
+  service: 'dsh.agent.preStep',
+  version: 1,
+  methods: [{ name: 'subscribe', sync: true }],
 };
 
 async function waitFor(predicate, timeoutMs = 4_000) {
@@ -115,7 +142,16 @@ async function syncMirrorFixture(t) {
     connection: hostReady.optionsA,
     dshRoot: DSH_ROOT,
   }));
-  for (const service of ['dsh.tools', 'dsh.systemPrompt', 'dsh.terminals']) {
+  for (const service of [
+    'dsh.tools',
+    'dsh.tools.lookup',
+    'dsh.tools.root',
+    'dsh.systemPrompt',
+    'dsh.terminals',
+    'dsh.web',
+    'dsh.sessionProjections',
+    'dsh.agent.preStep',
+  ]) {
     await hostRpc('provide', { service, worker: 'b' });
   }
   t.after(async () => {
@@ -917,6 +953,366 @@ test('close reports persistent operation release failure and second close retrie
   await hostRpc('clearReleaseFailures');
   await mirror.close();
   assert.equal(mirror.describe().trackedOperations, 0);
+  assert.deepEqual((await peerRpc('peer:stats')).references, baselinePeer.references);
+  assert.equal((await hostRpc('grantTotal')).value, baselineGrants);
+});
+
+test('projection ready and dispose preserve thenable lifecycle and real retries', TEST_OPTIONS, async t => {
+  const { ctx, handlers, mirror } = await fixture(t);
+  let manualFailures = 1;
+  let closeFailures = 1;
+  const disposers = [];
+  ctx.provide('sessionProjections', {
+    register(definition) {
+      const kind = definition.key;
+      const dispose = () => {
+        disposers.push(kind);
+        if (kind === 'manual' && manualFailures-- > 0) {
+          throw new Error('injected projection disposer failure');
+        }
+        if (kind === 'close' && closeFailures-- > 0) {
+          throw new Error('injected projection close failure');
+        }
+        return Promise.resolve();
+      };
+      dispose.then = onFulfilled => Promise.resolve(onFulfilled({
+        kind,
+        stateOf: () => [`projection:${kind}`],
+      }));
+      dispose.catch = onRejected => Promise.resolve().catch(onRejected);
+      dispose.finally = onFinally => Promise.resolve().finally(onFinally);
+      return dispose;
+    },
+  });
+  const codec = createValueCodec(mirror.endpoint);
+  const register = handlers.get('dsh.sessionProjections.register');
+  const ready = handlers.get('dsh.sessionProjections.ready');
+  const dispose = handlers.get('dsh.sessionProjections.dispose');
+
+  const manualToken = register({ args: [{ key: 'manual' }] }, { version: '1', sync: true });
+  const manualHandle = codec.decode(await ready({ args: [manualToken] }, { version: '1', sync: false }));
+  assert.deepEqual(manualHandle.stateOf(), ['projection:manual']);
+  assert.deepEqual(await manualHandle.stateOf(), ['projection:manual']);
+  let firstDisposeError;
+  try {
+    await dispose({ args: [manualToken] }, { version: '1', sync: false });
+  } catch (error) {
+    firstDisposeError = error;
+  }
+  assert.match(String(firstDisposeError), /injected projection disposer failure/);
+  assert.equal(mirror.describe().nativeRegistrations, 1);
+  await dispose({ args: [manualToken] }, { version: '1', sync: false });
+  assert.equal(mirror.describe().nativeRegistrations, 0);
+  const releasedHandle = codec.decode(await ready({ args: [manualToken] }, { version: '1', sync: false }));
+  assert.deepEqual(await releasedHandle.stateOf(), ['projection:manual']);
+
+  register({ args: [{ key: 'close' }] }, { version: '1', sync: true });
+  await assert.rejects(() => mirror.close(), /injected projection close failure/);
+  assert.equal(mirror.describe().nativeRegistrations, 1);
+  await mirror.close();
+  assert.equal(mirror.describe().nativeRegistrations, 0);
+  assert.deepEqual(disposers, ['manual', 'manual', 'close', 'close']);
+});
+
+test('PR03 registration callbacks and projection handles release to exact baselines', TEST_OPTIONS, async t => {
+  const { hostRpc, peerRpc, ctx, mirror } = await syncMirrorFixture(t);
+  await mirror.replace({
+    services: [
+      TOOLS_DESCRIPTOR,
+      TOOLS_ROOT_DESCRIPTOR,
+      SYSTEM_PROMPT_DESCRIPTOR,
+      WEB_DESCRIPTOR,
+      AGENT_PRE_STEP_DESCRIPTOR,
+      SESSION_PROJECTIONS_DESCRIPTOR,
+    ],
+  });
+  const baselineA = endpointReferenceStats(mirror.endpoint);
+  const baselinePeer = await peerRpc('peer:stats');
+  const baselineGrants = (await hostRpc('grantTotal')).value;
+
+  let ownerFiber;
+  let registration;
+  await ctx.plugin(pluginCtx => {
+    ownerFiber = pluginCtx.fiber;
+    pluginCtx.reflect.get('tools').register({
+      name: 'fixture-tool',
+      description: 'Fixture Tool',
+      parameters: {},
+      output: { schema: {}, render: () => [{ type: 'text', text: 'ok' }] },
+      execute: async () => ({ ok: true }),
+      presentCall: () => ({ card: 'generic', title: 'Fixture', kind: 'other' }),
+    });
+    pluginCtx.reflect.get('tools').setRoot({
+      register() {},
+      include() {},
+      get() { return undefined; },
+      getAll() { return []; },
+    });
+    pluginCtx.reflect.get('systemPrompt').section({
+      name: 'fixture:section',
+      text: () => 'fixture section text',
+      order: 1,
+    });
+    pluginCtx.reflect.get('web').registerFetchProvider({
+      id: 'fixture-fetch',
+      title: 'Fixture Fetch',
+      available: () => true,
+      ready: () => true,
+      fetch: async () => ({ url: 'https://example.invalid', status: 200, contentType: 'text/plain', body: 'ok' }),
+    });
+    pluginCtx.on('agent/pre-step', async (_payload, next) => next(), { prepend: true });
+    registration = pluginCtx.reflect.get('sessionProjections').register({
+      key: 'fixture-projection',
+      stateVersion: 1,
+      stateSchema: { parse: value => value },
+      init: () => ({ value: 0 }),
+      apply: (state, event) => event.type === 'change'
+        ? { value: state.value + 1 }
+        : state,
+    });
+  });
+  const handle = await registration;
+  assert.deepEqual(await handle.stateOf(), ['fixture-projection']);
+  let midPeer = await peerRpc('peer:stats');
+  assert.equal(midPeer.nativeTools, 1);
+  assert.equal(midPeer.rootSet, 1);
+  assert.equal(midPeer.nativeSections, 1);
+  assert.equal(midPeer.webProviders, 1);
+  assert.equal(midPeer.preStepListeners, 1);
+  assert.equal(midPeer.projections, 1);
+
+  // Manual callable-thenable disposer takes the same caller-record cleanup
+  // path as fiber teardown: projection callbacks and ready-handle refs drop now.
+  const registrationsBeforeManualDispose = mirror.describe().callerRegistrations;
+  await registration();
+  assert.equal(
+    mirror.describe().callerRegistrations,
+    registrationsBeforeManualDispose - 1,
+    'manual projection disposer must release its caller registration record',
+  );
+  assert.equal((await peerRpc('peer:stats')).projections, 0);
+  await peerRpc('peer:drainReleases');
+  await mirror.drainReleases();
+
+  await mirror.disposeCaller(ownerFiber);
+  await ownerFiber.dispose();
+  await peerRpc('peer:drainReleases');
+  await mirror.drainReleases();
+  midPeer = await peerRpc('peer:stats');
+  assert.equal(midPeer.nativeTools, 0);
+  assert.equal(midPeer.rootSet, 0);
+  assert.equal(midPeer.nativeSections, 0);
+  assert.equal(midPeer.webProviders, 0);
+  assert.equal(midPeer.preStepListeners, 0);
+  assert.equal(midPeer.projections, 0);
+  assert.equal(midPeer.nativeRegistrations, 0);
+  assert.deepEqual(endpointReferenceStats(mirror.endpoint), baselineA);
+  assert.deepEqual(midPeer.references, baselinePeer.references);
+  assert.equal((await hostRpc('grantTotal')).value, baselineGrants);
+});
+
+test('PR03 pre-step preserves prepend order and scoped this; projection keeps unchanged state identity', TEST_OPTIONS, async t => {
+  const { hostRpc, peerRpc, ctx, mirror } = await syncMirrorFixture(t);
+  await mirror.replace({
+    services: [AGENT_PRE_STEP_DESCRIPTOR, SESSION_PROJECTIONS_DESCRIPTOR],
+  });
+  const baselineA = endpointReferenceStats(mirror.endpoint);
+  const baselinePeer = await peerRpc('peer:stats');
+  const baselineGrants = (await hostRpc('grantTotal')).value;
+
+  let observedDefault;
+  let observedPrependAppend;
+  let registration;
+  let ownerFiber;
+  await ctx.plugin(pluginCtx => {
+    ownerFiber = pluginCtx.fiber;
+    pluginCtx.on('agent/pre-step', function defaultListener(payload, next) {
+      observedDefault = {
+        carrier: isScopeCarrier(this),
+        sameAgent: carrierKeyOf(this) === payload.agent,
+      };
+      return next().then(decision => ({
+        ...decision,
+        messages: [...decision.messages, 'default'],
+      }));
+    });
+    pluginCtx.on('agent/pre-step', async (payload, next) => {
+      const decision = await next();
+      observedPrependAppend = payload.agent.session.append('fixture', { ok: true });
+      return { ...decision, messages: [...decision.messages, 'prepend'] };
+    }, { prepend: true });
+    registration = pluginCtx.reflect.get('sessionProjections').register({
+      key: 'identity-projection',
+      stateVersion: 1,
+      stateSchema: { parse: value => value },
+      init: () => ({ value: 0 }),
+      apply: (state, event) => event.type === 'change'
+        ? { value: state.value + 1 }
+        : state,
+      wire: {
+        summary: false,
+        viewSchema: { parse: value => value },
+        view: state => state,
+      },
+    });
+  });
+  await registration;
+  assert.equal((await peerRpc('peer:stats')).preStepListeners, 2);
+
+  const decision = await peerRpc('peer:emitPreStep');
+  assert.deepEqual(decision.messages, ['default', 'prepend']);
+  assert.deepEqual(observedDefault, { carrier: true, sameAgent: true });
+  assert.equal(observedPrependAppend, true,
+    'outer pre-step listener must still use its Agent handle after inner listener settled');
+  assert.deepEqual(decision.appended, [['fixture', { ok: true }]]);
+
+  const folded = await peerRpc('peer:foldProjection', {
+    key: 'identity-projection',
+    initial: { value: 0 },
+    parseState: { value: 7 },
+    sameEvent: { type: 'noop' },
+    changeEvent: { type: 'change' },
+  });
+  assert.deepEqual(folded.parsedState, { value: 7 });
+  assert.deepEqual(folded.parsedView, { value: 7 });
+  assert.equal(folded.sameIdentity, true, 'unchanged apply must preserve native state identity');
+  assert.equal(folded.viewIdentity, true, 'unchanged view must preserve native state identity');
+  assert.equal(folded.changedIdentity, false);
+  assert.deepEqual(folded.changed, { value: 1 });
+
+  await mirror.disposeCaller(ownerFiber);
+  await ownerFiber.dispose();
+  await peerRpc('peer:drainReleases');
+  await mirror.drainReleases();
+  const afterPeer = await peerRpc('peer:stats');
+  assert.equal(afterPeer.preStepListeners, 0);
+  assert.equal(afterPeer.projections, 0);
+  assert.deepEqual(endpointReferenceStats(mirror.endpoint), baselineA);
+  assert.deepEqual(afterPeer.references, baselinePeer.references);
+  assert.equal((await hostRpc('grantTotal')).value, baselineGrants);
+});
+
+
+test('PR03 shared registration callback survives another registration disposal', TEST_OPTIONS, async t => {
+  const { hostRpc, peerRpc, ctx, mirror } = await syncMirrorFixture(t);
+  await mirror.replace({ services: [TOOLS_DESCRIPTOR] });
+  const baselineA = endpointReferenceStats(mirror.endpoint);
+  const baselinePeer = await peerRpc('peer:stats');
+  const baselineGrants = (await hostRpc('grantTotal')).value;
+
+  const sharedExecute = async () => ({ shared: true });
+  let fiberOne;
+  let fiberTwo;
+  await ctx.plugin(pluginCtx => {
+    fiberOne = pluginCtx.fiber;
+    pluginCtx.reflect.get('tools').register({ name: 'shared-one', execute: sharedExecute });
+  });
+  await ctx.plugin(pluginCtx => {
+    fiberTwo = pluginCtx.fiber;
+    pluginCtx.reflect.get('tools').register({ name: 'shared-two', execute: sharedExecute });
+  });
+  assert.equal((await peerRpc('peer:stats')).nativeTools, 2);
+  assert.deepEqual(await peerRpc('peer:invokeTool', { name: 'shared-one', args: {} }), { shared: true });
+  assert.deepEqual(await peerRpc('peer:invokeTool', { name: 'shared-two', args: {} }), { shared: true });
+
+  await mirror.disposeCaller(fiberOne);
+  await fiberOne.dispose();
+  await peerRpc('peer:drainReleases');
+  await mirror.drainReleases();
+  assert.equal((await peerRpc('peer:stats')).nativeTools, 1);
+  assert.deepEqual(await peerRpc('peer:invokeTool', { name: 'shared-two', args: {} }), { shared: true },
+    'disposing one registration must not revoke another registration sharing the callback function');
+
+  await mirror.disposeCaller(fiberTwo);
+  await fiberTwo.dispose();
+  await peerRpc('peer:drainReleases');
+  await mirror.drainReleases();
+  const afterPeer = await peerRpc('peer:stats');
+  assert.equal(afterPeer.nativeTools, 0);
+  assert.deepEqual(endpointReferenceStats(mirror.endpoint), baselineA);
+  assert.deepEqual(afterPeer.references, baselinePeer.references);
+  assert.equal((await hostRpc('grantTotal')).value, baselineGrants);
+});
+
+
+test('PR03 failed projection disposal preserves ready handle until retry', TEST_OPTIONS, async t => {
+  const { hostRpc, peerRpc, ctx, mirror } = await syncMirrorFixture(t);
+  await mirror.replace({ services: [SESSION_PROJECTIONS_DESCRIPTOR] });
+  const baselineA = endpointReferenceStats(mirror.endpoint);
+  const baselinePeer = await peerRpc('peer:stats');
+  const baselineGrants = (await hostRpc('grantTotal')).value;
+
+  let ownerFiber;
+  let registration;
+  await ctx.plugin(pluginCtx => {
+    ownerFiber = pluginCtx.fiber;
+    registration = pluginCtx.reflect.get('sessionProjections').register({
+      key: 'retry-projection',
+      stateVersion: 1,
+      init: () => ({ value: 0 }),
+      apply: (state, event) => event.type === 'change' ? { value: state.value + 1 } : state,
+    });
+  });
+  const beforeFailure = await registration;
+  assert.deepEqual(await beforeFailure.stateOf(), ['fixture-projection']);
+
+  await peerRpc('peer:failProjectionDispose', { count: 1 });
+  await assert.rejects(() => registration(), /injected projection dispose failure/);
+  assert.equal((await peerRpc('peer:stats')).projections, 1);
+  assert.equal(mirror.describe().callerRegistrations, 1);
+
+  // A failed disposal keeps the record active, so a subsequent ready call must
+  // return a usable handle rather than releasing its callbacks early.
+  const afterFailure = await registration;
+  assert.deepEqual(await afterFailure.stateOf(), ['fixture-projection']);
+  assert.deepEqual(afterFailure.stateOf(), ['fixture-projection']);
+
+  await registration();
+  assert.equal((await peerRpc('peer:stats')).projections, 0);
+  assert.equal(mirror.describe().callerRegistrations, 0);
+  await peerRpc('peer:drainReleases');
+  await mirror.drainReleases();
+  await ownerFiber.dispose();
+  assert.deepEqual(endpointReferenceStats(mirror.endpoint), baselineA);
+  assert.deepEqual((await peerRpc('peer:stats')).references, baselinePeer.references);
+  assert.equal((await hostRpc('grantTotal')).value, baselineGrants);
+});
+
+
+test('PR03 tools.lookup is separate from tools.register and returns non-callable data', TEST_OPTIONS, async t => {
+  const { hostRpc, peerRpc, ctx, mirror } = await syncMirrorFixture(t);
+  await mirror.replace({ services: [TOOLS_DESCRIPTOR] });
+  assert.equal(typeof ctx.reflect.get('tools').register, 'function');
+  assert.equal(ctx.reflect.get('tools').get, undefined,
+    'components with only dsh.tools must not gain tools lookup access');
+
+  await mirror.replace({ services: [TOOLS_DESCRIPTOR, TOOLS_LOOKUP_DESCRIPTOR] });
+  assert.equal(typeof ctx.reflect.get('tools').get, 'function');
+  const baselineA = endpointReferenceStats(mirror.endpoint);
+  const baselinePeer = await peerRpc('peer:stats');
+  const baselineGrants = (await hostRpc('grantTotal')).value;
+
+  let ownerFiber;
+  await ctx.plugin(pluginCtx => {
+    ownerFiber = pluginCtx.fiber;
+    pluginCtx.reflect.get('tools').register({
+      name: 'lookup-tool',
+      description: 'Lookup Tool',
+      execute: async () => ({ ok: true }),
+    });
+  });
+  const present = ctx.reflect.get('tools').get('lookup-tool');
+  assert.deepEqual(present, { name: 'lookup-tool', description: 'Lookup Tool' });
+  assert.equal(Object.values(present).some(value => typeof value === 'function'), false,
+    'lookup result must not expose callable tool callbacks');
+  assert.equal(ctx.reflect.get('tools').get('missing-tool'), undefined);
+
+  await mirror.disposeCaller(ownerFiber);
+  await ownerFiber.dispose();
+  await peerRpc('peer:drainReleases');
+  await mirror.drainReleases();
+  assert.equal((await peerRpc('peer:stats')).nativeTools, 0);
+  assert.deepEqual(endpointReferenceStats(mirror.endpoint), baselineA);
   assert.deepEqual((await peerRpc('peer:stats')).references, baselinePeer.references);
   assert.equal((await hostRpc('grantTotal')).value, baselineGrants);
 });
