@@ -549,6 +549,7 @@ async fn spontaneous_provider_sigkill_withdraws_target_and_recovers_preserving_a
             .success()
     );
 
+    // Transport EOF can trigger withdrawal before the OS reports that the child has exited.
     tokio::time::timeout(Duration::from_secs(15), async {
         loop {
             if !host.provider_mounted().await
@@ -557,16 +558,16 @@ async fn spontaneous_provider_sigkill_withdraws_target_and_recovers_preserving_a
                     .kernel()
                     .service::<DirectToolRegistrationService>(host.scope())
                     .is_none()
+                && host.provider_handle().await.process_exited().await?
             {
-                break;
+                return TestResult::Ok(());
             }
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
     })
     .await
-    .map_err(|_| "Kernel target withdrawal was not observed after B SIGKILL")?;
+    .map_err(|_| "timed out waiting for target withdrawal and provider exit")??;
 
-    assert!(host.provider_handle().await.process_exited().await?);
     assert!(!process_alive(first_provider.pid));
     // B's crash must never unmount A; A stays live with its original hooks.
     let a_after = host.plugin_worker();
@@ -660,13 +661,16 @@ async fn direct_tool_sigkill_retries_failed_withdrawal_and_fences_late_epoch() -
             .success()
     );
     tokio::time::timeout(Duration::from_secs(15), async {
-        while host.provider_mounted().await || !host.provider_cleanup_failed().await {
+        while host.provider_mounted().await
+            || !host.provider_cleanup_failed().await
+            || !host.provider_handle().await.process_exited().await?
+        {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
+        TestResult::Ok(())
     })
     .await
-    .map_err(|_| "crash callback did not record failed target withdrawal")?;
-    assert!(host.provider_handle().await.process_exited().await?);
+    .map_err(|_| "timed out waiting for target withdrawal failure and provider exit")??;
     assert_eq!(host.provider_worker().await.epoch, first_provider.epoch);
     assert_eq!(host.plugin_worker().pid, plugin_snapshot.pid);
     assert_eq!(host.plugin_worker().epoch, plugin_snapshot.epoch);
