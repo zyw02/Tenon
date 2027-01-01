@@ -49,7 +49,7 @@ pub struct Target {
     parent: Option<Ancestor>,
     isolated: BTreeSet<ServiceKey>,
     isolated_settings: BTreeSet<TypeId>,
-    priorities: Vec<Vec<String>>,
+    pub(super) priorities: Vec<Vec<String>>,
 }
 
 impl Target {
@@ -1158,20 +1158,6 @@ impl Kernel {
         state.wake_stale_children(&mut wakes);
         state.events_changed.notify_all();
         Ok(status)
-    }
-
-    /// Status includes pending registrations and missing required services.
-    pub fn target_report(&self, name: &str) -> Option<TargetReport> {
-        let state = self.core.state.lock().expect("kernel state");
-        let scope = state.scopes.get(name)?;
-        let active = scope.active.as_ref()?;
-        let mut report = active.managed.as_ref()?.report.clone();
-        report.stale_parent = !active.parents_current();
-        report.revision = scope.revision();
-        report.last_error = scope.managed_failure.clone();
-        report.waiting_for_capacity = scope.capacity_wait.is_some();
-        report.last_reclamation_failure = scope.last_reclamation_failure.clone();
-        Some(report)
     }
 
     async fn submit_target(

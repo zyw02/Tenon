@@ -74,6 +74,102 @@ fn setup(policy: ServiceSchedule) -> (Kernel, ServiceHandle<Port>) {
     (k, port)
 }
 
+#[test]
+fn admission_ceiling_is_independent_of_initial_width_and_respects_both_limits() {
+    use kernel::{ChannelLimits, Scheduling};
+    let cpu = std::thread::available_parallelism().unwrap_or(n(1)).get();
+    let channel = |limit| ChannelLimits::new(n(limit), QueueLimits::NONE);
+    let adaptive = |limit| channel(limit).with_adaptive_admission().unwrap();
+    let singleton = |concurrency| Scheduling {
+        concurrency,
+        execution: kernel::Execution::Async,
+        ..Scheduling::default()
+    };
+    let unlimited = singleton(Concurrency::Unlimited);
+    let limited = singleton(Concurrency::Limited(n(cpu + 2)));
+    for (provider, limits, initial, ceiling, dynamic) in [
+        (unlimited, Some(adaptive(cpu + 4)), cpu, cpu + 4, true),
+        (limited, Some(adaptive(cpu + 4)), cpu, cpu + 2, true),
+        (limited, Some(adaptive(cpu + 1)), cpu, cpu + 1, true),
+        (limited, Some(adaptive(1)), 1, 1, false),
+        (limited, Some(channel(cpu + 4)), cpu + 2, cpu + 2, false),
+        (limited, Some(channel(cpu + 1)), cpu + 1, cpu + 1, false),
+        (limited, None, cpu, cpu + 2, true),
+        (unlimited, None, cpu, usize::MAX, true),
+    ] {
+        let policy = provider.resolve(limits).unwrap();
+        assert_eq!(policy.initial_concurrency().get(), initial);
+        assert_eq!(policy.concurrency_ceiling(), ceiling, "{policy:?}");
+        assert_eq!(policy.adaptive_admission(), dynamic);
+        assert_eq!(
+            policy.unbounded_admission(),
+            limits.is_none() && provider == unlimited
+        );
+    }
+    let explicit = unlimited.resolve(Some(adaptive(usize::MAX))).unwrap();
+    assert_eq!(explicit.concurrency_ceiling(), usize::MAX);
+    assert!(!explicit.unbounded_admission());
+
+    let factory = Scheduling {
+        concurrency: Concurrency::Limited(n(3)),
+        replication: Replication::Stateless,
+        execution: kernel::Execution::Async,
+    };
+    for (budget, ceiling) in [(8, 8), (20, 12)] {
+        let policy = factory
+            .resolve(Some(channel(budget).with_replicas(n(2), n(4)).unwrap()))
+            .unwrap();
+        assert_eq!(policy.initial_concurrency().get(), 6);
+        assert_eq!(policy.concurrency_ceiling(), ceiling);
+        assert!(!policy.adaptive_admission());
+    }
+}
+
+#[test]
+fn scope_observation_keeps_one_revision_without_pinning_an_old_provider() {
+    let mut builder = KernelBuilder::new();
+    provider(&mut builder, "p", policy(1, 64), 42);
+    let k = builder.build();
+    assert!(k.scope_snapshot("app").is_none());
+    let target = k
+        .set_target("app", Target::from_ids(&["p", "later"]))
+        .unwrap();
+    let port = k.service::<Port>("app").unwrap();
+    let running = hold(&port);
+    let mut queued = request(&port, 1, 48);
+    assert!(step(&mut queued).is_pending());
+    let overview = k.scope_readiness("app").unwrap();
+    assert!(overview.providers.is_empty());
+    let snapshot = k.scope_snapshot("app").unwrap();
+    assert_eq!(overview.target, snapshot.target);
+    assert_eq!(overview.usage, snapshot.usage);
+    assert_eq!(snapshot.target.as_ref(), Some(&target));
+    assert_eq!(snapshot.usage.revision, target.revision);
+    assert_eq!(snapshot.registry.revision(), target.revision);
+    assert_eq!(target.unregistered, ["later"]);
+    let provider = &snapshot.providers["p"];
+    assert_eq!(provider.schedule.queue_limits(), (1, 64));
+    assert_eq!(provider.schedule.concurrency_ceiling(), 1);
+    assert_eq!(provider.load, port.load().unwrap().unwrap());
+    assert_eq!(
+        (
+            provider.load.running,
+            provider.load.queued,
+            provider.load.queued_bytes
+        ),
+        (1, 1, 48)
+    );
+    drop(queued);
+    drop(running);
+    let withdrawn = k.set_target("app", Target::default()).unwrap();
+    k.unregister_components(&["p"]).unwrap();
+    let empty = k.scope_snapshot("app").unwrap();
+    assert_eq!(empty.registry.revision(), withdrawn.revision);
+    assert!(empty.providers.is_empty());
+    assert_eq!(snapshot.registry.components[0].component, "p");
+    assert_eq!(snapshot.providers["p"].load.running, 1);
+}
+
 fn step<F: Future + ?Sized>(f: &mut Pin<Box<F>>) -> Poll<F::Output> {
     f.as_mut().poll(&mut Context::from_waker(Waker::noop()))
 }

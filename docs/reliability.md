@@ -285,6 +285,16 @@ Verus 对 [`compatible_profile`](../host/src/runtime/rules.rs) 检查三个布�
 
 `contract.host_retirement` 中的 Verus 证明直接使用[生产判定](../host/src/runtime/rules.rs)。`selection_changed` 核对单服务编辑、制品输入及版本变化。`release_stage` 的前提是宿主能按操作前记录的序号在同一加载器读取真实存活和隔离状态。四个[反例](../verification/proof_mutations.py)分别制造无变化发布、版本变化保留旧计划、存活镜像提前释放、隔离误报释放。证明不涉及系统调用、序号采样与异步执行顺序。这些边界分别由[动态库测试](../native/dylib/tests/services.rs)、[宿主测试](../host/src/runtime/receipts/tests.rs)和[命令行回归](../host/tests/commands/receipts.rs)核对。
 
+### 只读装配与就绪诊断
+
+[作用域快照](../src/runtime/diagnostics.rs)的两个入口都只读取已经发布或显式打开的作用域。`Kernel::scope_readiness` 和 `Kernel::scope_snapshot` 在同一次内核状态锁内获取注册表、目标、用量、容量等待和已生效的撤权。活动调用和任务可以在采样时结束。前者不遍历服务池，后者在锁内只复制所属池的引用，释放锁后逐池读取，返回值不保留实例、服务句柄或池。没有调度功能的构建不提供池字段。挂起原因来自已提交的必需依赖和可用性记录，读取不会执行插件的检查函数或代替回收者。
+
+[宿主诊断](../host/src/runtime/explain.rs)要求调用方保证读取期间宿主的选择集不被写事务替换。只读入口不发起预检、占用名额或修改条件令牌。运行预算取自宿主保存的启动值。磁盘比较使用安装目录共享锁，冲突或文件读取失败时仍报告运行状态，比较结果未知。假设目录由可信操作方控制，文件系统和锁持有者最终返回。加载器映射、队列计数、文件和 `/proc` 互相独立。不能用相同的 `revision` 推断镜像未发生原地替换，不能用某个瞬时计数承诺未来的可用性。进程线程按挂载命名空间中的任务 ID 核对当前线程，其他线程和子进程仍可能在扫描中退出。
+
+[组件注册](../verification/ComponentRegistry.tla)、[目标装配](../verification/ManagedAssembly.tla)、[容量恢复](../verification/CapacityResume.tla) 和 [可用性](../verification/Availability.tla) 模型限定发布、失效、等待和重新装配。活性依赖容量释放、目标稳定和执行器继续推进。[生产规则](../src/rules.rs)中的版本推进、优先选择、通道上限和试探宽度由源码级证明检查。模型和证明不覆盖 JSON 编码、Linux 目录枚举和所有锁交错。
+
+[运行时反例](../verification/runtime_mutations.py)分别引入用量版本错误、把已撤销实例当成优先项、把起步值当成上限、简查读取全部池。要求编译成功并被[快照](../tests/diagnostics.rs)或[调度](../tests/scheduling.rs)测试拒绝。另用 [宿主回归](../host/src/runtime/explain/tests.rs) 和 [CLI 实测](../host/tests/commands/explain.rs) 检查依赖定位、服务就绪、故障分类、隔离和敏感文本。`explain` 只展示错误类别、组件与数字任务 ID，限制回收明细数量。直接嵌入内核得到的 `TargetReport` 仍含原始错误，应留在可信边界内。
+
 ### 增量契约与按名访问
 
 对准则 3、4、5、9 和 10，`ctx.get(name)` 先解析调用方已声明的依赖，沿用服务契约对应的编码器、绑定和访问检查。可选依赖缺失或被隔离时不会改用发现授权。只有未声明的增量服务才走 [`discovery_allowed`](../src/rules.rs)。该谓词由 Verus 校验，要求已提交调用、已获授权、非已有声明或路由目标且非自身导出。字符串匹配、声明优先级、目录可见性、实际授权传递及动态库装载由 [SDK 测试](../sdk/tests/lookup.rs)和[动态库调用测试](../sdk/interop/tests/discovery.py)覆盖。

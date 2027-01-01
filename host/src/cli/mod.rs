@@ -45,6 +45,7 @@ Run
   console                                run with commands on stdin
   status | services | manifest NAME      inspect the running process
   inspect ID                             selected image, startup policy and installed versions
+  explain [ID]                           show readiness, blockers, live load and cleanup
   plan NAME                              preview a local approved image without starting it
   load NAME [--if-plan TOKEN]            select a version, optionally matching a prior plan
   remove ID                              withdraw a plugin
@@ -54,7 +55,7 @@ Run
 
 Use --profile NAME to select a profile (default: default).
 Use --plugins DIR to select a trusted plugin directory.
-For status, services, manifest, inspect, plan, load, remove, call or stop, use --dev alone
+For status, services, manifest, inspect, explain, plan, load, remove, call or stop, use --dev alone
 to target the only dev session started here with this SDK ({BIN} status --dev).
 Use --json on one-shot plugin commands for a single JSON result or error.
 Set PLUGIN_SDK_HOME to override the runtime directory.
@@ -392,8 +393,8 @@ fn execute(
             }
             .verify(name, install, no_clobber)
         }
-        "status" | "services" | "stop" | "manifest" | "inspect" | "plan" | "load" | "remove"
-        | "call" | "retire" => {
+        "status" | "services" | "stop" | "manifest" | "inspect" | "explain" | "plan" | "load"
+        | "remove" | "call" | "retire" => {
             let dev = args.take("--dev");
             if dev && (explicit_directory || explicit_profile) {
                 return Err("--dev cannot be combined with --plugins or --profile".into());
@@ -405,6 +406,10 @@ fn execute(
             };
             let n = match command {
                 "load" | "manifest" | "inspect" | "plan" | "remove" => 1,
+                "explain" if args.0.first().is_some_and(String::is_empty) => {
+                    return Err("invalid plugin id".into());
+                }
+                "explain" if !args.0.is_empty() => 1,
                 "retire" => 2,
                 "call" => 3,
                 _ => 0,

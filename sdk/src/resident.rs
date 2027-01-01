@@ -84,10 +84,11 @@ pub mod host {
     use super::{Ctx, Manifest, Plugin, Setup, StartResult};
     pub use crate::registration::{PluginBatch, PluginRegistry};
     pub use kernel::{
-        AssemblyError, BlockingLimits, CallOptions, ChannelLimits, ComponentSelection,
-        ComponentState, ExecutionLoad, ExecutionResources, InvocationGrant, Kernel, KernelBuilder,
-        Load, PrepareError, QueueLimits, ReconcileError, RouteGrant, Service, ServiceHandle,
-        ServiceSchedule, Target, TargetReport, UnregisterError,
+        AssemblyError, BlockingLimits, CallOptions, CapacityBlocker, ChannelLimits,
+        ComponentInstance, ComponentSelection, ComponentState, ExecutionLoad, ExecutionResources,
+        InvocationGrant, Kernel, KernelBuilder, Load, PrepareError, ProviderSnapshot, QueueLimits,
+        ReconcileError, RegisteredService, RouteGrant, ScopeSnapshot, Service, ServiceHandle,
+        ServiceSchedule, SuspensionReason, Target, TargetReport, UnregisterError,
     };
 
     /// Used by a resident image adapter. Never carried in the guest ABI.

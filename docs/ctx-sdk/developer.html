@@ -607,7 +607,7 @@ kernel load memory --dev
 kernel call reader run '"project"' --dev
 kernel stop --dev
 </code></pre></div>
-<p><strong>选择开发会话。</strong> <code>status</code>、<code>services</code>、<code>manifest</code>、<code>load</code>、<code>remove</code>、<code>call</code> 和 <code>stop</code> 都支持 <code>--dev</code>。它只选择使用同一份 SDK、在当前目录启动的唯一开发会话。找不到会话或有多个会话时，命令报错，不会连接正式宿主。多个会话并存时，取目标终端首行 JSON 的 <code>plugins</code> 路径作为 <code>DIR</code>，改用 <code>kernel status --plugins "$DIR"</code> 等命令。<code>--dev</code> 不能与 <code>--plugins</code> 或 <code>--profile</code> 同用。</p>
+<p><strong>选择开发会话。</strong> <code>status</code>、<code>explain</code>、<code>services</code>、<code>manifest</code>、<code>load</code>、<code>remove</code>、<code>call</code> 和 <code>stop</code> 都支持 <code>--dev</code>。它只选择使用同一份 SDK、在当前目录启动的唯一开发会话。找不到会话或有多个会话时，命令报错，不会连接正式宿主。多个会话并存时，取目标终端首行 JSON 的 <code>plugins</code> 路径作为 <code>DIR</code>，改用 <code>kernel status --plugins "$DIR"</code> 等命令。<code>--dev</code> 不能与 <code>--plugins</code> 或 <code>--profile</code> 同用。</p>
 <p>每个会话使用独立的临时 profile 和批准目录，正常退出时自动清理。开发期间的装卸与热替换不会修改正式安装记录。</p>
 <h4 id="handbook-runtime--cargo-项目与单文件入口">Cargo 项目与单文件入口</h4>
 <p><code>kernel new</code> 生成的项目会在 <code>rust-toolchain.toml</code> 中指定 Rust 1.97.1。进入插件目录后，可直接用 Cargo 检查代码和运行单元测试。把生成的 <code>.sdk/</code> 随项目一起提交。它会从 <code>PLUGIN_SDK_HOME</code> 或 <code>PATH</code> 中的 <code>kernel</code> 找到本机 SDK，项目中不会记录开发者机器上的安装路径。若设置 <code>PLUGIN_SDK_HOME</code>，请使用绝对路径。</p>
@@ -734,6 +734,11 @@ mod greeter {
 <td>查询</td>
 <td><code>kernel status</code>、<code>kernel services</code>、<code>kernel manifest NAME</code></td>
 <td>查看运行状态、可用服务和已安装的插件声明</td>
+</tr>
+<tr>
+<td>诊断</td>
+<td><code>kernel explain [ID]</code></td>
+<td>查看插件为何没有运行、服务能否使用、当前负载与回收问题</td>
 </tr>
 <tr>
 <td>预检</td>
@@ -1024,6 +1029,99 @@ done
 </code></pre></div>
 <p>宿主按服务依赖关系安排启动顺序，不要求开发者按顺序排列配置项。示例中，<code>caller</code> 声明了 <code>inject(EchoService)</code>，因此宿主会等到 <code>echo</code> 注册服务后再调用 <code>caller</code> 的 <code>apply</code>。</p>
 <p><code>status</code> 返回的 <code>selected</code> 列出宿主当前选择的插件和构建版本，其中可能包含仍在等待依赖的插件。确认服务是否可用，还需实际调用服务并检查结果。</p>
+<h4 id="handbook-runtime--定位插件为何没有运行">定位插件为何没有运行</h4>
+<p>先看 <code>status</code> 的 <code>readiness.active</code> 和 <code>readiness.inactive</code>。在控制台输入 <code>explain caller</code> 可以查看单个插件，省略 ID 列出全部。使用 <code>serve</code> 启动的宿主也能在另一个终端查询。</p>
+<div class="snippet"><div class="code-head">SH<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-sh">kernel status --profile basic
+kernel explain caller --profile basic --json
+kernel explain --profile basic --json
+</code></pre></div>
+<p><code>--json</code> 把诊断结果放在 <code>result</code> 中。<code>result.plugins.caller</code> 只描述 <code>caller</code>，顶层 <code>active</code>、<code>inactive</code>、<code>resources</code> 和最近回收失败仍覆盖整个作用域。未知 ID 会报错。查询不会装入插件、调用服务、重新执行就绪检查或改变 <code>plan</code> 的令牌。</p>
+<div class="table-wrap" tabindex="0"><table>
+<thead>
+<tr>
+<th>插件字段</th>
+<th>为真时的含义</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>selected</code></td>
+<td>宿主已选定制品，<code>current</code> 记录选中时的版本</td>
+</tr>
+<tr>
+<td><code>registered</code></td>
+<td>宿主已登记该插件的工厂</td>
+</tr>
+<tr>
+<td><code>loaded</code></td>
+<td>加载器观察到同 ID 下已映射且尚未进入回收或隔离的镜像</td>
+</tr>
+<tr>
+<td><code>active</code></td>
+<td>本次装配中有仍生效的实例，<code>activation_revision</code> 标明它最初激活的版本</td>
+</tr>
+<tr>
+<td><code>available</code></td>
+<td>至少一个服务地址可供宿主查找。只监听事件的插件可以已激活且没有服务。逐项查看 <code>services[].ready_for_injection</code> 可判断该地址是否满足依赖注入条件</td>
+</tr>
+</tbody>
+</table></div>
+<p>举一个独立的双插件例子。假设 <code>caller</code> 依赖服务 <code>probe</code>，该服务由插件 <code>provider</code> 提供。如果只加载了 <code>caller</code>，选中和登记都可能成功。下面摘录 <code>explain caller</code> 返回的插件字段。</p>
+<div class="snippet"><div class="code-head">JSON<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-json">{
+  "selected": true, "registered": true, "loaded": false,
+  "active": false, "available": false, "state": "suspended",
+  "reason": {
+    "kind": "missing_service", "service": "probe",
+    "address": "aios.native.incremental@1[probe]",
+    "id": null, "action": "select_provider"
+  }
+}
+</code></pre></div>
+<p>先根据 <code>reason.service</code> 和 <code>reason.address</code> 查找对应的已批准提供方。能定位到唯一提供方时，<code>reason.id</code> 给出插件 ID。<code>null</code> 表示无法确定，不能用服务名代替插件 ID。若示例中已安装的构建名为 <code>provider</code>，加载它后再次查询，<code>caller</code> 应恢复到 <code>active</code>。移除该提供方后，<code>caller</code> 仍保留选择并再次等待服务。</p>
+<div class="table-wrap" tabindex="0"><table>
+<thead>
+<tr>
+<th>观察结果</th>
+<th>下一步</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>waiting_for_owner</code>、<code>not_mounted</code></td>
+<td>根据 <code>reason.id</code> 检查上级是否已选中、已激活，或是否发起了挂载请求</td>
+</tr>
+<tr>
+<td><code>suspended</code> 且 <code>reason.kind</code> 为 <code>waiting_for_component</code></td>
+<td>用 <code>explain</code> 继续查看 <code>reason.id</code> 指向的上游</td>
+</tr>
+<tr>
+<td><code>standby</code>、<code>unregistered</code></td>
+<td>查看当前生效的优先项，或核对工厂登记。没有已生效优先项时 ID 为空</td>
+</tr>
+<tr>
+<td><code>waiting_for_capacity</code></td>
+<td>查看 <code>capacity_blocker</code> 和 <code>resources</code>，检查当前作用域或整个内核的准备名额、实例额度和回收积压。独立分支仍可能运行</td>
+</tr>
+<tr>
+<td><code>startup_failed</code>、<code>failed</code>、<code>revoked</code></td>
+<td>分别检查启动条件、关键任务和授权状态。恢复授权需要重新履行批准流程</td>
+</tr>
+<tr>
+<td><code>stale_parent</code>、<code>withdrawn</code></td>
+<td>检查上级作用域更新和当前可用性，等装配刷新后重新查询</td>
+</tr>
+<tr>
+<td><code>quarantined: true</code></td>
+<td>按 <code>images[].serial</code> 区分旧镜像与新镜像。先确认当前版本是否已经发布，安排重启以释放隔离镜像。不要自动重放变更</td>
+</tr>
+</tbody>
+</table></div>
+<p><code>last_reclamation_failure</code> 记录最近一次失败的旧装配版本、组件和任务 ID。清理失败与任务失败各最多列出 32 项，超出部分计入 <code>omitted_failures</code> 和 <code>omitted_task_failures</code>。诊断只输出分类和标识，省略插件私有配置、任务名称和插件原始报错。历史失败可能和健康的新实例同时出现。</p>
+<p><strong>读懂负载。</strong> <code>load.initial_concurrency</code> 是激活时的起步值，<code>concurrency_limit</code> 是当前窗口，<code>concurrency_ceiling</code> 是提供方声明和宿主预算共同允许的上限，<code>peak_running</code> 是该池记录的历史峰值。四核进程的自适应上限设为 16 时，空闲窗口可以回到 4，峰值仍可为 16。自动模式没有固定上限时，<code>concurrency_ceiling</code> 为 <code>null</code>。内存余量和试探结果仍约束实际扩容。<code>load</code> 为 <code>null</code> 表示没有可采样的服务池。</p>
+<p><code>running</code> 包括已交给等待方、尚未开始执行的名额。<code>queued</code> 和 <code>queued_bytes</code> 统计接收端队列，<code>backpressured</code> 统计仍在发送方等待的请求，<code>waiting_for_quota</code> 统计等待上层额度的顶层调用。</p>
+<p><strong>核对超时。</strong> <code>timeout_ms</code> 是该服务池的配置值，上游调用可能更早到期。出现 <code>deadline_exceeded</code> 时，请同时核对调用方的时限、服务池的 <code>expired</code> 和 <code>cancelled</code> 增量以及当时的排队情况。<code>admitted</code> 统计名额分配，业务完成数以实际返回结果为准。计数范围见<a href="#channels--5-查看运行状态">查看运行状态</a>。</p>
+<p><strong>对照配置和实际运行。</strong> <code>policy.active</code> 和 <code>policy.active_execution</code> 给出宿主启动预算，<code>policy.requested</code> 反映读取到的文件配置。<code>profile_unavailable</code> 为真时，检查安装目录锁和配置文件，再重试查询。无法比较预算时 <code>policy.restart_required</code> 为 <code>null</code>。此时仍可以查看运行版本、已生效预算和负载。</p>
+<p><code>revision</code> 对应同一份注册表、装配目标和资源用量。调用数和任务数会随运行变化。<code>sampling</code> 标明服务池负载在释放注册表锁后逐池读取，镜像和文件分别采样。原地更新可以保留装配版本号，应同时核对 <code>current</code> 和 <code>images</code>。这些读数不能充当下一次发布的条件令牌。</p>
 <h4 id="handbook-runtime--检查服务和监听器">检查服务和监听器</h4>
 <p><code>services</code> 列出当前宿主作用域内已就绪的增量服务。用 <code>call example.echo send "hello"</code> 可直接调用新服务。<code>stats</code> 和 <code>action</code> 是完整示例为 <code>Flow</code> 提供的专用命令。</p>
 <div class="table-wrap" tabindex="0"><table>
@@ -1687,6 +1785,10 @@ kernel stop
 <td><code>kernel status --profile app</code></td>
 </tr>
 <tr>
+<td>查看插件状态和阻塞原因</td>
+<td><code>kernel explain [ID] --profile app</code></td>
+</tr>
+<tr>
 <td>在线加载或替换</td>
 <td><code>kernel load NAME --profile app</code></td>
 </tr>
@@ -1700,7 +1802,7 @@ kernel stop
 </tr>
 </tbody>
 </table></div>
-<p><code>kernel status</code> 中的 <code>workers</code> 是动态库插件的工作线程数，等于共享线程数 <code>shared_workers</code> 与专用线程数 <code>dedicated_workers</code> 之和。</p>
+<p><code>kernel status</code> 中的 <code>workers</code> 是动态库插件的工作线程数，等于共享线程数 <code>shared_workers</code> 与专用线程数 <code>dedicated_workers</code> 之和。线程列表按任务 ID 取样，同名线程各计一次。宿主用 <code>/proc/thread-self</code> 补上扫描时可能漏掉的查询线程。其他线程可能在扫描期间启动或退出，线程数只反映采样时的观察结果。</p>
 <p>宿主通过 Linux 的 <code>/proc</code> 逐个读取进程记录。扫描成功时，<code>children_scan_ok</code> 为 <code>true</code>，<code>children</code> 列出观察到的直接子进程 PID。空数组 <code>[]</code> 只表示本次未观察到子进程，子进程可能在两次采样之间启动并退出。若 <code>/proc</code> 限制进程可见范围或扫描失败，<code>children_scan_ok</code> 为 <code>false</code>，<code>children</code> 为 <code>null</code>，宿主仍会报告线程数。</p>
 <p><code>serve</code> 和 <a href="#handbook-runtime--本地开发与热加载"><code>dev</code></a> 都会打开本机管理通道。也可以单独启动 <code>kernel console --profile app</code>。控制台与常驻模式共用同一个程序和装配逻辑，直接从标准输入读取 <code>status</code>、<code>load NAME</code>、<code>remove ID</code> 和 <code>stop</code> 等命令。关闭标准输入也可停机。</p>
 <h3 id="handbook-host--在应用中嵌入宿主">在应用中嵌入宿主</h3>
@@ -1750,6 +1852,14 @@ async unsafe fn open_host(directory: &amp;Path) -&gt; Result&lt;Host&gt; {
 <td>查询已就绪的增量服务及其方法签名。</td>
 </tr>
 <tr>
+<td><code>host.diagnostics()?</code></td>
+<td>与 <code>kernel status</code> 相同，含简要就绪状态和进程采样。会读取 <code>/proc</code>，不读取 Profile 或逐池负载。</td>
+</tr>
+<tr>
+<td><code>host.explain(Some(id))?</code></td>
+<td>与 <code>kernel explain ID</code> 相同。传 <code>None</code> 查询全部插件。详见<a href="#handbook-runtime--定位插件为何没有运行">就绪状态和阻塞原因</a>。</td>
+</tr>
+<tr>
 <td><code>host.call(key, method, input).await</code></td>
 <td>从受信任的宿主入口调用增量服务。插件间调用仍使用各自的 ctx。</td>
 </tr>
@@ -1773,6 +1883,7 @@ async unsafe fn open_host(directory: &amp;Path) -&gt; Result&lt;Host&gt; {
 <p><strong>条件换版。</strong> 对管理中的宿主调用 <code>host.inspect(id)?</code> 查询安装与当前版本，<code>let plan = host.plan(name)?;</code> 生成计划。核对 <code>plan.current</code> 和 <code>plan.candidate</code> 后调用 <code>host.load_if(name, &amp;plan.token).await?</code>。可通过 <code>downcast_ref</code> 区分 <code>plugin_host::StalePlan</code> 和 <code>plugin_host::PublishedLoadError</code>。管理权限保留在宿主侧。见<a href="#handbook-runtime--预检并按条件换版">预检并按条件换版</a>。</p>
 <p>需要跟踪回收和释放时使用 <code>host.load_with_receipt(name)</code>、<code>host.load_if_with_receipt(name, token)</code> 或 <code>host.remove_with_receipt(id)</code>。等待完成后，成功值为 <code>(LoadResult, UpdateReceipt)</code> 或 <code>(u64, UpdateReceipt)</code>。按 <code>UpdateStage</code> 分别检查 <code>publication</code>、<code>retirement</code> 和 <code>release</code>。原来的三个方法仍返回原类型。</p>
 <p>失败时用 <code>downcast_ref::&lt;plugin_host::PublishedLoadError&gt;()</code> 判断是否已发布。<code>RejectedUpdate</code> 表示本次请求未发布。两者的 <code>details</code> 都可按<a href="#handbook-runtime--热更新回执和重试">热更新回执和重试</a>读取，<code>source()</code> 保留最初的错误。过期计划和需要重启的配置仍分别返回 <code>StalePlan</code> 和 <code>RestartRequired</code>。只有拿到宿主回执才能确认提交结果，取消等待后用 <code>host.inspect(id)?</code> 和 <code>host.observed_revision()</code> 分别核对选择和当前作用域修订号。</p>
+<p><strong>并发查询。</strong> <code>Host::diagnostics</code> 和 <code>Host::explain</code> 都借用 <code>&amp;self</code>，同步返回。<code>explain</code> 尝试共享安装锁，锁忙时跳过文件比较。文件 I/O、加载器和队列锁仍可能耗时。异步宿主应给这些同步查询安排有界执行资源，避免持有装配写锁等待读取。一次查询使用同一份宿主选择和内核快照。不要按装配版本号长期缓存，原地换版、回收结果、队列负载和磁盘配置都可能独立变化。</p>
 <p><strong>换版要求。</strong> 逐次等待装载、移除和停机操作完成。新版本初始化失败时，原版本继续提供服务。若新版本已经发布，旧版本清理报错，先通过 <code>host.diagnostics()</code> 核对当前选择和隔离记录，再决定如何恢复。不要强制卸载仍有调用或任务的动态库。</p>
 <h3 id="handbook-host--内置-rust-插件">内置 Rust 插件</h3>
 <p>内置插件的注册与启动分为两个阶段。构建内核前，宿主通过 <code>register</code> 注册每个插件的声明 <code>Manifest</code> 和入口函数 <code>apply</code>。构建内核后，宿主通过 <code>prepare</code> 指定作用域和要启用的插件 ID，再调用 <code>commit</code> 使配置生效。未选用的插件不会随宿主启动。</p>
