@@ -44,6 +44,7 @@ pub fn web_agent_test_contract() -> Contract {
             Method::new("cancel", false),
             Method::new("webFetch", false),
             Method::new("todoProbe", false),
+            Method::new("skillsSnapshot", false),
         ],
     )
 }
@@ -74,6 +75,8 @@ pub enum SplitComponent {
     ToolSchedule,
     WebFetchHttp,
     ToolTodo,
+    SkillFilesystem,
+    ToolSkill,
 }
 
 impl SplitComponent {
@@ -130,6 +133,24 @@ impl SplitComponent {
                             | MirrorService::AgentPreStep
                     )
             }
+            Self::SkillFilesystem => {
+                direction == MirrorDirection::ToA
+                    && matches!(
+                        service,
+                        MirrorService::SkillsProvider | MirrorService::Fs | MirrorService::FsEvents
+                    )
+            }
+            Self::ToolSkill => {
+                direction == MirrorDirection::ToA
+                    && matches!(
+                        service,
+                        MirrorService::Agents
+                            | MirrorService::Tools
+                            | MirrorService::Skills
+                            | MirrorService::WorkingDirectory
+                            | MirrorService::AgentPreStep
+                    )
+            }
         }
     }
 
@@ -144,10 +165,12 @@ impl SplitComponent {
             && self != Self::ToolBashPersistent
             && self != Self::WebFetchHttp
             && self != Self::ToolTodo
+            && self != Self::SkillFilesystem
+            && self != Self::ToolSkill
         {
             return Err(unified_adapter_interop::InteropError::new(
                 "invalid_request",
-                "configured mounts are only supported for tool-fs, persistent-bash, web-fetch-http and tool-todo",
+                "configured mounts are only supported for tool-fs, persistent-bash, web-fetch-http, tool-todo, skill-filesystem and tool-skill",
             ));
         }
         match self {
@@ -183,6 +206,26 @@ impl SplitComponent {
                 }
                 None => crate::tool_todo::mount(worker, timeout).await,
             },
+            Self::SkillFilesystem => {
+                crate::skill_filesystem::mount(
+                    worker,
+                    timeout,
+                    config
+                        .cloned()
+                        .unwrap_or_else(crate::skill_filesystem::default_skill_filesystem_config),
+                )
+                .await
+            }
+            Self::ToolSkill => {
+                crate::tool_skill::mount(
+                    worker,
+                    timeout,
+                    config
+                        .cloned()
+                        .unwrap_or_else(crate::tool_skill::default_tool_skill_config),
+                )
+                .await
+            }
         }
     }
 
@@ -201,6 +244,8 @@ impl SplitComponent {
             Self::ToolSchedule => crate::tool_schedule::unmount(worker, timeout).await,
             Self::WebFetchHttp => crate::tool_web_fetch::unmount(worker, timeout).await,
             Self::ToolTodo => crate::tool_todo::unmount(worker, timeout).await,
+            Self::SkillFilesystem => crate::skill_filesystem::unmount(worker, timeout).await,
+            Self::ToolSkill => crate::tool_skill::unmount(worker, timeout).await,
         }
     }
 }
@@ -321,7 +366,8 @@ impl DshHost {
     }
 
     /// Start a component with an explicit validated worker mount config.
-    /// `tool-fs`, `persistent-bash`, `web-fetch-http` and `tool-todo` support configured mounts in this slice.
+    /// `tool-fs`, `persistent-bash`, `web-fetch-http`, `tool-todo`,
+    /// `skill-filesystem` and `tool-skill` support configured mounts in this slice.
     pub async fn start_component_configured(
         root: impl AsRef<Path>,
         plugin_spec: WorkerSpec,
@@ -333,9 +379,11 @@ impl DshHost {
             && component != SplitComponent::ToolBashPersistent
             && component != SplitComponent::WebFetchHttp
             && component != SplitComponent::ToolTodo
+            && component != SplitComponent::SkillFilesystem
+            && component != SplitComponent::ToolSkill
         {
             return Err(
-                "configured mounts are only supported for tool-fs, persistent-bash, web-fetch-http and tool-todo in this slice"
+                "configured mounts are only supported for tool-fs, persistent-bash, web-fetch-http, tool-todo, skill-filesystem and tool-skill in this slice"
                     .into(),
             );
         }
@@ -403,9 +451,11 @@ impl DshHost {
             && component != SplitComponent::ToolBashPersistent
             && component != SplitComponent::WebFetchHttp
             && component != SplitComponent::ToolTodo
+            && component != SplitComponent::SkillFilesystem
+            && component != SplitComponent::ToolSkill
         {
             return Err(
-                "configured mounts are only supported for tool-fs, persistent-bash, web-fetch-http and tool-todo"
+                "configured mounts are only supported for tool-fs, persistent-bash, web-fetch-http, tool-todo, skill-filesystem and tool-skill"
                     .into(),
             );
         }
@@ -1007,6 +1057,67 @@ mod tests {
                 assert!(!component.allows(MirrorDirection::ToA, service));
                 assert!(!component.allows(MirrorDirection::ToB, service));
             }
+        }
+    }
+
+    #[test]
+    fn tool_skill_authorizes_only_its_five_to_a_services() {
+        for service in MirrorService::ALL {
+            assert_eq!(
+                SplitComponent::ToolSkill.allows(MirrorDirection::ToA, service),
+                matches!(
+                    service,
+                    MirrorService::Agents
+                        | MirrorService::Tools
+                        | MirrorService::Skills
+                        | MirrorService::WorkingDirectory
+                        | MirrorService::AgentPreStep
+                ),
+                "unexpected ToolSkill ToA service {service:?}"
+            );
+            assert!(!SplitComponent::ToolSkill.allows(MirrorDirection::ToB, service));
+        }
+        assert!(
+            !SplitComponent::ToolSkill.allows(MirrorDirection::ToA, MirrorService::SkillsProvider)
+        );
+    }
+
+    #[test]
+    fn skill_filesystem_authorizes_only_skills_provider_fs_and_fs_events_to_a() {
+        for service in MirrorService::ALL {
+            assert_eq!(
+                SplitComponent::SkillFilesystem.allows(MirrorDirection::ToA, service),
+                matches!(
+                    service,
+                    MirrorService::SkillsProvider | MirrorService::Fs | MirrorService::FsEvents
+                ),
+                "unexpected ToA service {service:?}"
+            );
+            assert!(!SplitComponent::SkillFilesystem.allows(MirrorDirection::ToB, service));
+        }
+        let all_components = [
+            SplitComponent::ToolFs,
+            SplitComponent::ToolBashPersistent,
+            SplitComponent::FsLocal,
+            SplitComponent::ToolRegistryNative,
+            SplitComponent::ToolRegistryNativeWeb,
+            SplitComponent::ToolSchedule,
+            SplitComponent::WebFetchHttp,
+            SplitComponent::ToolTodo,
+            SplitComponent::SkillFilesystem,
+            SplitComponent::ToolSkill,
+        ];
+        for component in all_components {
+            let expected = matches!(
+                component,
+                SplitComponent::ToolFs | SplitComponent::SkillFilesystem
+            );
+            assert_eq!(
+                component.allows(MirrorDirection::ToA, MirrorService::FsEvents),
+                expected,
+                "FsEvents ToA authorization for {component:?}"
+            );
+            assert!(!component.allows(MirrorDirection::ToB, MirrorService::FsEvents));
         }
     }
 }

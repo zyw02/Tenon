@@ -9,13 +9,15 @@ use unified_adapter_interop::{
 };
 
 use crate::contracts::{
-    AGENT_PRE_STEP_CONTRACT, ATTACHMENTS_CONTRACT, ContractDescriptor, DshAgentPreStep,
-    DshAttachments, DshFs, DshFsBytes, DshFsEvents, DshFsMutations, DshFsStream, DshLlm,
-    DshSchedule, DshSessionProjections, DshSystemPrompt, DshTerminals, DshToolRoot, DshTools,
-    DshToolsLookup, DshWeb, DshWorkingDirectory, FS_BYTES_CONTRACT, FS_CONTRACT,
-    FS_EVENTS_CONTRACT, FS_MUTATIONS_CONTRACT, FS_STREAM_CONTRACT, LLM_CONTRACT, SCHEDULE_CONTRACT,
-    SESSION_PROJECTIONS_CONTRACT, SYSTEM_PROMPT_CONTRACT, TERMINALS_CONTRACT, TOOLS_CONTRACT,
-    TOOLS_LOOKUP_CONTRACT, TOOLS_ROOT_CONTRACT, WEB_CONTRACT, WORKING_DIRECTORY_CONTRACT,
+    AGENT_PRE_STEP_CONTRACT, AGENTS_CONTRACT, ATTACHMENTS_CONTRACT, ContractDescriptor,
+    DshAgentPreStep, DshAgents, DshAttachments, DshFs, DshFsBytes, DshFsEvents, DshFsMutations,
+    DshFsStream, DshLlm, DshSchedule, DshSessionProjections, DshSkills, DshSkillsProvider,
+    DshSystemPrompt, DshTerminals, DshToolRoot, DshTools, DshToolsLookup, DshWeb,
+    DshWorkingDirectory, FS_BYTES_CONTRACT, FS_CONTRACT, FS_EVENTS_CONTRACT, FS_MUTATIONS_CONTRACT,
+    FS_STREAM_CONTRACT, LLM_CONTRACT, SCHEDULE_CONTRACT, SESSION_PROJECTIONS_CONTRACT,
+    SKILLS_CONTRACT, SKILLS_PROVIDER_CONTRACT, SYSTEM_PROMPT_CONTRACT, TERMINALS_CONTRACT,
+    TOOLS_CONTRACT, TOOLS_LOOKUP_CONTRACT, TOOLS_ROOT_CONTRACT, WEB_CONTRACT,
+    WORKING_DIRECTORY_CONTRACT,
 };
 
 /// Convert one static DSH allowlist to the runtime-neutral interop representation.
@@ -66,7 +68,9 @@ impl Standin {
                 | ("dsh.schedule", "deliveryLimits")
                 | ("dsh.web", "registerFetchProvider")
                 | ("dsh.sessionProjections", "register" | "ready" | "dispose")
+                | ("dsh.skills.provider", "registerProvider")
                 | ("dsh.agent.preStep", "subscribe")
+                | ("dsh.fs.events", "subscribeObserved")
                 | ("dsh.fs.stream", "streamText" | "next" | "close")
                 | ("dsh.attachments", "imageLimits")
         );
@@ -119,6 +123,12 @@ impl DshFs for Standin {
     async fn process_path(&self, target: Value) -> Result<String> {
         self.string(&FS_CONTRACT, "processPath", json!([target]))
             .await
+    }
+
+    async fn list_dir(&self, target: Value, signal: Option<Value>) -> Result<Value> {
+        self.call(&FS_CONTRACT, "listDir", json!([target, signal]))
+            .await
+            .map_err(Into::into)
     }
 
     async fn lstat(&self, path: String, options: Value, signal: Option<Value>) -> Result<Value> {
@@ -228,6 +238,12 @@ impl DshFsEvents for Standin {
         )
         .await
         .map_err(Into::into)
+    }
+
+    async fn subscribe_observed(&self, listener: Value) -> Result<Value> {
+        self.call(&FS_EVENTS_CONTRACT, "subscribeObserved", json!([listener]))
+            .await
+            .map_err(Into::into)
     }
 
     async fn write_intent(
@@ -515,6 +531,46 @@ impl DshAgentPreStep for Standin {
     }
 }
 
+impl DshSkillsProvider for Standin {
+    async fn register_provider(&self, factory: Value) -> Result<Value> {
+        self.call(
+            &SKILLS_PROVIDER_CONTRACT,
+            "registerProvider",
+            json!([factory]),
+        )
+        .await
+        .map_err(Into::into)
+    }
+}
+
+impl DshSkills for Standin {
+    async fn list(&self, options: Value) -> Result<Value> {
+        self.call(&SKILLS_CONTRACT, "list", json!([options]))
+            .await
+            .map_err(Into::into)
+    }
+
+    async fn get(&self, name: String, options: Value) -> Result<Value> {
+        self.call(&SKILLS_CONTRACT, "get", json!([name, options]))
+            .await
+            .map_err(Into::into)
+    }
+
+    async fn snapshot(&self, options: Value) -> Result<Value> {
+        self.call(&SKILLS_CONTRACT, "snapshot", json!([options]))
+            .await
+            .map_err(Into::into)
+    }
+}
+
+impl DshAgents for Standin {
+    async fn turn_boundary_of(&self, session: Value) -> Result<Value> {
+        self.call(&AGENTS_CONTRACT, "turnBoundaryOf", json!([session]))
+            .await
+            .map_err(Into::into)
+    }
+}
+
 impl DshWorkingDirectory for Standin {
     async fn ensure(&self, agent: Value, signal: Option<Value>) -> Result<String> {
         self.string(
@@ -523,5 +579,11 @@ impl DshWorkingDirectory for Standin {
             json!([agent, signal]),
         )
         .await
+    }
+
+    async fn host(&self, session: Value) -> Result<Value> {
+        self.call(&WORKING_DIRECTORY_CONTRACT, "host", json!([session]))
+            .await
+            .map_err(Into::into)
     }
 }

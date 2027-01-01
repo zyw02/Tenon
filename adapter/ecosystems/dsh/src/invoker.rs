@@ -8,11 +8,11 @@ use serde_json::{Value, json};
 use unified_adapter_interop::{BoxFuture, ContractInvoker, InteropError, RoutedCall};
 
 use crate::contracts::{
-    ContractDescriptor, DshAgentPreStepService, DshAttachmentsService, DshFsBytesService,
-    DshFsEventsService, DshFsMutationsService, DshFsService, DshFsStreamService, DshLlmService,
-    DshScheduleService, DshSessionProjectionsService, DshSystemPromptService, DshTerminalsService,
-    DshToolRootService, DshToolsLookupService, DshToolsService, DshWebService,
-    DshWorkingDirectoryService,
+    ContractDescriptor, DshAgentPreStepService, DshAgentsService, DshAttachmentsService,
+    DshFsBytesService, DshFsEventsService, DshFsMutationsService, DshFsService, DshFsStreamService,
+    DshLlmService, DshScheduleService, DshSessionProjectionsService, DshSkillsProviderService,
+    DshSkillsService, DshSystemPromptService, DshTerminalsService, DshToolRootService,
+    DshToolsLookupService, DshToolsService, DshWebService, DshWorkingDirectoryService,
 };
 
 /// One service-specific invoker. There is no operation that accepts an
@@ -210,6 +210,17 @@ impl ContractInvoker for KernelInvoker {
                         .map_err(component)?;
                     Ok(Value::String(path))
                 }
+                ("dsh.fs", "listDir") => {
+                    let target = required(&arguments, 0)?;
+                    let signal = optional(&arguments, 1);
+                    let service = kernel.service::<DshFsService>(&scope).ok_or_else(|| {
+                        failure("dependency_unavailable", "dsh.fs is not assembled")
+                    })?;
+                    DshFsService::bind(&service)
+                        .list_dir(target, signal)
+                        .await
+                        .map_err(component)
+                }
                 ("dsh.fs", "lstat") => {
                     let path = serde_json::from_value(required(&arguments, 0)?)
                         .map_err(|error| failure("invalid_request", error.to_string()))?;
@@ -325,7 +336,8 @@ impl ContractInvoker for KernelInvoker {
                 }
                 (
                     "dsh.fs.events",
-                    method @ ("observed" | "writeIntent" | "editIntent" | "deleteIntent"),
+                    method @ ("observed" | "subscribeObserved" | "writeIntent" | "editIntent"
+                    | "deleteIntent"),
                 ) => {
                     let target = required(&arguments, 0)?;
                     let service =
@@ -340,6 +352,8 @@ impl ContractInvoker for KernelInvoker {
                         service
                             .observed(target, observation, optional(&arguments, 2))
                             .await
+                    } else if method == "subscribeObserved" {
+                        service.subscribe_observed(target).await
                     } else {
                         let actor = optional(&arguments, 1);
                         let next = required(&arguments, 2)?;
@@ -770,6 +784,63 @@ impl ContractInvoker for KernelInvoker {
                         .await
                         .map_err(component)
                 }
+                ("dsh.skills.provider", "registerProvider") => {
+                    let factory = required(&arguments, 0)?;
+                    let service = kernel
+                        .service::<DshSkillsProviderService>(&scope)
+                        .ok_or_else(|| {
+                            failure(
+                                "dependency_unavailable",
+                                "dsh.skills.provider is not assembled",
+                            )
+                        })?;
+                    DshSkillsProviderService::bind(&service)
+                        .register_provider(factory)
+                        .await
+                        .map_err(component)
+                }
+                ("dsh.skills", "list") => {
+                    let options = optional(&arguments, 0).unwrap_or_else(|| json!({}));
+                    let service = kernel.service::<DshSkillsService>(&scope).ok_or_else(|| {
+                        failure("dependency_unavailable", "dsh.skills is not assembled")
+                    })?;
+                    DshSkillsService::bind(&service)
+                        .list(options)
+                        .await
+                        .map_err(component)
+                }
+                ("dsh.skills", "get") => {
+                    let name = serde_json::from_value(required(&arguments, 0)?)
+                        .map_err(|error| failure("invalid_request", error.to_string()))?;
+                    let options = optional(&arguments, 1).unwrap_or_else(|| json!({}));
+                    let service = kernel.service::<DshSkillsService>(&scope).ok_or_else(|| {
+                        failure("dependency_unavailable", "dsh.skills is not assembled")
+                    })?;
+                    DshSkillsService::bind(&service)
+                        .get(name, options)
+                        .await
+                        .map_err(component)
+                }
+                ("dsh.skills", "snapshot") => {
+                    let options = optional(&arguments, 0).unwrap_or_else(|| json!({}));
+                    let service = kernel.service::<DshSkillsService>(&scope).ok_or_else(|| {
+                        failure("dependency_unavailable", "dsh.skills is not assembled")
+                    })?;
+                    DshSkillsService::bind(&service)
+                        .snapshot(options)
+                        .await
+                        .map_err(component)
+                }
+                ("dsh.agents", "turnBoundaryOf") => {
+                    let session = required(&arguments, 0)?;
+                    let service = kernel.service::<DshAgentsService>(&scope).ok_or_else(|| {
+                        failure("dependency_unavailable", "dsh.agents is not assembled")
+                    })?;
+                    DshAgentsService::bind(&service)
+                        .turn_boundary_of(session)
+                        .await
+                        .map_err(component)
+                }
                 ("dsh.workingDirectory", "ensure") => {
                     let agent = required(&arguments, 0)?;
                     let signal = optional(&arguments, 1);
@@ -786,6 +857,21 @@ impl ContractInvoker for KernelInvoker {
                         .await
                         .map_err(component)?;
                     Ok(Value::String(directory))
+                }
+                ("dsh.workingDirectory", "host") => {
+                    let session = required(&arguments, 0)?;
+                    let service = kernel
+                        .service::<DshWorkingDirectoryService>(&scope)
+                        .ok_or_else(|| {
+                            failure(
+                                "dependency_unavailable",
+                                "dsh.workingDirectory is not assembled",
+                            )
+                        })?;
+                    DshWorkingDirectoryService::bind(&service)
+                        .host(session)
+                        .await
+                        .map_err(component)
                 }
                 _ => Err(failure("unsupported", "unknown DSH contract method")),
             }

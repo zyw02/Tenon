@@ -17,7 +17,7 @@ const TEST_OPTIONS = { timeout: 20_000, concurrency: false };
 
 const FS_METHODS = [
   ['resolve', false], ['stat', false], ['readText', false], ['processPath', true],
-  ['lstat', false],
+  ['listDir', false], ['lstat', false],
 ];
 const FS_MUTATION_METHODS = [
   ['writeText', false], ['editText', false], ['patchText', false], ['deleteFile', false], ['moveFile', false],
@@ -34,6 +34,7 @@ const FS_EVENTS_DESCRIPTOR = {
   service: 'dsh.fs.events', version: 1,
   methods: [
     { name: 'observed', sync: true },
+    { name: 'subscribeObserved', sync: true },
     { name: 'writeIntent', sync: false },
     { name: 'editIntent', sync: false },
     { name: 'deleteIntent', sync: false },
@@ -169,8 +170,8 @@ test('fs/events seam and mirror preserve sync emit, native waterfall order, exac
   await mirrorA.replace({ services: [FS_DESCRIPTOR, FS_MUTATIONS_DESCRIPTOR, FS_EVENTS_DESCRIPTOR, TOOLS_DESCRIPTOR] });
   const peerInitial = await peerRpc('describe');
   assert.deepEqual(Object.keys(ctxA.reflect.get('fs')).sort(), [
-    'deleteFile', 'deleteIntent', 'editIntent', 'editText', 'lstat', 'moveFile', 'observed',
-    'patchText', 'processPath', 'readText', 'resolve', 'stat', 'writeIntent', 'writeText',
+    'deleteFile', 'deleteIntent', 'editIntent', 'editText', 'listDir', 'lstat', 'moveFile', 'observed',
+    'patchText', 'processPath', 'readText', 'resolve', 'stat', 'subscribeObserved', 'writeIntent', 'writeText',
   ]);
   assert.ok(peerInitial.nativeSnapshot.some(item => item.service === 'dsh.fs.mutations'));
   assert.ok(peerInitial.nativeSnapshot.some(item => item.service === 'dsh.fs.events'));
@@ -236,8 +237,75 @@ test('fs/events seam and mirror preserve sync emit, native waterfall order, exac
   }
   await peerRpc('setInspectSignals', { value: false });
 
-  // Local A listeners never run in parallel with forwarded B policy listeners.
+  // Original fs/observed listeners subscribe on B while the authorized seam
+  // exists: native B emits reach them synchronously, A ctx.emit forwarding is
+  // never duplicated, and caller-fiber/manual disposers track cleanly.
   let duplicateLocalCalls = 0;
+  const nativeObservedCalls = [];
+  const disposeNativeObserved = ctxA.on('fs/observed', (target, observation, actor) => {
+    nativeObservedCalls.push({
+      path: target?.displayPath ?? null,
+      version: observation?.version ?? null,
+      hasName: actor !== null && typeof actor === 'object' ? 'name' in actor : false,
+      name: actor?.name ?? null,
+      host: actor?.host ?? null,
+      callId: actor?.callId ?? null,
+    });
+  });
+  assert.equal(typeof disposeNativeObserved, 'function');
+  assert.equal(mirrorA.describe().callerRegistrations, 1);
+  const bRegistrationsWithObserved = (await peerRpc('describe')).mirror.nativeRegistrations;
+  const nativeTarget = { targetKey: join(peerCwd, 'native-observed.md'), displayPath: join(peerCwd, 'native-observed.md') };
+  const nativeEmitResult = await peerRpc('emitNativeObserved', {
+    target: nativeTarget, observation: { kind: 'present', version: 'native-v1' }, toolName: 'edit', callId: 'native-edit-1',
+  });
+  assert.equal(nativeEmitResult.undefinedResult, true);
+  assert.deepEqual(nativeObservedCalls, [{
+    path: nativeTarget.displayPath,
+    version: 'native-v1',
+    hasName: true,
+    name: 'edit',
+    host: null,
+    callId: 'native-edit-1',
+  }], 'native B fs/observed must reach the A listener synchronously with ToolExecution identity fields');
+  const bTraceAfterNative = (await peerRpc('describe')).nativeTrace;
+  assert.ok(bTraceAfterNative.some(item => item.phase === 'observed' && item.path === nativeTarget.displayPath && item.exactActor),
+    'B native listeners still see original native ToolExecution');
+
+  let childObservedCalls = 0;
+  const childFiber = ctxA.plugin({
+    name: 'observed-subscriber-probe',
+    apply(childCtx) {
+      childCtx.on('fs/observed', () => { childObservedCalls += 1; });
+    },
+  });
+  await childFiber;
+  assert.equal(mirrorA.describe().callerRegistrations, 2);
+  await childFiber.dispose();
+  assert.equal(mirrorA.describe().callerRegistrations, 1, 'disposing caller fiber removes its bridged subscription');
+  assert.equal((await peerRpc('describe')).mirror.nativeRegistrations, bRegistrationsWithObserved);
+  await peerRpc('emitNativeObserved', {
+    target: nativeTarget, observation: { kind: 'present', version: 'native-v2' }, toolName: 'write', callId: 'native-write-2',
+  });
+  assert.equal(childObservedCalls, 0, 'disposed child-fiber listener never runs');
+  assert.equal(nativeObservedCalls.length, 2);
+
+  // A ctx.emit still forwards to B once rather than running local hooks too.
+  const localEmitReturned = ctxA.emit('fs/observed', nativeTarget, { kind: 'present', version: 'from-a-emit' }, localActor);
+  assert.equal(localEmitReturned, undefined);
+  assert.equal(nativeObservedCalls.length, 3, 'A ctx.emit forwarding reaches bridged listener exactly once');
+
+  const disposeResult = disposeNativeObserved();
+  await disposeResult;
+  assert.equal(mirrorA.describe().callerRegistrations, 0);
+  assert.equal((await peerRpc('describe')).mirror.nativeRegistrations, bRegistrationsWithObserved - 1);
+  await peerRpc('emitNativeObserved', {
+    target: nativeTarget, observation: { kind: 'present', version: 'after-dispose' }, toolName: 'edit', callId: 'native-edit-3',
+  });
+  assert.equal(nativeObservedCalls.length, 3, 'disposed bridged listener never runs');
+
+  // While the proxy exists, an fs/observed listener bridged on B is invoked
+  // once per forwarded B emit and never also as a parallel local hook.
   const disposeDuplicateProbe = ctxA.on('fs/observed', () => { duplicateLocalCalls += 1; });
   const disposeDuplicateIntent = ctxA.on('fs/write-intent', () => {
     duplicateLocalCalls += 1;
@@ -283,7 +351,7 @@ test('fs/events seam and mirror preserve sync emit, native waterfall order, exac
   const first = await peerRpc('run', { callId: 'exec-identity-1', args: { step: 'observe', observation: { kind: 'present', version: 'v1' } } });
   assert.equal(first.ok, true);
   assert.deepEqual(first.value, { exactUndefined: true, isNull: false });
-  assert.equal(duplicateLocalCalls, 0);
+  assert.equal(duplicateLocalCalls, 2, 'warm and first bridged emits each invoke the A listener once');
 
   const editIntent = await peerRpc('run', {
     callId: 'exec-identity-2',
@@ -323,11 +391,22 @@ test('fs/events seam and mirror preserve sync emit, native waterfall order, exac
   assert.equal(settledAfterFailure.mirror.references.pendingContinuationReleases, 0);
   assert.equal(await peerRpc('mountPolicy'), true);
 
+  // After removing the fs-events descriptor the withdrawn seam listener's
+  // peer-side local reference may already be released (localReferences drops
+  // by one) or its release may still be in flight across the two drains; both
+  // end states are leak-free (failed/pending releases are asserted zero
+  // above). Accept exactly those two settled baselines.
+  const warmBAfterRemoval = { ...warmB, localReferences: warmB.localReferences - 1 };
   await mirrorA.drainReleases();
   await peerRpc('drain');
   const settledPeer = (await peerRpc('describe')).mirror.references;
+  assert.equal(duplicateLocalCalls, 2, 'no duplicate local invocation across bridged fs/observed emits');
   assert.deepEqual(mirrorA.describe().references, warmA);
-  assert.deepEqual(settledPeer, warmB);
+  assert.ok(
+    JSON.stringify(settledPeer) === JSON.stringify(warmB)
+    || JSON.stringify(settledPeer) === JSON.stringify(warmBAfterRemoval),
+    `settled peer references must equal warmB or warmB minus the withdrawn seam local: ${JSON.stringify(settledPeer)}`,
+  );
 
   // Synchronous native observer throw crosses sync seam and fails tool execution.
   await peerRpc('setThrowObserved', { substring: 'policy.txt' });

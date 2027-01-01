@@ -14,7 +14,7 @@ import { isSyncToolCallback, toolRootValueSync } from './tool-root-sync.mjs';
 
 const VERSION = '1';
 const REMOTE_PROXY = Symbol('aios.dsh.remoteProxy');
-const FS_METHOD_SPECS = [['resolve', false], ['stat', false], ['readText', false], ['processPath', true], ['lstat', false]];
+const FS_METHOD_SPECS = [['resolve', false], ['stat', false], ['readText', false], ['processPath', true], ['listDir', false], ['lstat', false]];
 const FS_MUTATION_SPECS = [['writeText', false], ['editText', false], ['patchText', false], ['deleteFile', false], ['moveFile', false]];
 const FS_ALL_METHOD_SPECS = [...FS_METHOD_SPECS, ...FS_MUTATION_SPECS];
 const FS_STREAM_SPECS = [['streamText', false], ['next', false], ['close', false]];
@@ -38,7 +38,10 @@ const SERVICE_SPECS = Object.freeze({
   },
   'dsh.fs.events': {
     property: 'fs',
-    methods: [['observed', true], ['writeIntent', false], ['editIntent', false], ['deleteIntent', false]],
+    methods: [
+      ['observed', true], ['subscribeObserved', true],
+      ['writeIntent', false], ['editIntent', false], ['deleteIntent', false],
+    ],
     nativeMethods: FS_ALL_METHOD_SPECS,
   },
   'dsh.fs.stream': {
@@ -60,6 +63,10 @@ const SERVICE_SPECS = Object.freeze({
   'dsh.llm': {
     property: 'llm',
     methods: [['resolveModelInfo', false]],
+  },
+  'dsh.agents': {
+    property: 'agents',
+    methods: [['turnBoundaryOf', true]],
   },
   'dsh.tools': {
     property: 'tools',
@@ -83,7 +90,11 @@ const SERVICE_SPECS = Object.freeze({
   },
   'dsh.workingDirectory': {
     property: 'workingDirectory',
-    methods: [['ensure', false]],
+    methods: [['ensure', false], ['host', true]],
+  },
+  'dsh.skills': {
+    property: 'skills',
+    methods: [['list', false], ['get', false], ['snapshot', false]],
   },
   'dsh.agent.preStep': {
     property: 'agents',
@@ -103,6 +114,12 @@ const SERVICE_SPECS = Object.freeze({
     methods: [['register', true], ['ready', false], ['dispose', false]],
     nativeMethods: [['register', true]],
   },
+  // Dedicated registration-only alias over B's native SkillRegistry. Its
+  // proxy in A deliberately never exposes list/get/snapshot.
+  'dsh.skills.provider': {
+    property: 'skills',
+    methods: [['registerProvider', true]],
+  },
 });
 
 const CALLER_REGISTRATION_ADDRESSES = new Set([
@@ -111,7 +128,9 @@ const CALLER_REGISTRATION_ADDRESSES = new Set([
   'dsh.systemPrompt.section',
   'dsh.web.registerFetchProvider',
   'dsh.sessionProjections.register',
+  'dsh.skills.provider.registerProvider',
   'dsh.agent.preStep.subscribe',
+  'dsh.fs.events.subscribeObserved',
 ]);
 const INCOMING_CALLBACK_ADDRESSES = new Set([
   'dsh.tools.register',
@@ -119,7 +138,9 @@ const INCOMING_CALLBACK_ADDRESSES = new Set([
   'dsh.tools.root.setRoot',
   'dsh.web.registerFetchProvider',
   'dsh.sessionProjections.register',
+  'dsh.skills.provider.registerProvider',
   'dsh.agent.preStep.subscribe',
+  'dsh.fs.events.subscribeObserved',
 ]);
 const PROJECTION_UNCHANGED_KEY = '$aiosUnchangedMarker';
 const RETIRED_PROJECTION_READY_LIMIT = 128;
@@ -188,6 +209,30 @@ function saveImageInputForWire(input) {
     ...input,
     data: Buffer.from(input.data.buffer, input.data.byteOffset, input.data.byteLength).toString('base64'),
   };
+}
+
+/**
+ * Run a mirrored tool's execute and release the ToolExecution argument once it
+ * settles. Cleanup failure must never replace an already computed tool result
+ * or domain error; the codec retains failed releases for a later drain.
+ */
+export async function runToolExecuteWithRelease(tool, execArgs, release, onReleaseError) {
+  let outcome;
+  let failure;
+  let failed = false;
+  try {
+    outcome = await Reflect.apply(tool.execute, tool, execArgs);
+  } catch (error) {
+    failed = true;
+    failure = error;
+  }
+  try {
+    await release(execArgs[1]);
+  } catch (error) {
+    onReleaseError?.(error);
+  }
+  if (failed) throw failure;
+  return outcome;
 }
 
 function freshenRegistrationValue(value, seenObjects = new WeakMap(), seenFunctions = new WeakMap()) {
@@ -435,9 +480,19 @@ function valueSync(path, value) {
     return semantic.length === 1 && semantic[0] === 'stateOf' && typeof value === 'function';
   }
   if (service === 'dsh.agent.preStep' && method === 'subscribe') return false;
+  // Observed listeners are ordinary synchronous Cordis emit callbacks; B's
+  // native fs/observed emit must invoke them without a Promise boundary.
+  if (service === 'dsh.fs.events' && method === 'subscribeObserved') {
+    return semantic.length === 0 && typeof value === 'function';
+  }
   // Intent continuations are remote callbacks invoked asynchronously by B's
   // native waterfall; never mark them as synchronous local callbacks.
   if (service === 'dsh.fs.events') return false;
+  if (service === 'dsh.skills.provider' && method === 'registerProvider') {
+    if (semantic.length === 0) return typeof value === 'function';
+    return semantic.length === 1 && semantic[0] === 'invalidate'
+      && typeof value === 'function';
+  }
   return service === 'dsh.systemPrompt' && method === 'section'
     && semantic.length === 1 && semantic[0] === 'text';
 }
@@ -697,7 +752,7 @@ function signalArgument(service, method, args) {
   if (service === 'dsh.llm' && method === 'resolveModelInfo') return args[2];
   if (service === 'dsh.fs' || service === 'dsh.fs.mutations') {
     if (method === 'resolve') return args[1]?.signal;
-    if (method === 'stat' || method === 'readText') return args[1];
+    if (method === 'stat' || method === 'readText' || method === 'listDir') return args[1];
     if (method === 'lstat') return args[2];
     if (method === 'writeText' || method === 'editText' || method === 'patchText' || method === 'moveFile') return args[3];
     if (method === 'deleteFile') return args[2];
@@ -705,6 +760,7 @@ function signalArgument(service, method, args) {
   if (service === 'dsh.terminals' && method === 'spawn') return args[2];
   if (service === 'dsh.workingDirectory' && method === 'ensure') return args[1];
   if (service === 'dsh.schedule' && (method === 'create' || method === 'edit')) return args[2];
+  if (service === 'dsh.skills') return method === 'get' ? args[1]?.signal : args[0]?.signal;
   return undefined;
 }
 
@@ -731,7 +787,7 @@ function derivedSignal(service, method, args) {
     derivedArgs[2] = derived;
   } else if (service === 'dsh.fs' || service === 'dsh.fs.mutations') {
     if (method === 'resolve') derivedArgs[1] = { ...args[1], signal: derived };
-    if (method === 'stat' || method === 'readText') derivedArgs[1] = derived;
+    if (method === 'stat' || method === 'readText' || method === 'listDir') derivedArgs[1] = derived;
     if (method === 'lstat') {
       // Keep the caller's remote exec.signal out of nested options too: encoding
       // it inside a tool callback scope would make callback teardown abort and
@@ -747,6 +803,9 @@ function derivedSignal(service, method, args) {
     derivedArgs[1] = derived;
   } else if (service === 'dsh.schedule' && (method === 'create' || method === 'edit')) {
     derivedArgs[2] = derived;
+  } else if (service === 'dsh.skills') {
+    const index = method === 'get' ? 1 : 0;
+    derivedArgs[index] = { ...(args[index] ?? {}), signal: derived };
   }
   return { args: derivedArgs, derived, controller, parent };
 }
@@ -783,12 +842,13 @@ async function loadDomainErrorRestorer(dshRoot) {
       return undefined;
     }
   };
-  const [FsError, ScheduleInputError, WebError, TerminalError, HarnessError, AttachmentError] = await Promise.all([
+  const [FsError, ScheduleInputError, WebError, TerminalError, HarnessError, SkillError, AttachmentError] = await Promise.all([
     loadClass('@deepseek-ai/dsh-fs', 'FsError'),
     loadClass('@deepseek-ai/dsh-schedule', 'ScheduleInputError'),
     loadClass('@deepseek-ai/dsh-web', 'WebError'),
     loadClass('@deepseek-ai/dsh-terminal', 'TerminalError'),
     loadClass('@deepseek-ai/dsh-error', 'HarnessError'),
+    loadClass('@deepseek-ai/dsh-skill', 'SkillError'),
     loadClass('@deepseek-ai/dsh-attachment', 'AttachmentError'),
   ]);
   const constructors = new Map();
@@ -799,6 +859,7 @@ async function loadDomainErrorRestorer(dshRoot) {
   if (WebError) constructors.set('WebError', (message, code) => new WebError(message, code));
   if (TerminalError) constructors.set('TerminalError', (message, code) => new TerminalError(message, code));
   if (HarnessError) constructors.set('HarnessError', (message, code) => new HarnessError(message, code));
+  if (SkillError) constructors.set('SkillError', (message, code) => new SkillError(message, code));
   if (AttachmentError) constructors.set('AttachmentError', (message, code) => new AttachmentError(message, code));
 
   return error => {
@@ -860,8 +921,13 @@ export async function createServiceMirror({
   const operationHandles = new Set();
   const settledOperationReleases = new Set();
   const nativeRegistrations = new Set();
+  // Without a dsh.tools.result bridge (PR09) the registration-time execute
+  // wrapper owns ToolExecution cleanup for every mirrored tool. replace()
+  // refreshes this whenever the mounted service set changes.
+  let bridgesToolResult = false;
   const liveStreams = new Map();
   const liveLocalStreams = new Set();
+  const sessionSnapshots = new Map();
   const projectionRegistrations = new Map();
   const retiredProjectionReady = new Map();
   const callerRegistrations = new Map();
@@ -897,6 +963,7 @@ export async function createServiceMirror({
   let endpoint;
   let listenerDisposer;
   let preStepListenerDisposer;
+  let observedListenerDisposer;
   let lastReleaseFailure;
   let closed = false;
   let closePromise;
@@ -1042,6 +1109,8 @@ export async function createServiceMirror({
         operationHandles: address === 'dsh.terminals.startSend',
         preserveUndefined: baseService === 'dsh.fs' || baseService === 'dsh.fs.mutations'
           || baseService === 'dsh.fs.stream'
+          || baseService === 'dsh.skills.provider' || baseService === 'dsh.skills'
+          || baseService === 'dsh.workingDirectory'
           || (baseService === 'dsh.tools.lookup' && baseMethod === 'get'),
         callbackScopeKey: (_tag, args) => {
           const dispatch = args?.[2];
@@ -1061,7 +1130,15 @@ export async function createServiceMirror({
             return scheduleContextReference.methodSync(method, tag, localValue, args, argRefs);
           }
           : service === 'dsh.sessionProjections'
-            ? name => name === null ? undefined : name === 'parse' : undefined,
+            ? name => name === null ? undefined : name === 'parse'
+            : service === 'dsh.skills.provider'
+              ? name => name === 'list' || name === 'get' ? false : undefined : undefined,
+        ...(service === 'dsh.skills.provider'
+          ? {
+            cleanupHandleMethods: name => name === 'list' || name === 'get',
+            referenceSnapshot: (path, value) => skillProviderReferenceSnapshot(path, value),
+          }
+          : {}),
         ...(baseService === 'dsh.tools' && baseMethod === 'register'
           ? {
             preserveUndefinedMethods: [
@@ -1070,6 +1147,18 @@ export async function createServiceMirror({
             ],
             isHandle: (_path, value) => isToolExecution(value),
             retainRemoteHandle: tag => isToolExecutionTag(tag),
+            resolveHandleProperty: (path, property, tag) => {
+              const propertyPath = [...path, property].join('.');
+              if (propertyPath !== 'session.seq' && propertyPath !== 'session.surface.nodes') {
+                return undefined;
+              }
+              const snapshots = sessionSnapshots.get(tag.token);
+              const snapshot = snapshots?.at(-1);
+              if (!snapshot) return undefined;
+              return propertyPath === 'session.seq'
+                ? { value: snapshot.seq }
+                : { value: snapshot.nodes };
+            },
             authorizeMethodCall: scheduleContextReference.authorizeCall,
             onMethodResult: scheduleContextReference.onMethodResult,
             referenceScopeForResult: scheduleContextReference.referenceScopeForResult,
@@ -1624,6 +1713,20 @@ export async function createServiceMirror({
                 values = args.map((value, index) => index === 0 ? plainFetchProvider(value) : value);
               } else if (address === 'dsh.sessionProjections.register') {
                 values = args.map((value, index) => index === 0 ? prepareProjectionDefinition(value) : value);
+              } else if (address === 'dsh.skills.provider.registerProvider'
+                && typeof args[0] === 'function') {
+                // Watch events fire from external async resources long after
+                // list()/factory() returned; their captured ALS requestId is
+                // no longer active at the host and must not be inherited.
+                values = [(control) => {
+                  const originalInvalidate = control.invalidate;
+                  return args[0]({
+                    ...control,
+                    invalidate: (...callbackArgs) => endpoint.runWithoutRequestContext(
+                      () => originalInvalidate(...callbackArgs),
+                    ),
+                  });
+                }];
               }
               if (INCOMING_CALLBACK_ADDRESSES.has(address)) {
                 const seenObjects = new WeakMap();
@@ -1631,7 +1734,25 @@ export async function createServiceMirror({
                 values = values.map(value =>
                   freshenRegistrationValue(value, seenObjects, seenFunctions));
               }
-              encodedArgs = values.map((value, index) => codec.encode(value, ['args', index]));
+              if (address === 'dsh.tools.register' && !bridgesToolResult
+                && typeof values[0]?.execute === 'function') {
+                const tool = values[0];
+                const registerCodec = codecFor('dsh.tools', 'register', true);
+                values = [{ ...tool, execute: (...execArgs) =>
+                  runToolExecuteWithRelease(
+                    tool,
+                    execArgs,
+                    exec => registerCodec.releaseReference(exec),
+                    error => {
+                      lastReleaseFailure = {
+                        code: error?.code ?? null,
+                        message: String(error?.message ?? error),
+                      };
+                    },
+                  )
+                }];
+              }
+              encodedArgs = values.map((value, index) => codec.encode(value, [service, method, 'args', index]));
               if (INCOMING_CALLBACK_ADDRESSES.has(address)) {
                 localCallbacks = collectOwnedCallbacks(encodedArgs, endpoint.identity.worker);
               }
@@ -1787,12 +1908,13 @@ export async function createServiceMirror({
             if (closed) throw unavailable(`${address} mirror is closed`);
             calls.set(address, (calls.get(address) ?? 0) + 1);
             const callArgs = service === 'dsh.fs.events' && method !== 'observed'
+              && method !== 'subscribeObserved'
               ? [args[0], args[1], new FsIntentContinuation(args[2])]
               : address === 'dsh.attachments.saveImage'
                 ? [saveImageInputForWire(args[0])]
                 : args;
             const request = derivedSignal(service, method, callArgs);
-            const payload = { args: request.args.map((value, index) => codec.encode(value, ['args', index])) };
+            const payload = { args: request.args.map((value, index) => codec.encode(value, [service, method, 'args', index])) };
             const outcome = await withDerivedCleanup(codec, request.controller, request.derived, async () => {
               const result = await endpoint.request(service, method, payload, { timeoutMs: 30_000 }, VERSION)
                 .then(value => value, error => {
@@ -1898,6 +2020,7 @@ export async function createServiceMirror({
   async function replace(payload = {}) {
     if (closed) throw unavailable('service mirror is closed');
     const descriptors = validateDescriptors(payload.services);
+    bridgesToolResult = descriptors.some(item => item.service === 'dsh.tools.result');
     const desired = new Map();
     for (const item of descriptors) {
       const property = SERVICE_SPECS[item.service].property;
@@ -1983,14 +2106,29 @@ export async function createServiceMirror({
     const sharedCodec = codecFor('dsh.agent.preStep', 'subscribe', true);
     const agentReference = payload?.agent;
     const agentTag = sharedCodec.referenceTagOf(agentReference);
+    const snapshot = payload?.sessionSnapshot;
+    const hasSnapshot = Boolean(agentTag && snapshot
+      && typeof snapshot.seq === 'number' && Array.isArray(snapshot.nodes));
+    if (hasSnapshot) {
+      const snapshots = sessionSnapshots.get(agentTag.token) ?? [];
+      snapshots.push(snapshot);
+      sessionSnapshots.set(agentTag.token, snapshots);
+    }
+    const { sessionSnapshot: _sessionSnapshot, ...restPayload } = payload ?? {};
     let outcome;
     let failure;
     let failed = false;
     try {
-      outcome = await Reflect.apply(listener, thisArg, [payload ?? {}, next]);
+      outcome = await Reflect.apply(listener, thisArg, [restPayload, next]);
     } catch (error) {
       failed = true;
       failure = error;
+    }
+    if (hasSnapshot) {
+      const snapshots = sessionSnapshots.get(agentTag.token);
+      const index = snapshots ? snapshots.lastIndexOf(snapshot) : -1;
+      if (index >= 0) snapshots.splice(index, 1);
+      if (snapshots?.length === 0) sessionSnapshots.delete(agentTag.token);
     }
     for (const reference of [next, agentTag ? agentReference : undefined]) {
       if (reference === undefined) continue;
@@ -2160,7 +2298,10 @@ export async function createServiceMirror({
           if (address === 'dsh.agent.preStep.subscribe' && typeof args[0] !== 'function') {
             throw invalidRequest('dsh.agent.preStep.subscribe requires a listener function');
           }
-          if (service === 'dsh.fs' && method === 'readText' && args[1] === null) {
+          if (service === 'dsh.fs' && args[1] === null
+            && (method === 'resolve' || method === 'stat' || method === 'readText' || method === 'listDir')) {
+            // Optional JS parameters cross JSON/codec null for undefined; native
+            // fs backends pass signal straight to node:fs which rejects null.
             args[1] = undefined;
           }
           if (service === 'dsh.fs' && method === 'lstat') {
@@ -2244,9 +2385,12 @@ export async function createServiceMirror({
             const { final } = projectionDisposeOptions(args[1]);
             return disposeProjection(args[0], final).then(value => codec.encode(value));
           }
-          if (service === 'dsh.fs.events' && method !== 'observed'
+          if (service === 'dsh.fs.events' && method !== 'observed' && method !== 'subscribeObserved'
             && (!args[2] || typeof args[2] !== 'object' || typeof args[2][method] !== 'function')) {
             throw invalidRequest(`${address} requires a continuation handle`);
+          }
+          if (address === 'dsh.fs.events.subscribeObserved' && typeof args[0] !== 'function') {
+            throw invalidRequest('dsh.fs.events.subscribeObserved requires a listener function');
           }
           if (service === 'dsh.sessionProjections' && method === 'register') {
             const definition = args[0];
@@ -2255,6 +2399,13 @@ export async function createServiceMirror({
             if (definition && typeof definition === 'object' && !Array.isArray(definition)) {
               delete definition[PROJECTION_UNCHANGED_KEY];
               if (marker !== undefined) args[0] = wrapProjectionIdentity(definition, marker);
+            }
+          }
+          if (address === 'dsh.skills.get') {
+            const stopFile = process.env.AIOS_DSH_TEST_STOP_BEFORE_SKILL_GET;
+            if (stopFile && existsSync(stopFile)) {
+              unlinkSync(stopFile);
+              process.kill(process.pid, 'SIGSTOP');
             }
           }
           if (service === 'dsh.fs.stream') {
@@ -2271,11 +2422,26 @@ export async function createServiceMirror({
           } else if (service === 'dsh.fs.events') {
             result = method === 'observed'
               ? Reflect.apply(nativeEmit, nativeEventsService, ['fs/observed', args[0], args[1], args[2]])
-              : runFsIntent(method, args, codec);
+              : method === 'subscribeObserved'
+                ? ctx.on('fs/observed', args[0],
+                  args[1] === undefined || args[1] === null
+                    ? undefined : preStepSubscribeOptions(args[1]))
+                : runFsIntent(method, args, codec);
           } else if (address === 'dsh.agent.preStep.subscribe') {
             const options = preStepSubscribeOptions(args[1]);
             result = ctx.on('agent/pre-step', function(payload, next) {
-              return args[0]({ ...payload }, next, {
+              const snapshotSource = payload.agent?.session;
+              const materialized = typeof snapshotSource?.seq === 'number'
+                && Array.isArray(snapshotSource?.surface?.nodes)
+                ? {
+                  seq: snapshotSource.seq,
+                  nodes: Array.from(snapshotSource.surface.nodes),
+                }
+                : undefined;
+              return args[0]({
+                ...payload,
+                ...(materialized === undefined ? {} : { sessionSnapshot: materialized }),
+              }, next, {
                 scopeCarrier: this !== undefined && this !== null && typeof this === 'object',
                 preStepScopeKey: randomUUID(),
               });
@@ -2385,6 +2551,31 @@ export async function createServiceMirror({
       throw new AggregateError([error], 'DSH mirror reference release drain failed');
     }
   }
+  function queueListenerRelease(exec, releaseSnapshotHandles = true) {
+    queueMicrotask(() => {
+      try {
+        const sharedCodec = codecFor('dsh.tools', 'register', true);
+        const pending = sharedCodec.releaseReference(exec, { releaseSnapshotHandles });
+        pending.then(
+          () => {},
+          error => {
+            // Codec retains the failed release record for retry; keep mirror-level
+            // diagnostics explicit as well instead of swallowing the rejection.
+            lastReleaseFailure = {
+              code: error?.code ?? null,
+              message: String(error?.message ?? error),
+            };
+          },
+        );
+      } catch (error) {
+        lastReleaseFailure = {
+          code: error?.code ?? null,
+          message: String(error?.message ?? error),
+        };
+      }
+    });
+  }
+
   install('adapter.dsh.mirror.describe', describe);
   install('adapter.dsh.mirror.drainReleases', drainMirrorReleases);
   install('adapter.dsh.mirror.close', close);
@@ -2393,6 +2584,21 @@ export async function createServiceMirror({
   install('adapter.dsh.test.nativeProvider.describe', describe);
 
   const ready = Promise.withResolvers();
+  observedListenerDisposer = ctx.on('internal/listener', function(name, listener) {
+    if (name !== 'fs/observed') return undefined;
+    const remote = authorizedFsEventsProxy();
+    if (!remote || typeof remote.subscribeObserved !== 'function') return undefined;
+    const callerContext = this?.fiber ? this : ctx;
+    return remote.subscribeObserved.call({ ctx: callerContext }, function(target, observation, actor) {
+      try {
+        return Reflect.apply(listener, this, [target, observation, actor]);
+      } finally {
+        // Execution-scoped signal is released after the synchronous listener;
+        // the shared Agent handle stays owned by its native session lifecycle.
+        queueListenerRelease(actor, false);
+      }
+    });
+  });
   preStepListenerDisposer = ctx.on('internal/listener', function(name, listener, options) {
     if (name !== 'agent/pre-step') return undefined;
     const current = remoteProxies.get('agents');
@@ -2442,7 +2648,7 @@ export async function createServiceMirror({
         if (record.error) record.inflight = undefined;
         record.error = undefined;
       }
-      for (const disposeListener of [listenerDisposer, preStepListenerDisposer]) {
+      for (const disposeListener of [listenerDisposer, preStepListenerDisposer, observedListenerDisposer]) {
         try {
           await disposeListener?.();
         } catch (error) {

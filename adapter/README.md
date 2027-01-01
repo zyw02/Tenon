@@ -252,6 +252,37 @@ unrelated ptc/cordis preset declarations so A's `todos` definition is
 authoritative; other tests keep those eager preset registrations native to
 verify unmount removes exactly A's projection references and listeners.
 
+The `web-skill-filesystem` integration moves only the original filesystem
+Skill provider. B keeps its native SkillRegistry and `tool-skill`; A does not
+mount a second native `dsh-skill`. A dedicated `dsh.skills.provider` alias
+exposes only synchronous `registerProvider`, while provider `list/get` stay
+asynchronous and `control.invalidate`/disposal stay synchronous. The original
+watcher, frontmatter parsing and `undefined` not-found behavior are preserved.
+Explicit mount configuration is replayed on restart/remount, and selected
+handle-call cleanup releases per-call signals and Agent-scope references.
+Tests cover native/split Skill loading, watch invalidation, a genuine
+in-flight provider read stopped with B, new-epoch recovery, unmount watcher
+quiescence and real DeepSeek. A separate `watch:false` case proves B's native
+`fs/observed` synchronously drives A's `observeHostMutation`, refreshes the
+next snapshot and increments `skills/change`, while project-rank precedence
+and listener disposal hold. This is the root provider seam, not scoped
+preset-provider or remote-exec-host migration.
+
+The `web-tool-skill` integration moves the original Skill loader and both
+`agent/pre-step` listeners. B retains its native SkillRegistry, providers,
+Agent loop and Session history. Async `dsh.skills.list/get/snapshot` preserve
+scope identity and `undefined`; synchronous `workingDirectory.host` and
+`session.eventAt` retain native reads. The dedicated preStep bridge preserves
+listener order, the real `next` continuation, short-circuiting and native
+repeated-next rejection, then releases continuation references without
+replacing the decision. Tests cover Skill loading, catalog entries,
+`/user-only` injection, errors, restart, exact reference baselines and real
+DeepSeek. Configured mounts additionally prove exact description truncation,
+excludedSkills disappearing from the model catalog/load/user gesture while
+B's native registry still lists and loads the skill, safe-integer and
+skill-name validation, and replay. Preset-scoped migration and remote
+execution hosts are not claimed.
+
 Web has no SDK stdio entry point, so a test-only B fixture drives the public
 `ctx.agents.create` / `followup` / `whenIdle` API and returns native Session
 events through a dedicated test contract. It is not a production transport or
@@ -259,11 +290,14 @@ an A-side support plugin. Offline coverage includes actual in-flight reads and
 B termination, A's native `PENDING` state, restart with a new epoch, and
 another successful call. Live cases repeat native, split, and post-restart
 split turns with DeepSeek. Only the documented Web tool-fs, tool-root,
-persistent Bash, Schedule, HTTP fetch-provider and todo paths are covered; see
+persistent Bash, Schedule, HTTP fetch-provider, todo, filesystem Skill-provider
+and Skill loader paths are covered; see
 [Web profile verification](docs/web-profile-verification.md).
 
 `AIOS_DSH_TEST_STOP_BEFORE_READ`,
 `AIOS_DSH_TEST_STOP_BEFORE_TERMINAL_SEND`,
+`AIOS_DSH_TEST_STOP_BEFORE_SCHEDULE_LIST`,
+`AIOS_DSH_TEST_STOP_BEFORE_SKILL_GET`,
 `AIOS_DSH_TEST_CLOSE_ENDPOINT_FLAG`, and
 `AIOS_DSH_TEST_DISPOSE_ERROR` are opt-in fault-injection file paths used only
 by these scenarios. `AIOS_DSH_TEST_KILL_RECORD_FILE` is an opt-in test-only
@@ -319,6 +353,10 @@ cargo test --manifest-path adapter/ecosystems/dsh/Cargo.toml \
   --test web-tool-todo real_deepseek_web_native_and_split_todo -- --ignored
 cargo test --manifest-path adapter/ecosystems/dsh/Cargo.toml \
   --test web-tool-registry-native real_deepseek_web_native_and_split_tool_root -- --ignored
+cargo test --manifest-path adapter/ecosystems/dsh/Cargo.toml \
+  --test web-skill-filesystem real_deepseek_web_native_split_and_restarted_skill_filesystem -- --ignored
+cargo test --manifest-path adapter/ecosystems/dsh/Cargo.toml \
+  --test web-tool-skill real_deepseek_web_native_split_and_restarted_tool_skill -- --ignored
 cargo test --manifest-path adapter/ecosystems/openclaw/Cargo.toml \
   --test correlation-id-generator real_deepseek_calls_original_openclaw_tool -- --ignored
 cargo test --manifest-path adapter/ecosystems/claude-code/Cargo.toml \
@@ -379,17 +417,19 @@ call/reference/process skeleton** described above. The selected
 Web (`dsh-base` + `dsh-web-app`) profile also has native/split/restart evidence
 for root-registered read-only **tool-fs**, **persistent-bash** under the
 minimal preset, **tool-schedule** default CRUD behavior, the unfiltered
-**tool-registry-native** root, the anonymous **web-fetch-http** provider, and
-root **tool-todo** with native projection/reminder behavior. This is not a
-claim that every sdk-minimal or Web component can already be split. The
-implementation does not claim:
+**tool-registry-native** root, the anonymous **web-fetch-http** provider, root
+**tool-todo** with native projection/reminder behavior, the root
+**skill-filesystem** provider, and **tool-skill** loading/catalog hooks. This
+is not a claim that every sdk-minimal or Web component can already be split.
+The implementation does not claim:
 
 - every DSH service, sandbox escalation/execution-host confinement, general
   events, or all hook modes;
 - Web browser RPC/UI compatibility, splitting `tool-web` itself, general preset
   relocation, or any Web component beyond the documented root-registered text
   `read`, persistent Bash, Schedule default CRUD, unfiltered tool-root, HTTP
-  fetch-provider and todo cases;
+  fetch-provider, todo, filesystem Skill-provider and Skill loader catalog
+  cases;
 - general OpenClaw or Claude Code compatibility beyond the two documented
   direct-tool pilots, including gateways, channels, skills, agents, general
   hooks, UI, or MCP support;

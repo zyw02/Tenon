@@ -712,6 +712,11 @@ export async function connectEndpoint({
     request,
     requestSync,
     close,
+    // Invoke a local callback (e.g. an external event emitter's reference)
+    // without inheriting an AsyncLocalStorage request that has already ended.
+    runWithoutRequestContext(callback) {
+      return handlerContext.run(undefined, callback);
+    },
     [kEndpointState]: {
       handlers: handlerMap,
       addCloseListener(listener) {

@@ -12,6 +12,7 @@ const DESCRIBE_ADDRESS = 'adapter.dsh.test.webAgent.describe';
 const CANCEL_ADDRESS = 'adapter.dsh.test.webAgent.cancel';
 const WEB_FETCH_ADDRESS = 'adapter.dsh.test.webAgent.webFetch';
 const TODO_PROBE_ADDRESS = 'adapter.dsh.test.webAgent.todoProbe';
+const SKILLS_SNAPSHOT_ADDRESS = 'adapter.dsh.test.webAgent.skillsSnapshot';
 const WEB_FETCH_KEYS = new Set(['url', 'abortAfterMs']);
 const RUN_KEYS = new Set([
   'sessionId', 'text', 'cwd', 'provider', 'model',
@@ -109,6 +110,7 @@ export async function apply(ctx, config = {}) {
   const dshRoot = config.dshRoot ?? process.env.AIOS_DSH_ROOT;
   const require = createRequire(resolve(dshRoot, 'package.json'));
   const { WebError } = await import(pathToFileURL(require.resolve('@deepseek-ai/dsh-web')).href);
+  const { scopeOf } = await import(pathToFileURL(require.resolve('@deepseek-ai/dsh-scope')).href);
   const createUserMessage = await loadCreateUserMessage(dshRoot);
   const handlers = new Map();
   const sessions = new Map();
@@ -116,6 +118,7 @@ export async function apply(ctx, config = {}) {
   let closing = false;
   let closePromise;
   let preStepGateMode = 'off';
+  let skillsChanges = 0;
   let disposePreStepGate;
   const projectionChanges = [];
   ctx.inject(['sessionProjections'], scope => {
@@ -460,6 +463,57 @@ export async function apply(ctx, config = {}) {
     }
     throw invalidRequest(`unsupported todoProbe op: ${payload.op}`);
   };
+  const skillsSnapshotHandler = async payload => {
+    if (payload !== undefined && payload !== null && !isPlainObject(payload)) {
+      throw invalidRequest('webAgent skillsSnapshot payload must be an object');
+    }
+    for (const key of Object.keys(payload ?? {})) {
+      if (key !== 'cwd' && key !== 'sessionId' && key !== 'skillName') {
+        throw invalidRequest(`unsupported skillsSnapshot field: ${key}`);
+      }
+    }
+    if (payload?.skillName !== undefined) {
+      requireNonEmptyString(payload.skillName, 'skillName');
+    }
+    if (payload?.cwd !== undefined && typeof payload.cwd !== 'string') {
+      throw invalidRequest('webAgent skillsSnapshot cwd must be a string');
+    }
+    if (payload?.sessionId !== undefined && typeof payload.sessionId !== 'string') {
+      throw invalidRequest('webAgent skillsSnapshot sessionId must be a string');
+    }
+    const record = payload?.sessionId === undefined ? undefined : sessions.get(payload.sessionId);
+    if (payload?.sessionId !== undefined && !record) {
+      throw invalidRequest(`unknown skillsSnapshot sessionId: ${payload.sessionId}`);
+    }
+    const skills = ctx.get('skills');
+    if (typeof skills?.snapshot !== 'function') {
+      throw Object.assign(new Error('native skills registry is unavailable'), {
+        code: 'dependency_unavailable',
+      });
+    }
+    const scopeKey = record ? scopeOf(record.agent.ctx) ?? record.agent : undefined;
+    const controller = new AbortController();
+    try {
+      const snapshot = await skills.snapshot({
+        ...(payload?.cwd === undefined ? {} : { cwd: payload.cwd }),
+        ...(scopeKey === undefined ? {} : { scope: scopeKey }),
+        signal: controller.signal,
+      });
+      const skill = payload?.skillName === undefined
+        ? undefined
+        : jsonSnapshot(await skills.get(payload.skillName, {
+          ...(payload?.cwd === undefined ? {} : { cwd: payload.cwd }),
+          ...(scopeKey === undefined ? {} : { scope: scopeKey }),
+          signal: controller.signal,
+        }));
+      return { snapshot, skillsChanges, ...(skill === undefined ? {} : { skill }) };
+    } finally {
+      controller.abort();
+    }
+  };
+
+  handlers.set(DESCRIBE_ADDRESS, describeHandler);
+  handlers.set(SKILLS_SNAPSHOT_ADDRESS, skillsSnapshotHandler);
   handlers.set(TODO_PROBE_ADDRESS, todoProbeHandler);
 
   const disposeSessionListener = ctx.on('session/event', (session, event) => {
@@ -469,6 +523,9 @@ export async function apply(ctx, config = {}) {
     if (record.activeRun && (!session || session === record.agent.session)) {
       record.activeRun.events.push(jsonSnapshot(event));
     }
+  });
+  const disposeSkillsListener = ctx.on('skills/change', () => {
+    skillsChanges += 1;
   });
   const disposeErrorListener = ctx.on('agent/error', payload => {
     const target = payload?.agent;
@@ -490,6 +547,7 @@ export async function apply(ctx, config = {}) {
   } catch (error) {
     try {
       disposeSessionListener();
+      disposeSkillsListener();
       disposeErrorListener();
       disposePreStepGate?.();
     } catch (listenerError) {
@@ -503,7 +561,7 @@ export async function apply(ctx, config = {}) {
     closing = true;
     closePromise = (async () => {
       const failures = [];
-      for (const remove of [disposeSessionListener, disposeErrorListener, disposePreStepGate]) {
+      for (const remove of [disposeSessionListener, disposeSkillsListener, disposeErrorListener, disposePreStepGate]) {
         try {
           if (remove) remove();
         } catch (error) {

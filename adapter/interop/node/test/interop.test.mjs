@@ -699,6 +699,9 @@ test("AbortSignal references propagate abort and ignore duplicate notification",
     remoteSignals: 0,
     pendingContinuationReleases: 0,
     failedContinuationReleases: 0,
+    pinnedRemoteHandles: 0,
+    pendingReleases: 0,
+    failedReleases: 0,
   });
   assert.deepEqual(endpointReferenceStats(b), {
     localReferences: 0,
@@ -707,6 +710,9 @@ test("AbortSignal references propagate abort and ignore duplicate notification",
     remoteSignals: 1,
     pendingContinuationReleases: 0,
     failedContinuationReleases: 0,
+    pinnedRemoteHandles: 0,
+    pendingReleases: 0,
+    failedReleases: 0,
   });
   const aborted = once(remoteSignal, "abort");
   controller.abort();
@@ -822,6 +828,30 @@ test("endpoint codecs preserve identity across service boundaries", TEST_OPTIONS
   assert.deepEqual(toolsCodec.encode(remoteAgent), exported);
   assert.strictEqual(ownerCodec.decode(toolsCodec.encode(remoteAgent)), agent);
   assert.strictEqual(agent.ensureDirectory(), "/workspace");
+});
+
+test("endpoint codecs share canonical local handle tags owned until owner release", TEST_OPTIONS, async t => {
+  const { a, b } = await createEndpointPair(t);
+  const firstOwnerCodec = createValueCodec(a);
+  const secondOwnerCodec = createValueCodec(a);
+  const consumerCodec = createValueCodec(b);
+  const target = new (class CanonicalTarget {
+    ping(value) { return `pong:${value}`; }
+  })();
+  const firstWire = firstOwnerCodec.encode(target);
+  const secondWire = secondOwnerCodec.encode(target);
+  assert.equal(firstWire.$aiosRef.token, secondWire.$aiosRef.token,
+    "all codecs on one endpoint reuse one canonical local tag per object/kind/sync");
+  const remoteOne = consumerCodec.decode(firstWire);
+  const remoteTwo = consumerCodec.decode(secondWire);
+  assert.strictEqual(remoteOne, remoteTwo);
+  assert.equal(await remoteOne.ping("one"), "pong:one");
+
+  // Disposing a non-owning codec must not strip the owning codec's local tag.
+  secondOwnerCodec.dispose();
+  assert.equal(firstOwnerCodec.encode(target).$aiosRef.token, firstWire.$aiosRef.token);
+  assert.equal(await remoteOne.ping("two"), "pong:two");
+  assert.equal(firstOwnerCodec.referenceStats().localReferences, 1);
 });
 
 test("callback signal cleanup is scoped and shares derived clones", TEST_OPTIONS, async t => {
@@ -1151,6 +1181,9 @@ test("failed continuation release retains records and drainReleases retries", TE
   assert.deepEqual(await bCodec.drainReleases(), {
     pendingContinuationReleases: 0,
     failedContinuationReleases: 1,
+    pinnedRemoteHandles: 0,
+    pendingReleases: 0,
+    failedReleases: 1,
   });
   assert.equal(bCodec.referenceStats().localReferences, baselineB.localReferences + 1);
   assert.equal(host.grantTotal(), baselineGrants + 1);
@@ -1159,6 +1192,9 @@ test("failed continuation release retains records and drainReleases retries", TE
   assert.deepEqual(await bCodec.drainReleases(), {
     pendingContinuationReleases: 0,
     failedContinuationReleases: 0,
+    pinnedRemoteHandles: 0,
+    pendingReleases: 0,
+    failedReleases: 0,
   });
   assert.deepEqual(aCodec.referenceStats(), baselineA);
   assert.deepEqual(bCodec.referenceStats(), baselineB);
@@ -1263,6 +1299,9 @@ test("binding_retired during continuation release is treated as already withdraw
   assert.deepEqual(await bCodec.drainReleases(), {
     pendingContinuationReleases: 0,
     failedContinuationReleases: 0,
+    pinnedRemoteHandles: 0,
+    pendingReleases: 0,
+    failedReleases: 0,
   });
   assert.deepEqual(aCodec.referenceStats(), baselineA);
   assert.deepEqual(bCodec.referenceStats(), baselineB);
