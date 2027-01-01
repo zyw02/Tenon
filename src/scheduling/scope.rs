@@ -26,7 +26,7 @@ struct ClockWait<'a> {
 
 #[cfg(feature = "ctx")]
 struct Waiting<'a> {
-    alarm: Option<super::timer::Alarm>,
+    alarm: Option<super::timer::WaitAlarm>,
     waker: Waker,
     clock: Option<ClockWait<'a>>,
     deadline: Option<Instant>,
@@ -736,7 +736,7 @@ impl CallContext<'_> {
                         if owner.is_cancelled() {
                             Poll::Ready(Err(ScheduleError::Cancelled.into()))
                         } else {
-                            wait.poll(cx.waker(), owner, limit, |w| target.watch(w))
+                            wait.poll(cx, owner, limit, |w| target.watch(w))
                         }
                     }
                 }
@@ -1093,7 +1093,7 @@ impl TaskScope<'_> {
         })
     }
 
-    /// Wait on the kernel's shared clock or on cancellation. Sleeping is a
+    /// Wait on the selected timer or on cancellation. Sleeping is a
     /// pending group member, never a service call or an executor reservation.
     /// A missing deadline waits until the group is cancelled.
     pub async fn wait_until(&self, due: Option<Instant>) -> Result<(), CallError> {
@@ -1112,7 +1112,7 @@ impl TaskScope<'_> {
             if member.signal.cancelled() {
                 return Poll::Ready(Err(ScheduleError::Cancelled.into()));
             }
-            wait.poll(cx.waker(), owner, limit, |w| member.watch(w))
+            wait.poll(cx, owner, limit, |w| member.watch(w))
         })
         .await
     }
@@ -1132,6 +1132,8 @@ impl<'a> Waiting<'a> {
         };
         // This guard is visible to the enclosing service poll only while
         // a finite wait is pending. A caller deadline alone does not count.
+        // Fixed credits and borrowed continuations never sample the poll.
+        let slot = slot.filter(|s| matches!(s.credit, super::Credit::Adaptive));
         let clock = slot.zip(due).map(|(slot, due)| {
             slot.clock_waits.fetch_add(1, Ordering::Relaxed);
             // Never restore a hint after overlap or a losing select branch.
@@ -1162,23 +1164,28 @@ impl<'a> Waiting<'a> {
         }
     }
 
+    fn finish(&mut self, limit: Option<Instant>) -> Poll<Result<(), CallError>> {
+        // A request deadline wins a tie, including an already expired call.
+        if limit.is_some_and(|deadline| Instant::now() >= deadline) {
+            return Poll::Ready(Err(ScheduleError::DeadlineExceeded.into()));
+        }
+        if let Some(clock) = &mut self.clock {
+            clock.reached_deadline = true;
+        }
+        Poll::Ready(Ok(()))
+    }
+
     fn poll(
         &mut self,
-        waker: &Waker,
+        cx: &mut std::task::Context<'_>,
         owner: &TaskOwner,
         limit: Option<Instant>,
         watch: impl FnOnce(&Waker) -> Result<(), CallError>,
     ) -> Poll<Result<(), CallError>> {
         if self.deadline.is_some_and(|at| Instant::now() >= at) {
-            // A request deadline wins a tie, including an already expired call.
-            if limit.is_some_and(|deadline| Instant::now() >= deadline) {
-                return Poll::Ready(Err(ScheduleError::DeadlineExceeded.into()));
-            }
-            if let Some(clock) = &mut self.clock {
-                clock.reached_deadline = true;
-            }
-            return Poll::Ready(Ok(()));
+            return self.finish(limit);
         }
+        let waker = cx.waker();
         // Cancellation and the clock share a single cached identity.
         // Register both again only when the executor changes the waker.
         // A finite wait without an alarm is on its first poll. Its owner
@@ -1192,9 +1199,12 @@ impl<'a> Waiting<'a> {
             self.waker.clone_from(waker);
         }
         if let Some(at) = self.deadline
-            && (moved || self.alarm.is_none())
+            && owner
+                .clock
+                .poll_wait(&mut self.alarm, at, limit == Some(at), moved, cx)?
+                .is_ready()
         {
-            self.alarm = Some(owner.clock.arm(at, waker.clone())?);
+            return self.finish(limit);
         }
         Poll::Pending
     }
@@ -1313,7 +1323,15 @@ fn a_repolled_wait_moves_cancellation_to_the_latest_waker() {
 
 #[cfg(all(test, feature = "ctx"))]
 fn with_clock_call(run: impl FnOnce(&crate::Kernel, CallContext<'_>)) {
-    use crate::{KernelBuilder, Manifest, Service, ServiceId};
+    clock_call(crate::KernelBuilder::with_service_channels(), run);
+}
+
+#[cfg(all(test, feature = "ctx"))]
+fn clock_call(
+    mut builder: crate::KernelBuilder,
+    run: impl FnOnce(&crate::Kernel, CallContext<'_>),
+) {
+    use crate::{Manifest, Service, ServiceId};
 
     struct Port;
     impl Service for Port {
@@ -1323,11 +1341,16 @@ fn with_clock_call(run: impl FnOnce(&crate::Kernel, CallContext<'_>)) {
         };
         type Api = ();
     }
-    let mut builder = KernelBuilder::with_service_channels();
     builder
-        .register(Manifest::new("p").provides::<Port>(0), |ctx| {
-            ctx.publish::<Port>(Box::new(()))
-        })
+        .register(
+            Manifest::new("p")
+                .provides::<Port>(0)
+                .scheduling(crate::Scheduling {
+                    concurrency: crate::Concurrency::Unlimited,
+                    ..crate::Scheduling::SINGLE
+                }),
+            |ctx| ctx.publish::<Port>(Box::new(())),
+        )
         .unwrap();
     let kernel = builder.build();
     kernel
@@ -1338,6 +1361,136 @@ fn with_clock_call(run: impl FnOnce(&crate::Kernel, CallContext<'_>)) {
         .unwrap()
         .call(|_, ctx| run(&kernel, ctx))
         .unwrap();
+}
+
+#[cfg(all(test, feature = "ctx"))]
+#[test]
+fn fixed_credits_keep_cancellation_without_clock_feedback() {
+    use std::{num::NonZeroUsize, task::Context, time::Duration};
+    for width in [1, 16] {
+        let mut builder = crate::KernelBuilder::with_service_channels();
+        builder.service_channel(
+            "p",
+            crate::ChannelLimits::new(NonZeroUsize::new(width).unwrap(), crate::QueueLimits::NONE),
+        );
+        clock_call(builder, |kernel, ctx| {
+            let slot = ctx.request.inline.unwrap();
+            let mut cx = Context::from_waker(Waker::noop());
+            let mut wait = Box::pin(ctx.wait_until(Instant::now() + Duration::from_secs(60), None));
+            assert!(wait.as_mut().poll(&mut cx).is_pending());
+            assert_eq!(slot.clock_waits.load(Ordering::Relaxed), 0);
+            assert_eq!(slot.clock_micros.load(Ordering::Relaxed), 0);
+            kernel.close_scope("app");
+            assert_eq!(
+                wait.as_mut().poll(&mut cx),
+                Poll::Ready(Err(CallError::Scheduling(ScheduleError::Cancelled)))
+            );
+        });
+    }
+}
+
+#[cfg(all(test, feature = "ctx"))]
+#[test]
+fn host_timer_keeps_one_vote_and_tracks_the_latest_task_until_withdrawal() {
+    use std::sync::atomic::AtomicUsize;
+    use std::task::{Context, Wake};
+    use std::time::Duration;
+
+    #[derive(Default)]
+    struct Note(AtomicBool);
+    impl Wake for Note {
+        fn wake(self: Arc<Self>) {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
+    let mut builder = crate::KernelBuilder::with_service_channels();
+    let made = Arc::new(AtomicUsize::new(0));
+    let factory = made.clone();
+    let at = Instant::now() + Duration::from_secs(60);
+    builder.wait_timer(move |due| {
+        assert_eq!(due, at);
+        factory.fetch_add(1, Ordering::Relaxed);
+        let mut latest = None;
+        poll_fn(move |cx| {
+            latest.replace(cx.waker().clone());
+            Poll::Pending
+        })
+    });
+    clock_call(builder, |kernel, ctx| {
+        let old = Arc::<Note>::default();
+        let new = Arc::<Note>::default();
+        let mut wait = Box::pin(ctx.wait_until(at, None));
+        let slot = ctx.request.inline.unwrap();
+        for task in [&old, &new, &new] {
+            let waker = Waker::from(task.clone());
+            assert!(
+                wait.as_mut()
+                    .poll(&mut Context::from_waker(&waker))
+                    .is_pending()
+            );
+            assert_eq!(slot.clock_waits.load(Ordering::Relaxed), 1);
+            assert!(
+                (1..super::DispatchSlot::CLOCK_FINISHED)
+                    .contains(&slot.clock_micros.load(Ordering::Relaxed))
+            );
+        }
+        assert_eq!(Arc::strong_count(&old), 1);
+        assert_eq!(Arc::strong_count(&new), 4);
+        assert_eq!(made.load(Ordering::Relaxed), 1);
+        kernel.close_scope("app");
+        assert!(!old.0.load(Ordering::Relaxed));
+        assert!(new.0.load(Ordering::Relaxed));
+        assert_eq!(
+            wait.as_mut().poll(&mut Context::from_waker(Waker::noop())),
+            Poll::Ready(Err(CallError::Scheduling(ScheduleError::Cancelled)))
+        );
+        assert_eq!(Arc::strong_count(&new), 1);
+        assert_eq!(slot.clock_waits.load(Ordering::Relaxed), 0);
+        assert_eq!(slot.clock_micros.load(Ordering::Relaxed), u32::MAX);
+    });
+}
+
+#[cfg(all(test, feature = "ctx"))]
+#[test]
+fn early_host_timer_falls_back_once_and_never_owns_a_deadline() {
+    use std::sync::atomic::AtomicUsize;
+    use std::task::Context;
+    use std::time::Duration;
+
+    let mut builder = crate::KernelBuilder::with_service_channels();
+    let made = Arc::new(AtomicUsize::new(0));
+    let factory = made.clone();
+    builder.wait_timer(move |_| {
+        factory.fetch_add(1, Ordering::Relaxed);
+        std::future::ready(())
+    });
+    clock_call(builder, |_, ctx| {
+        let at = Instant::now() + Duration::from_secs(60);
+        let mut cx = Context::from_waker(Waker::noop());
+        let scope = ctx.task_scope().unwrap();
+        assert!(
+            Box::pin(scope.wait_until(None))
+                .as_mut()
+                .poll(&mut cx)
+                .is_pending()
+        );
+        for limit in [at, at - Duration::from_secs(1)] {
+            assert!(
+                Box::pin(ctx.wait_until(at, Some(limit)))
+                    .as_mut()
+                    .poll(&mut cx)
+                    .is_pending()
+            );
+        }
+        assert_eq!(made.load(Ordering::Relaxed), 0);
+        let mut wait = Box::pin(scope.wait_until(Some(at)));
+        for _ in 0..3 {
+            assert!(wait.as_mut().poll(&mut cx).is_pending());
+        }
+        assert_eq!(made.load(Ordering::Relaxed), 1);
+        drop(wait);
+        assert_eq!(scope.status().outstanding, 0);
+    });
 }
 
 #[cfg(all(test, feature = "ctx"))]

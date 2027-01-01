@@ -395,6 +395,23 @@ pub(crate) fn infer_async_policy(configured: bool, classified: bool, has_async: 
     !configured && classified && has_async
 }
 
+/// An operator-approved adaptive budget permits further cold checkpoints.
+/// All other cold trials stop at the original CPU-based ceiling.
+#[cfg(any(feature = "scheduling", verus_keep_ghost))]
+#[cfg_attr(verus_keep_ghost, verus_spec(result =>
+    ensures result <= maximum,
+        !approved ==> result <= first,
+        approved ==> result == maximum,
+        result == first || result == maximum,
+))]
+pub(crate) fn cold_ceiling(maximum: usize, first: usize, approved: bool) -> usize {
+    if approved {
+        maximum
+    } else {
+        channel_bound(maximum, first)
+    }
+}
+
 /// A successful saturated round may add at most one extra window.
 /// The declared reentrancy limit is always authoritative.
 #[cfg(any(feature = "scheduling", verus_keep_ghost))]

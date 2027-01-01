@@ -100,6 +100,8 @@ pub struct KernelBuilder {
     channels: crate::scheduling::Channels,
     #[cfg(feature = "scheduling")]
     blocking: Option<crate::BlockingLimits>,
+    #[cfg(all(feature = "scheduling", feature = "ctx"))]
+    wait_timer: Option<Box<crate::scheduling::WaitTimer>>,
     default_scope_limits: ScopeLimits,
     kernel_call_limit: Option<NonZeroUsize>,
     kernel_task_limit: Option<NonZeroUsize>,
@@ -339,6 +341,21 @@ impl KernelBuilder {
         self
     }
 
+    /// Use the host's timer for finite context sleeps. Deadlines and
+    /// cancellation remain kernel decisions. The default is the shared clock.
+    ///
+    /// The factory must return promptly. The future must wake its latest
+    /// task at the supplied monotonic instant and cancel on drop. It may be
+    /// polled on another thread. Keep its driver alive through shutdown.
+    #[cfg(all(feature = "scheduling", feature = "ctx"))]
+    pub fn wait_timer<F: Future<Output = ()> + Send + 'static>(
+        &mut self,
+        make: impl Fn(Instant) -> F + Send + Sync + 'static,
+    ) -> &mut Self {
+        self.wait_timer = Some(Box::new(move |at| Box::pin(make(at))));
+        self
+    }
+
     /// Apply a bounded request channel to every provider without a more specific host rule.
     /// The provider need not submit jobs, manage a queue or change its registration.
     #[cfg(feature = "scheduling")]
@@ -380,7 +397,9 @@ impl KernelBuilder {
     }
 
     pub fn build(self) -> Kernel {
-        #[cfg(feature = "scheduling")]
+        #[cfg(all(feature = "scheduling", feature = "ctx"))]
+        let clock = crate::scheduling::Clock::with_wait_timer(self.wait_timer);
+        #[cfg(all(feature = "scheduling", not(feature = "ctx")))]
         let clock = crate::scheduling::Clock::default();
         let task_quota = self.kernel_task_limit.map(Quota::new);
         Kernel {

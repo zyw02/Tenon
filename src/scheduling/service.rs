@@ -102,7 +102,7 @@ impl Permit<'_> {
 
 impl Drop for Permit<'_> {
     fn drop(&mut self) {
-        if let Some(stripe) = self.inline.stripe
+        if let super::Credit::Local(stripe) = self.inline.credit
             && self.pool.ready.give_back(stripe)
         {
             return;
@@ -523,8 +523,8 @@ impl ServicePool {
     #[inline]
     fn local_permit(&self) -> Option<Permit<'_>> {
         let (index, slot) = self.ready.take(&self.policy)?;
-        let mut inline = super::DispatchSlot::new(self.policy.waitable());
-        inline.stripe = Some(index);
+        let mut inline = super::DispatchSlot::new(&self.policy);
+        inline.credit = super::Credit::Local(index);
         Some(Permit {
             pool: self,
             inline,
@@ -582,7 +582,7 @@ impl ServicePool {
         };
         Ok(Permit {
             pool: self,
-            inline: super::DispatchSlot::new(self.policy.waitable()),
+            inline: super::DispatchSlot::new(&self.policy),
             slot,
             key,
             #[cfg(feature = "joint-scheduling")]
@@ -746,7 +746,7 @@ impl ServicePool {
             drop(state);
             Poll::Ready(Ok(Permit {
                 pool: self,
-                inline: super::DispatchSlot::new(self.policy.waitable()),
+                inline: super::DispatchSlot::new(&self.policy),
                 slot,
                 key,
                 #[cfg(feature = "joint-scheduling")]
