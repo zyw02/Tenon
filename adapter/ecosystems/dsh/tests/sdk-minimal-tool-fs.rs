@@ -722,6 +722,7 @@ async fn spontaneous_provider_sigkill_withdraws_mirror_and_recovers_pending_fibe
     }
 
     sigkill(first_provider.pid)?;
+    // Transport EOF can trigger withdrawal before the OS reports that the child has exited.
     tokio::time::timeout(Duration::from_secs(15), async {
         loop {
             let described = mirror.describe().await;
@@ -745,17 +746,17 @@ async fn spontaneous_provider_sigkill_withdraws_mirror_and_recovers_pending_fibe
                 && mirrored_a_empty
                 && no_to_a_selected
                 && to_a_fs_absent
+                && host.provider_handle().await.process_exited().await?
             {
-                break;
+                return TestResult::Ok(());
             }
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
     })
     .await
-    .map_err(|_| "B mirror/target withdrawal was not observed after SIGKILL")?;
+    .map_err(|_| "timed out waiting for mirror withdrawal and provider exit")??;
 
     assert!(!host.provider_worker().await.healthy);
-    assert!(host.provider_handle().await.process_exited().await?);
     assert!(!process_alive(first_provider.pid));
     let a_after_crash = host.plugin_worker();
     assert!(a_after_crash.healthy);
@@ -854,13 +855,16 @@ async fn spontaneous_sigkill_retries_failed_withdrawal_and_fences_late_epoch() -
     mirror.set_withdrawal_fault_for_test(true);
     sigkill(first_provider.pid)?;
     tokio::time::timeout(Duration::from_secs(15), async {
-        while host.provider_mounted().await || !host.provider_cleanup_failed().await {
+        while host.provider_mounted().await
+            || !host.provider_cleanup_failed().await
+            || !host.provider_handle().await.process_exited().await?
+        {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
+        TestResult::Ok(())
     })
     .await
-    .map_err(|_| "crash callback did not record failed withdrawal")?;
-    assert!(host.provider_handle().await.process_exited().await?);
+    .map_err(|_| "timed out waiting for mirror withdrawal failure and provider exit")??;
     assert_eq!(host.provider_worker().await.epoch, first_provider.epoch);
     assert_eq!(host.plugin_worker().pid, plugin.pid);
     assert_eq!(host.plugin_worker().epoch, plugin.epoch);
