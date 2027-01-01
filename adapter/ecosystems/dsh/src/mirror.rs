@@ -29,11 +29,12 @@ use crate::{
         DshFsEventsService, DshFsMutationsService, DshFsService, DshFsStreamService, DshLlmService,
         DshScheduleService, DshSessionProjectionsService, DshSkillsProviderService,
         DshSkillsService, DshSystemPromptService, DshTerminalsService, DshToolRootService,
-        DshToolsLookupService, DshToolsService, DshWebService, DshWorkingDirectoryService,
-        FS_BYTES_CONTRACT, FS_CONTRACT, FS_EVENTS_CONTRACT, FS_MUTATIONS_CONTRACT,
-        FS_STREAM_CONTRACT, LLM_CONTRACT, SCHEDULE_CONTRACT, SESSION_PROJECTIONS_CONTRACT,
-        SKILLS_CONTRACT, SKILLS_PROVIDER_CONTRACT, SYSTEM_PROMPT_CONTRACT, TERMINALS_CONTRACT,
-        TOOLS_CONTRACT, TOOLS_LOOKUP_CONTRACT, TOOLS_ROOT_CONTRACT, WEB_CONTRACT,
+        DshToolsLookupService, DshToolsResultService, DshToolsService, DshUserQuestionsService,
+        DshWebService, DshWorkingDirectoryService, FS_BYTES_CONTRACT, FS_CONTRACT,
+        FS_EVENTS_CONTRACT, FS_MUTATIONS_CONTRACT, FS_STREAM_CONTRACT, LLM_CONTRACT,
+        SCHEDULE_CONTRACT, SESSION_PROJECTIONS_CONTRACT, SKILLS_CONTRACT, SKILLS_PROVIDER_CONTRACT,
+        SYSTEM_PROMPT_CONTRACT, TERMINALS_CONTRACT, TOOLS_CONTRACT, TOOLS_LOOKUP_CONTRACT,
+        TOOLS_RESULT_CONTRACT, TOOLS_ROOT_CONTRACT, USER_QUESTIONS_CONTRACT, WEB_CONTRACT,
         WORKING_DIRECTORY_CONTRACT, WireContractDescriptor,
     },
     standin::Standin,
@@ -112,6 +113,8 @@ pub enum MirrorService {
     AgentPreStep,
     SkillsProvider,
     Agents,
+    ToolsResult,
+    UserQuestions,
     Skills,
     FsBytes,
     Attachments,
@@ -119,7 +122,7 @@ pub enum MirrorService {
 }
 
 impl MirrorService {
-    pub const ALL: [Self; 20] = [
+    pub const ALL: [Self; 22] = [
         Self::Fs,
         Self::FsMutations,
         Self::FsEvents,
@@ -136,6 +139,8 @@ impl MirrorService {
         Self::AgentPreStep,
         Self::SkillsProvider,
         Self::Agents,
+        Self::ToolsResult,
+        Self::UserQuestions,
         Self::Skills,
         Self::FsBytes,
         Self::Attachments,
@@ -160,6 +165,8 @@ impl MirrorService {
             Self::AgentPreStep => &AGENT_PRE_STEP_CONTRACT,
             Self::SkillsProvider => &SKILLS_PROVIDER_CONTRACT,
             Self::Agents => &AGENTS_CONTRACT,
+            Self::ToolsResult => &TOOLS_RESULT_CONTRACT,
+            Self::UserQuestions => &USER_QUESTIONS_CONTRACT,
             Self::Skills => &SKILLS_CONTRACT,
             Self::FsBytes => &FS_BYTES_CONTRACT,
             Self::Attachments => &ATTACHMENTS_CONTRACT,
@@ -185,6 +192,8 @@ impl MirrorService {
             "dsh.agent.preStep" => Self::AgentPreStep,
             "dsh.skills.provider" => Self::SkillsProvider,
             "dsh.agents" => Self::Agents,
+            "dsh.tools.result" => Self::ToolsResult,
+            "dsh.userQuestions" => Self::UserQuestions,
             "dsh.skills" => Self::Skills,
             "dsh.fs.bytes" => Self::FsBytes,
             "dsh.attachments" => Self::Attachments,
@@ -285,6 +294,18 @@ impl MirrorRoute {
             }
             (MirrorDirection::ToA, MirrorService::Agents) => "adapter.dsh.mirror.to-a.agents",
             (MirrorDirection::ToB, MirrorService::Agents) => "adapter.dsh.mirror.to-b.agents",
+            (MirrorDirection::ToA, MirrorService::ToolsResult) => {
+                "adapter.dsh.mirror.to-a.tools-result"
+            }
+            (MirrorDirection::ToB, MirrorService::ToolsResult) => {
+                "adapter.dsh.mirror.to-b.tools-result"
+            }
+            (MirrorDirection::ToA, MirrorService::UserQuestions) => {
+                "adapter.dsh.mirror.to-a.user-questions"
+            }
+            (MirrorDirection::ToB, MirrorService::UserQuestions) => {
+                "adapter.dsh.mirror.to-b.user-questions"
+            }
             (MirrorDirection::ToA, MirrorService::Skills) => "adapter.dsh.mirror.to-a.skills",
             (MirrorDirection::ToB, MirrorService::Skills) => "adapter.dsh.mirror.to-b.skills",
         }
@@ -490,6 +511,8 @@ pub fn register_proxy_components(
                 MirrorService::AgentPreStep => register!(DshAgentPreStepService),
                 MirrorService::SkillsProvider => register!(DshSkillsProviderService),
                 MirrorService::Agents => register!(DshAgentsService),
+                MirrorService::ToolsResult => register!(DshToolsResultService),
+                MirrorService::UserQuestions => register!(DshUserQuestionsService),
                 MirrorService::Skills => register!(DshSkillsService),
                 MirrorService::FsBytes => register!(DshFsBytesService),
                 MirrorService::Attachments => register!(DshAttachmentsService),

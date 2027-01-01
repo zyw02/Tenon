@@ -392,6 +392,25 @@ paths = ["host/*", "sdk/*", "examples/*", "docs/ctx-sdk/*", "tools/check_dylib.p
 # ToA with the mirror worker denied on ToB. Expected failure criteria: mounting
 # either skill component on ToB or routing an unauthorized service must fail
 # closed with `permission_denied` (web-skill-filesystem, web-tool-skill).
+#
+# Present/Ask-User splits extend the same mapping with the synthetic
+# `dsh.tools.result` subscription and the `dsh.userQuestions` ask/askTimed
+# seam. Requirements: the allowlist still refuses cross-owner callers (7) and
+# bypassed grants (4); withdrawn consumers (9) converge through the record-based
+# abort/release bookkeeping. Callers: the web driver on ToA (present registers
+# its tool card there and subscribes to tools/result; tool-ask-user calls
+# ask/askTimed with long-timeout semantics). Environment assumptions: the B
+# preset disables the native root copies of both components so the split path
+# is the only active registration. Expected failure criteria: mounting either
+# component on ToB, routing an unauthorized service, or a forged subscription
+# must fail closed with `permission_denied`; a lost provider connection during
+# an in-flight question fails the turn instead of hanging (web-present,
+# web-tool-ask-user). With both workers live, the synchronous result listener
+# must use the original execution identity and publish before the next turn
+# (5, web-present). A timed or indefinite ask must not inherit an arbitrary
+# tool cap or escape a caller deadline (4, service-mirror.test.mjs). A failed
+# callback release must keep drain unsuccessful until retry or withdrawal,
+# without repeating native disposal (9, interop.test.mjs, service-mirror.test.mjs).
 # With live workers and a granted signal, an owner may abort from a short
 # cancellation RPC. The Node "owner abort notifications" test rejects an
 # inherited parent or deadline. The DSH web-fetch-http cancellation test

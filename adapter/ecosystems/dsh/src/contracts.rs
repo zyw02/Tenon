@@ -484,6 +484,47 @@ pub const AGENTS_CONTRACT: ContractDescriptor = ContractDescriptor {
     methods: AGENTS_METHODS,
 };
 
+pub const TOOLS_RESULT_METHODS: &[MethodDescriptor] = &[MethodDescriptor {
+    name: "subscribe",
+    sync: true,
+}];
+
+/// Synthetic registration surface over B's native `tools/result` event.
+pub const TOOLS_RESULT_CONTRACT: ContractDescriptor = ContractDescriptor {
+    service: "dsh.tools.result",
+    version: CONTRACT_VERSION,
+    methods: TOOLS_RESULT_METHODS,
+};
+
+pub const TOOL_PRESENT_CONTRACTS: &[ContractDescriptor] = &[
+    TOOLS_CONTRACT,
+    TOOLS_RESULT_CONTRACT,
+    FS_CONTRACT,
+    AGENTS_CONTRACT,
+    WORKING_DIRECTORY_CONTRACT,
+];
+
+pub const USER_QUESTIONS_METHODS: &[MethodDescriptor] = &[
+    MethodDescriptor {
+        name: "ask",
+        sync: false,
+    },
+    MethodDescriptor {
+        name: "askTimed",
+        sync: false,
+    },
+];
+
+/// B's native user-questions seam, exposing `ask` and native `askTimed` to A.
+pub const USER_QUESTIONS_CONTRACT: ContractDescriptor = ContractDescriptor {
+    service: "dsh.userQuestions",
+    version: CONTRACT_VERSION,
+    methods: USER_QUESTIONS_METHODS,
+};
+
+pub const TOOL_ASK_USER_CONTRACTS: &[ContractDescriptor] =
+    &[TOOLS_CONTRACT, USER_QUESTIONS_CONTRACT];
+
 /// Skill tools keep B's native SkillRegistry as the source of truth; the split
 /// surface is a read-only lookup plus ordinary tool registration.
 pub const TOOL_SKILL_CONTRACTS: &[ContractDescriptor] = &[
@@ -753,6 +794,29 @@ pub trait DshSkills {
 )]
 pub trait DshAgents {
     async fn turn_boundary_of(&self, session: Value) -> Result<Value>;
+}
+
+/// Synchronous subscription to B's native `tools/result` event.
+#[service(
+    key = "dsh.tools.result",
+    version = "1.0",
+    accessor = "dsh_tools_result",
+    rename_all = "camelCase"
+)]
+pub trait DshToolsResult {
+    async fn subscribe(&self, listener: Value) -> Result<Value>;
+}
+
+/// Legacy human question seam over B's native UserQuestionService and scoped waterfall.
+#[service(
+    key = "dsh.userQuestions",
+    version = "1.0",
+    accessor = "dsh_user_questions",
+    rename_all = "camelCase"
+)]
+pub trait DshUserQuestions {
+    async fn ask(&self, request: Value) -> Result<Value>;
+    async fn ask_timed(&self, request: Value, call_id: Value, timeout_ms: Value) -> Result<Value>;
 }
 
 /// Host-owned schedule operations used by the original schedule tools.

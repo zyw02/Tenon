@@ -210,10 +210,9 @@ export function endpointReferenceStats(endpoint) {
     localSignals: 0,
     remoteSignals: 0,
     pinnedRemoteHandles: 0,
-    pendingContinuationReleases: 0,
-    failedContinuationReleases: 0,
     pendingReleases: 0,
     failedReleases: 0,
+    failedAbortSignals: 0,
   };
   const registry = codecRegistries.get(endpoint);
   if (!registry) return total;
@@ -222,10 +221,9 @@ export function endpointReferenceStats(endpoint) {
     total.localReferences += stats.localReferences;
     total.localSignals += stats.localSignals;
     total.pinnedRemoteHandles += stats.pinnedRemoteHandles;
-    total.pendingContinuationReleases += stats.pendingContinuationReleases;
-    total.failedContinuationReleases += stats.failedContinuationReleases;
     total.pendingReleases += stats.pendingReleases;
     total.failedReleases += stats.failedReleases;
+    total.failedAbortSignals += stats.failedAbortSignals;
   }
   total.remoteReferences = registry.remotes.size;
   total.remoteSignals = registry.remoteSignals.size;
@@ -235,6 +233,7 @@ export function endpointReferenceStats(endpoint) {
 export function createValueCodec(endpoint, {
   isSync = false,
   requestTimeoutMs = 30_000,
+  callbackTimeoutMs,
   cleanupSignals = false,
   continuationReleaseTimeoutMs = 5_000,
   operationHandles = false,
@@ -250,6 +249,7 @@ export function createValueCodec(endpoint, {
   onReferenceRelease,
   isHandle,
   retainRemoteHandle,
+  deferHandleRelease,
   resolveHandleProperty,
   decodeError = error => error,
 } = {}) {
@@ -262,6 +262,9 @@ export function createValueCodec(endpoint, {
   }
   if (!Number.isSafeInteger(requestTimeoutMs) || requestTimeoutMs <= 0) {
     throw new TypeError("requestTimeoutMs must be a positive safe integer");
+  }
+  if (callbackTimeoutMs !== undefined && typeof callbackTimeoutMs !== "function") {
+    throw new TypeError("callbackTimeoutMs must be a function");
   }
   if (!Number.isSafeInteger(continuationReleaseTimeoutMs) || continuationReleaseTimeoutMs <= 0) {
     throw new TypeError("continuationReleaseTimeoutMs must be a positive safe integer");
@@ -280,6 +283,9 @@ export function createValueCodec(endpoint, {
   }
   if (retainRemoteHandle !== undefined && typeof retainRemoteHandle !== "function") {
     throw new TypeError("retainRemoteHandle must be a function");
+  }
+  if (deferHandleRelease !== undefined && typeof deferHandleRelease !== "function") {
+    throw new TypeError("deferHandleRelease must be a function");
   }
   if (isMethodSync !== undefined && typeof isMethodSync !== "function") {
     throw new TypeError("isMethodSync must be a function");
@@ -332,14 +338,49 @@ export function createValueCodec(endpoint, {
   const handleDonePromises = new Map();
   const strongRemotes = new Map();
   const releaseRecords = new Map();
+  const abortRecords = new Map();
   let disposed = false;
 
-  function notifyAbort(tag) {
-    endpoint.request(REFERENCE_SERVICE, "signalAbort", { reference: tag }, {
+  function startAbortNotification(record) {
+    if (record.inflight) return record.inflight;
+    const key = referenceKey(record.tag);
+    record.attempts += 1;
+    const attempt = endpoint.request(REFERENCE_SERVICE, "signalAbort", { reference: record.tag }, {
       timeoutMs: 10_000,
-      // The triggering request can finish before the host routes this notification.
+      // Abort notifications are lifecycle cleanup and must never inherit an
+      // expired/completed business request's parent id or deadline.
       parentRequestId: null,
-    }, REFERENCE_VERSION).catch(() => {});
+    }, REFERENCE_VERSION).then(value => {
+      record.inflight = undefined;
+      record.lastError = undefined;
+      if (abortRecords.get(key) === record) abortRecords.delete(key);
+      return value;
+    }, error => {
+      record.inflight = undefined;
+      // binding_retired means the remote grant is already withdrawn.
+      if (error?.code === "binding_retired") {
+        record.lastError = undefined;
+        if (abortRecords.get(key) === record) abortRecords.delete(key);
+        return { handled: "withdrawn" };
+      }
+      // Event listeners cannot reject into callers; retain structured failure
+      // state so referenceStats and diagnostics surface it and retry can clear it.
+      record.lastError = error;
+      return undefined;
+    });
+    record.inflight = attempt;
+    return attempt;
+  }
+
+  function notifyAbort(tag) {
+    if (disposed) return Promise.resolve(false);
+    const key = referenceKey(tag);
+    let record = abortRecords.get(key);
+    if (!record) {
+      record = { tag, inflight: undefined, lastError: undefined, attempts: 0 };
+      abortRecords.set(key, record);
+    }
+    return startAbortNotification(record);
   }
 
   function exportReference(value, kind, path = [], forceAsync = false, trackScope = true, scopeKey = undefined) {
@@ -605,6 +646,9 @@ export function createValueCodec(endpoint, {
     }
     for (const controller of scope.controllers) controller.abort();
     for (const handle of scope.releaseHandles ?? []) {
+      // A successful callback may hand an argument to a later synchronous
+      // notification. A rejected callback never makes that handoff.
+      if (!failure && !cleanupFailure && deferHandleRelease?.(remoteTags.get(handle))) continue;
       try {
         await releaseReference(handle);
       } catch {
@@ -745,7 +789,12 @@ export function createValueCodec(endpoint, {
     const methodSync = isMethodSync?.(method, tag, undefined, args, argRefs);
     const asynchronous = tag.kind === "promise" || isPromiseMethod(method) || methodSync === false;
     const synchronous = !asynchronous && (tag.sync || methodSync === true);
-    const cleanupCallback = cleanupSignals && tag.kind === "callback" && method === null && !tag.sync;
+    const asyncCallback = tag.kind === "callback" && method === null && !synchronous;
+    const timeoutMs = asyncCallback ? callbackTimeoutMs?.(tag, args) ?? requestTimeoutMs : requestTimeoutMs;
+    if (timeoutMs !== Infinity && (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0)) {
+      throw new TypeError("callbackTimeoutMs must return a positive safe integer, Infinity or undefined");
+    }
+    const cleanupCallback = cleanupSignals && asyncCallback;
     const cleanupHandle = !synchronous && tag.kind === "handle" && method !== null
       && !isPromiseMethod(method) && cleanupHandleMethods?.(method) === true;
     const invocationScopeKey = method === null && tag.kind === "callback"
@@ -798,13 +847,8 @@ export function createValueCodec(endpoint, {
       onMethodResult?.(method, tag, args, resultTagOf(decoded));
       return decoded;
     }
-    const request = cleanup
-      ? callbackScopes.run(scope, () => endpoint.request(REFERENCE_SERVICE, "invoke", payload, {
-        timeoutMs: requestTimeoutMs,
-      }, REFERENCE_VERSION))
-      : endpoint.request(REFERENCE_SERVICE, "invoke", payload, {
-        timeoutMs: requestTimeoutMs,
-      }, REFERENCE_VERSION);
+    const send = () => endpoint.request(REFERENCE_SERVICE, "invoke", payload, { timeoutMs }, REFERENCE_VERSION);
+    const request = cleanup ? callbackScopes.run(scope, send) : send();
     const remoteRequest = request.then(undefined, error => {
       throw decodeError(error);
     });
@@ -1258,6 +1302,7 @@ export function createValueCodec(endpoint, {
     strongRemotes.clear();
     releaseRecords.clear();
     handleDonePromises.clear();
+    abortRecords.clear();
   }
 
   function releaseContinuationReference(value) {
@@ -1321,17 +1366,17 @@ export function createValueCodec(endpoint, {
     for (const entry of locals.values()) {
       if (entry.tag.kind === "signal") localSignals += 1;
     }
-    let pendingContinuationReleases = pendingReleaseTags.size;
-    let failedContinuationReleasesCount = failedContinuationReleases.size;
-    for (const record of releaseRecords.values()) {
-      if (record.inflight) pendingContinuationReleases += 1;
-      else if (record.lastError) failedContinuationReleasesCount += 1;
-    }
     let pendingReleases = 0;
     let failedReleases = 0;
     for (const record of releaseRecords.values()) {
       if (record.inflight) pendingReleases += 1;
       else if (record.lastError) failedReleases += 1;
+    }
+    pendingReleases += pendingReleaseTags.size;
+    failedReleases += failedContinuationReleases.size;
+    let failedAbortSignals = 0;
+    for (const record of abortRecords.values()) {
+      if (!record.inflight && record.lastError) failedAbortSignals += 1;
     }
     return {
       localSignals,
@@ -1339,10 +1384,9 @@ export function createValueCodec(endpoint, {
       localReferences: locals.size,
       remoteReferences: remotes.size,
       pinnedRemoteHandles: strongRemotes.size,
-      pendingContinuationReleases,
-      failedContinuationReleases: failedContinuationReleasesCount,
       pendingReleases,
       failedReleases,
+      failedAbortSignals,
     };
   }
 
@@ -1388,8 +1432,10 @@ export function createValueCodec(endpoint, {
     }, error => {
       record.inflight = undefined;
       if (error?.code === "binding_retired") {
+        // Owner restart or revoke already withdrew the binding: the bookkeeping
+        // is confirmed clean, but the drain must not report this as a success.
         confirmRelease(record);
-        return true;
+        return false;
       }
       record.lastError = error;
       throw error;
@@ -1400,7 +1446,7 @@ export function createValueCodec(endpoint, {
 
   function releaseReference(value, { releaseSnapshotHandles = false, includeCallbacks = false } = {}) {
     if (disposed || value === null || (typeof value !== "object" && typeof value !== "function")) {
-      return Promise.resolve(true);
+      return Promise.resolve(false);
     }
     let tag = remoteTags.get(value);
     if (!tag) {
@@ -1408,7 +1454,10 @@ export function createValueCodec(endpoint, {
       try {
         tag = validateTag(candidate);
       } catch {
-        return Promise.resolve(true);
+        // Projection registration wraps its remote token in a local thenable
+        // disposer. Once native disposal succeeds there is no remote callback
+        // proxy to release, so this is an idempotent no-op, not a failure.
+        return Promise.resolve(typeof value === "function");
       }
     }
     if (tag.kind !== "handle" && !(includeCallbacks && tag.kind === "callback")) {
@@ -1416,7 +1465,7 @@ export function createValueCodec(endpoint, {
     }
     if (tag.owner === worker) return Promise.resolve(false);
     const key = referenceKey(tag);
-    if (!remotes.has(key) && !strongRemotes.has(key)) return Promise.resolve(true);
+    if (!remotes.has(key) && !strongRemotes.has(key)) return Promise.resolve(false);
     let record = releaseRecords.get(key);
     if (!record) {
       record = createReleaseRecord(key, tag, releaseSnapshotHandles);
@@ -1426,7 +1475,7 @@ export function createValueCodec(endpoint, {
   }
 
   async function drainReleases() {
-    const continuationStats = await drainContinuationReleases();
+    await drainContinuationReleases();
     const inFlight = [...releaseRecords.values()]
       .filter(record => record.inflight)
       .map(record => record.inflight);
@@ -1447,25 +1496,50 @@ export function createValueCodec(endpoint, {
       releaseRecords.set(key, record);
       retryTasks.push(startRelease(record));
     }
-    if (retryTasks.length > 0) await Promise.allSettled(retryTasks);
-    let pendingContinuationReleases = continuationStats.pendingContinuationReleases;
-    let failedContinuationReleasesCount = continuationStats.failedContinuationReleases;
+    const settled = retryTasks.length > 0 ? await Promise.allSettled(retryTasks) : [];
+    // Retry unsettled abort notifications on drain as well; success/withdrawal
+    // deletes the record from abortRecords.
+    const abortInFlight = [...abortRecords.values()]
+      .filter(record => record.inflight)
+      .map(record => record.inflight);
+    if (abortInFlight.length > 0) await Promise.allSettled(abortInFlight);
+    const abortRetries = [...abortRecords.values()]
+      .filter(record => !record.inflight)
+      .map(record => startAbortNotification(record));
+    if (abortRetries.length > 0) await Promise.allSettled(abortRetries);
+    const errors = settled
+      .filter(result => result.status === "rejected")
+      .map(result => result.reason);
+    for (const record of abortRecords.values()) {
+      if (record.lastError) errors.push(record.lastError);
+    }
     for (const record of releaseRecords.values()) {
-      if (record.inflight) pendingContinuationReleases += 1;
-      else if (record.lastError) failedContinuationReleasesCount += 1;
+      if (record.lastError && !errors.includes(record.lastError)) errors.push(record.lastError);
     }
-    let pinnedRemoteHandles = 0;
-    const sharedRegistry = codecRegistries.get(endpoint);
-    for (const codec of sharedRegistry?.codecs ?? []) {
-      pinnedRemoteHandles += codec.referenceStats().pinnedRemoteHandles;
+    for (const { error } of failedContinuationReleases.values()) {
+      if (!errors.includes(error)) errors.push(error);
     }
-    return {
-      pendingContinuationReleases,
-      failedContinuationReleases: failedContinuationReleasesCount,
-      pinnedRemoteHandles,
-      pendingReleases: pendingContinuationReleases,
-      failedReleases: failedContinuationReleasesCount,
-    };
+    if (errors.length > 0 || releaseRecords.size > 0) {
+      if (errors.length === 0) errors.push(new Error("remote handle release did not settle"));
+      throw new AggregateError(errors, "one or more remote handle releases failed");
+    }
+    return true;
+  }
+
+  function abortDiagnostics() {
+    return [...abortRecords.values()]
+      .filter(record => record.lastError)
+      .map(record => ({
+        tag: {
+          kind: record.tag.kind,
+          owner: record.tag.owner,
+          ownerEpoch: record.tag.ownerEpoch,
+          token: record.tag.token,
+        },
+        attempts: record.attempts,
+        code: record.lastError?.code,
+        message: String(record.lastError?.message ?? record.lastError),
+      }));
   }
 
   function releaseDiagnostics() {
@@ -1497,6 +1571,7 @@ export function createValueCodec(endpoint, {
     releaseReference,
     decodeLocalReference: tag => localReference(tag).value,
     releaseDiagnostics,
+    abortDiagnostics,
     dispose,
   };
   installCodec(endpoint, codec);

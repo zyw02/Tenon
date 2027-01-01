@@ -88,6 +88,15 @@ const SERVICE_SPECS = Object.freeze({
     property: 'terminals',
     methods: [['spawn', false], ['startSend', true], ['read', true], ['kill', false], ['list', true]],
   },
+  'dsh.userQuestions': {
+    property: 'userQuestions',
+    methods: [['ask', false], ['askTimed', false]],
+  },
+  'dsh.tools.result': {
+    property: 'tools',
+    methods: [['subscribe', true]],
+    nativeMethods: [['register', true]],
+  },
   'dsh.workingDirectory': {
     property: 'workingDirectory',
     methods: [['ensure', false], ['host', true]],
@@ -129,6 +138,7 @@ const CALLER_REGISTRATION_ADDRESSES = new Set([
   'dsh.web.registerFetchProvider',
   'dsh.sessionProjections.register',
   'dsh.skills.provider.registerProvider',
+  'dsh.tools.result.subscribe',
   'dsh.agent.preStep.subscribe',
   'dsh.fs.events.subscribeObserved',
 ]);
@@ -139,6 +149,7 @@ const INCOMING_CALLBACK_ADDRESSES = new Set([
   'dsh.web.registerFetchProvider',
   'dsh.sessionProjections.register',
   'dsh.skills.provider.registerProvider',
+  'dsh.tools.result.subscribe',
   'dsh.agent.preStep.subscribe',
   'dsh.fs.events.subscribeObserved',
 ]);
@@ -458,6 +469,9 @@ function valueSync(path, value) {
   if (service === 'dsh.tools.root') return toolRootValueSync(path, value);
   if (path.length === 0) return typeof value === 'function';
   const semantic = nested.filter(segment => segment !== 'args' && !Number.isInteger(segment));
+  if (service === 'dsh.tools.result' && method === 'subscribe') {
+    return semantic.length === 0 && typeof value === 'function';
+  }
   if (semantic.length === 0 && typeof value === 'function'
     && ((service === 'dsh.tools' && method === 'register')
       || (service === 'dsh.systemPrompt' && method === 'section'))) {
@@ -760,8 +774,21 @@ function signalArgument(service, method, args) {
   if (service === 'dsh.terminals' && method === 'spawn') return args[2];
   if (service === 'dsh.workingDirectory' && method === 'ensure') return args[1];
   if (service === 'dsh.schedule' && (method === 'create' || method === 'edit')) return args[2];
+  if (service === 'dsh.userQuestions' && (method === 'ask' || method === 'askTimed')) return args[0]?.signal;
   if (service === 'dsh.skills') return method === 'get' ? args[1]?.signal : args[0]?.signal;
   return undefined;
+}
+
+function serviceTimeoutMs(address, args) {
+  // Legacy and indefinite timed questions use ask(). Infinity omits a
+  // local timer only: the endpoint still inherits cancellation and deadline.
+  if (address === 'dsh.userQuestions.ask') return Infinity;
+  if (address !== 'dsh.userQuestions.askTimed') return 30_000;
+  const waitMs = args[2]; // askTimed(question, callId, milliseconds)
+  if (waitMs === -1) return Infinity;
+  if (!Number.isSafeInteger(waitMs) || waitMs <= 0) return 30_000;
+  // Above Node's signed timer range setTimeout would fire after just 1 ms.
+  return waitMs > 0x7fff_ffff - 30_000 ? Infinity : waitMs + 30_000;
 }
 
 function derivedSignal(service, method, args) {
@@ -803,6 +830,8 @@ function derivedSignal(service, method, args) {
     derivedArgs[1] = derived;
   } else if (service === 'dsh.schedule' && (method === 'create' || method === 'edit')) {
     derivedArgs[2] = derived;
+  } else if (service === 'dsh.userQuestions' && (method === 'ask' || method === 'askTimed')) {
+    derivedArgs[0] = { ...args[0], signal: derived };
   } else if (service === 'dsh.skills') {
     const index = method === 'get' ? 1 : 0;
     derivedArgs[index] = { ...(args[index] ?? {}), signal: derived };
@@ -842,12 +871,13 @@ async function loadDomainErrorRestorer(dshRoot) {
       return undefined;
     }
   };
-  const [FsError, ScheduleInputError, WebError, TerminalError, HarnessError, SkillError, AttachmentError] = await Promise.all([
+  const [FsError, ScheduleInputError, WebError, TerminalError, HarnessError, UserQuestionError, SkillError, AttachmentError] = await Promise.all([
     loadClass('@deepseek-ai/dsh-fs', 'FsError'),
     loadClass('@deepseek-ai/dsh-schedule', 'ScheduleInputError'),
     loadClass('@deepseek-ai/dsh-web', 'WebError'),
     loadClass('@deepseek-ai/dsh-terminal', 'TerminalError'),
     loadClass('@deepseek-ai/dsh-error', 'HarnessError'),
+    loadClass('@deepseek-ai/dsh-user-questions', 'UserQuestionError'),
     loadClass('@deepseek-ai/dsh-skill', 'SkillError'),
     loadClass('@deepseek-ai/dsh-attachment', 'AttachmentError'),
   ]);
@@ -859,6 +889,9 @@ async function loadDomainErrorRestorer(dshRoot) {
   if (WebError) constructors.set('WebError', (message, code) => new WebError(message, code));
   if (TerminalError) constructors.set('TerminalError', (message, code) => new TerminalError(message, code));
   if (HarnessError) constructors.set('HarnessError', (message, code) => new HarnessError(message, code));
+  if (UserQuestionError) {
+    constructors.set('UserQuestionError', (message, code) => new UserQuestionError(message, code));
+  }
   if (SkillError) constructors.set('SkillError', (message, code) => new SkillError(message, code));
   if (AttachmentError) constructors.set('AttachmentError', (message, code) => new AttachmentError(message, code));
 
@@ -963,6 +996,7 @@ export async function createServiceMirror({
   let endpoint;
   let listenerDisposer;
   let preStepListenerDisposer;
+  let toolsResultListenerDisposer;
   let observedListenerDisposer;
   let lastReleaseFailure;
   let closed = false;
@@ -1076,8 +1110,8 @@ export async function createServiceMirror({
   }
 
   function codecFor(service, method, sync) {
-    const sharesToolsCodec = (service === 'dsh.agent.preStep' && method === 'subscribe')
-      || service === 'dsh.fs.events';
+    const sharesToolsCodec = ((service === 'dsh.tools.result' || service === 'dsh.agent.preStep')
+      && method === 'subscribe') || service === 'dsh.fs.events';
     const address = sharesToolsCodec
       ? 'dsh.tools.register'
       : service === 'dsh.fs.stream' ? 'dsh.fs.stream.streamText' : `${service}.${method}`;
@@ -1145,8 +1179,15 @@ export async function createServiceMirror({
               ...scheduleContextReference.preserveUndefinedMethods,
               ...FS_EVENT_PRESERVE_UNDEFINED_METHODS,
             ],
+            // The mounted tool owns the default wait, which need not appear
+            // in the model arguments. Let its nested ask decide the deadline.
+            callbackTimeoutMs: (_tag, [, exec]) =>
+              isToolExecution(exec) && exec.name === 'ask_user_question' ? Infinity : undefined,
             isHandle: (_path, value) => isToolExecution(value),
             retainRemoteHandle: tag => isToolExecutionTag(tag),
+            // Present keys its pending delivery by the execution object. Its
+            // result listener releases this same proxy after synchronous emit.
+            deferHandleRelease: tag => bridgesToolResult && isToolExecutionTag(tag),
             resolveHandleProperty: (path, property, tag) => {
               const propertyPath = [...path, property].join('.');
               if (propertyPath !== 'session.seq' && propertyPath !== 'session.surface.nodes') {
@@ -1226,8 +1267,16 @@ export async function createServiceMirror({
           // readOutput(); defer handle release past their microtask turn.
           await new Promise(resolve => setTimeout(resolve, 0));
           const released = await codec.releaseReference(record.tag ?? record.operation);
-          if (released) operationHandles.delete(record);
-          return released;
+          // The new releaseReference returns false both for a real failure and
+          // for an already-withdrawn no-op; only a retained failure diagnostic
+          // for this exact tag means the handle still needs another attempt.
+          const failed = record.tag && codec.releaseDiagnostics().some(entry =>
+            entry.tag.owner === record.tag.owner
+            && entry.tag.ownerEpoch === record.tag.ownerEpoch
+            && entry.tag.token === record.tag.token);
+          const withdrawn = released || (record.tag && !failed);
+          if (withdrawn) operationHandles.delete(record);
+          return withdrawn;
         } catch {
           return false;
         }
@@ -1276,22 +1325,22 @@ export async function createServiceMirror({
       if (active.length === 0) break;
       await Promise.allSettled(active);
     }
-    // Codec drains release failed tags in batches first; settled record
-    // reconciliation below then resolves locally without duplicate release
-    // frames for tags codec drain already released.
-    for (const codec of codecs.values()) await codec.drainReleases();
+    // Retry settled operation records before the generic codec drain. This
+    // lets their owner tracking observe the confirmed release before the codec
+    // forgets the remote handle. Failed records remain available to both paths.
     const settledRetries = [...operationHandles]
       .filter(record => record.doneSettled)
       .map(record => record.release());
     if (settledRetries.length > 0) await Promise.allSettled(settledRetries);
-    let pendingContinuationReleases = 0;
-    let failedContinuationReleases = 0;
-    for (const codec of codecs.values()) {
+    for (const codec of new Set(codecs.values())) await codec.drainReleases();
+    let pendingReleases = 0;
+    let failedReleases = 0;
+    for (const codec of new Set(codecs.values())) {
       const stats = codec.referenceStats();
-      pendingContinuationReleases += stats.pendingContinuationReleases;
-      failedContinuationReleases += stats.failedContinuationReleases;
+      pendingReleases += stats.pendingReleases;
+      failedReleases += stats.failedReleases;
     }
-    return { pendingContinuationReleases, failedContinuationReleases };
+    return { pendingReleases, failedReleases };
   }
 
   async function withdrawProxy(property, current) {
@@ -1873,18 +1922,41 @@ export async function createServiceMirror({
                   if (localCallbacks.length > 0) codec.releaseOwnedCallbacks(localCallbacks);
                   const released = await codec.releaseReference(tag ?? decoded);
                   if (!released) {
-                    throw Object.assign(
-                      new Error(`failed to release remote disposer reference for ${address}`),
-                      { code: 'dependency_unavailable' },
-                    );
+                    // A handle-kind false is either a confirmed withdrawal
+                    // (bookkeeping cleared by a successful drain) or a
+                    // retained release failure; only the retained case blocks
+                    // convergence. A callback-kind false is always a real
+                    // continuation failure worth reporting.
+                    const releaseTag = tag ?? decoded;
+                    const retained = releaseTag.kind === "handle"
+                      && codec.releaseDiagnostics().some(entry =>
+                        entry.tag.owner === releaseTag.owner
+                        && entry.tag.ownerEpoch === releaseTag.ownerEpoch
+                        && entry.tag.token === releaseTag.token);
+                    if (!releaseTag.kind || releaseTag.kind === "handle" ? retained : true) {
+                      throw Object.assign(
+                        new Error(`failed to release remote disposer reference for ${address}`),
+                        { code: 'dependency_unavailable' },
+                      );
+                    }
                   }
                   for (const readyTag of projectionReadyReferences.values()) {
                     const readyReleased = await codec.releaseReference(readyTag, { includeCallbacks: true });
                     if (!readyReleased) {
-                      throw Object.assign(
-                        new Error(`failed to release remote projection handle reference for ${address}`),
-                        { code: 'dependency_unavailable' },
-                      );
+                      // A false return either means the owner already withdrew
+                      // this exact binding (bookkeeping cleared, nothing left
+                      // to retry) or a retained release failure. Only the
+                      // retained-failure case blocks disposal convergence.
+                      const retained = codec.releaseDiagnostics().some(entry =>
+                        entry.tag.owner === readyTag.owner
+                        && entry.tag.ownerEpoch === readyTag.ownerEpoch
+                        && entry.tag.token === readyTag.token);
+                      if (retained) {
+                        throw Object.assign(
+                          new Error(`failed to release remote projection handle reference for ${address}`),
+                          { code: 'dependency_unavailable' },
+                        );
+                      }
                     }
                   }
                   complete();
@@ -1916,7 +1988,8 @@ export async function createServiceMirror({
             const request = derivedSignal(service, method, callArgs);
             const payload = { args: request.args.map((value, index) => codec.encode(value, [service, method, 'args', index])) };
             const outcome = await withDerivedCleanup(codec, request.controller, request.derived, async () => {
-              const result = await endpoint.request(service, method, payload, { timeoutMs: 30_000 }, VERSION)
+              const timeoutMs = serviceTimeoutMs(address, request.args);
+              const result = await endpoint.request(service, method, payload, { timeoutMs }, VERSION)
                 .then(value => value, error => {
                   throw decodeError(error);
                 });
@@ -2198,7 +2271,13 @@ export async function createServiceMirror({
         remoteReferences: 0,
         localSignals: 0,
         remoteSignals: 0,
+        pinnedRemoteHandles: 0,
+        pendingReleases: 0,
+        failedReleases: 0,
+        failedAbortSignals: 0,
       },
+      releaseFailures: [...new Set(codecs.values())].flatMap(codec => codec.releaseDiagnostics()),
+      abortFailures: [...new Set(codecs.values())].flatMap(codec => codec.abortDiagnostics()),
       ...(lastReleaseFailure ? { lastReleaseFailure } : {}),
       callerRegistrations: allCallerRegistrations.size,
       callerRegistrationOwners: callerRegistrations.size,
@@ -2389,6 +2468,9 @@ export async function createServiceMirror({
             && (!args[2] || typeof args[2] !== 'object' || typeof args[2][method] !== 'function')) {
             throw invalidRequest(`${address} requires a continuation handle`);
           }
+          if (address === 'dsh.tools.result.subscribe' && typeof args[0] !== 'function') {
+            throw invalidRequest('dsh.tools.result.subscribe requires a listener function');
+          }
           if (address === 'dsh.fs.events.subscribeObserved' && typeof args[0] !== 'function') {
             throw invalidRequest('dsh.fs.events.subscribeObserved requires a listener function');
           }
@@ -2427,6 +2509,10 @@ export async function createServiceMirror({
                   args[1] === undefined || args[1] === null
                     ? undefined : preStepSubscribeOptions(args[1]))
                 : runFsIntent(method, args, codec);
+          } else if (address === 'dsh.tools.result.subscribe') {
+            result = ctx.on('tools/result', args[0]);
+          } else if (address === 'dsh.userQuestions.ask' || address === 'dsh.userQuestions.askTimed') {
+            result = Reflect.apply(target[method], target, args);
           } else if (address === 'dsh.agent.preStep.subscribe') {
             const options = preStepSubscribeOptions(args[1]);
             result = ctx.on('agent/pre-step', function(payload, next) {
@@ -2554,7 +2640,7 @@ export async function createServiceMirror({
   function queueListenerRelease(exec, releaseSnapshotHandles = true) {
     queueMicrotask(() => {
       try {
-        const sharedCodec = codecFor('dsh.tools', 'register', true);
+        const sharedCodec = codecFor('dsh.tools.result', 'subscribe', true);
         const pending = sharedCodec.releaseReference(exec, { releaseSnapshotHandles });
         pending.then(
           () => {},
@@ -2584,6 +2670,27 @@ export async function createServiceMirror({
   install('adapter.dsh.test.nativeProvider.describe', describe);
 
   const ready = Promise.withResolvers();
+  toolsResultListenerDisposer = ctx.on('internal/listener', function(name, listener) {
+    if (name !== 'tools/result') return undefined;
+    const current = remoteProxies.get('tools');
+    if (!current || current.proxy[REMOTE_PROXY] !== true
+      || !current.descriptors.some(item => item.service === 'dsh.tools.result')
+      || typeof current.proxy.subscribe !== 'function') {
+      return undefined;
+    }
+    const callerContext = this?.fiber ? this : ctx;
+    return current.proxy.subscribe.call({ ctx: callerContext }, function(exec, result) {
+      let returned;
+      try {
+        returned = Reflect.apply(listener, this, [exec, result]);
+      } catch (error) {
+        queueListenerRelease(exec);
+        throw error;
+      }
+      queueListenerRelease(exec);
+      return returned;
+    });
+  });
   observedListenerDisposer = ctx.on('internal/listener', function(name, listener) {
     if (name !== 'fs/observed') return undefined;
     const remote = authorizedFsEventsProxy();
@@ -2648,7 +2755,7 @@ export async function createServiceMirror({
         if (record.error) record.inflight = undefined;
         record.error = undefined;
       }
-      for (const disposeListener of [listenerDisposer, preStepListenerDisposer, observedListenerDisposer]) {
+      for (const disposeListener of [listenerDisposer, toolsResultListenerDisposer, preStepListenerDisposer, observedListenerDisposer]) {
         try {
           await disposeListener?.();
         } catch (error) {
@@ -2706,16 +2813,23 @@ export async function createServiceMirror({
         const operationResults = await Promise.allSettled(
           [...operationHandles].map(record => record.release()),
         );
-        const drainStats = await drainReleases();
+        let drainStats;
+        try {
+          drainStats = await drainMirrorReleases();
+        } catch (error) {
+          failures.push(new AggregateError(
+            [error],
+            'failed to release operation handles during mirror close',
+          ));
+        }
         if (operationResults.some(entry => entry.status !== 'fulfilled')
           || operationHandles.size > 0
-          || drainStats.pendingContinuationReleases > 0
-          || drainStats.failedContinuationReleases > 0) {
+          || (drainStats && (drainStats.pendingReleases > 0 || drainStats.failedReleases > 0))) {
           failures.push(new Error(
             `failed to release operation handles during mirror close `
             + `(remaining handles: ${operationHandles.size}, `
-            + `pending releases: ${drainStats.pendingContinuationReleases}, `
-            + `failed releases: ${drainStats.failedContinuationReleases})`,
+            + `pending releases: ${drainStats?.pendingReleases ?? 'unknown'}, `
+            + `failed releases: ${drainStats?.failedReleases ?? 'unknown'})`,
           ));
         }
       } catch (error) {

@@ -12,7 +12,8 @@ use crate::contracts::{
     DshFsBytesService, DshFsEventsService, DshFsMutationsService, DshFsService, DshFsStreamService,
     DshLlmService, DshScheduleService, DshSessionProjectionsService, DshSkillsProviderService,
     DshSkillsService, DshSystemPromptService, DshTerminalsService, DshToolRootService,
-    DshToolsLookupService, DshToolsService, DshWebService, DshWorkingDirectoryService,
+    DshToolsLookupService, DshToolsResultService, DshToolsService, DshUserQuestionsService,
+    DshWebService, DshWorkingDirectoryService,
 };
 
 /// One service-specific invoker. There is no operation that accepts an
@@ -828,6 +829,54 @@ impl ContractInvoker for KernelInvoker {
                     })?;
                     DshSkillsService::bind(&service)
                         .snapshot(options)
+                        .await
+                        .map_err(component)
+                }
+                ("dsh.userQuestions", "ask") => {
+                    let request = required(&arguments, 0)?;
+                    let service = kernel
+                        .service::<DshUserQuestionsService>(&scope)
+                        .ok_or_else(|| {
+                            failure(
+                                "dependency_unavailable",
+                                "dsh.userQuestions is not assembled",
+                            )
+                        })?;
+                    DshUserQuestionsService::bind(&service)
+                        .ask(request)
+                        .await
+                        .map_err(component)
+                }
+                ("dsh.userQuestions", "askTimed") => {
+                    let request = required(&arguments, 0)?;
+                    let call_id = required(&arguments, 1)?;
+                    let timeout_ms = required(&arguments, 2)?;
+                    let service = kernel
+                        .service::<DshUserQuestionsService>(&scope)
+                        .ok_or_else(|| {
+                            failure(
+                                "dependency_unavailable",
+                                "dsh.userQuestions is not assembled",
+                            )
+                        })?;
+                    DshUserQuestionsService::bind(&service)
+                        .ask_timed(request, call_id, timeout_ms)
+                        .await
+                        .map_err(component)
+                }
+                ("dsh.tools.result", "subscribe") => {
+                    let listener = required(&arguments, 0)?;
+                    let service =
+                        kernel
+                            .service::<DshToolsResultService>(&scope)
+                            .ok_or_else(|| {
+                                failure(
+                                    "dependency_unavailable",
+                                    "dsh.tools.result is not assembled",
+                                )
+                            })?;
+                    DshToolsResultService::bind(&service)
+                        .subscribe(listener)
                         .await
                         .map_err(component)
                 }

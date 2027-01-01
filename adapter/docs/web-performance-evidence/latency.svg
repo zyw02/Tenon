@@ -1,0 +1,618 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="2004" viewBox="0 0 1920 2004" role="img" aria-label="Latency — median totalRunMs / totalToolMs / totalLlmMs">
+<title>Latency — median totalRunMs / totalToolMs / totalLlmMs</title>
+<style>
+  svg { background: #0d1117; }
+  text { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace; fill: #e6edf3; }
+  .title { font-size: 24px; font-weight: 700; fill: #58a6ff; }
+  .subtitle { font-size: 13px; fill: #9da7b3; }
+  .card { fill: #11161d; stroke: #30363d; stroke-width: 1.5; }
+  .bar-card { fill: #0f141b; stroke: #30363d; }
+  .card-head { font-size: 19px; font-weight: 700; fill: #3fb950; }
+  .card-head-split { font-size: 19px; font-weight: 700; fill: #d29922; }
+  .section-title { font-size: 20px; font-weight: 700; fill: #58a6ff; }
+  .label { font-size: 14px; font-weight: 700; fill: #e6edf3; }
+  .text { font-size: 13px; fill: #c9d1d9; }
+  .muted { font-size: 12px; fill: #8b949e; }
+  .good { font-size: 13px; font-weight: 700; fill: #3fb950; }
+  .warn { font-size: 13px; font-weight: 700; fill: #d29922; }
+  .bad { font-size: 13px; font-weight: 700; fill: #f85149; }
+  .track { fill: #1c2330; stroke: #2d333b; stroke-width: 1; }
+  .bar-native { fill: #39c5cf; }
+  .bar-split { fill: #f0883e; }
+  .panel-head { font-size: 14px; font-weight: 700; fill: #79c0ff; }
+</style>
+<rect x="0" y="0" width="1920" height="2004" fill="#0d1117"/>
+<text x="28" y="42" class="title">Latency — median totalRunMs / totalToolMs / totalLlmMs</text>
+<text x="28" y="66" class="subtitle">mock: runId=fcc889497aa14f33883fdbd846200b98 git=5eca5df7 | real: runId=1bfe0e3c0dcf4860aeedb2a0e1970eaf git=5eca5df7</text>
+<rect x="28" y="82" width="18" height="14" class="bar-native"/>
+<text x="54" y="96" class="label">NATIVE DIRECT NODE</text>
+<rect x="288" y="82" width="18" height="14" class="bar-split"/>
+<text x="316" y="96" class="label">SPLIT A+B+RUST</text>
+<text x="628" y="96" class="muted">Per-mode independent x-scales (section max shown); empty values are INSUFFICIENT, never zero-filled. Labels show value and valid measured job count n.</text>
+<rect x="28" y="120" width="1864" height="96" rx="8" fill="#161b22" stroke="#30363d"/>
+<text x="46" y="150" class="section-title">MOCK MODE — scripted model</text>
+<text x="46" y="176" class="text">runs=20 | valid measured jobs=200 | invalid measured jobs=0 | invalid jobs (all phases)=0 | orchestration failures=0</text>
+<text x="788" y="150" class="warn">STATUS: PARTIAL/FULL — inspect valid vs invalid counts per component</text>
+<text x="788" y="200" class="muted">Bars aggregate runs with valid measured jobs; invalid attempts remain counted above and per row.</text>
+<text x="358" y="248" class="panel-head">Median totalRunMs (ms)</text>
+<text x="358" y="268" class="muted">section max value: 633.61 ms</text>
+<text x="868" y="248" class="panel-head">Median totalToolMs (ms)</text>
+<text x="868" y="268" class="muted">section max value: 481.50 ms</text>
+<text x="1378" y="248" class="panel-head">Median totalLlmMs (ms)</text>
+<text x="1378" y="268" class="muted">section max value: 57.00 ms</text>
+<text x="40" y="248" class="panel-head">Component (valid measured n)</text>
+<rect x="28" y="278" width="1864" height="70" rx="6" class="bar-card"/>
+<text x="40" y="300" class="label">tool-fs</text>
+<text x="40" y="321" class="muted">valid measured=20 | invalid measured=0</text>
+<text x="40" y="339" class="muted">orchestration failed runs=0</text>
+<rect x="358" y="288" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="tool-fs" data-architecture="native" data-metric="median_total_run_ms" data-value="179.030533"><rect x="358" y="288" width="65.09" height="20" rx="3" class="bar-native"/></g>
+<text x="340" y="303" class="muted">N</text>
+<text x="624" y="303" class="text" style="font-size:11.5px">179.03 ms (n=10, inv=0)</text>
+<rect x="358" y="314" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="tool-fs" data-architecture="split" data-metric="median_total_run_ms" data-value="226.69084"><rect x="358" y="314" width="82.42" height="20" rx="3" class="bar-split"/></g>
+<text x="340" y="329" class="muted">S</text>
+<text x="624" y="329" class="text" style="font-size:11.5px">226.69 ms (n=10, inv=0)</text>
+<rect x="868" y="288" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="tool-fs" data-architecture="native" data-metric="median_total_tool_ms" data-value="26.5"><rect x="868" y="288" width="12.68" height="20" rx="3" class="bar-native"/></g>
+<text x="850" y="303" class="muted">N</text>
+<text x="1134" y="303" class="text" style="font-size:11.5px">26.50 ms (n=10, inv=0)</text>
+<rect x="868" y="314" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="tool-fs" data-architecture="split" data-metric="median_total_tool_ms" data-value="80.0"><rect x="868" y="314" width="38.27" height="20" rx="3" class="bar-split"/></g>
+<text x="850" y="329" class="muted">S</text>
+<text x="1134" y="329" class="text" style="font-size:11.5px">80.00 ms (n=10, inv=0)</text>
+<rect x="1378" y="288" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="tool-fs" data-architecture="native" data-metric="median_total_llm_ms" data-value="41.5"><rect x="1378" y="288" width="167.72" height="20" rx="3" class="bar-native"/></g>
+<text x="1360" y="303" class="muted">N</text>
+<text x="1644" y="303" class="text" style="font-size:11.5px">41.50 ms (n=10, inv=0)</text>
+<rect x="1378" y="314" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="tool-fs" data-architecture="split" data-metric="median_total_llm_ms" data-value="44.0"><rect x="1378" y="314" width="177.82" height="20" rx="3" class="bar-split"/></g>
+<text x="1360" y="329" class="muted">S</text>
+<text x="1644" y="329" class="text" style="font-size:11.5px">44.00 ms (n=10, inv=0)</text>
+<rect x="28" y="352" width="1864" height="70" rx="6" class="bar-card"/>
+<text x="40" y="374" class="label">persistent-bash</text>
+<text x="40" y="395" class="muted">valid measured=20 | invalid measured=0</text>
+<text x="40" y="413" class="muted">orchestration failed runs=0</text>
+<rect x="358" y="362" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="persistent-bash" data-architecture="native" data-metric="median_total_run_ms" data-value="576.813177"><rect x="358" y="362" width="209.71" height="20" rx="3" class="bar-native"/></g>
+<text x="340" y="377" class="muted">N</text>
+<text x="624" y="377" class="text" style="font-size:11.5px">576.81 ms (n=10, inv=0)</text>
+<rect x="358" y="388" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="persistent-bash" data-architecture="split" data-metric="median_total_run_ms" data-value="633.61358"><rect x="358" y="388" width="230.36" height="20" rx="3" class="bar-split"/></g>
+<text x="340" y="403" class="muted">S</text>
+<text x="624" y="403" class="text" style="font-size:11.5px">633.61 ms (n=10, inv=0)</text>
+<rect x="868" y="362" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="persistent-bash" data-architecture="native" data-metric="median_total_tool_ms" data-value="432.5"><rect x="868" y="362" width="206.91" height="20" rx="3" class="bar-native"/></g>
+<text x="850" y="377" class="muted">N</text>
+<text x="1134" y="377" class="text" style="font-size:11.5px">432.50 ms (n=10, inv=0)</text>
+<rect x="868" y="388" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="persistent-bash" data-architecture="split" data-metric="median_total_tool_ms" data-value="481.5"><rect x="868" y="388" width="230.36" height="20" rx="3" class="bar-split"/></g>
+<text x="850" y="403" class="muted">S</text>
+<text x="1134" y="403" class="text" style="font-size:11.5px">481.50 ms (n=10, inv=0)</text>
+<rect x="1378" y="362" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="persistent-bash" data-architecture="native" data-metric="median_total_llm_ms" data-value="40.0"><rect x="1378" y="362" width="161.65" height="20" rx="3" class="bar-native"/></g>
+<text x="1360" y="377" class="muted">N</text>
+<text x="1644" y="377" class="text" style="font-size:11.5px">40.00 ms (n=10, inv=0)</text>
+<rect x="1378" y="388" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="persistent-bash" data-architecture="split" data-metric="median_total_llm_ms" data-value="45.5"><rect x="1378" y="388" width="183.88" height="20" rx="3" class="bar-split"/></g>
+<text x="1360" y="403" class="muted">S</text>
+<text x="1644" y="403" class="text" style="font-size:11.5px">45.50 ms (n=10, inv=0)</text>
+<rect x="28" y="426" width="1864" height="70" rx="6" class="bar-card"/>
+<text x="40" y="448" class="label">tool-schedule</text>
+<text x="40" y="469" class="muted">valid measured=20 | invalid measured=0</text>
+<text x="40" y="487" class="muted">orchestration failed runs=0</text>
+<rect x="358" y="436" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="tool-schedule" data-architecture="native" data-metric="median_total_run_ms" data-value="190.584941"><rect x="358" y="436" width="69.29" height="20" rx="3" class="bar-native"/></g>
+<text x="340" y="451" class="muted">N</text>
+<text x="624" y="451" class="text" style="font-size:11.5px">190.58 ms (n=10, inv=0)</text>
+<rect x="358" y="462" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="tool-schedule" data-architecture="split" data-metric="median_total_run_ms" data-value="170.197765"><rect x="358" y="462" width="61.88" height="20" rx="3" class="bar-split"/></g>
+<text x="340" y="477" class="muted">S</text>
+<text x="624" y="477" class="text" style="font-size:11.5px">170.20 ms (n=10, inv=0)</text>
+<rect x="868" y="436" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="tool-schedule" data-architecture="native" data-metric="median_total_tool_ms" data-value="22.0"><rect x="868" y="436" width="10.53" height="20" rx="3" class="bar-native"/></g>
+<text x="850" y="451" class="muted">N</text>
+<text x="1134" y="451" class="text" style="font-size:11.5px">22.00 ms (n=10, inv=0)</text>
+<rect x="868" y="462" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="tool-schedule" data-architecture="split" data-metric="median_total_tool_ms" data-value="47.0"><rect x="868" y="462" width="22.49" height="20" rx="3" class="bar-split"/></g>
+<text x="850" y="477" class="muted">S</text>
+<text x="1134" y="477" class="text" style="font-size:11.5px">47.00 ms (n=10, inv=0)</text>
+<rect x="1378" y="436" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="tool-schedule" data-architecture="native" data-metric="median_total_llm_ms" data-value="57.0"><rect x="1378" y="436" width="230.36" height="20" rx="3" class="bar-native"/></g>
+<text x="1360" y="451" class="muted">N</text>
+<text x="1644" y="451" class="text" style="font-size:11.5px">57.00 ms (n=10, inv=0)</text>
+<rect x="1378" y="462" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="tool-schedule" data-architecture="split" data-metric="median_total_llm_ms" data-value="43.5"><rect x="1378" y="462" width="175.80" height="20" rx="3" class="bar-split"/></g>
+<text x="1360" y="477" class="muted">S</text>
+<text x="1644" y="477" class="text" style="font-size:11.5px">43.50 ms (n=10, inv=0)</text>
+<rect x="28" y="500" width="1864" height="70" rx="6" class="bar-card"/>
+<text x="40" y="522" class="label">web-fetch-http</text>
+<text x="40" y="543" class="muted">valid measured=20 | invalid measured=0</text>
+<text x="40" y="561" class="muted">orchestration failed runs=0</text>
+<rect x="358" y="510" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="web-fetch-http" data-architecture="native" data-metric="median_total_run_ms" data-value="162.245791"><rect x="358" y="510" width="58.99" height="20" rx="3" class="bar-native"/></g>
+<text x="340" y="525" class="muted">N</text>
+<text x="624" y="525" class="text" style="font-size:11.5px">162.25 ms (n=10, inv=0)</text>
+<rect x="358" y="536" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="web-fetch-http" data-architecture="split" data-metric="median_total_run_ms" data-value="171.039768"><rect x="358" y="536" width="62.18" height="20" rx="3" class="bar-split"/></g>
+<text x="340" y="551" class="muted">S</text>
+<text x="624" y="551" class="text" style="font-size:11.5px">171.04 ms (n=10, inv=0)</text>
+<rect x="868" y="510" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="web-fetch-http" data-architecture="native" data-metric="median_total_tool_ms" data-value="38.5"><rect x="868" y="510" width="18.42" height="20" rx="3" class="bar-native"/></g>
+<text x="850" y="525" class="muted">N</text>
+<text x="1134" y="525" class="text" style="font-size:11.5px">38.50 ms (n=10, inv=0)</text>
+<rect x="868" y="536" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="web-fetch-http" data-architecture="split" data-metric="median_total_tool_ms" data-value="47.0"><rect x="868" y="536" width="22.49" height="20" rx="3" class="bar-split"/></g>
+<text x="850" y="551" class="muted">S</text>
+<text x="1134" y="551" class="text" style="font-size:11.5px">47.00 ms (n=10, inv=0)</text>
+<rect x="1378" y="510" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="web-fetch-http" data-architecture="native" data-metric="median_total_llm_ms" data-value="41.5"><rect x="1378" y="510" width="167.72" height="20" rx="3" class="bar-native"/></g>
+<text x="1360" y="525" class="muted">N</text>
+<text x="1644" y="525" class="text" style="font-size:11.5px">41.50 ms (n=10, inv=0)</text>
+<rect x="1378" y="536" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="web-fetch-http" data-architecture="split" data-metric="median_total_llm_ms" data-value="39.0"><rect x="1378" y="536" width="157.61" height="20" rx="3" class="bar-split"/></g>
+<text x="1360" y="551" class="muted">S</text>
+<text x="1644" y="551" class="text" style="font-size:11.5px">39.00 ms (n=10, inv=0)</text>
+<rect x="28" y="574" width="1864" height="70" rx="6" class="bar-card"/>
+<text x="40" y="596" class="label">tool-todo</text>
+<text x="40" y="617" class="muted">valid measured=20 | invalid measured=0</text>
+<text x="40" y="635" class="muted">orchestration failed runs=0</text>
+<rect x="358" y="584" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="tool-todo" data-architecture="native" data-metric="median_total_run_ms" data-value="150.953155"><rect x="358" y="584" width="54.88" height="20" rx="3" class="bar-native"/></g>
+<text x="340" y="599" class="muted">N</text>
+<text x="624" y="599" class="text" style="font-size:11.5px">150.95 ms (n=10, inv=0)</text>
+<rect x="358" y="610" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="tool-todo" data-architecture="split" data-metric="median_total_run_ms" data-value="188.265623"><rect x="358" y="610" width="68.45" height="20" rx="3" class="bar-split"/></g>
+<text x="340" y="625" class="muted">S</text>
+<text x="624" y="625" class="text" style="font-size:11.5px">188.27 ms (n=10, inv=0)</text>
+<rect x="868" y="584" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="tool-todo" data-architecture="native" data-metric="median_total_tool_ms" data-value="52.0"><rect x="868" y="584" width="24.88" height="20" rx="3" class="bar-native"/></g>
+<text x="850" y="599" class="muted">N</text>
+<text x="1134" y="599" class="text" style="font-size:11.5px">52.00 ms (n=10, inv=0)</text>
+<rect x="868" y="610" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="tool-todo" data-architecture="split" data-metric="median_total_tool_ms" data-value="40.0"><rect x="868" y="610" width="19.14" height="20" rx="3" class="bar-split"/></g>
+<text x="850" y="625" class="muted">S</text>
+<text x="1134" y="625" class="text" style="font-size:11.5px">40.00 ms (n=10, inv=0)</text>
+<rect x="1378" y="584" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="tool-todo" data-architecture="native" data-metric="median_total_llm_ms" data-value="41.0"><rect x="1378" y="584" width="165.70" height="20" rx="3" class="bar-native"/></g>
+<text x="1360" y="599" class="muted">N</text>
+<text x="1644" y="599" class="text" style="font-size:11.5px">41.00 ms (n=10, inv=0)</text>
+<rect x="1378" y="610" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="tool-todo" data-architecture="split" data-metric="median_total_llm_ms" data-value="52.0"><rect x="1378" y="610" width="210.15" height="20" rx="3" class="bar-split"/></g>
+<text x="1360" y="625" class="muted">S</text>
+<text x="1644" y="625" class="text" style="font-size:11.5px">52.00 ms (n=10, inv=0)</text>
+<rect x="28" y="648" width="1864" height="70" rx="6" class="bar-card"/>
+<text x="40" y="670" class="label">tool-registry-native</text>
+<text x="40" y="691" class="muted">valid measured=20 | invalid measured=0</text>
+<text x="40" y="709" class="muted">orchestration failed runs=0</text>
+<rect x="358" y="658" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="tool-registry-native" data-architecture="native" data-metric="median_total_run_ms" data-value="207.442922"><rect x="358" y="658" width="75.42" height="20" rx="3" class="bar-native"/></g>
+<text x="340" y="673" class="muted">N</text>
+<text x="624" y="673" class="text" style="font-size:11.5px">207.44 ms (n=10, inv=0)</text>
+<rect x="358" y="684" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="tool-registry-native" data-architecture="split" data-metric="median_total_run_ms" data-value="373.145319"><rect x="358" y="684" width="135.66" height="20" rx="3" class="bar-split"/></g>
+<text x="340" y="699" class="muted">S</text>
+<text x="624" y="699" class="text" style="font-size:11.5px">373.15 ms (n=10, inv=0)</text>
+<rect x="868" y="658" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="tool-registry-native" data-architecture="native" data-metric="median_total_tool_ms" data-value="33.5"><rect x="868" y="658" width="16.03" height="20" rx="3" class="bar-native"/></g>
+<text x="850" y="673" class="muted">N</text>
+<text x="1134" y="673" class="text" style="font-size:11.5px">33.50 ms (n=10, inv=0)</text>
+<rect x="868" y="684" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="tool-registry-native" data-architecture="split" data-metric="median_total_tool_ms" data-value="46.0"><rect x="868" y="684" width="22.01" height="20" rx="3" class="bar-split"/></g>
+<text x="850" y="699" class="muted">S</text>
+<text x="1134" y="699" class="text" style="font-size:11.5px">46.00 ms (n=10, inv=0)</text>
+<rect x="1378" y="658" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="tool-registry-native" data-architecture="native" data-metric="median_total_llm_ms" data-value="51.5"><rect x="1378" y="658" width="208.13" height="20" rx="3" class="bar-native"/></g>
+<text x="1360" y="673" class="muted">N</text>
+<text x="1644" y="673" class="text" style="font-size:11.5px">51.50 ms (n=10, inv=0)</text>
+<rect x="1378" y="684" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="tool-registry-native" data-architecture="split" data-metric="median_total_llm_ms" data-value="53.5"><rect x="1378" y="684" width="216.21" height="20" rx="3" class="bar-split"/></g>
+<text x="1360" y="699" class="muted">S</text>
+<text x="1644" y="699" class="text" style="font-size:11.5px">53.50 ms (n=10, inv=0)</text>
+<rect x="28" y="722" width="1864" height="70" rx="6" class="bar-card"/>
+<text x="40" y="744" class="label">skill-filesystem</text>
+<text x="40" y="765" class="muted">valid measured=20 | invalid measured=0</text>
+<text x="40" y="783" class="muted">orchestration failed runs=0</text>
+<rect x="358" y="732" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="skill-filesystem" data-architecture="native" data-metric="median_total_run_ms" data-value="155.96039"><rect x="358" y="732" width="56.70" height="20" rx="3" class="bar-native"/></g>
+<text x="340" y="747" class="muted">N</text>
+<text x="624" y="747" class="text" style="font-size:11.5px">155.96 ms (n=10, inv=0)</text>
+<rect x="358" y="758" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="skill-filesystem" data-architecture="split" data-metric="median_total_run_ms" data-value="184.503126"><rect x="358" y="758" width="67.08" height="20" rx="3" class="bar-split"/></g>
+<text x="340" y="773" class="muted">S</text>
+<text x="624" y="773" class="text" style="font-size:11.5px">184.50 ms (n=10, inv=0)</text>
+<rect x="868" y="732" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="skill-filesystem" data-architecture="native" data-metric="median_total_tool_ms" data-value="46.0"><rect x="868" y="732" width="22.01" height="20" rx="3" class="bar-native"/></g>
+<text x="850" y="747" class="muted">N</text>
+<text x="1134" y="747" class="text" style="font-size:11.5px">46.00 ms (n=10, inv=0)</text>
+<rect x="868" y="758" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="skill-filesystem" data-architecture="split" data-metric="median_total_tool_ms" data-value="28.5"><rect x="868" y="758" width="13.63" height="20" rx="3" class="bar-split"/></g>
+<text x="850" y="773" class="muted">S</text>
+<text x="1134" y="773" class="text" style="font-size:11.5px">28.50 ms (n=10, inv=0)</text>
+<rect x="1378" y="732" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="skill-filesystem" data-architecture="native" data-metric="median_total_llm_ms" data-value="33.5"><rect x="1378" y="732" width="135.39" height="20" rx="3" class="bar-native"/></g>
+<text x="1360" y="747" class="muted">N</text>
+<text x="1644" y="747" class="text" style="font-size:11.5px">33.50 ms (n=10, inv=0)</text>
+<rect x="1378" y="758" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="skill-filesystem" data-architecture="split" data-metric="median_total_llm_ms" data-value="37.0"><rect x="1378" y="758" width="149.53" height="20" rx="3" class="bar-split"/></g>
+<text x="1360" y="773" class="muted">S</text>
+<text x="1644" y="773" class="text" style="font-size:11.5px">37.00 ms (n=10, inv=0)</text>
+<rect x="28" y="796" width="1864" height="70" rx="6" class="bar-card"/>
+<text x="40" y="818" class="label">tool-present</text>
+<text x="40" y="839" class="muted">valid measured=20 | invalid measured=0</text>
+<text x="40" y="857" class="muted">orchestration failed runs=0</text>
+<rect x="358" y="806" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="tool-present" data-architecture="native" data-metric="median_total_run_ms" data-value="146.912636"><rect x="358" y="806" width="53.41" height="20" rx="3" class="bar-native"/></g>
+<text x="340" y="821" class="muted">N</text>
+<text x="624" y="821" class="text" style="font-size:11.5px">146.91 ms (n=10, inv=0)</text>
+<rect x="358" y="832" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="tool-present" data-architecture="split" data-metric="median_total_run_ms" data-value="178.005051"><rect x="358" y="832" width="64.72" height="20" rx="3" class="bar-split"/></g>
+<text x="340" y="847" class="muted">S</text>
+<text x="624" y="847" class="text" style="font-size:11.5px">178.01 ms (n=10, inv=0)</text>
+<rect x="868" y="806" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="tool-present" data-architecture="native" data-metric="median_total_tool_ms" data-value="55.5"><rect x="868" y="806" width="26.55" height="20" rx="3" class="bar-native"/></g>
+<text x="850" y="821" class="muted">N</text>
+<text x="1134" y="821" class="text" style="font-size:11.5px">55.50 ms (n=10, inv=0)</text>
+<rect x="868" y="832" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="tool-present" data-architecture="split" data-metric="median_total_tool_ms" data-value="78.0"><rect x="868" y="832" width="37.32" height="20" rx="3" class="bar-split"/></g>
+<text x="850" y="847" class="muted">S</text>
+<text x="1134" y="847" class="text" style="font-size:11.5px">78.00 ms (n=10, inv=0)</text>
+<rect x="1378" y="806" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="tool-present" data-architecture="native" data-metric="median_total_llm_ms" data-value="34.5"><rect x="1378" y="806" width="139.43" height="20" rx="3" class="bar-native"/></g>
+<text x="1360" y="821" class="muted">N</text>
+<text x="1644" y="821" class="text" style="font-size:11.5px">34.50 ms (n=10, inv=0)</text>
+<rect x="1378" y="832" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="tool-present" data-architecture="split" data-metric="median_total_llm_ms" data-value="34.0"><rect x="1378" y="832" width="137.41" height="20" rx="3" class="bar-split"/></g>
+<text x="1360" y="847" class="muted">S</text>
+<text x="1644" y="847" class="text" style="font-size:11.5px">34.00 ms (n=10, inv=0)</text>
+<rect x="28" y="870" width="1864" height="70" rx="6" class="bar-card"/>
+<text x="40" y="892" class="label">tool-ask-user</text>
+<text x="40" y="913" class="muted">valid measured=20 | invalid measured=0</text>
+<text x="40" y="931" class="muted">orchestration failed runs=0</text>
+<rect x="358" y="880" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="tool-ask-user" data-architecture="native" data-metric="median_total_run_ms" data-value="154.661848"><rect x="358" y="880" width="56.23" height="20" rx="3" class="bar-native"/></g>
+<text x="340" y="895" class="muted">N</text>
+<text x="624" y="895" class="text" style="font-size:11.5px">154.66 ms (n=10, inv=0)</text>
+<rect x="358" y="906" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="tool-ask-user" data-architecture="split" data-metric="median_total_run_ms" data-value="153.124005"><rect x="358" y="906" width="55.67" height="20" rx="3" class="bar-split"/></g>
+<text x="340" y="921" class="muted">S</text>
+<text x="624" y="921" class="text" style="font-size:11.5px">153.12 ms (n=10, inv=0)</text>
+<rect x="868" y="880" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="tool-ask-user" data-architecture="native" data-metric="median_total_tool_ms" data-value="45.0"><rect x="868" y="880" width="21.53" height="20" rx="3" class="bar-native"/></g>
+<text x="850" y="895" class="muted">N</text>
+<text x="1134" y="895" class="text" style="font-size:11.5px">45.00 ms (n=10, inv=0)</text>
+<rect x="868" y="906" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="tool-ask-user" data-architecture="split" data-metric="median_total_tool_ms" data-value="63.0"><rect x="868" y="906" width="30.14" height="20" rx="3" class="bar-split"/></g>
+<text x="850" y="921" class="muted">S</text>
+<text x="1134" y="921" class="text" style="font-size:11.5px">63.00 ms (n=10, inv=0)</text>
+<rect x="1378" y="880" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="tool-ask-user" data-architecture="native" data-metric="median_total_llm_ms" data-value="38.0"><rect x="1378" y="880" width="153.57" height="20" rx="3" class="bar-native"/></g>
+<text x="1360" y="895" class="muted">N</text>
+<text x="1644" y="895" class="text" style="font-size:11.5px">38.00 ms (n=10, inv=0)</text>
+<rect x="1378" y="906" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="tool-ask-user" data-architecture="split" data-metric="median_total_llm_ms" data-value="32.0"><rect x="1378" y="906" width="129.32" height="20" rx="3" class="bar-split"/></g>
+<text x="1360" y="921" class="muted">S</text>
+<text x="1644" y="921" class="text" style="font-size:11.5px">32.00 ms (n=10, inv=0)</text>
+<rect x="28" y="944" width="1864" height="70" rx="6" class="bar-card"/>
+<text x="40" y="966" class="label">tool-skill</text>
+<text x="40" y="987" class="muted">valid measured=20 | invalid measured=0</text>
+<text x="40" y="1005" class="muted">orchestration failed runs=0</text>
+<rect x="358" y="954" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="tool-skill" data-architecture="native" data-metric="median_total_run_ms" data-value="140.200073"><rect x="358" y="954" width="50.97" height="20" rx="3" class="bar-native"/></g>
+<text x="340" y="969" class="muted">N</text>
+<text x="624" y="969" class="text" style="font-size:11.5px">140.20 ms (n=10, inv=0)</text>
+<rect x="358" y="980" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="tool-skill" data-architecture="split" data-metric="median_total_run_ms" data-value="225.890293"><rect x="358" y="980" width="82.12" height="20" rx="3" class="bar-split"/></g>
+<text x="340" y="995" class="muted">S</text>
+<text x="624" y="995" class="text" style="font-size:11.5px">225.89 ms (n=10, inv=0)</text>
+<rect x="868" y="954" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="tool-skill" data-architecture="native" data-metric="median_total_tool_ms" data-value="53.0"><rect x="868" y="954" width="25.36" height="20" rx="3" class="bar-native"/></g>
+<text x="850" y="969" class="muted">N</text>
+<text x="1134" y="969" class="text" style="font-size:11.5px">53.00 ms (n=10, inv=0)</text>
+<rect x="868" y="980" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="tool-skill" data-architecture="split" data-metric="median_total_tool_ms" data-value="38.0"><rect x="868" y="980" width="18.18" height="20" rx="3" class="bar-split"/></g>
+<text x="850" y="995" class="muted">S</text>
+<text x="1134" y="995" class="text" style="font-size:11.5px">38.00 ms (n=10, inv=0)</text>
+<rect x="1378" y="954" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="tool-skill" data-architecture="native" data-metric="median_total_llm_ms" data-value="29.0"><rect x="1378" y="954" width="117.20" height="20" rx="3" class="bar-native"/></g>
+<text x="1360" y="969" class="muted">N</text>
+<text x="1644" y="969" class="text" style="font-size:11.5px">29.00 ms (n=10, inv=0)</text>
+<rect x="1378" y="980" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="tool-skill" data-architecture="split" data-metric="median_total_llm_ms" data-value="34.0"><rect x="1378" y="980" width="137.41" height="20" rx="3" class="bar-split"/></g>
+<text x="1360" y="995" class="muted">S</text>
+<text x="1644" y="995" class="text" style="font-size:11.5px">34.00 ms (n=10, inv=0)</text>
+<rect x="28" y="1036" width="1864" height="96" rx="8" fill="#161b22" stroke="#30363d"/>
+<text x="46" y="1066" class="section-title">REAL MODE — live model API</text>
+<text x="46" y="1092" class="text">runs=20 | valid measured jobs=60 | invalid measured jobs=0 | invalid jobs (all phases)=0 | orchestration failures=0</text>
+<text x="788" y="1066" class="warn">STATUS: PARTIAL/FULL — inspect valid vs invalid counts per component</text>
+<text x="788" y="1116" class="muted">Bars aggregate runs with valid measured jobs; invalid attempts remain counted above and per row.</text>
+<text x="358" y="1164" class="panel-head">Median totalRunMs (ms)</text>
+<text x="358" y="1184" class="muted">section max value: 4064.09 ms</text>
+<text x="868" y="1164" class="panel-head">Median totalToolMs (ms)</text>
+<text x="868" y="1184" class="muted">section max value: 659.00 ms</text>
+<text x="1378" y="1164" class="panel-head">Median totalLlmMs (ms)</text>
+<text x="1378" y="1184" class="muted">section max value: 3539.00 ms</text>
+<text x="40" y="1164" class="panel-head">Component (valid measured n)</text>
+<rect x="28" y="1194" width="1864" height="70" rx="6" class="bar-card"/>
+<text x="40" y="1216" class="label">tool-fs</text>
+<text x="40" y="1237" class="muted">valid measured=6 | invalid measured=0</text>
+<text x="40" y="1255" class="muted">orchestration failed runs=0</text>
+<rect x="358" y="1204" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="tool-fs" data-architecture="native" data-metric="median_total_run_ms" data-value="2149.024143"><rect x="358" y="1204" width="121.81" height="20" rx="3" class="bar-native"/></g>
+<text x="340" y="1219" class="muted">N</text>
+<text x="624" y="1219" class="text" style="font-size:11.5px">2149.02 ms (n=3, inv=0)</text>
+<rect x="358" y="1230" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="tool-fs" data-architecture="split" data-metric="median_total_run_ms" data-value="1792.152222"><rect x="358" y="1230" width="101.58" height="20" rx="3" class="bar-split"/></g>
+<text x="340" y="1245" class="muted">S</text>
+<text x="624" y="1245" class="text" style="font-size:11.5px">1792.15 ms (n=3, inv=0)</text>
+<rect x="868" y="1204" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="tool-fs" data-architecture="native" data-metric="median_total_tool_ms" data-value="28.0"><rect x="868" y="1204" width="9.79" height="20" rx="3" class="bar-native"/></g>
+<text x="850" y="1219" class="muted">N</text>
+<text x="1134" y="1219" class="text" style="font-size:11.5px">28.00 ms (n=3, inv=0)</text>
+<rect x="868" y="1230" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="tool-fs" data-architecture="split" data-metric="median_total_tool_ms" data-value="69.0"><rect x="868" y="1230" width="24.12" height="20" rx="3" class="bar-split"/></g>
+<text x="850" y="1245" class="muted">S</text>
+<text x="1134" y="1245" class="text" style="font-size:11.5px">69.00 ms (n=3, inv=0)</text>
+<rect x="1378" y="1204" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="tool-fs" data-architecture="native" data-metric="median_total_llm_ms" data-value="1878.0"><rect x="1378" y="1204" width="122.24" height="20" rx="3" class="bar-native"/></g>
+<text x="1360" y="1219" class="muted">N</text>
+<text x="1644" y="1219" class="text" style="font-size:11.5px">1878.00 ms (n=3, inv=0)</text>
+<rect x="1378" y="1230" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="tool-fs" data-architecture="split" data-metric="median_total_llm_ms" data-value="1659.0"><rect x="1378" y="1230" width="107.99" height="20" rx="3" class="bar-split"/></g>
+<text x="1360" y="1245" class="muted">S</text>
+<text x="1644" y="1245" class="text" style="font-size:11.5px">1659.00 ms (n=3, inv=0)</text>
+<rect x="28" y="1268" width="1864" height="70" rx="6" class="bar-card"/>
+<text x="40" y="1290" class="label">persistent-bash</text>
+<text x="40" y="1311" class="muted">valid measured=6 | invalid measured=0</text>
+<text x="40" y="1329" class="muted">orchestration failed runs=0</text>
+<rect x="358" y="1278" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="persistent-bash" data-architecture="native" data-metric="median_total_run_ms" data-value="3483.523747"><rect x="358" y="1278" width="197.45" height="20" rx="3" class="bar-native"/></g>
+<text x="340" y="1293" class="muted">N</text>
+<text x="624" y="1293" class="text" style="font-size:11.5px">3483.52 ms (n=3, inv=0)</text>
+<rect x="358" y="1304" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="persistent-bash" data-architecture="split" data-metric="median_total_run_ms" data-value="4064.092789"><rect x="358" y="1304" width="230.36" height="20" rx="3" class="bar-split"/></g>
+<text x="340" y="1319" class="muted">S</text>
+<text x="624" y="1319" class="text" style="font-size:11.5px">4064.09 ms (n=3, inv=0)</text>
+<rect x="868" y="1278" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="persistent-bash" data-architecture="native" data-metric="median_total_tool_ms" data-value="604.0"><rect x="868" y="1278" width="211.13" height="20" rx="3" class="bar-native"/></g>
+<text x="850" y="1293" class="muted">N</text>
+<text x="1134" y="1293" class="text" style="font-size:11.5px">604.00 ms (n=3, inv=0)</text>
+<rect x="868" y="1304" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="persistent-bash" data-architecture="split" data-metric="median_total_tool_ms" data-value="659.0"><rect x="868" y="1304" width="230.36" height="20" rx="3" class="bar-split"/></g>
+<text x="850" y="1319" class="muted">S</text>
+<text x="1134" y="1319" class="text" style="font-size:11.5px">659.00 ms (n=3, inv=0)</text>
+<rect x="1378" y="1278" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="persistent-bash" data-architecture="native" data-metric="median_total_llm_ms" data-value="2744.0"><rect x="1378" y="1278" width="178.61" height="20" rx="3" class="bar-native"/></g>
+<text x="1360" y="1293" class="muted">N</text>
+<text x="1644" y="1293" class="text" style="font-size:11.5px">2744.00 ms (n=3, inv=0)</text>
+<rect x="1378" y="1304" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="persistent-bash" data-architecture="split" data-metric="median_total_llm_ms" data-value="3267.0"><rect x="1378" y="1304" width="212.65" height="20" rx="3" class="bar-split"/></g>
+<text x="1360" y="1319" class="muted">S</text>
+<text x="1644" y="1319" class="text" style="font-size:11.5px">3267.00 ms (n=3, inv=0)</text>
+<rect x="28" y="1342" width="1864" height="70" rx="6" class="bar-card"/>
+<text x="40" y="1364" class="label">tool-schedule</text>
+<text x="40" y="1385" class="muted">valid measured=6 | invalid measured=0</text>
+<text x="40" y="1403" class="muted">orchestration failed runs=0</text>
+<rect x="358" y="1352" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="tool-schedule" data-architecture="native" data-metric="median_total_run_ms" data-value="3566.055047"><rect x="358" y="1352" width="202.13" height="20" rx="3" class="bar-native"/></g>
+<text x="340" y="1367" class="muted">N</text>
+<text x="624" y="1367" class="text" style="font-size:11.5px">3566.06 ms (n=3, inv=0)</text>
+<rect x="358" y="1378" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="tool-schedule" data-architecture="split" data-metric="median_total_run_ms" data-value="3816.975901"><rect x="358" y="1378" width="216.35" height="20" rx="3" class="bar-split"/></g>
+<text x="340" y="1393" class="muted">S</text>
+<text x="624" y="1393" class="text" style="font-size:11.5px">3816.98 ms (n=3, inv=0)</text>
+<rect x="868" y="1352" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="tool-schedule" data-architecture="native" data-metric="median_total_tool_ms" data-value="69.0"><rect x="868" y="1352" width="24.12" height="20" rx="3" class="bar-native"/></g>
+<text x="850" y="1367" class="muted">N</text>
+<text x="1134" y="1367" class="text" style="font-size:11.5px">69.00 ms (n=3, inv=0)</text>
+<rect x="868" y="1378" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="tool-schedule" data-architecture="split" data-metric="median_total_tool_ms" data-value="137.0"><rect x="868" y="1378" width="47.89" height="20" rx="3" class="bar-split"/></g>
+<text x="850" y="1393" class="muted">S</text>
+<text x="1134" y="1393" class="text" style="font-size:11.5px">137.00 ms (n=3, inv=0)</text>
+<rect x="1378" y="1352" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="tool-schedule" data-architecture="native" data-metric="median_total_llm_ms" data-value="3297.0"><rect x="1378" y="1352" width="214.61" height="20" rx="3" class="bar-native"/></g>
+<text x="1360" y="1367" class="muted">N</text>
+<text x="1644" y="1367" class="text" style="font-size:11.5px">3297.00 ms (n=3, inv=0)</text>
+<rect x="1378" y="1378" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="tool-schedule" data-architecture="split" data-metric="median_total_llm_ms" data-value="3539.0"><rect x="1378" y="1378" width="230.36" height="20" rx="3" class="bar-split"/></g>
+<text x="1360" y="1393" class="muted">S</text>
+<text x="1644" y="1393" class="text" style="font-size:11.5px">3539.00 ms (n=3, inv=0)</text>
+<rect x="28" y="1416" width="1864" height="70" rx="6" class="bar-card"/>
+<text x="40" y="1438" class="label">web-fetch-http</text>
+<text x="40" y="1459" class="muted">valid measured=6 | invalid measured=0</text>
+<text x="40" y="1477" class="muted">orchestration failed runs=0</text>
+<rect x="358" y="1426" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="web-fetch-http" data-architecture="native" data-metric="median_total_run_ms" data-value="1870.728763"><rect x="358" y="1426" width="106.03" height="20" rx="3" class="bar-native"/></g>
+<text x="340" y="1441" class="muted">N</text>
+<text x="624" y="1441" class="text" style="font-size:11.5px">1870.73 ms (n=3, inv=0)</text>
+<rect x="358" y="1452" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="web-fetch-http" data-architecture="split" data-metric="median_total_run_ms" data-value="1841.422855"><rect x="358" y="1452" width="104.37" height="20" rx="3" class="bar-split"/></g>
+<text x="340" y="1467" class="muted">S</text>
+<text x="624" y="1467" class="text" style="font-size:11.5px">1841.42 ms (n=3, inv=0)</text>
+<rect x="868" y="1426" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="web-fetch-http" data-architecture="native" data-metric="median_total_tool_ms" data-value="13.0"><rect x="868" y="1426" width="4.54" height="20" rx="3" class="bar-native"/></g>
+<text x="850" y="1441" class="muted">N</text>
+<text x="1134" y="1441" class="text" style="font-size:11.5px">13.00 ms (n=3, inv=0)</text>
+<rect x="868" y="1452" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="web-fetch-http" data-architecture="split" data-metric="median_total_tool_ms" data-value="25.0"><rect x="868" y="1452" width="8.74" height="20" rx="3" class="bar-split"/></g>
+<text x="850" y="1467" class="muted">S</text>
+<text x="1134" y="1467" class="text" style="font-size:11.5px">25.00 ms (n=3, inv=0)</text>
+<rect x="1378" y="1426" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="web-fetch-http" data-architecture="native" data-metric="median_total_llm_ms" data-value="1752.0"><rect x="1378" y="1426" width="114.04" height="20" rx="3" class="bar-native"/></g>
+<text x="1360" y="1441" class="muted">N</text>
+<text x="1644" y="1441" class="text" style="font-size:11.5px">1752.00 ms (n=3, inv=0)</text>
+<rect x="1378" y="1452" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="web-fetch-http" data-architecture="split" data-metric="median_total_llm_ms" data-value="1644.0"><rect x="1378" y="1452" width="107.01" height="20" rx="3" class="bar-split"/></g>
+<text x="1360" y="1467" class="muted">S</text>
+<text x="1644" y="1467" class="text" style="font-size:11.5px">1644.00 ms (n=3, inv=0)</text>
+<rect x="28" y="1490" width="1864" height="70" rx="6" class="bar-card"/>
+<text x="40" y="1512" class="label">tool-todo</text>
+<text x="40" y="1533" class="muted">valid measured=6 | invalid measured=0</text>
+<text x="40" y="1551" class="muted">orchestration failed runs=0</text>
+<rect x="358" y="1500" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="tool-todo" data-architecture="native" data-metric="median_total_run_ms" data-value="2110.097895"><rect x="358" y="1500" width="119.60" height="20" rx="3" class="bar-native"/></g>
+<text x="340" y="1515" class="muted">N</text>
+<text x="624" y="1515" class="text" style="font-size:11.5px">2110.10 ms (n=3, inv=0)</text>
+<rect x="358" y="1526" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="tool-todo" data-architecture="split" data-metric="median_total_run_ms" data-value="1888.796509"><rect x="358" y="1526" width="107.06" height="20" rx="3" class="bar-split"/></g>
+<text x="340" y="1541" class="muted">S</text>
+<text x="624" y="1541" class="text" style="font-size:11.5px">1888.80 ms (n=3, inv=0)</text>
+<rect x="868" y="1500" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="tool-todo" data-architecture="native" data-metric="median_total_tool_ms" data-value="26.0"><rect x="868" y="1500" width="9.09" height="20" rx="3" class="bar-native"/></g>
+<text x="850" y="1515" class="muted">N</text>
+<text x="1134" y="1515" class="text" style="font-size:11.5px">26.00 ms (n=3, inv=0)</text>
+<rect x="868" y="1526" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="tool-todo" data-architecture="split" data-metric="median_total_tool_ms" data-value="18.0"><rect x="868" y="1526" width="6.29" height="20" rx="3" class="bar-split"/></g>
+<text x="850" y="1541" class="muted">S</text>
+<text x="1134" y="1541" class="text" style="font-size:11.5px">18.00 ms (n=3, inv=0)</text>
+<rect x="1378" y="1500" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="tool-todo" data-architecture="native" data-metric="median_total_llm_ms" data-value="1938.0"><rect x="1378" y="1500" width="126.15" height="20" rx="3" class="bar-native"/></g>
+<text x="1360" y="1515" class="muted">N</text>
+<text x="1644" y="1515" class="text" style="font-size:11.5px">1938.00 ms (n=3, inv=0)</text>
+<rect x="1378" y="1526" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="tool-todo" data-architecture="split" data-metric="median_total_llm_ms" data-value="1676.0"><rect x="1378" y="1526" width="109.09" height="20" rx="3" class="bar-split"/></g>
+<text x="1360" y="1541" class="muted">S</text>
+<text x="1644" y="1541" class="text" style="font-size:11.5px">1676.00 ms (n=3, inv=0)</text>
+<rect x="28" y="1564" width="1864" height="70" rx="6" class="bar-card"/>
+<text x="40" y="1586" class="label">tool-registry-native</text>
+<text x="40" y="1607" class="muted">valid measured=6 | invalid measured=0</text>
+<text x="40" y="1625" class="muted">orchestration failed runs=0</text>
+<rect x="358" y="1574" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="tool-registry-native" data-architecture="native" data-metric="median_total_run_ms" data-value="1427.752513"><rect x="358" y="1574" width="80.93" height="20" rx="3" class="bar-native"/></g>
+<text x="340" y="1589" class="muted">N</text>
+<text x="624" y="1589" class="text" style="font-size:11.5px">1427.75 ms (n=3, inv=0)</text>
+<rect x="358" y="1600" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="tool-registry-native" data-architecture="split" data-metric="median_total_run_ms" data-value="1826.360851"><rect x="358" y="1600" width="103.52" height="20" rx="3" class="bar-split"/></g>
+<text x="340" y="1615" class="muted">S</text>
+<text x="624" y="1615" class="text" style="font-size:11.5px">1826.36 ms (n=3, inv=0)</text>
+<rect x="868" y="1574" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="tool-registry-native" data-architecture="native" data-metric="median_total_tool_ms" data-value="8.0"><rect x="868" y="1574" width="2.80" height="20" rx="3" class="bar-native"/></g>
+<text x="850" y="1589" class="muted">N</text>
+<text x="1134" y="1589" class="text" style="font-size:11.5px">8.00 ms (n=3, inv=0)</text>
+<rect x="868" y="1600" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="tool-registry-native" data-architecture="split" data-metric="median_total_tool_ms" data-value="24.0"><rect x="868" y="1600" width="8.39" height="20" rx="3" class="bar-split"/></g>
+<text x="850" y="1615" class="muted">S</text>
+<text x="1134" y="1615" class="text" style="font-size:11.5px">24.00 ms (n=3, inv=0)</text>
+<rect x="1378" y="1574" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="tool-registry-native" data-architecture="native" data-metric="median_total_llm_ms" data-value="1331.0"><rect x="1378" y="1574" width="86.64" height="20" rx="3" class="bar-native"/></g>
+<text x="1360" y="1589" class="muted">N</text>
+<text x="1644" y="1589" class="text" style="font-size:11.5px">1331.00 ms (n=3, inv=0)</text>
+<rect x="1378" y="1600" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="tool-registry-native" data-architecture="split" data-metric="median_total_llm_ms" data-value="1566.0"><rect x="1378" y="1600" width="101.93" height="20" rx="3" class="bar-split"/></g>
+<text x="1360" y="1615" class="muted">S</text>
+<text x="1644" y="1615" class="text" style="font-size:11.5px">1566.00 ms (n=3, inv=0)</text>
+<rect x="28" y="1638" width="1864" height="70" rx="6" class="bar-card"/>
+<text x="40" y="1660" class="label">skill-filesystem</text>
+<text x="40" y="1681" class="muted">valid measured=6 | invalid measured=0</text>
+<text x="40" y="1699" class="muted">orchestration failed runs=0</text>
+<rect x="358" y="1648" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="skill-filesystem" data-architecture="native" data-metric="median_total_run_ms" data-value="1684.239766"><rect x="358" y="1648" width="95.46" height="20" rx="3" class="bar-native"/></g>
+<text x="340" y="1663" class="muted">N</text>
+<text x="624" y="1663" class="text" style="font-size:11.5px">1684.24 ms (n=3, inv=0)</text>
+<rect x="358" y="1674" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="skill-filesystem" data-architecture="split" data-metric="median_total_run_ms" data-value="1797.808928"><rect x="358" y="1674" width="101.90" height="20" rx="3" class="bar-split"/></g>
+<text x="340" y="1689" class="muted">S</text>
+<text x="624" y="1689" class="text" style="font-size:11.5px">1797.81 ms (n=3, inv=0)</text>
+<rect x="868" y="1648" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="skill-filesystem" data-architecture="native" data-metric="median_total_tool_ms" data-value="13.0"><rect x="868" y="1648" width="4.54" height="20" rx="3" class="bar-native"/></g>
+<text x="850" y="1663" class="muted">N</text>
+<text x="1134" y="1663" class="text" style="font-size:11.5px">13.00 ms (n=3, inv=0)</text>
+<rect x="868" y="1674" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="skill-filesystem" data-architecture="split" data-metric="median_total_tool_ms" data-value="64.0"><rect x="868" y="1674" width="22.37" height="20" rx="3" class="bar-split"/></g>
+<text x="850" y="1689" class="muted">S</text>
+<text x="1134" y="1689" class="text" style="font-size:11.5px">64.00 ms (n=3, inv=0)</text>
+<rect x="1378" y="1648" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="skill-filesystem" data-architecture="native" data-metric="median_total_llm_ms" data-value="1559.0"><rect x="1378" y="1648" width="101.48" height="20" rx="3" class="bar-native"/></g>
+<text x="1360" y="1663" class="muted">N</text>
+<text x="1644" y="1663" class="text" style="font-size:11.5px">1559.00 ms (n=3, inv=0)</text>
+<rect x="1378" y="1674" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="skill-filesystem" data-architecture="split" data-metric="median_total_llm_ms" data-value="1458.0"><rect x="1378" y="1674" width="94.90" height="20" rx="3" class="bar-split"/></g>
+<text x="1360" y="1689" class="muted">S</text>
+<text x="1644" y="1689" class="text" style="font-size:11.5px">1458.00 ms (n=3, inv=0)</text>
+<rect x="28" y="1712" width="1864" height="70" rx="6" class="bar-card"/>
+<text x="40" y="1734" class="label">tool-present</text>
+<text x="40" y="1755" class="muted">valid measured=6 | invalid measured=0</text>
+<text x="40" y="1773" class="muted">orchestration failed runs=0</text>
+<rect x="358" y="1722" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="tool-present" data-architecture="native" data-metric="median_total_run_ms" data-value="1749.765831"><rect x="358" y="1722" width="99.18" height="20" rx="3" class="bar-native"/></g>
+<text x="340" y="1737" class="muted">N</text>
+<text x="624" y="1737" class="text" style="font-size:11.5px">1749.77 ms (n=3, inv=0)</text>
+<rect x="358" y="1748" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="tool-present" data-architecture="split" data-metric="median_total_run_ms" data-value="1535.597956"><rect x="358" y="1748" width="87.04" height="20" rx="3" class="bar-split"/></g>
+<text x="340" y="1763" class="muted">S</text>
+<text x="624" y="1763" class="text" style="font-size:11.5px">1535.60 ms (n=3, inv=0)</text>
+<rect x="868" y="1722" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="tool-present" data-architecture="native" data-metric="median_total_tool_ms" data-value="17.0"><rect x="868" y="1722" width="5.94" height="20" rx="3" class="bar-native"/></g>
+<text x="850" y="1737" class="muted">N</text>
+<text x="1134" y="1737" class="text" style="font-size:11.5px">17.00 ms (n=3, inv=0)</text>
+<rect x="868" y="1748" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="tool-present" data-architecture="split" data-metric="median_total_tool_ms" data-value="60.0"><rect x="868" y="1748" width="20.97" height="20" rx="3" class="bar-split"/></g>
+<text x="850" y="1763" class="muted">S</text>
+<text x="1134" y="1763" class="text" style="font-size:11.5px">60.00 ms (n=3, inv=0)</text>
+<rect x="1378" y="1722" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="tool-present" data-architecture="native" data-metric="median_total_llm_ms" data-value="1626.0"><rect x="1378" y="1722" width="105.84" height="20" rx="3" class="bar-native"/></g>
+<text x="1360" y="1737" class="muted">N</text>
+<text x="1644" y="1737" class="text" style="font-size:11.5px">1626.00 ms (n=3, inv=0)</text>
+<rect x="1378" y="1748" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="tool-present" data-architecture="split" data-metric="median_total_llm_ms" data-value="1392.0"><rect x="1378" y="1748" width="90.61" height="20" rx="3" class="bar-split"/></g>
+<text x="1360" y="1763" class="muted">S</text>
+<text x="1644" y="1763" class="text" style="font-size:11.5px">1392.00 ms (n=3, inv=0)</text>
+<rect x="28" y="1786" width="1864" height="70" rx="6" class="bar-card"/>
+<text x="40" y="1808" class="label">tool-ask-user</text>
+<text x="40" y="1829" class="muted">valid measured=6 | invalid measured=0</text>
+<text x="40" y="1847" class="muted">orchestration failed runs=0</text>
+<rect x="358" y="1796" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="tool-ask-user" data-architecture="native" data-metric="median_total_run_ms" data-value="1463.713526"><rect x="358" y="1796" width="82.96" height="20" rx="3" class="bar-native"/></g>
+<text x="340" y="1811" class="muted">N</text>
+<text x="624" y="1811" class="text" style="font-size:11.5px">1463.71 ms (n=3, inv=0)</text>
+<rect x="358" y="1822" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="tool-ask-user" data-architecture="split" data-metric="median_total_run_ms" data-value="1816.092685"><rect x="358" y="1822" width="102.94" height="20" rx="3" class="bar-split"/></g>
+<text x="340" y="1837" class="muted">S</text>
+<text x="624" y="1837" class="text" style="font-size:11.5px">1816.09 ms (n=3, inv=0)</text>
+<rect x="868" y="1796" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="tool-ask-user" data-architecture="native" data-metric="median_total_tool_ms" data-value="12.0"><rect x="868" y="1796" width="4.19" height="20" rx="3" class="bar-native"/></g>
+<text x="850" y="1811" class="muted">N</text>
+<text x="1134" y="1811" class="text" style="font-size:11.5px">12.00 ms (n=3, inv=0)</text>
+<rect x="868" y="1822" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="tool-ask-user" data-architecture="split" data-metric="median_total_tool_ms" data-value="36.0"><rect x="868" y="1822" width="12.58" height="20" rx="3" class="bar-split"/></g>
+<text x="850" y="1837" class="muted">S</text>
+<text x="1134" y="1837" class="text" style="font-size:11.5px">36.00 ms (n=3, inv=0)</text>
+<rect x="1378" y="1796" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="tool-ask-user" data-architecture="native" data-metric="median_total_llm_ms" data-value="1280.0"><rect x="1378" y="1796" width="83.32" height="20" rx="3" class="bar-native"/></g>
+<text x="1360" y="1811" class="muted">N</text>
+<text x="1644" y="1811" class="text" style="font-size:11.5px">1280.00 ms (n=3, inv=0)</text>
+<rect x="1378" y="1822" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="tool-ask-user" data-architecture="split" data-metric="median_total_llm_ms" data-value="1660.0"><rect x="1378" y="1822" width="108.05" height="20" rx="3" class="bar-split"/></g>
+<text x="1360" y="1837" class="muted">S</text>
+<text x="1644" y="1837" class="text" style="font-size:11.5px">1660.00 ms (n=3, inv=0)</text>
+<rect x="28" y="1860" width="1864" height="70" rx="6" class="bar-card"/>
+<text x="40" y="1882" class="label">tool-skill</text>
+<text x="40" y="1903" class="muted">valid measured=6 | invalid measured=0</text>
+<text x="40" y="1921" class="muted">orchestration failed runs=0</text>
+<rect x="358" y="1870" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="tool-skill" data-architecture="native" data-metric="median_total_run_ms" data-value="1988.999474"><rect x="358" y="1870" width="112.74" height="20" rx="3" class="bar-native"/></g>
+<text x="340" y="1885" class="muted">N</text>
+<text x="624" y="1885" class="text" style="font-size:11.5px">1989.00 ms (n=3, inv=0)</text>
+<rect x="358" y="1896" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="tool-skill" data-architecture="split" data-metric="median_total_run_ms" data-value="1740.110734"><rect x="358" y="1896" width="98.63" height="20" rx="3" class="bar-split"/></g>
+<text x="340" y="1911" class="muted">S</text>
+<text x="624" y="1911" class="text" style="font-size:11.5px">1740.11 ms (n=3, inv=0)</text>
+<rect x="868" y="1870" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="tool-skill" data-architecture="native" data-metric="median_total_tool_ms" data-value="24.0"><rect x="868" y="1870" width="8.39" height="20" rx="3" class="bar-native"/></g>
+<text x="850" y="1885" class="muted">N</text>
+<text x="1134" y="1885" class="text" style="font-size:11.5px">24.00 ms (n=3, inv=0)</text>
+<rect x="868" y="1896" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="tool-skill" data-architecture="split" data-metric="median_total_tool_ms" data-value="40.0"><rect x="868" y="1896" width="13.98" height="20" rx="3" class="bar-split"/></g>
+<text x="850" y="1911" class="muted">S</text>
+<text x="1134" y="1911" class="text" style="font-size:11.5px">40.00 ms (n=3, inv=0)</text>
+<rect x="1378" y="1870" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="tool-skill" data-architecture="native" data-metric="median_total_llm_ms" data-value="1836.0"><rect x="1378" y="1870" width="119.51" height="20" rx="3" class="bar-native"/></g>
+<text x="1360" y="1885" class="muted">N</text>
+<text x="1644" y="1885" class="text" style="font-size:11.5px">1836.00 ms (n=3, inv=0)</text>
+<rect x="1378" y="1896" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="tool-skill" data-architecture="split" data-metric="median_total_llm_ms" data-value="1290.0"><rect x="1378" y="1896" width="83.97" height="20" rx="3" class="bar-split"/></g>
+<text x="1360" y="1911" class="muted">S</text>
+<text x="1644" y="1911" class="text" style="font-size:11.5px">1290.00 ms (n=3, inv=0)</text>
+<text x="28" y="1958" class="muted">Latency bars: pooled median over valid measured jobs only; failed/invalid attempts are excluded from latency medians but counted beside every bar.</text>
+<text x="28" y="1978" class="muted">Short-lived processes between /proc polls are missed; real mode has small n and model/network noise; no browser UI claim for ask-user.</text>
+</svg>

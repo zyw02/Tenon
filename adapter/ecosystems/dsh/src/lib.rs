@@ -10,8 +10,10 @@ pub mod mirror;
 mod skill_filesystem;
 mod specs;
 mod standin;
+mod tool_ask_user;
 mod tool_bash;
 mod tool_fs;
+mod tool_present;
 mod tool_registry;
 mod tool_schedule;
 mod tool_skill;
@@ -43,6 +45,10 @@ pub use specs::{
     plugin_worker_spec, provider_worker_spec, web_provider_worker_spec,
 };
 pub use standin::{Standin, interop_contract};
+pub use tool_ask_user::{
+    TOOL_ASK_USER_MOUNT_ID, default_tool_ask_user_config, tool_ask_user_mount_payload,
+    tool_ask_user_mount_payload_with_config,
+};
 pub use tool_bash::{
     DEFAULT_TOOL_BASH_DESCRIPTION, TOOL_BASH_MOUNT_ID, default_tool_bash_config,
     tool_bash_mount_payload, tool_bash_mount_payload_with_config,
@@ -50,6 +56,9 @@ pub use tool_bash::{
 pub use tool_fs::{
     TOOL_FS_MOUNT_ID, default_tool_fs_config, tool_fs_mount_payload,
     tool_fs_mount_payload_with_config, worker_lifecycle_contract,
+};
+pub use tool_present::{
+    TOOL_PRESENT_MOUNT_ID, default_tool_present_config, tool_present_mount_payload,
 };
 pub use tool_registry::{
     TOOL_REGISTRY_MOUNT_ID, tool_registry_mount_payload, tool_registry_web_mount_payload,

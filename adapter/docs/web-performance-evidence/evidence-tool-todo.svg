@@ -1,0 +1,75 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1896" height="1016" viewBox="0 0 1896 1016" role="img" aria-label="Evidence card for tool-todo">
+<title>Evidence card for tool-todo</title>
+<style>
+  svg { background: #0d1117; }
+  text { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace; fill: #e6edf3; }
+  .title { font-size: 24px; font-weight: 700; fill: #58a6ff; }
+  .subtitle { font-size: 13px; fill: #9da7b3; }
+  .card { fill: #11161d; stroke: #30363d; stroke-width: 1.5; }
+  .bar-card { fill: #0f141b; stroke: #30363d; }
+  .card-head { font-size: 19px; font-weight: 700; fill: #3fb950; }
+  .card-head-split { font-size: 19px; font-weight: 700; fill: #d29922; }
+  .section-title { font-size: 20px; font-weight: 700; fill: #58a6ff; }
+  .label { font-size: 14px; font-weight: 700; fill: #e6edf3; }
+  .text { font-size: 13px; fill: #c9d1d9; }
+  .muted { font-size: 12px; fill: #8b949e; }
+  .good { font-size: 13px; font-weight: 700; fill: #3fb950; }
+  .warn { font-size: 13px; font-weight: 700; fill: #d29922; }
+  .bad { font-size: 13px; font-weight: 700; fill: #f85149; }
+  .track { fill: #1c2330; stroke: #2d333b; stroke-width: 1; }
+  .bar-native { fill: #39c5cf; }
+  .bar-split { fill: #f0883e; }
+  .panel-head { font-size: 14px; font-weight: 700; fill: #79c0ff; }
+</style>
+<rect x="0" y="0" width="1896" height="1016" fill="#0d1117"/>
+<rect x="32" y="12" width="1832" height="52" rx="8" fill="#161b22" stroke="#30363d"/>
+<circle cx="54" cy="28" r="5" fill="#ff5f56"/><circle cx="72" cy="28" r="5" fill="#ffbd2e"/><circle cx="90" cy="28" r="5" fill="#27c93f"/>
+<text x="112" y="46" class="title">COMPONENT EVIDENCE — tool-todo</text>
+<text x="32" y="996" class="muted">mock runId=fcc889497aa14f33883fdbd846200b98 (git 5eca5df7) | real runId=1bfe0e3c0dcf4860aeedb2a0e1970eaf (git 5eca5df7)</text>
+<rect x="32" y="72" width="900" height="900" rx="10" class="card"/>
+<circle cx="54" cy="92" r="5" fill="#ff5f56"/><circle cx="72" cy="92" r="5" fill="#ffbd2e"/><circle cx="90" cy="92" r="5" fill="#27c93f"/>
+<text x="118" y="97" class="muted">terminal-evidence :: NATIVE DIRECT NODE</text>
+<rect x="32" y="72" width="900" height="10" fill="#161b22"/>
+<text x="60" y="112" class="card-head">NATIVE DIRECT NODE</text>
+<text x="60" y="136" class="muted">Official DSH Node CLI launched directly as one Node process tree.</text>
+<text x="60" y="162" class="good">EVIDENCE SOURCE: real measured valid job</text>
+<text x="60" y="182" class="text">run id: 1bfe0e3c0dcf4860aeedb2a0e1970eaf</text>
+<text x="60" y="202" class="text">git short: 5eca5df7 | mode: real | component: tool-todo | architecture: native</text>
+<text x="60" y="228" class="text">startup: 3741.13 ms | orchestrationOk: True | cleanup clean: True</text>
+<text x="60" y="248" class="text">memory (MiB): idle median PSS=329.72 | peak measured PSS=366.33 | RSS=410.55</text>
+<text x="60" y="267" class="text">process counts: peak observed=2 | measured peak=2 | observed PIDs=3 | samples idle/measured=8/38</text>
+<text x="60" y="286" class="text">process names: MainThread</text>
+<text x="60" y="305" class="text">providerCalls (whole run, incl. warmup): null (no native bridge)</text>
+<text x="60" y="324" class="text">job counts (all phases): valid=4 invalid=0 | measured: valid=3 invalid=0 total=3 | driverErrors=0</text>
+<text x="60" y="351" class="text">job id: bench-tool-todo-iter-0-43adec39a104 | phase: measured | valid: True | runMs=2110.10 toolMs=7.00</text>
+<text x="60" y="370" class="text">llmMs=1938.00</text>
+<text x="60" y="397" class="label">finalAssistantText:</text>
+<text x="68" y="418" class="good">AIOS_WEB_REAL_TODO_DONE</text>
+<text x="60" y="445" class="label">toolResults (actual count: 1):</text>
+<text x="68" y="466" class="text">[0] turn=0 isError=False: Updated todo list: 1 pending, 1 in progress, 0 completed.</text>
+<rect x="964" y="72" width="900" height="900" rx="10" class="card"/>
+<circle cx="986" cy="92" r="5" fill="#ff5f56"/><circle cx="1004" cy="92" r="5" fill="#ffbd2e"/><circle cx="1022" cy="92" r="5" fill="#27c93f"/>
+<text x="1050" y="97" class="muted">terminal-evidence :: SPLIT A+B+RUST</text>
+<rect x="964" y="72" width="900" height="10" fill="#161b22"/>
+<text x="992" y="112" class="card-head-split">SPLIT A+B+RUST</text>
+<text x="992" y="136" class="muted">Rust split runner (DshHost) with separate A plugin worker and B provider worker processes</text>
+<text x="992" y="154" class="muted">connected through Rust interop.</text>
+<text x="992" y="180" class="good">EVIDENCE SOURCE: real measured valid job</text>
+<text x="992" y="200" class="text">run id: 1bfe0e3c0dcf4860aeedb2a0e1970eaf</text>
+<text x="992" y="220" class="text">git short: 5eca5df7 | mode: real | component: tool-todo | architecture: split</text>
+<text x="992" y="246" class="text">startup: 4239.45 ms | orchestrationOk: True | cleanup clean: True</text>
+<text x="992" y="266" class="text">memory (MiB): idle median PSS=400.13 | peak measured PSS=436.83 | RSS=545.17</text>
+<text x="992" y="285" class="text">process counts: peak observed=4 | measured peak=4 | observed PIDs=5 | samples idle/measured=8/34</text>
+<text x="992" y="304" class="text">process names: MainThread, node, web_performance</text>
+<text x="992" y="323" class="text">providerCalls (whole run, incl. warmup): 3 methods, sum=3</text>
+<text x="992" y="342" class="muted">  dsh.sessionProjections.ready: 1</text>
+<text x="992" y="359" class="muted">  dsh.sessionProjections.register: 1</text>
+<text x="992" y="376" class="muted">  dsh.tools.register: 1</text>
+<text x="992" y="393" class="text">job counts (all phases): valid=4 invalid=0 | measured: valid=3 invalid=0 total=3 | driverErrors=0</text>
+<text x="992" y="420" class="text">job id: bench-tool-todo-iter-0-a2fedc023ec2 | phase: measured | valid: True | runMs=1915.16 toolMs=15.00</text>
+<text x="992" y="439" class="text">llmMs=1759.00</text>
+<text x="992" y="466" class="label">finalAssistantText:</text>
+<text x="1000" y="487" class="good">AIOS_WEB_REAL_TODO_DONE</text>
+<text x="992" y="514" class="label">toolResults (actual count: 1):</text>
+<text x="1000" y="535" class="text">[0] turn=0 isError=False: Updated todo list: 1 pending, 1 in progress, 0 completed.</text>
+</svg>

@@ -3,11 +3,11 @@ import { once } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
 import test from "node:test";
 import {
+  snapshotReference,
   createValueCodec,
   createServiceProxy,
   describeService,
   endpointReferenceStats,
-  snapshotReference,
 } from "../proxy.mjs";
 import { errorObject, remoteError } from "../protocol.mjs";
 import { createEndpointPair, createSyncProviderPair } from "./host.mjs";
@@ -278,37 +278,195 @@ test("projected handle snapshots preserve data reads and original method identit
   assert.strictEqual(aCodec.decode(returned), agent);
 });
 
-test("snapshot projections keep top-level r data distinct from nested references", TEST_OPTIONS, async t => {
-  const { host, a, b, handlersB } = await createEndpointPair(t);
+test("forced plain-object handles preserve nested property paths and explicit release", TEST_OPTIONS, async t => {
+  const { host, a, b } = await createEndpointPair(t);
+  await host.provide("refs", "b");
+  const child = { value: 41 };
+  const root = { kind: "forced-handle", label: "root", child };
+  const aCodec = createValueCodec(a);
   const bCodec = createValueCodec(b, {
-    referenceSnapshot(path, value, exportReference) {
-      if (path.at(-1) !== "projected") return undefined;
-      return {
-        arguments: value.arguments,
-        host: value.host,
-        signal: snapshotReference(exportReference(value.signal, "signal")),
-      };
-    },
+    isHandle: (_path, value) => value?.kind === "forced-handle",
+    referenceSnapshot: (_path, value) => value?.kind === "forced-handle" ? { label: value.label } : undefined,
   });
+  const handle = aCodec.decode(bCodec.encode(root));
+  assert.equal(handle.label, "root");
+  const nested = handle.child;
+  const roundTrip = bCodec.decode(aCodec.encode({ nested }));
+  assert.strictEqual(roundTrip.nested, child);
+  assert.throws(
+    () => aCodec.decode({ $aiosRef: bCodec.encode(root).$aiosRef, $aiosPath: ["__proto__"] }),
+    error => error.code === "invalid_request",
+  );
+  const before = endpointReferenceStats(b);
+  assert.ok(before.localReferences >= 1);
+  assert.equal(await aCodec.releaseReference(handle), true);
+  assert.equal(await aCodec.releaseReference(handle), false, "an already confirmed release is idempotent");
+  assert.equal(endpointReferenceStats(b).localReferences, before.localReferences - 1);
+});
+
+test("opt-in strong handle pins and drainReleases retry without stale rejected promises", TEST_OPTIONS, async t => {
+  const execTag = {
+    kind: "handle", owner: "b", ownerEpoch: 22, token: "exec-pin-1", sync: false,
+    snapshot: { callId: { v: "call-pin-1" } },
+  };
+  const tag = (token) => ({
+    kind: "handle", owner: "b", ownerEpoch: 22, token, sync: false,
+  });
+  const outcome = code => Object.assign(new Error(`injected ${code} release`), { code });
+  let releaseAttempts = 0;
+  let releaseImpl = async () => ({ released: 1 });
+  const fakeEndpoint = {
+    identity: { worker: "a", epoch: 11 },
+    request(service, method, payload) {
+      assert.equal(service, "interop.reference");
+      assert.equal(method, "release");
+      releaseAttempts += 1;
+      return Promise.resolve().then(() => releaseImpl(payload.references[0]));
+    },
+    requestSync() { throw new Error("unexpected sync request"); },
+  };
+  const codec = createValueCodec(fakeEndpoint, {
+    retainRemoteHandle: tagValue => tagValue.kind === "handle"
+      && typeof tagValue.snapshot?.callId?.v === "string",
+  });
+  t.after(() => codec.dispose());
+
+  const pinned = codec.decode({ $aiosRef: execTag });
+  assert.strictEqual(codec.decode({ $aiosRef: execTag }), pinned);
+  assert.equal(codec.referenceStats().pinnedRemoteHandles, 1);
+  const nested = codec.decode({ $aiosRef: execTag, $aiosPath: ["session"] });
+  assert.deepEqual(codec.encode(nested).$aiosPath, ["session"]);
+  assert.equal(codec.encode(nested).$aiosRef.token, execTag.token);
+
+  const ordinary = codec.decode({ $aiosRef: tag("ordinary-handle") });
+  assert.equal(codec.referenceStats().pinnedRemoteHandles, 1, "ordinary handles are not pinned");
+
+  releaseImpl = async () => { throw outcome("outcome_unknown"); };
+  const failedRelease = codec.releaseReference(pinned);
+  assert.ok(failedRelease instanceof Promise);
+  await assert.rejects(failedRelease, /injected outcome_unknown/);
+  let stats = codec.referenceStats();
+  assert.equal(stats.pinnedRemoteHandles, 1, "failed release must retain strong pin");
+  assert.equal(stats.failedReleases, 1);
+  assert.equal(stats.pendingReleases, 0);
+  assert.strictEqual(codec.decode({ $aiosRef: execTag }), pinned, "failed release must retain cache entry");
+  assert.match(codec.releaseDiagnostics()[0].message, /outcome_unknown/);
+
+  // First drain retries once and also fails; the next drain must issue a new request,
+  // not reuse the stale rejected Promise from either prior attempt.
+  await assert.rejects(codec.drainReleases(), /release/);
+  assert.equal(codec.referenceStats().pinnedRemoteHandles, 1);
+  assert.equal(releaseAttempts, 2);
+  releaseImpl = async () => ({ released: 1 });
+  assert.equal(await codec.drainReleases(), true);
+  assert.equal(releaseAttempts, 3, "second drain issued a fresh release attempt");
+  stats = codec.referenceStats();
+  assert.equal(stats.pinnedRemoteHandles, 0);
+  assert.equal(stats.failedReleases, 0);
+  assert.equal(codec.releaseDiagnostics().length, 0);
+  const redecoded = codec.decode({ $aiosRef: execTag });
+  assert.notStrictEqual(redecoded, pinned, "confirmed release drops cached proxy");
+  assert.equal(await codec.releaseReference(redecoded), true);
+
+  // binding_retired confirms the remote side already withdrew the handle.
+  releaseImpl = async () => { throw outcome("binding_retired"); };
+  const retiredProxy = codec.decode({ $aiosRef: tag("retired-handle") });
+  assert.equal(await codec.releaseReference(retiredProxy), false);
+  assert.equal(codec.referenceStats().failedReleases, 0);
+
+  // Ordinary unpinned handle failures do not become strong pins, and recover via drain.
+  releaseImpl = async () => { throw outcome("dependency_unavailable"); };
+  await assert.rejects(codec.releaseReference(ordinary), /dependency_unavailable/);
+  assert.equal(codec.referenceStats().pinnedRemoteHandles, 0);
+  releaseImpl = async () => ({ released: 1 });
+  await codec.drainReleases();
+
+  const unpinnedOnDispose = codec.decode({ $aiosRef: execTag });
+  assert.equal(codec.referenceStats().pinnedRemoteHandles, 1);
+  codec.dispose();
+  assert.equal(codec.referenceStats().pinnedRemoteHandles, 0);
+  assert.equal(await codec.releaseReference(unpinnedOnDispose), false);
+});
+
+test("snapshot signal references are live AbortSignals and clean up on confirmed release", TEST_OPTIONS, async t => {
+  let startedResolve;
+  const started = new Promise(resolve => { startedResolve = resolve; });
+  let receivedExec;
+  const execute = async (_args, exec) => {
+    receivedExec = exec;
+    const initial = {
+      isSignal: exec.signal instanceof AbortSignal,
+      sameSignal: exec.signal === exec.signal,
+      aborted: exec.signal.aborted,
+      throwIfAbortedType: typeof exec.signal.throwIfAborted,
+    };
+    startedResolve(initial);
+    await new Promise(resolve => {
+      if (exec.signal.aborted === true) resolve();
+      else exec.signal.addEventListener("abort", resolve, { once: true });
+    });
+    return exec.signal.aborted === true ? "observed-live-abort" : "wrong-abort-state";
+  };
+  const { host, a, b, handlersB } = await createEndpointPair(t);
   const aCodec = createValueCodec(a);
   const controller = new AbortController();
-  class Projected {
+  class ExecutionFixture {
     constructor() {
-      this.arguments = { r: 1, nested: { r: { ok: true } } };
-      this.host = { r: "configured-host" };
+      this.kind = "exec-fixture";
       this.signal = controller.signal;
     }
   }
-  handlersB.set("refs.projected", () => bCodec.encode({ projected: new Projected() }));
-  host.provide("refs", "b");
-  const { projected } = aCodec.decode(await a.request("refs", "projected", null));
-  assert.deepEqual({ ...projected.arguments }, { r: 1, nested: { r: { ok: true } } });
-  assert.deepEqual({ ...projected.host }, { r: "configured-host" });
-  assert.equal(projected.signal.aborted, false);
-  const aborted = once(projected.signal, "abort");
-  controller.abort();
-  await aborted;
-  assert.equal(projected.signal.aborted, true);
+  const bCodec = createValueCodec(b, {
+    cleanupSignals: true,
+    isHandle: (_path, value) => value instanceof ExecutionFixture,
+    referenceSnapshot(path, value, exportReference) {
+      if (!(value instanceof ExecutionFixture)) return undefined;
+      return { signal: snapshotReference(exportReference(value.signal, "signal")) };
+    },
+  });
+  handlersB.set("exec.invoke", async payload => {
+    const callback = bCodec.decode(payload);
+    return callback({ files: [] }, new ExecutionFixture());
+  });
+  host.provide("exec", "b");
+  const invokeExec = aCodec.encode(execute);
+
+  const warmA = aCodec.referenceStats();
+  const warmB = bCodec.referenceStats();
+  const running = a.request("exec", "invoke", invokeExec, { timeoutMs: 5_000 });
+  // A executes asynchronously on the same process; startInfo resolves only once
+  // the callback is registered and waiting for abort.
+  const initial = await started;
+  assert.equal(initial.isSignal, true, "exec.signal must be a real local AbortSignal");
+  assert.equal(initial.sameSignal, true, "exec.signal snapshot reference resolves stably");
+  assert.equal(initial.aborted, false, "exec.signal starts unaborted");
+  assert.equal(initial.throwIfAbortedType, "function");
+  controller.abort("mid-run-owner-abort");
+  assert.equal(await running, "observed-live-abort");
+  assert.equal(receivedExec.signal.aborted, true, "released signal stays observably aborted on retained handle");
+  assert.throws(() => receivedExec.signal.throwIfAborted());
+
+  assert.equal(await aCodec.releaseReference(receivedExec), true);
+  await aCodec.drainReleases();
+  assert.equal(aCodec.referenceStats().remoteSignals, warmA.remoteSignals, "confirmed release drops remote signal cache");
+  assert.equal(bCodec.referenceStats().localSignals, warmB.localSignals, "confirmed release drops owner signal tag");
+  assert.equal(bCodec.referenceStats().localReferences, warmB.localReferences);
+
+  const signalTag = bCodec.encode(new ExecutionFixture()).$aiosRef.snapshot.signal.r;
+  for (const badEntry of [
+    { r: "not-a-tag" },
+    { r: { ...signalTag, kind: "callback" } },
+    { r: signalTag, v: 1 },
+  ]) {
+    assert.throws(
+      () => aCodec.decode({ $aiosRef: { ...bCodec.encode(new ExecutionFixture()).$aiosRef, snapshot: { bad: badEntry } } }),
+      error => error.code === "invalid_request",
+    );
+  }
+  const ordinary = aCodec.decode({
+    $aiosRef: { ...bCodec.encode(new ExecutionFixture()).$aiosRef, snapshot: { nested: { v: { r: "literal" } } } },
+  });
+  assert.deepEqual(ordinary.nested, { r: "literal" });
 });
 
 test("per-method sync rules do not widen asynchronous handle defaults", TEST_OPTIONS, async t => {
@@ -726,22 +884,20 @@ test("AbortSignal references propagate abort and ignore duplicate notification",
     remoteReferences: 0,
     localSignals: 1,
     remoteSignals: 0,
-    pendingContinuationReleases: 0,
-    failedContinuationReleases: 0,
     pinnedRemoteHandles: 0,
     pendingReleases: 0,
     failedReleases: 0,
+    failedAbortSignals: 0,
   });
   assert.deepEqual(endpointReferenceStats(b), {
     localReferences: 0,
     remoteReferences: 1,
     localSignals: 0,
     remoteSignals: 1,
-    pendingContinuationReleases: 0,
-    failedContinuationReleases: 0,
     pinnedRemoteHandles: 0,
     pendingReleases: 0,
     failedReleases: 0,
+    failedAbortSignals: 0,
   });
   const aborted = once(remoteSignal, "abort");
   controller.abort();
@@ -754,29 +910,6 @@ test("AbortSignal references propagate abort and ignore duplicate notification",
   assert.deepEqual(bCodec.invokeLocal({
     reference: aCodec.encode(controller.signal).$aiosRef,
   }, { method: "signalAbort" }), { handled: "ignored" });
-});
-
-test("codec dispose removes local AbortSignal abort listeners", TEST_OPTIONS, async t => {
-  const { a } = await createEndpointPair(t);
-  const codec = createValueCodec(a);
-  const controller = new AbortController();
-  const add = controller.signal.addEventListener.bind(controller.signal);
-  const remove = controller.signal.removeEventListener.bind(controller.signal);
-  let added = 0;
-  let removed = 0;
-  controller.signal.addEventListener = (type, listener, options) => {
-    if (type === "abort") added += 1;
-    return add(type, listener, options);
-  };
-  controller.signal.removeEventListener = (type, listener, options) => {
-    if (type === "abort") removed += 1;
-    return remove(type, listener, options);
-  };
-  codec.encode(controller.signal);
-  assert.equal(added, 1);
-  codec.dispose();
-  assert.equal(removed, 1, "codec disposal must detach exported signal abort listeners");
-  controller.abort(new Error("after dispose"));
 });
 
 test("callback cancellation aborts the derived argument signal", TEST_OPTIONS, async t => {
@@ -1113,7 +1246,7 @@ test("promise continuation callbacks are scoped per invocation while pending", T
   await delay(30);
   assert.equal(sharedCalls, 0);
   assert.equal(bCodec.referenceStats().localReferences, baselineB.localReferences + 2);
-  assert.equal(bCodec.referenceStats().failedContinuationReleases, 0);
+  assert.equal(bCodec.referenceStats().failedReleases, 0);
 
   // Settle only the first continuation; the overlapping second invocation must
   // keep its own callback tag alive.
@@ -1197,34 +1330,25 @@ test("failed continuation release retains records and drainReleases retries", TE
   assert.equal(await remotePromise.then(value => value + 5), 15);
   await waitFor(() => {
     const stats = bCodec.referenceStats();
-    return stats.failedContinuationReleases === 1 && stats.pendingContinuationReleases === 0;
+    return stats.failedReleases === 1 && stats.pendingReleases === 0;
   });
   assert.equal(bCodec.referenceStats().localReferences, baselineB.localReferences + 1);
   assert.equal(host.grantTotal(), baselineGrants + 1);
-  assert.equal(endpointReferenceStats(b).failedContinuationReleases, 1);
-  assert.equal(endpointReferenceStats(b).pendingContinuationReleases, 0);
+  assert.equal(endpointReferenceStats(b).failedReleases, 1);
+  assert.equal(endpointReferenceStats(b).pendingReleases, 0);
   assert.deepEqual(aCodec.referenceStats(), baselineA);
 
-  // A failing drain retry also retains the observable failure records.
+  // A failed retry must be visible to callers as well as to diagnostics.
   host.failNextReleases(1);
-  assert.deepEqual(await bCodec.drainReleases(), {
-    pendingContinuationReleases: 0,
-    failedContinuationReleases: 1,
-    pinnedRemoteHandles: 0,
-    pendingReleases: 0,
-    failedReleases: 1,
-  });
+  await assert.rejects(bCodec.drainReleases(), error =>
+    error instanceof AggregateError && error.errors.some(cause => cause.code === "dependency_unavailable"));
+  assert.equal(bCodec.referenceStats().pendingReleases, 0);
+  assert.equal(bCodec.referenceStats().failedReleases, 1);
   assert.equal(bCodec.referenceStats().localReferences, baselineB.localReferences + 1);
   assert.equal(host.grantTotal(), baselineGrants + 1);
 
   // A subsequent drain retry restores every baseline.
-  assert.deepEqual(await bCodec.drainReleases(), {
-    pendingContinuationReleases: 0,
-    failedContinuationReleases: 0,
-    pinnedRemoteHandles: 0,
-    pendingReleases: 0,
-    failedReleases: 0,
-  });
+  assert.equal(await bCodec.drainReleases(), true);
   assert.deepEqual(aCodec.referenceStats(), baselineA);
   assert.deepEqual(bCodec.referenceStats(), baselineB);
   assert.equal(host.grantTotal(), baselineGrants);
@@ -1290,8 +1414,8 @@ test("handle then/catch/finally registration methods keep explicit callback life
   await bCodec.drainReleases();
 
   assert.equal(bCodec.referenceStats().localReferences, baselineB.localReferences + 3);
-  assert.equal(bCodec.referenceStats().failedContinuationReleases, 0);
-  assert.equal(bCodec.referenceStats().pendingContinuationReleases, 0);
+  assert.equal(bCodec.referenceStats().failedReleases, 0);
+  assert.equal(bCodec.referenceStats().pendingReleases, 0);
   assert.equal(host.grantTotal(), baselineGrants + 3);
   assert.equal(await stored.then("1"), "then-cb:1");
   assert.equal(await stored.catch("2"), "catch-cb:2");
@@ -1325,19 +1449,241 @@ test("binding_retired during continuation release is treated as already withdraw
 
   // binding_retired must not leave a failed retry record or local leak, and
   // drainReleases must not keep retrying a withdrawn tag.
-  assert.deepEqual(await bCodec.drainReleases(), {
-    pendingContinuationReleases: 0,
-    failedContinuationReleases: 0,
-    pinnedRemoteHandles: 0,
-    pendingReleases: 0,
-    failedReleases: 0,
-  });
+  assert.equal(await bCodec.drainReleases(), true);
   assert.deepEqual(aCodec.referenceStats(), baselineA);
   assert.deepEqual(bCodec.referenceStats(), baselineB);
-  assert.equal(endpointReferenceStats(b).failedContinuationReleases, 0);
+  assert.equal(endpointReferenceStats(b).failedReleases, 0);
 
   host.failNextReleases(1, "binding_retired");
   await assert.rejects(remotePromise.then(() => { throw new Error("after retire"); }), /after retire/);
   await bCodec.drainReleases();
   assert.deepEqual(bCodec.referenceStats(), baselineB);
+});
+
+test("preserveUndefined encodes opt-in top-level undefined and rejects collision or non-enabled tags", TEST_OPTIONS, async t => {
+  const { a, b } = await createEndpointPair(t);
+  const aCodec = createValueCodec(a, { preserveUndefined: true });
+  const bCodec = createValueCodec(b, { preserveUndefined: true });
+  const plainCodec = createValueCodec(a);
+
+  const wireUndefined = aCodec.encode(undefined);
+  assert.deepEqual(wireUndefined, { $aiosUndefined: true });
+  assert.equal(bCodec.decode(wireUndefined), undefined);
+  assert.equal(bCodec.decode(aCodec.encode(null)), null);
+  assert.throws(() => plainCodec.decode(wireUndefined), error => error.code === "invalid_request");
+  assert.throws(() => bCodec.decode({ $aiosUndefined: true, extra: 1 }), error => error.code === "invalid_request");
+  assert.throws(() => bCodec.decode({ $aiosUndefined: "yes" }), error => error.code === "invalid_request");
+
+  const collision = { $aiosUndefined: true, label: "user-data" };
+  const collisionWire = aCodec.encode(collision);
+  assert.equal(collisionWire.$aiosRef?.kind, "handle");
+  assert.equal(collisionWire.$aiosUndefined, undefined);
+  assert.equal(aCodec.decode(collisionWire), collision);
+});
+
+test("cleanupHandleMethods cleans only selected async handle methods and preserves parent signals", TEST_OPTIONS, async t => {
+  const { a, b } = await createEndpointPair(t);
+  const options = {
+    cleanupHandleMethods: method => method === "list" || method === "get",
+    isMethodSync: method => (method === "list" || method === "get" ? false : undefined),
+  };
+  const aCodec = createValueCodec(a, options);
+  const bCodec = createValueCodec(b, options);
+  class ScopeAgent {}
+  class Provider {
+    async list(opts) {
+      await delay(5);
+      return { signalAbortedDuringCall: opts?.signal?.aborted ?? false };
+    }
+    async get(opts) {
+      await delay(5);
+      return { ok: true, hadScope: Boolean(opts?.scope) };
+    }
+    async other() {
+      return { ok: true };
+    }
+  }
+  const handle = bCodec.decode(aCodec.encode(new Provider()));
+  assert.deepEqual(await handle.get({}), { ok: true, hadScope: false });
+  await delay(30);
+  const baselineA = endpointReferenceStats(a);
+  const baselineB = endpointReferenceStats(b);
+
+  for (let index = 0; index < 4; index += 1) {
+    const parent = new AbortController();
+    const scope = new ScopeAgent();
+    const result = await handle.list({ signal: parent.signal, scope });
+    assert.equal(result.signalAbortedDuringCall, false);
+    assert.equal((await handle.get({ signal: parent.signal, scope })).ok, true);
+    assert.equal(parent.signal.aborted, false, "handle cleanup must not abort the caller parent signal");
+  }
+  await delay(50);
+  assert.deepEqual(endpointReferenceStats(a), baselineA);
+  assert.deepEqual(endpointReferenceStats(b), baselineB);
+
+  // Unselected handle methods do not get scoped signal/handle cleanup.
+  const uncleanParent = new AbortController();
+  await handle.other({ signal: uncleanParent.signal, scope: new ScopeAgent() });
+  await delay(30);
+  const afterOtherB = endpointReferenceStats(b);
+  assert.ok(afterOtherB.localSignals > baselineB.localSignals);
+  assert.ok(afterOtherB.localReferences > baselineB.localReferences);
+  assert.equal(uncleanParent.signal.aborted, false);
+});
+
+test("signal notifyAbort escapes expired parent context and reaches B with zero abort failures", TEST_OPTIONS, async t => {
+  const { host, a, b, handlersB } = await createEndpointPair(t);
+  const aCodec = createValueCodec(a);
+  const bCodec = createValueCodec(b);
+  let remoteSignal;
+  let enteredB;
+  const arrived = new Promise(resolve => { enteredB = resolve; });
+  handlersB.set("signals.expiredParent", async payload => {
+    remoteSignal = bCodec.decode(payload).signal;
+    enteredB();
+    await new Promise(resolve => {
+      if (remoteSignal.aborted) resolve();
+      else remoteSignal.addEventListener("abort", resolve, { once: true });
+    });
+    return { abortedOnB: remoteSignal.aborted };
+  });
+  host.provide("signals", "b");
+
+  const controller = new AbortController();
+  const expiredParent = {
+    requestId: "11111111-1111-1111-1111-111111111111",
+    deadline: Date.now() - 5_000,
+  };
+  // Exporting the signal reference inside an expired request scope must not tie
+  // later abort notification lifetime to that already-expired business parent.
+  const wireSignal = a.runWithRequestContext(
+    expiredParent,
+    () => aCodec.encode(controller.signal),
+  );
+  const bCall = a.request("signals", "expiredParent", { signal: wireSignal }, { parentRequestId: null });
+  await arrived;
+  assert.equal(remoteSignal.aborted, false);
+
+  a.runWithRequestContext(expiredParent, () => controller.abort());
+  let timer;
+  let outcome;
+  try {
+    outcome = await Promise.race([
+      bCall,
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error("B never observed abort notified inside expired parent context")), 2_000);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+  assert.deepEqual(outcome, { abortedOnB: true });
+  assert.equal(remoteSignal.aborted, true);
+  assert.equal(aCodec.referenceStats().failedAbortSignals, 0);
+  assert.equal(endpointReferenceStats(a).failedAbortSignals, 0);
+});
+
+test("notifyAbort surfaces non-withdrawn failures, ignores binding_retired, and clears after retry", TEST_OPTIONS, async t => {
+  const { a } = await createEndpointPair(t);
+  const aCodec = createValueCodec(a);
+  const realRequest = a.request;
+  let abortMode = "fail";
+  const observedOptions = [];
+  a.request = function (service, method, payload, options, version) {
+    if (service === "interop.reference" && method === "signalAbort") {
+      observedOptions.push(options);
+      if (abortMode === "fail") {
+        return Promise.reject(Object.assign(new Error("injected abort delivery failure"), { code: "dependency_unavailable" }));
+      }
+      if (abortMode === "retired") {
+        return Promise.reject(Object.assign(new Error("grant withdrawn"), { code: "binding_retired" }));
+      }
+      return Promise.resolve({ handled: "aborted" });
+    }
+    return realRequest.call(this, service, method, payload, options, version);
+  };
+  t.after(() => { a.request = realRequest; });
+
+  const failing = new AbortController();
+  aCodec.encode(failing.signal);
+  failing.abort();
+  await delay(20);
+  assert.equal(aCodec.referenceStats().failedAbortSignals, 1);
+  assert.equal(endpointReferenceStats(a).failedAbortSignals, 1);
+  assert.equal(aCodec.abortDiagnostics().length, 1);
+  assert.equal(aCodec.abortDiagnostics()[0].code, "dependency_unavailable");
+  assert.match(aCodec.abortDiagnostics()[0].message, /injected abort delivery failure/);
+
+  abortMode = "retired";
+  const withdrawn = new AbortController();
+  aCodec.encode(withdrawn.signal);
+  withdrawn.abort();
+  await delay(20);
+  assert.equal(aCodec.referenceStats().failedAbortSignals, 1, "binding_retired is already withdrawn, not a failure");
+  assert.equal(aCodec.abortDiagnostics().length, 1);
+
+  // drainReleases retries retained failed abort notifications on a fresh request.
+  abortMode = "ok";
+  await aCodec.drainReleases();
+  assert.equal(aCodec.referenceStats().failedAbortSignals, 0);
+  assert.equal(aCodec.abortDiagnostics().length, 0);
+  assert.equal(endpointReferenceStats(a).failedAbortSignals, 0);
+  assert.ok(observedOptions.length >= 3);
+  assert.ok(observedOptions.every(options => options?.parentRequestId === null));
+});
+
+test("snapshot projections keep top-level r data distinct from nested references", TEST_OPTIONS, async t => {
+  const { host, a, b, handlersB } = await createEndpointPair(t);
+  const bCodec = createValueCodec(b, {
+    referenceSnapshot(path, value, exportReference) {
+      if (path.at(-1) !== "projected") return undefined;
+      return {
+        arguments: value.arguments,
+        host: value.host,
+        signal: snapshotReference(exportReference(value.signal, "signal")),
+      };
+    },
+  });
+  const aCodec = createValueCodec(a);
+  const controller = new AbortController();
+  class Projected {
+    constructor() {
+      this.arguments = { r: 1, nested: { r: { ok: true } } };
+      this.host = { r: "configured-host" };
+      this.signal = controller.signal;
+    }
+  }
+  handlersB.set("refs.projected", () => bCodec.encode({ projected: new Projected() }));
+  host.provide("refs", "b");
+  const { projected } = aCodec.decode(await a.request("refs", "projected", null));
+  assert.deepEqual({ ...projected.arguments }, { r: 1, nested: { r: { ok: true } } });
+  assert.deepEqual({ ...projected.host }, { r: "configured-host" });
+  assert.equal(projected.signal.aborted, false);
+  const aborted = once(projected.signal, "abort");
+  controller.abort();
+  await aborted;
+  assert.equal(projected.signal.aborted, true);
+});
+
+test("codec dispose removes local AbortSignal abort listeners", TEST_OPTIONS, async t => {
+  const { a } = await createEndpointPair(t);
+  const codec = createValueCodec(a);
+  const controller = new AbortController();
+  const add = controller.signal.addEventListener.bind(controller.signal);
+  const remove = controller.signal.removeEventListener.bind(controller.signal);
+  let added = 0;
+  let removed = 0;
+  controller.signal.addEventListener = (type, listener, options) => {
+    if (type === "abort") added += 1;
+    return add(type, listener, options);
+  };
+  controller.signal.removeEventListener = (type, listener, options) => {
+    if (type === "abort") removed += 1;
+    return remove(type, listener, options);
+  };
+  codec.encode(controller.signal);
+  assert.equal(added, 1);
+  codec.dispose();
+  assert.equal(removed, 1, "codec disposal must detach exported signal abort listeners");
+  controller.abort(new Error("after dispose"));
 });

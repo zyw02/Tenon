@@ -222,7 +222,7 @@ test('dsh.fs.bytes.readBytes returns pure Uint8Array, byte cap, signal and stays
   assert.equal(new Set(batch.map(item => item.buffer)).size, 16);
 
   await mirrorA.drainReleases();
-  assert.equal(mirrorA.describe().references.failedContinuationReleases, 0);
+  assert.equal(mirrorA.describe().references.failedReleases, 0);
 });
 
 test('dsh.attachments exposes sync imageLimits, supports ctx.inject and stores real bytes on B', TEST_OPTIONS, async t => {

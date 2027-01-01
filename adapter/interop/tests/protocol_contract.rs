@@ -1541,10 +1541,9 @@ async fn real_codec_host_promise_continuations_restore_grants_and_locals() -> Re
         assert_eq!(result["awaited"], 21);
         assert_eq!(result["mapped"], 42);
         assert_eq!(result["finallyValue"], 21);
-        assert_eq!(result["drain"]["pendingContinuationReleases"], 0);
-        assert_eq!(result["drain"]["failedContinuationReleases"], 0);
+        assert_eq!(result["drain"], json!(true));
         assert_eq!(result["statsAfterDrain"]["localReferences"], 0);
-        assert_eq!(result["statsAfterDrain"]["failedContinuationReleases"], 0);
+        assert_eq!(result["statsAfterDrain"]["failedReleases"], 0);
 
         // Only the original promise remains granted and owned on A.
         assert_eq!(interop.reference_stats().grants, baseline_grants + 1);
@@ -1578,7 +1577,7 @@ async fn real_codec_host_promise_continuations_restore_grants_and_locals() -> Re
     assert_eq!(rejected["caught"], "caught");
     assert_eq!(rejected["finallyReason"], "promise-boom");
     assert_eq!(rejected["statsAfterDrain"]["localReferences"], 0);
-    assert_eq!(rejected["drain"]["failedContinuationReleases"], 0);
+    assert_eq!(rejected["drain"], json!(true));
     assert_eq!(interop.reference_stats().grants, baseline_grants + 1);
     call_codec(
         &interop,

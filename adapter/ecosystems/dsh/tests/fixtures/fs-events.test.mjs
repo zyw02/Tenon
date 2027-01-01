@@ -387,8 +387,8 @@ test('fs/events seam and mirror preserve sync emit, native waterfall order, exac
   await peerRpc('drain');
   await mirrorA.drainReleases();
   const settledAfterFailure = await peerRpc('describe');
-  assert.equal(settledAfterFailure.mirror.references.failedContinuationReleases, 0);
-  assert.equal(settledAfterFailure.mirror.references.pendingContinuationReleases, 0);
+  assert.equal(settledAfterFailure.mirror.references.failedReleases, 0);
+  assert.equal(settledAfterFailure.mirror.references.pendingReleases, 0);
   assert.equal(await peerRpc('mountPolicy'), true);
 
   // After removing the fs-events descriptor the withdrawn seam listener's

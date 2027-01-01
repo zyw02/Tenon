@@ -705,8 +705,8 @@ fn assert_post_turn_reference_counts(actual: &Value, baseline: &Value, label: &s
         "remoteSignals",
         "localReferences",
         "pinnedRemoteHandles",
-        "pendingContinuationReleases",
-        "failedContinuationReleases",
+        "pendingReleases",
+        "failedReleases",
         "pendingReleases",
         "failedReleases",
     ] {
