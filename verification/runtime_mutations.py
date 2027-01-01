@@ -424,7 +424,7 @@ LOCAL_CASES = [
      "withdrawal_wakes_the_owner_and_pins_the_original_activation_until_ack"),
 ]
 EVENT_CASES = [
-    ("8. hide withdrawn listeners from pinned calls", "runtime.rs",
+    ("8. hide withdrawn listeners from pinned calls", "runtime/withdrawal.rs",
      ".withdrawals\n                .store(true, std::sync::atomic::Ordering::Release);",
      ".withdrawals\n                .store(false, std::sync::atomic::Ordering::Release);",
      "admitted_dispatch_drains_and_skips_a_later_withdrawn_listener"),
