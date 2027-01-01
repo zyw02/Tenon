@@ -1,4 +1,5 @@
 use super::super::Permit;
+use super::growth::affordable;
 use super::*;
 use crate::scheduling::WindowPolicy;
 
