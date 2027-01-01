@@ -332,6 +332,18 @@ proofs = ["receipt: publish an unchanged request",
           "retire: ignore draining bindings",
           "retire: ignore pending transfers"]
 
+[contract.managed_control]
+# Local CLI after framing. Assuming calls, local I/O and cleanup terminate,
+# admitted writers must drain calls and settle even after a signal or lost
+# client. Queries stay live until the write, when reads return busy.
+# host/tests/commands/control.rs holds real calls and cleanup behind barriers.
+# Fail on overlapping publication, early stop, replay, starvation or stale reads.
+requirements = [1, 2, 5, 6, 11]
+paths = ["host/src/control.rs", "host/src/control/*", "host/src/process.rs",
+         "host/src/runtime/control.rs", "host/tests/commands.rs", "host/tests/commands/control.rs"]
+models = ["ManagedControl"]
+suites = ["extension_contract", "composability"]
+
 [contract.plugin_update]
 # Conditional operator loads must match both a live selection generation and
 # the approved inputs. With a trusted installation and an immutable builder,

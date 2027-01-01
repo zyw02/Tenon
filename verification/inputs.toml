@@ -63,6 +63,7 @@
 "examples/greeting-plugin/tests" = ["greeting.rs"]
 "host" = ["Cargo.toml", "build.rs"]
 "host/src" = ["console.rs", "control.rs", "lib.rs", "main.rs", "process.rs", "runtime.rs"]
+"host/src/control" = ["server.rs", "transport.rs"]
 "host/src/cli" = ["cargo.rs", "compiler.rs", "dev.rs", "files.rs", "manifest.rs", "mod.rs", "package.rs",
   "scaffold.rs"]
 "host/src/cli/scaffold" = ["build.rs", "greeting.rs"]
@@ -71,7 +72,7 @@
 "host/src/runtime/network" = ["config.rs", "grants.rs"]
 "host/src/runtime/receipts" = ["tests.rs"]
 "host/tests" = ["commands.rs", "embedding.rs"]
-"host/tests/commands" = ["explain.rs", "policy.rs", "receipts.rs", "updates.rs"]
+"host/tests/commands" = ["control.rs", "explain.rs", "policy.rs", "receipts.rs", "updates.rs"]
 "native" = ["Cargo.lock", "Cargo.toml"]
 "native/dylib" = [".gitignore", "Cargo.lock", "Cargo.toml"]
 "native/dylib/.cargo" = ["config.toml"]
@@ -211,7 +212,7 @@
     "InvocationAffinity.tla", "RemoteBindings.cfg", "RemoteBindings.tla", "SharedBindings.cfg", "SharedBindings.tla", "JointAdmission.cfg", "JointAdmission.tla", "LinkSuspend.cfg",
     "LinkSuspend.tla", "LinkTiming.cfg", "LinkTiming.tla", "ListenerMesh.cfg",
     "ListenerMesh.tla", "LocalChannel.cfg", "LocalChannel.tla", "ManagedAssembly.cfg",
-    "ManagedAssembly.tla", "MemberLink.cfg", "MemberLink.tla", "MeshLinks.cfg", "MeshLinks.tla", "MessageRetention.cfg",
+    "ManagedAssembly.tla", "ManagedControl.cfg", "ManagedControl.tla", "MemberLink.cfg", "MemberLink.tla", "MeshLinks.cfg", "MeshLinks.tla", "MessageRetention.cfg",
     "MessageRetention.tla", "MixedPool.cfg", "MixedPool.tla", "NamedPeerAssembly.cfg", "NamedPeerAssembly.tla",
     "NativeAdmission.cfg", "NativeAdmission.tla", "NativeUnload.cfg",
     "NativeUnload.tla", "NodeLink.cfg", "NodeLink.tla", "NodeSource.cfg", "NodeSource.tla",

@@ -556,8 +556,8 @@ def watch_change(host, baseline, count, change):
                 return history
         raise RuntimeError(f"membership did not converge: {history}")
 
-    # The control channel is serial per host. Only operate on the other
-    # host while a watch is running. No status or list call can help it.
+    # Keep the observation independent of the change. Only operate on the
+    # other host while watching, without polling status or listing here.
     with ThreadPoolExecutor(1) as pool:
         pending = pool.submit(follow)
         change()
