@@ -110,8 +110,10 @@ fn classification<'a>(
 ) -> Option<(&'static str, Option<&'a Value>)> {
     if e.is::<plugin_host::StalePlan>() {
         Some(("stale_plan", None))
-    } else if e.is::<plugin_host::PublishedLoadError>() {
-        Some(("published_with_error", None))
+    } else if let Some(change) = e.downcast_ref::<plugin_host::PublishedLoadError>() {
+        Some(("published_with_error", Some(&change.details)))
+    } else if let Some(update) = e.downcast_ref::<plugin_host::RejectedUpdate>() {
+        Some(("command_failed", Some(&update.details)))
     } else if let Some(restart) = e.downcast_ref::<plugin_host::RestartRequired>() {
         Some(("restart_required", Some(&restart.details)))
     } else {
@@ -136,6 +138,7 @@ pub(crate) fn console_error(e: &(dyn std::error::Error + 'static)) -> Value {
     let mut row = json!({"error":e.to_string()});
     if let Some((code, details)) = classification(e) {
         row["code"] = code.into();
+        row["message"] = row["error"].clone();
         if let Some(info) = details {
             row["details"] = info.clone();
         }
@@ -310,6 +313,23 @@ mod tests {
         let result = exchange(client, line);
         host.join().unwrap();
         result
+    }
+
+    #[test]
+    fn lost_update_reply_never_requests_a_replay() -> Result<()> {
+        for line in ["load b", "load b --if-plan token", "remove greeting"] {
+            let (client, mut server) = UnixStream::pair()?;
+            let host = thread::spawn(move || {
+                // Consume exactly one submitted command and lose its reply.
+                let mut request = String::new();
+                server.read_to_string(&mut request).unwrap();
+                assert_eq!(request, line);
+            });
+            let error = exchange(client, line).unwrap_err();
+            host.join().unwrap();
+            assert_eq!(error_code(error.as_ref()), Some("outcome_unknown"));
+        }
+        Ok(())
     }
 
     #[test]

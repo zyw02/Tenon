@@ -1476,7 +1476,7 @@ K=./widget-runtime/kernel
 "$K" plan widget-b
 </code></pre></div>
 <ul>
-<li><code>inspect</code> 返回当前选择 <code>current</code>、下次启动的构建名 <code>startup</code> 和按名称排序的安装批准记录 <code>versions</code>。当前值保留选中时的摘要和来源标识。同名磁盘文件变化不会改写这个值。如果从 profile 中移除仍在运行的插件，仍可查询当前选择，此时 <code>startup</code> 为 <code>null</code>，新的加载请求会被拒绝。批准记录不代表文件仍然完好，选中也不保证依赖均已就绪。</li>
+<li><code>inspect</code> 返回当前选择 <code>current</code>、查询时观测到的作用域修订号 <code>observed_revision</code>、下次启动的构建名 <code>startup</code> 和按名称排序的安装批准记录 <code>versions</code>。当前值保留选中时的摘要和来源标识。同名磁盘文件变化不会改写这个值。如果从 profile 中移除仍在运行的插件，仍可查询当前选择，此时 <code>startup</code> 为 <code>null</code>，新的加载请求会被拒绝。批准记录不代表文件仍然完好，选中也不保证依赖均已就绪。</li>
 <li><code>plan</code> 核对制品摘要、已登记的契约、发现授权和宿主可检查的替换约束，返回 <code>current</code>、<code>candidate</code>、<code>action</code>、<code>manifest</code>、<code>declared_consumers</code> 和 <code>token</code>。操作为 <code>load</code>、<code>replace</code> 或 <code>unchanged</code>。使用方列表只覆盖已选插件中显式声明相同服务键的直接依赖，不包含动态发现、事件、间接依赖或远端调用。预检不执行插件代码，不预留资源。启动、依赖就绪和清理结果以实际运行情况为准。</li>
 <li>核对当前版本和候选的 <code>sha256</code> 后，使用<strong>此次预检</strong>返回的 <code>token</code>。要回退到 A，重新预检并选择 A。以下两个变量分别来自两次预检。</li>
 </ul>
@@ -1497,11 +1497,52 @@ TOKEN=$(printf '%s\n' "$PLAN" | jq -er --arg a "$APPROVED_A" --arg b "$APPROVED_
 "$K" load widget-b --if-plan "$TOKEN" --json
 </code></pre></div>
 <p><strong>程序调用。</strong> <code>new</code>、<code>build</code>、<code>sdk-id</code>、<code>export-runtime</code>、<code>profile</code>、<code>check</code>、<code>install</code> 和单次运行管理命令均可加 <code>--json</code>。标准输出为一个 JSON 对象，包含 <code>command</code>、<code>ok</code>、<code>diagnostics</code> 和成功时的 <code>result</code> 或失败时的 <code>error</code>。失败退出码非零。Cargo 和单文件构建保留编译器的错误码及源码位置，可读取 <code>diagnostics[].code.code</code> 和 <code>diagnostics[].spans</code>。没有编译器诊断的错误查看 <code>error.message</code>。常驻开发会话沿用原有逐行输出。</p>
+<h5 id="handbook-runtime--热更新回执和重试">热更新回执和重试</h5>
+<p><code>load NAME</code>、<code>load NAME --if-plan TOKEN</code> 和 <code>remove ID</code> 共用一份回执。使用 <code>--json</code> 时，成功看 <code>result.receipt</code>，失败先看 <code>error.code</code>，有回执时再看 <code>error.details</code>。交互控制台直接输出成功对象，错误行保留 <code>error</code> 文本及宿主提供的 <code>code</code>、<code>message</code> 和 <code>details</code>。插件错误文本不能决定是否重发。</p>
+<div class="table-wrap" tabindex="0"><table>
+<thead>
+<tr>
+<th>字段</th>
+<th>含义</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>operation</code>、<code>id</code>、<code>current</code>、<code>registered</code></td>
+<td>操作、槽位、回执时的选择以及工厂是否仍登记。撤下后 <code>current</code> 为空，注销失败时可能仍有登记。校验尚未确认 ID 时这三项为空。</td>
+</tr>
+<tr>
+<td><code>published</code>、<code>publication</code></td>
+<td>本次是否改变选择。<code>completed</code> 表示已经发布，<code>failed</code> 表示提交前失败，<code>not_applicable</code> 表示相同输入没有再次发布。已选版本仍可能等待依赖。</td>
+</tr>
+<tr>
+<td><code>retirement</code></td>
+<td>旧实例回收或本次回收检查的结果。<code>completed</code> 表示已确认完成，<code>pending</code> 表示仍需等待，<code>failed</code> 表示清理失败，<code>unknown</code> 表示未能取得确认。没有相关旧实例或回收问题时为 <code>not_applicable</code>。</td>
+</tr>
+<tr>
+<td><code>release</code>、<code>remaining_images</code></td>
+<td>按本槽位先前的动态库序号确认释放。已全部消失为 <code>completed</code>，仍在映射为 <code>pending</code>，发生隔离为 <code>failed</code>。没有需要撤下的旧镜像为 <code>not_applicable</code>。候选撤销失败或既有隔离另见 <code>errors</code> 和 <code>quarantined</code>。</td>
+</tr>
+<tr>
+<td><code>revision</code>、<code>observed_revision</code></td>
+<td>只有取得整批发布的确切修订号才填写 <code>revision</code>。快速替换或只收到发布后错误时它可以为空。<code>observed_revision</code> 是随后采样的作用域修订号，可能已发生其他变化。</td>
+</tr>
+<tr>
+<td><code>stage</code>、<code>errors</code>、<code>unregister_error</code></td>
+<td>首个失败阶段、按观察顺序保留的错误来源及原因、注销错误。子装配、回收、释放和注销可同时报错。<code>diagnostics_error</code> 仅表示附带状态读取失败。</td>
+</tr>
+<tr>
+<td><code>restart_required</code>、<code>quarantined</code></td>
+<td>当前宿主有隔离的镜像时需要重启进程。旧隔离也会列在这里，包括重复选择相同版本的情况。</td>
+</tr>
+</tbody>
+</table></div>
+<p>例如，A 换到 B 后旧实例清理失败，<code>error.code</code> 为 <code>published_with_error</code>。先按 <code>current.name</code> 和 <code>current.sha256</code> 确认 B，再处理 <code>errors</code> 中的清理问题。若 <code>remove</code> 已经发布，当前选择应为空。两种情况都不要重复提交原命令。回滚需要独立审核并重新执行 <code>plan</code>。</p>
 <div class="table-wrap" tabindex="0"><table>
 <thead>
 <tr>
 <th><code>error.code</code></th>
-<th>处理方式</th>
+<th>自动部署时的处理方式</th>
 </tr>
 </thead>
 <tbody>
@@ -1511,7 +1552,7 @@ TOKEN=$(printf '%s\n' "$PLAN" | jq -er --arg a "$APPROVED_A" --arg b "$APPROVED_
 </tr>
 <tr>
 <td><code>restart_required</code></td>
-<td>若 <code>error.details.changed</code> 列出启动设置，按<a href="#handbook-runtime--确认运行中的预算">运行中的预算</a>核对差异。该次加载未发布。</td>
+<td>本次未发布。若 <code>error.details.changed</code> 列出启动设置，按<a href="#handbook-runtime--确认运行中的预算">运行中的预算</a>核对差异，恢复原配置或按审核结果重启。若有隔离镜像，保存诊断并核对下次启动配置，再重启进程。</td>
 </tr>
 <tr>
 <td><code>stale_plan</code></td>
@@ -1519,18 +1560,19 @@ TOKEN=$(printf '%s\n' "$PLAN" | jq -er --arg a "$APPROVED_A" --arg b "$APPROVED_
 </tr>
 <tr>
 <td><code>published_with_error</code></td>
-<td>条件换版已发布，后续处理报错。用 <code>inspect</code> 和 <code>status</code> 核对选择及回收情况。</td>
+<td>选择已经生效。禁止重放。用 <code>inspect ID</code> 比对版本、摘要和观测修订号，用 <code>status</code> 比对 <code>mapped[].serial</code> 与 <code>remaining_images</code>。待完成时等待排空，隔离时安排重启。</td>
 </tr>
 <tr>
 <td><code>outcome_unknown</code></td>
-<td>请求已开始发送但未取得可靠回执。先查证结果，避免直接重发。</td>
+<td>请求已开始发送，未收到有效回执。即使连接已恢复也不自动重发。先查当前选择、修订和映射，再根据实际状态决定是否需要新的计划。</td>
 </tr>
 <tr>
 <td><code>command_failed</code></td>
-<td>查看具体错误。若涉及装卸，先核对宿主状态。</td>
+<td>有 <code>published: false</code> 时本次未发布，先处理拒绝原因和可能的回滚错误。检查隔离与残留登记，确认可以继续后重新预检。没有回执时先查证结果。</td>
 </tr>
 </tbody>
 </table></div>
+<p>收到成功回执后无需重发。<code>publication</code> 为 <code>not_applicable</code> 时保留已有计划。重启会使旧令牌失效，并按启动配置重新选择，运行时的 <code>load</code> 和 <code>remove</code> 不会改写启动配置。</p>
 </article>
 <article id="handbook-host" aria-labelledby="handbook-host-title"><p class="eyebrow">开发手册</p><h2 id="handbook-host-title">宿主与跨进程接入</h2>
 <p><strong>同一套宿主支持独立运行和嵌入应用。</strong> 两种方式都按 profile 选择插件，由内核处理依赖、启停与资源回收。动态库加载器在当前进程内运行。</p>
@@ -1729,6 +1771,8 @@ async unsafe fn open_host(directory: &amp;Path) -&gt; Result&lt;Host&gt; {
 <p><strong>构建要求。</strong> 宿主与插件必须使用配套的 ABI 库、工具链和标准库。独立 Cargo 工程的依赖与链接结果可能不同。先按<a href="#handbook-runtime--不同单位独立构建">独立构建流程</a>准备 SDK。嵌入应用时，应使用与目标 SDK 相同的依赖锁文件、路径映射和动态链接参数。</p>
 <p>如果目标 SDK 由 <code>kernel prepare</code> 生成，给构建嵌入式宿主的 Cargo 命令设置 <code>PLUGIN_PORTABLE_HOST=1</code>，使宿主使用与 SDK 相同的 ABI 构建方式。这个变量只对该次构建生效即可。插件作者运行 <code>kernel build</code> 时无需设置。装载前核对应用实际链接的 <code>libplugin_abi.so</code> 与插件 SDK 中该文件的 SHA-256。宿主控制接口只应向受信任的管理端开放。</p>
 <p><strong>条件换版。</strong> 对管理中的宿主调用 <code>host.inspect(id)?</code> 查询安装与当前版本，<code>let plan = host.plan(name)?;</code> 生成计划。核对 <code>plan.current</code> 和 <code>plan.candidate</code> 后调用 <code>host.load_if(name, &amp;plan.token).await?</code>。可通过 <code>downcast_ref</code> 区分 <code>plugin_host::StalePlan</code> 和 <code>plugin_host::PublishedLoadError</code>。管理权限保留在宿主侧。见<a href="#handbook-runtime--预检并按条件换版">预检并按条件换版</a>。</p>
+<p>需要跟踪回收和释放时使用 <code>host.load_with_receipt(name)</code>、<code>host.load_if_with_receipt(name, token)</code> 或 <code>host.remove_with_receipt(id)</code>。等待完成后，成功值为 <code>(LoadResult, UpdateReceipt)</code> 或 <code>(u64, UpdateReceipt)</code>。按 <code>UpdateStage</code> 分别检查 <code>publication</code>、<code>retirement</code> 和 <code>release</code>。原来的三个方法仍返回原类型。</p>
+<p>失败时用 <code>downcast_ref::&lt;plugin_host::PublishedLoadError&gt;()</code> 判断是否已发布。<code>RejectedUpdate</code> 表示本次请求未发布。两者的 <code>details</code> 都可按<a href="#handbook-runtime--热更新回执和重试">热更新回执和重试</a>读取，<code>source()</code> 保留最初的错误。过期计划和需要重启的配置仍分别返回 <code>StalePlan</code> 和 <code>RestartRequired</code>。只有拿到宿主回执才能确认提交结果，取消等待后用 <code>host.inspect(id)?</code> 和 <code>host.observed_revision()</code> 分别核对选择和当前作用域修订号。</p>
 <p><strong>换版要求。</strong> 逐次等待装载、移除和停机操作完成。新版本初始化失败时，原版本继续提供服务。若新版本已经发布，旧版本清理报错，先通过 <code>host.diagnostics()</code> 核对当前选择和隔离记录，再决定如何恢复。不要强制卸载仍有调用或任务的动态库。</p>
 <h3 id="handbook-host--内置-rust-插件">内置 Rust 插件</h3>
 <p>内置插件的注册与启动分为两个阶段。构建内核前，宿主通过 <code>register</code> 注册每个插件的声明 <code>Manifest</code> 和入口函数 <code>apply</code>。构建内核后，宿主通过 <code>prepare</code> 指定作用域和要启用的插件 ID，再调用 <code>commit</code> 使配置生效。未选用的插件不会随宿主启动。</p>

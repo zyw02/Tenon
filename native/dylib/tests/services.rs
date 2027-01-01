@@ -915,7 +915,9 @@ fn an_unsuccessful_undo_blocks_unloading_even_if_setup_was_rejected() {
         let k = builder.build();
         let result = k.set_target(SCOPE, Target::new(&[entry.selection()]));
         if rollback {
-            assert!(result.is_err());
+            let error = result.unwrap_err().to_string();
+            assert!(error.contains("reject candidate"), "{error}");
+            assert!(error.contains("failed fixture cleanup"), "{error}");
         } else {
             result.unwrap();
             let retired = k.set_target(SCOPE, Target::from_ids(&[]));
@@ -992,6 +994,65 @@ async fn first_local_effect_runs_once_and_unpublished_images_roll_back() {
     collect(&k);
     assert_eq!(read().await, "v1-1");
     assert_eq!(trace(), "ABbaABbaABba");
+    unload(&k, &h);
+}
+
+#[tokio::test]
+async fn failed_child_refresh_cannot_revert_an_already_published_service_on_reactivation() {
+    struct Child;
+    impl kernel::Service for Child {
+        const ID: kernel::ServiceId = kernel::ServiceId {
+            name: "child",
+            major: 1,
+        };
+        type Api = ();
+    }
+    let lab = Lab::new();
+    let v1 = lab.build("typed.rs", "v1");
+    let v2 = lab.build("typed.rs", "v2");
+    let (k, h, binding) = loader();
+    let mut batch = kernel::ComponentBatch::new();
+    batch
+        .register(
+            kernel::Manifest::new("blocked").provides::<Child>(0),
+            |_| Err("child rejected change".into()),
+        )
+        .unwrap();
+    batch
+        .register(
+            kernel::Manifest::new("fallback").provides::<Child>(0),
+            |ctx| ctx.publish::<Child>(Box::new(())),
+        )
+        .unwrap();
+    k.register_components(batch).unwrap();
+    let deployment = binding.select(SCOPE, artifact(&v1, ""));
+    let target = || Target::new(&[deployment.selection()]);
+    k.set_target(SCOPE, target()).unwrap();
+    k.set_target(
+        "child",
+        Target::from_ids(&["blocked", "fallback"])
+            .prefer(&["blocked", "fallback"])
+            .inherit(&k.registry(SCOPE).unwrap()),
+    )
+    .unwrap();
+    let error = deployment.replace(artifact(&v2, "")).await.unwrap_err();
+    assert!(
+        matches!(error.downcast_ref::<kernel::ReconcileError>(),
+        Some(kernel::ReconcileError::Descendant { scope, .. }) if scope == "child"),
+        "{error}"
+    );
+    let read = || async {
+        let live = k.service::<TextService>(SCOPE).unwrap();
+        TextService::bind(&live).read_value(3).await.unwrap()
+    };
+    assert_eq!(read().await, "v2-3");
+    k.set_target("child", Target::default()).unwrap();
+    unload(&k, &h);
+    // Reactivation consumes the image stored by the deployment, not the
+    // already published service binding.
+    k.set_target(SCOPE, target()).unwrap();
+    assert_eq!(read().await, "v2-3");
+    assert!(!deployment.replace(artifact(&v2, "")).await.unwrap());
     unload(&k, &h);
 }
 

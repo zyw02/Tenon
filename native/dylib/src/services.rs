@@ -909,10 +909,8 @@ impl Factory {
             || declared.services.as_ref() != Some(self.spec.as_ref())
             || declared.routes.is_none()
         {
-            instance.shutdown()?;
-            return Err(
-                format!("loaded image does not match registered plugin {}", self.id).into(),
-            );
+            let reason = format!("loaded image does not match registered plugin {}", self.id);
+            return Err(instance.reject(reason).into());
         }
         let routes = declared.routes.expect("checked service table");
         let weak = Arc::downgrade(&instance);
@@ -1068,6 +1066,9 @@ impl Deployment {
     /// Prefer this entry when the host supports whole-target replacement.
     /// If a candidate adds local children, effects or private bindings, its
     /// setup is consumed once by the returned target, never run twice.
+    /// A `ReconcileError::Descendant` or `ReconcileError::Reclamation`
+    /// with `published: true` follows the service commit. The deployment
+    /// retains the new image in either case. Inspect before retrying.
     pub async fn replace_or_select(&self, image: Artifact) -> Result<Replacement> {
         // Neither the edit below nor a target built with this slot's factory
         // registers a new manifest. Both keep the enrolled discovery policy.
@@ -1132,13 +1133,31 @@ impl Deployment {
             return Ok(target(image, Some(candidate)));
         }
         let next = Arc::downgrade(&candidate.scope);
-        grant
+        let result = grant
             .replace(candidate.singleton(f.exports[0].name())?, base)
-            .await?;
-        guard.commit();
-        state.grants[index].1 = next;
-        state.image = image;
-        Ok(Replacement::Applied(true))
+            .await;
+        // ServiceEdit publishes the parent before driving descendants and
+        // reclaiming old views. Keep the slot in sync even on a late error.
+        if result.is_ok()
+            || matches!(
+                result
+                    .as_ref()
+                    .err()
+                    .and_then(|e| e.downcast_ref::<kernel::ReconcileError>()),
+                Some(
+                    kernel::ReconcileError::Descendant { .. }
+                        | kernel::ReconcileError::Reclamation {
+                            published: true,
+                            ..
+                        }
+                )
+            )
+        {
+            guard.commit();
+            state.grants[index].1 = next;
+            state.image = image;
+        }
+        result.map(|()| Replacement::Applied(true))
     }
 }
 #[derive(Clone)]

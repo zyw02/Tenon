@@ -237,6 +237,18 @@ impl Host {
         }
         Ok(status)
     }
+    // A procfs scan is best effort after a successful operator transaction.
+    fn with_diagnostics(mut receipt: Value, state: Result<Value>) -> Value {
+        match state {
+            Ok(state) => receipt["state"] = state,
+            Err(error) => {
+                receipt["state"] = Value::Null;
+                receipt["diagnostics_error"] = error.to_string().into();
+            }
+        }
+        receipt
+    }
+
     /// Handle one trusted local control request without reading stdin or
     /// writing stdout. The executable handles `stop` by calling `shutdown`.
     pub async fn command(&mut self, cmd: &str) -> Result<Value> {
@@ -265,27 +277,33 @@ impl Host {
                 let (inspection, policy) = self.inspect_with_policy(id)?;
                 let mut value = serde_json::to_value(inspection)?;
                 value["policy"] = policy;
+                value["observed_revision"] = self.observed_revision().into();
                 Ok(value)
             }
             ["plan", name] => Ok(serde_json::to_value(self.plan(name)?)?),
             ["load", name, "--if-plan", token] => {
-                let result = self.load_if(name, token).await?;
+                let (result, receipt) = self.load_if_with_receipt(name, token).await?;
                 // Do not make a successful publication depend on a subsequent
                 // procfs scan. Full host diagnostics remain available via status.
                 Ok(json!({"selected":result.selected, "replaced":result.replaced,
-                    "revision":result.revision, "current":self.active[result.selected].version}))
+                    "revision":result.revision, "current":receipt.current, "receipt":receipt}))
             }
             ["load", name] => {
-                let result = self.load(name).await?;
-                let mut reply = json!({"replaced":result.replaced, "selected":result.selected, "state":self.diagnostics()?});
+                let (result, receipt) = self.load_with_receipt(name).await?;
+                let mut reply = Self::with_diagnostics(json!({
+                    "replaced":result.replaced, "selected":result.selected,
+                    "current":receipt.current, "receipt":receipt
+                }), self.diagnostics());
                 if let Some(revision) = result.revision {
                     reply["revision"] = revision.into();
                 }
                 Ok(reply)
             }
             ["remove", id] => {
-                let revision = self.remove(id).await?;
-                Ok(json!({"revision":revision,"removed":id,"state":self.diagnostics()?}))
+                let (revision, receipt) = self.remove_with_receipt(id).await?;
+                Ok(Self::with_diagnostics(json!({
+                    "revision":revision, "removed":id, "receipt":receipt
+                }), self.diagnostics()))
             }
             ["manifest", name] => {
                 let source = self.source.as_ref().ok_or("no plugin directory configured")?;
@@ -347,6 +365,19 @@ impl Host {
 mod tests {
     use super::*;
     use std::process::{Command, Stdio};
+
+    #[test]
+    fn unavailable_diagnostics_cannot_replace_a_successful_publication() {
+        let outcome = json!({"published":true, "release":"completed"});
+        let response = Host::with_diagnostics(
+            json!({"selected":"a", "receipt":outcome}),
+            Err("no procfs view".into()),
+        );
+        assert_eq!(response["selected"], "a");
+        assert_eq!(response["receipt"], outcome);
+        assert_eq!(response["state"], Value::Null);
+        assert_eq!(response["diagnostics_error"], "no procfs view");
+    }
 
     #[test]
     fn task_names_preserve_whitespace_and_tolerate_truncated_utf8() {

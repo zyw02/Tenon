@@ -142,7 +142,14 @@ async fn embedded_hot_swap() -> Result<()> {
     let source = unsafe { PluginSource::trusted(dir, "embedded")? };
     let mut host = Host::start(Some(source)).await?;
     assert!(host.services().is_empty());
-    let first = host.load("provider-v1").await?;
+    use plugin_host::UpdateStage::{Completed, NotApplicable};
+    let (first, initial) = host.load_with_receipt("provider-v1").await?;
+    assert_eq!(initial.publication, Completed);
+    assert_eq!(initial.retirement, NotApplicable);
+    assert_eq!(initial.release, NotApplicable);
+    assert_eq!(initial.revision, first.revision);
+    assert_eq!(initial.observed_revision, host.observed_revision());
+    assert_eq!(initial.current, host.inspect("site-provider")?.current);
     assert_eq!(first.selected, "site-provider");
     assert!(!first.replaced);
     assert_eq!(host.services()[0].key, "site.labels");
@@ -166,13 +173,40 @@ async fn embedded_hot_swap() -> Result<()> {
         host.call("site.labels", "lookup", json!(42)).await?,
         "site-42"
     );
-    assert!(host.load("provider-v2").await?.replaced);
+    let plan = host.plan("provider-v2")?;
+    let (swap, receipt) = host
+        .load_if_with_receipt("provider-v2", &plan.token)
+        .await?;
+    assert!(swap.replaced);
+    assert_eq!(receipt.current, host.inspect("site-provider")?.current);
+    assert_eq!(receipt.publication, Completed);
+    assert_eq!(receipt.retirement, Completed);
+    assert_eq!(receipt.release, Completed);
+    assert!(receipt.remaining_images.is_empty());
+    assert!(
+        host.load_if("provider-v2", &plan.token)
+            .await
+            .unwrap_err()
+            .is::<plugin_host::StalePlan>()
+    );
     assert_eq!(
         host.call("site.labels", "lookup", json!(42)).await?,
         "updated-42"
     );
     assert_eq!(host.status().unmapped, 1);
-    host.remove("site-provider").await?;
+    let (revision, removed) = host.remove_with_receipt("site-provider").await?;
+    assert_eq!(removed.revision, Some(revision));
+    assert_eq!(removed.current, None);
+    assert!(!removed.registered);
+    assert_eq!(removed.retirement, Completed);
+    assert_eq!(removed.release, Completed);
+    let error = host.remove("site-provider").await.unwrap_err();
+    let rejected = &error
+        .downcast_ref::<plugin_host::RejectedUpdate>()
+        .unwrap()
+        .details;
+    assert_eq!(rejected["published"], false);
+    assert_eq!(rejected["publication"], "failed");
     assert!(host.services().is_empty());
     assert!(host.call("site.labels", "lookup", json!(42)).await.is_err());
     assert_eq!(host.status().loaded, 0);
