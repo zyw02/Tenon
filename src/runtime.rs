@@ -28,24 +28,23 @@ use std::sync::{Arc, Condvar, Mutex, RwLock, Weak};
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
-#[cfg(feature = "ctx")]
-use crate::StartResult;
 use crate::availability::{Availability, AvailabilityBasis};
 use crate::component_batch::{Factory, FactoryRegistration, FactoryStart};
-use crate::configuration::Configurations;
-use crate::exclusive::ExclusiveResources;
+use crate::configuration::{Configuration, Configurations};
+use crate::exclusive::{ExclusiveLease, ExclusiveResources};
 use crate::inline_event::{Listeners, Snapshot};
 use crate::message::{EventWaits, MessageLimits, Messages, WakeBatch};
 use crate::preparation_cancellation::PreparationAttempt;
-use crate::quota::{Permit, Quota, ScopeLimits};
+use crate::quota::{InstancePermits, Permit, Quota, ScopeLimits};
 use crate::resource::{Owners, Resources};
-use crate::service::Bindings;
+use crate::service::{Bindings, Started};
 use crate::task::{AsyncTaskExecutor, InstanceId, PendingTasks, TaskOwner, TaskPool};
 use crate::{
     AssemblyError, AvailabilityError, CallError, Catalog, CommitEvent, ComponentBatch,
     ComponentEvents, ComponentInstance, ComponentSelection, ComponentState,
     ExclusiveResourceConflict, ExclusiveResourceFailure, Plan, RegisteredService, RegistrySnapshot,
-    ScopeChange, ScopePhase, Service, ServiceFuture, ServiceKey, StaleRegistry, Suspension,
+    ScopeChange, ScopePhase, Service, ServiceFuture, ServiceKey, StaleRegistry, StartResult,
+    Suspension,
 };
 
 use composition::Managed;
@@ -54,8 +53,6 @@ pub use composition::{Target, TargetReport};
 #[cfg(feature = "scheduling")]
 pub use diagnostics::ProviderSnapshot;
 pub use diagnostics::ScopeSnapshot;
-#[cfg(feature = "ctx")]
-pub(crate) use startup::FiberStartup;
 
 struct ResolvedSelection {
     managed: Option<Managed>,
@@ -582,6 +579,44 @@ struct PreparationPermit {
     scope: String,
     serial: u64,
     components: Vec<&'static str>,
+}
+
+#[cfg(feature = "ctx")]
+pub(crate) struct FiberStartup<'a> {
+    pub(crate) cancellation: Option<&'a PreparationAttempt>,
+    pub(crate) allow_async: bool,
+    permit: &'a PreparationPermit,
+    base_revision: u64,
+    availability: &'a AvailabilityBasis,
+}
+
+// Insert even a partially started instance into the private resources. The
+// startup future is disposed before this guard, so deferred cleanups still
+// have access to dependencies and reservations when preparation is dropped.
+struct StartingInstance<'a> {
+    resources: &'a mut Resources,
+    component: Option<Started>,
+    events: ComponentEvents,
+    configuration: Option<&'a Configuration>,
+    lease: Option<ExclusiveLease>,
+    capacity: Option<InstancePermits>,
+    disposal_failure: Option<String>,
+}
+
+enum StartupFailure {
+    Component(String),
+    Interrupted(Box<PrepareError>),
+}
+
+struct StartupOperation<'call, 'record> {
+    future: Option<ServiceFuture<'call, StartResult>>,
+    disposal_failure: &'record mut Option<String>,
+}
+
+struct StartupWait<'a> {
+    permit: &'a PreparationPermit,
+    base_revision: u64,
+    availability: &'a AvailabilityBasis,
 }
 
 struct StartupWaiter {

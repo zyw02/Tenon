@@ -4,18 +4,18 @@ use std::future::poll_fn;
 use std::sync::{Arc, Mutex};
 use std::task::{Poll, Waker};
 
+#[cfg(feature = "ctx")]
+use super::FiberStartup;
 use super::{
     Gate, Generation, Kernel, Preparation, PreparationPermit, PrepareError, Prepared,
-    ResolvedSelection, Scope, StartupWaiter, poll_synchronous, run_component,
+    ResolvedSelection, Scope, StartingInstance, StartupFailure, StartupOperation, StartupWait,
+    StartupWaiter, poll_synchronous, run_component,
 };
 
 use crate::availability::AvailabilityBasis;
 use crate::component_batch::FactoryStart;
-use crate::configuration::Configuration;
-use crate::exclusive::ExclusiveLease;
 use crate::preparation_cancellation::PreparationAttempt;
 use crate::quota::InstancePermits;
-use crate::resource::Resources;
 use crate::service::Started;
 use crate::task::{PendingTasks, TaskOwner, TaskPool};
 use crate::{ComponentEvents, ServiceFuture, StartContext, StartResult};
@@ -332,19 +332,6 @@ impl Kernel {
     }
 }
 
-// Insert even a partially started instance into the private resources. The
-// startup future is disposed before this guard, so deferred cleanups still
-// have access to dependencies and reservations when preparation is dropped.
-struct StartingInstance<'a> {
-    resources: &'a mut Resources,
-    component: Option<Started>,
-    events: ComponentEvents,
-    configuration: Option<&'a Configuration>,
-    lease: Option<ExclusiveLease>,
-    capacity: Option<InstancePermits>,
-    disposal_failure: Option<String>,
-}
-
 impl StartingInstance<'_> {
     fn context<'a>(
         &'a mut self,
@@ -413,14 +400,6 @@ impl Drop for StartingInstance<'_> {
 }
 
 #[cfg(feature = "ctx")]
-pub(crate) struct FiberStartup<'a> {
-    pub(crate) cancellation: Option<&'a PreparationAttempt>,
-    pub(crate) allow_async: bool,
-    permit: &'a PreparationPermit,
-    base_revision: u64,
-    availability: &'a AvailabilityBasis,
-}
-#[cfg(feature = "ctx")]
 impl FiberStartup<'_> {
     pub(crate) async fn run(&self, future: ServiceFuture<'_, StartResult>) -> Result<(), String> {
         let mut failure = None;
@@ -440,15 +419,6 @@ impl FiberStartup<'_> {
             StartupFailure::Interrupted(reason) => reason.to_string(),
         })
     }
-}
-enum StartupFailure {
-    Component(String),
-    Interrupted(Box<PrepareError>),
-}
-
-struct StartupOperation<'call, 'record> {
-    future: Option<ServiceFuture<'call, StartResult>>,
-    disposal_failure: &'record mut Option<String>,
 }
 
 impl StartupOperation<'_, '_> {
@@ -569,12 +539,6 @@ impl PreparationPermit {
         let scope = &state.scopes[&self.scope];
         scope.check_preparation(self, base_revision, availability)
     }
-}
-
-struct StartupWait<'a> {
-    permit: &'a PreparationPermit,
-    base_revision: u64,
-    availability: &'a AvailabilityBasis,
 }
 
 impl StartupWait<'_> {
