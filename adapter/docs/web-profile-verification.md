@@ -229,6 +229,26 @@ would otherwise shadow A's `todos` definition; the other todo split tests keep
 those presets enabled to verify that A unmount releases only A's projection
 reference.
 
+## Filesystem Skill provider and Tool Skill slices
+
+`web-skill-filesystem` mounts the original `@deepseek-ai/dsh-skill-filesystem`
+provider in A and mirrors `dsh.fs` (including `listDir`),
+`dsh.skills.provider.registerProvider` and `dsh.fs.events.subscribeObserved`.
+Tests compare native and split skill discovery across default and custom roots,
+watch-driven `fs/observed` mutation propagation versus `watch: false` scans,
+repeated mount/unmount with exact subscribe/release counts, and root
+restart/re-mount behavior.
+
+`web-tool-skill` mounts the original `@deepseek-ai/dsh-tool-skill` in B and
+mirrors `dsh.agents`, `dsh.tools`, `dsh.skills`, `dsh.workingDirectory.host`
+and `dsh.agent.preStep` with the B-side `sessionSnapshot` materialization.
+Tests compare native and split skill turns byte-for-byte (injected catalog and
+skill body), unknown-skill `SkillError` restoration, prepended-listener
+ordering with scoped `this`, real in-flight `dsh.skills.get` SIGSTOP stops,
+provider restart with epoch invalidation, config admission and strict
+reference-count hygiene; the retained exec-snapshot agent child (no
+`dsh.tools.result` bridge yet) is documented and bounded in the test.
+
 ## Not established by this slice
 
 - splitting any preset-scoped component while retaining per-Agent scope;
@@ -241,7 +261,8 @@ reference.
   browser Session projection stream transport beyond the Todo/Projection
   registration path, or remote client behavior;
 - `read_image`, attachments/blob transport, file mutation, non-persistent
-  standard Bash, automatic Schedule delivery, or any other Web/base component;
+  standard Bash, automatic Schedule delivery, or any other Web/base component
+  beyond the filesystem Skill provider/loader slices below;
 - Windows PowerShell or platform-specific UI/sandbox behavior;
 - replacing B's native Agent Loop or Web host with Rust implementations.
 

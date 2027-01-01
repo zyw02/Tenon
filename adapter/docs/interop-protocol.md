@@ -393,6 +393,16 @@ only their own records, and a rollback survivor still present in `desired` is
 reused rather than double-provided. Native-service conflict checks remain in
 force.
 
+Signal/reference cleanup is scoped by invocation. Selected asynchronous handle
+methods can opt into `cleanupHandleMethods`; this is used for Skill provider
+`list/get`, whose per-call signal and Agent-scope arguments must be released
+when the call settles. Both caller and receiver scopes are cleaned, derived
+signals are aborted without cancelling their parents, and long-lived provider
+control signals or unselected handle methods are not included. DSH mirror
+route selection and interop binding share the same per-component allowlist,
+so a native service advertisement cannot inject an unauthorized proxy into an
+unrelated component.
+
 Codec and service-proxy reference calls default to a 30-second timeout. A
 component adapter can explicitly raise that bound when the native contract is
 longer. The persistent-Bash adapter uses 305 seconds for tool and terminal
@@ -412,9 +422,10 @@ retry, cancellation, and outcome handling; a domain code cannot impersonate
 `permission_denied`, `outcome_unknown`, or another protocol result. Rust
 forwards the optional metadata without changing that distinction. The DSH
 layer uses a closed constructor whitelist to restore native `FsError`,
-`ScheduleInputError`, `WebError`, `TerminalError`, and exact `HarnessError`
-values for original plugin `instanceof` and domain-code branches. Unknown
-names remain ordinary protocol errors.
+`ScheduleInputError`, `WebError`, `TerminalError`, `SkillError`,
+`AttachmentError`, and exact `HarnessError` values for original plugin
+`instanceof` and domain-code branches. Unknown names remain ordinary protocol
+errors.
 
 A failure before dispatch is `dependency_unavailable` or `binding_retired`.
 Once a request may have executed, loss of its provider connection returns
