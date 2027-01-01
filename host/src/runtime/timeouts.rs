@@ -245,12 +245,22 @@ mod tests {
         let (value, receipt) = pending().finish_call(Ok(42), true)?;
         assert_eq!(value, 42);
         assert_eq!(receipt.retirement, UpdateStage::Pending);
+        assert_eq!(receipt.failed_revision, None);
         let timeout = receipt
             .cleanup_error
             .unwrap()
             .downcast::<HostTimeout>()
             .unwrap();
         assert_eq!(timeout.stage, TimeoutStage::Retirement);
+        let mut collected = pending();
+        collected.reclamation(Some(8), &"peer failure");
+        collected.reclamation(Some(9), &"another failure");
+        let (value, receipt) = collected.finish_call(Ok(17), true)?;
+        assert_eq!(value, 17);
+        assert_eq!(receipt.retirement, UpdateStage::Failed);
+        assert_eq!(receipt.failed_revision, Some(8));
+        assert!(receipt.cleanup_error.unwrap().is::<HostTimeout>());
+
         let combined = pending()
             .finish_call::<()>(Err(OutcomeUnknown.into()), true)
             .unwrap_err()

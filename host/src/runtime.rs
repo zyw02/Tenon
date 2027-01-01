@@ -584,9 +584,9 @@ impl Host {
                         || !issue.task_failures.is_empty()
                         || issue.omitted_task_failures != 0
                     {
-                        failures.retirement(
-                            UpdateStage::Failed,
-                            format!("retirement failed, inspect status: {issue:?}").into(),
+                        failures.reclamation(
+                            (issue.scope == self.scope()).then_some(issue.revision),
+                            issue,
                         );
                     }
                 }
@@ -633,9 +633,9 @@ impl Host {
                     != failure.revision
             });
         if let Some(failure) = failure {
-            failures.retirement(
-                UpdateStage::Failed,
-                format!("retirement failed, inspect status: {failure:?}").into(),
+            failures.reclamation(
+                (failure.scope == self.scope()).then_some(failure.revision),
+                &failure,
             );
         }
     }

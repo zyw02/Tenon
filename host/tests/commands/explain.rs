@@ -370,16 +370,19 @@ fn unmount_keeps_the_business_result_and_reports_new_cleanup_failure_once() {
         app.run(&["call", "greeting", "greet", r#""Ada""#], true)["result"],
         "Hello, Ada!"
     );
+    let active = app.run(&["explain", "greeting"], true);
+    let revision = active["revision"].as_u64().unwrap();
     // The parent's unmount succeeded. The child failed in its deferred
     // cleanup. No guest text should leak into the successful call's reply.
     assert_eq!(
         switch("false"),
-        json!({"result":true,"cleanup":{"retirement":"failed"}})
+        json!({"result":true,"host_cleanup":{"retirement":"failed","failed_revision":revision}})
     );
     assert_eq!(switch("false"), json!({"result":true}));
     let health = app.run(&["explain", "greeting"], true);
     assert_eq!(health["plugins"]["greeting"]["quarantined"], true);
     assert_eq!(health["plugins"]["greeting"]["available"], false);
+    assert_eq!(health["last_reclamation_failure"]["revision"], revision);
     assert_eq!(
         health["last_reclamation_failure"]["failures"][0]["component"],
         "greeting"

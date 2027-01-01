@@ -301,7 +301,7 @@ Verus 对 [`compatible_profile`](../host/src/runtime/rules.rs) 检查三个布�
 
 ### 业务调用与回收回执
 
-[标准宿主](../host/src/runtime.rs)先按调用时限确定业务结果。有子插件选择时，宿主仍等待同一轮回收。收集器只报告本轮观察到的问题，可能包含并行收集者留下的最近一次失败，不能据此断言因果关系。历史隔离继续由装卸、停机和只读诊断报告。常驻命令和控制台保留业务值，只在本轮回收异常时附加回收阶段。嵌入方通过 `call_with_receipt` 读取具体原因。两者同时出错时，`CallCleanupError` 的首要错误仍是业务错误。
+[标准宿主](../host/src/runtime.rs)先按调用时限确定业务结果。有子插件选择时，宿主仍等待同一轮回收。收集器只报告本轮观察到的问题，可能包含并行收集者留下的最近一次失败，不能据此断言因果关系。历史隔离继续由装卸、停机和只读诊断报告。常驻命令和控制台保留业务值，只在本轮回收异常时附加 `host_cleanup`，包含回收阶段与可确认的首个本作用域回收失败修订号。该修订号用于核对诊断记录。嵌入方通过 `call_with_receipt` 读取具体原因。两者同时出错时，`CallCleanupError` 的首要错误仍是业务错误。
 
 `contract.host_retirement` 中的 Verus 规则 [`after_cleanup`](../host/src/runtime/rules.rs)以业务调用和收集器都已给出结果为前提，证明原值或原错误与可选的清理原因同时保留。[反例](../verification/proof_mutations.py)分别把成功改为失败、丢弃清理告警、调换两种错误。[时限测试](../host/src/runtime/timeouts.rs)核对回收超时和结果未知的错误类型。[命令行测试](../host/tests/commands/explain.rs)核对提供方完成数、新发生的子插件清理故障、隔离状态和停机检查。证明不覆盖插件内的外部副作用和回执送达。客户端失联或业务超时仍须按操作标识查证。
 

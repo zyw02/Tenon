@@ -326,7 +326,7 @@ impl Host {
     /// Queries and service calls can share a host until the next transaction.
     /// This uses the same live state, service budget and error path as `command`.
     /// A successful `call` reports any subsequent retirement problem in
-    /// `cleanup` alongside `result`. No raw cleanup message is included.
+    /// `host_cleanup` alongside `result`. No raw cleanup message is included.
     /// It cannot issue a plan, publish a selection, retire or stop the host.
     pub async fn shared_command(&self, cmd: &str) -> Result<Value> {
         if let Some(args) = cmd.trim().strip_prefix("call ") {
@@ -344,7 +344,10 @@ impl Host {
             let mut reply = json!({"result":value});
             if receipt.cleanup_error.is_some() {
                 // Never copy plugin cleanup text into a successful reply.
-                reply["cleanup"] = json!({"retirement":receipt.retirement});
+                reply["host_cleanup"] = json!({
+                    "retirement": receipt.retirement,
+                    "failed_revision": receipt.failed_revision,
+                });
             }
             return Ok(reply);
         }

@@ -20,6 +20,10 @@ pub struct CallReceipt {
     /// `NotApplicable` when the host skipped collection, `Completed` when
     /// collection succeeded, or `Pending`, `Failed` or `Unknown` on error.
     pub retirement: UpdateStage,
+    /// First failed retirement observed in the host's scope, if known.
+    /// Compare with `last_reclamation_failure.revision` in [`Host::explain`].
+    /// This is not the revision of the business call.
+    pub failed_revision: Option<u64>,
     /// First observed cleanup error, including a possible retirement timeout.
     /// Do not replay the completed business call because of this error.
     pub cleanup_error: Option<ComponentError>,
@@ -79,6 +83,7 @@ pub(super) struct Failures {
     cause: Option<ComponentError>,
     issues: Vec<UpdateIssue>,
     retirement: Option<UpdateStage>,
+    failed_revision: Option<u64>,
 }
 
 impl Failures {
@@ -100,6 +105,14 @@ impl Failures {
             self.retirement = Some(status);
         }
         self.record("retirement", error);
+    }
+
+    pub(super) fn reclamation(&mut self, revision: Option<u64>, issue: &impl fmt::Debug) {
+        self.failed_revision = self.failed_revision.or(revision);
+        self.retirement(
+            UpdateStage::Failed,
+            format!("retirement failed, inspect status: {issue:?}").into(),
+        );
     }
 
     fn reconcile(&mut self, error: ComponentError) {
@@ -197,6 +210,7 @@ impl Failures {
             value,
             CallReceipt {
                 retirement,
+                failed_revision: self.failed_revision,
                 cleanup_error,
             },
         ))
@@ -278,6 +292,7 @@ impl Publication {
             cause,
             issues,
             retirement,
+            ..
         } = self.failures;
         let receipt = UpdateReceipt {
             operation,
