@@ -192,16 +192,32 @@ pub(super) struct Row {
     #[serde(default)]
     pub(super) owner: Option<String>,
     pub(super) scheduling: Option<Value>,
+    // A local activation choice, never part of a plugin's declaration.
+    #[serde(default, rename = "adaptiveAdmission")]
+    adaptive_admission: bool,
 }
 
 impl Row {
+    pub(super) fn channel(&self) -> Result<Option<host::ChannelLimits>> {
+        let Some(policy) = &self.scheduling else {
+            if self.adaptive_admission {
+                return Err("adaptiveAdmission requires a scheduling budget".into());
+            }
+            return Ok(None);
+        };
+        let limits = plugin_sdk::policy::product(policy)?;
+        Ok(Some(if self.adaptive_admission {
+            limits.with_adaptive_admission()?
+        } else {
+            limits
+        }))
+    }
+
     fn check_policy(&self, slot: &'static str) -> Result<()> {
         if let Some(patterns) = &self.discover {
             Manifest::new(slot).allow_discovery(patterns)?;
         }
-        if let Some(policy) = &self.scheduling {
-            plugin_sdk::policy::product(policy)?;
-        }
+        self.channel()?;
         Ok(())
     }
 
@@ -450,6 +466,29 @@ impl Approved {
 mod tests {
     use super::slot;
     use std::{sync::Barrier, thread};
+
+    #[test]
+    fn adaptive_admission_requires_an_explicit_singleton_budget() {
+        use serde_json::json;
+        let parse = |value| serde_json::from_value::<super::Row>(value);
+        let mut row = json!({"id":"p", "name":"p"});
+        assert!(parse(row.clone()).unwrap().channel().unwrap().is_none());
+        for invalid in [json!(null), json!(1), json!("true")] {
+            row["adaptiveAdmission"] = invalid;
+            assert!(parse(row.clone()).is_err());
+        }
+        row["adaptiveAdmission"] = json!(true);
+        assert!(parse(row.clone()).unwrap().check_policy("p").is_err());
+        row["scheduling"] = json!({
+            "maxInFlight": 4096, "queueCapacity": 0, "queueBytes": 0,
+            "timeoutMs": 5000, "replicas": {"min":1,"max":1}, "scaling":"fixed"
+        });
+        assert!(parse(row.clone()).unwrap().channel().unwrap().is_some());
+        row["scheduling"]["replicas"] = json!({"min":2,"max":2});
+        assert!(parse(row.clone()).unwrap().check_policy("p").is_err());
+        row["adaptiveAdmission"] = json!(false);
+        assert!(parse(row).unwrap().channel().unwrap().is_some());
+    }
 
     #[test]
     fn a_null_profile_config_is_an_explicit_override() {

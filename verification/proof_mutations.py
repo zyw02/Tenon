@@ -109,6 +109,8 @@ MUTATIONS = [
     ("ignore unclassified handlers", RULES, "!configured && classified && has_async\n}", "!configured && has_async\n}"),
     ("widen a plugin with no async work", RULES,
      "!configured && classified && has_async\n}", "!configured && classified\n}"),
+    ("renew a cold trial without a product ceiling", RULES,
+     "channel_bound(maximum, first)", "maximum"),
     ("exceed one feedback round", RULES, "channel_bound(current, maximum - current)", "maximum - current"),
     ("expand without memory headroom", RULES, "resident > 0 && free >= resident\n}", "resident > 0\n}"),
     ("discover without a product grant", RULES,

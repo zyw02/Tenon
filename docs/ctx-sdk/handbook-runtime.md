@@ -247,6 +247,7 @@ echo-v1/
 | `groups` | 调用方声明的服务组。示例 `[{"service":"format","name":"steps","members":["b","a"]}]` 指定按 b、a 的顺序取得客户端。 |
 | `owner` | 独立子插件的父插件 ID。须指向同一 profile 中的插件，禁止循环归属。省略时该插件为根插件。 |
 | `scheduling` | 可选。产品指定并发、缓冲和超时预算。未指定时，含异步服务或异步监听的 SDK 插件默认自适应调节。插件显式指定的 `single` 始终生效。详见[插件并发控制](channels.md)。 |
+| `adaptiveAdmission` | 可选布尔值，默认 `false`。设为 `true` 时须同时配置 `scheduling` 和单副本范围。允许可重入的异步单实例在指定的并发上限内调节。 |
 
 若要让一个插件控制另一个独立动态库的启停，可为子插件设置 `owner`。以下示例授权 `parent` 管理 `memory`。
 

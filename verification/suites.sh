@@ -544,6 +544,9 @@ unpack() {
     unzip -q plugin-sdk-*.zip
     cd plugin-sdk-*/
     sha256sum --quiet --check SHA256SUMS
+    # Reproducible archives have fixed mtimes. A shared target can link
+    # an old kernel into this package even when its sources have changed.
+    export CARGO_TARGET_DIR="$1/target"
 }
 
 packages() (
