@@ -14,7 +14,7 @@ doc = false
 
 [features]
 default = ["bridge"]
-bridge = ["dep:bridge", "bridge/discovery", "bridge/etcd", "bridge/websocket", "tokio/net", "tokio/rt-multi-thread"]
+bridge = ["dep:bridge", "bridge/discovery", "bridge/etcd", "bridge/websocket", "tokio/rt-multi-thread"]
 examples = ["dep:plugin-contracts"]
 
 [dependencies]
@@ -24,10 +24,11 @@ dylib-loader = { package = "plugin-dylib-host", path = "../native/dylib", featur
 plugin-contracts = { path = "../sdk/interop/contracts", optional = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 libc = "0.2"
 ring = "0.17"
 object = { version = "0.37", default-features = false, features = ["read_core", "elf", "std", "unaligned"] }
-tokio = { workspace = true, features = ["macros", "rt", "sync", "time", "signal", "io-std", "io-util"] }
+tokio = { workspace = true, features = ["macros", "net", "rt", "sync", "time", "signal", "io-std", "io-util"] }
 
 # Build the optional embedded acceptance client in this workspace so the
 # loader and the CLI-built images have the exact same Rust ABI.

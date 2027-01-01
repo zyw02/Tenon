@@ -53,6 +53,8 @@
 
 [宿主回执](../host/src/runtime/receipts.rs)覆盖准则 1、2、4、5、7、8、11。父目标发布以后，即使子装配、旧实例清理或注销失败，选择、计划代次和再次激活使用的镜像都应与已发布版本一致。[回执测试](../host/src/runtime/receipts/tests.rs)同时制造三处故障，并让在途调用超过回收等待预算后再释放。[真实命令测试](../host/tests/commands/receipts.rs)核对快速替换、整批装配、候选撤销、安装读锁、控制台与常驻宿主的实际返回值。[加载器回归](../native/dylib/tests/services.rs)要求子装配失败后重新激活仍使用新镜像。任何一次误报发布、丢失原始拒绝或提前确认卸载都判失败。
 
+[常驻管理通道](../host/tests/commands/control.rs)在真实插件等待放行时读取实时负载，验证调用饱和、排队换版、回执阻塞、断连、信号排空与停机后重启。[写入与停机模型](../verification/ManagedControl.tla)在调用和清理会结束的假设下检查准入、单写和回执顺序，覆盖准则 1、2、5、6、11。两名客户端争用同一计划令牌时，仍由[条件发布测试](../host/tests/commands/updates.rs)核对只有一次发布。
+
 [运行中登记](../sdk/tests/plugin_assembly.rs)检查必需依赖、作用域、方法别名回收和失败装配。[服务动态库](../native/dylib/tests/services.rs)检查旧调用持有原绑定、取消后回收、错误声明被拒和跨作用域隔离。[独立交付联调](../sdk/interop/README.md)在同一进程内运行服务调用方、提供方、流程插件和纯监听插件。运行 `python3 -B tools/check_dylib.py --repeat 256`。宿主启动后再编译第二版服务与审批插件。每类各切换 256 次，逐次核对 PID、库映射、其他实例编号、执行次数和返回值。撤下审批插件后，发布方收不到批准结果，按示例规则停止执行。
 
 [动态库事件测试](../native/dylib/tests/events.rs)核对同一版本的服务与监听一起提交、旧回调在途时持有原映射、取消后回收、重复 next 不重复执行、快照撤销、筛选、历史消息和声明拒绝。[增量事件与 Hook 测试](../native/dylib/tests/incremental_events.rs)从未登记主题开始，先装发布方，再装纯监听插件，检查不重启发布方、旧调用沿原绑定完成、失败候选撤销及同契约重装，并用相反的声明次序核对准入规则。对应准则与边界见[卸载检查](reliability.md#rust-abi-动态库的卸载)。原版 Cordis 与 Rust 的对照覆盖示例中 8 项服务、12 项事件与 Hook 结果。[第五方独立接入](../native/dylib/verification/late_listener.py)验证用户命令、审批前拒绝、监听方权限、错误归属和撤销后的其他实例连续性。

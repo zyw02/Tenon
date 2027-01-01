@@ -274,6 +274,59 @@ impl Host {
     /// Handle one trusted local control request without reading stdin or
     /// writing stdout. The executable handles `stop` by calling `shutdown`.
     pub async fn command(&mut self, cmd: &str) -> Result<Value> {
+        // Bound the split even for malformed input or a large JSON argument.
+        match cmd
+            .split_whitespace()
+            .take(5)
+            .collect::<Vec<_>>()
+            .as_slice()
+        {
+            #[cfg(feature = "bridge")]
+            ["retire", pool, instance] => match &self.kernel {
+                super::Engine::Network(running) => running.retire(pool, instance).await,
+                _ => Err("retire requires a bridge export".into()),
+            },
+            ["plan", name] => Ok(serde_json::to_value(self.plan(name)?)?),
+            ["load", name, "--if-plan", token] => {
+                let (result, receipt) = self.load_if_with_receipt(name, token).await?;
+                // Do not make a successful publication depend on a subsequent
+                // procfs scan. Full host diagnostics remain available via status.
+                Ok(
+                    json!({"selected":result.selected, "replaced":result.replaced,
+                    "revision":result.revision, "current":receipt.current, "receipt":receipt}),
+                )
+            }
+            ["load", name] => {
+                let (result, receipt) = self.load_with_receipt(name).await?;
+                let mut reply = Self::with_diagnostics(
+                    json!({
+                        "replaced":result.replaced, "selected":result.selected,
+                        "current":receipt.current, "receipt":receipt
+                    }),
+                    self.diagnostics(),
+                );
+                if let Some(revision) = result.revision {
+                    reply["revision"] = revision.into();
+                }
+                Ok(reply)
+            }
+            ["remove", id] => {
+                let (revision, receipt) = self.remove_with_receipt(id).await?;
+                Ok(Self::with_diagnostics(
+                    json!({
+                        "revision":revision, "removed":id, "receipt":receipt
+                    }),
+                    self.diagnostics(),
+                ))
+            }
+            _ => self.shared_command(cmd).await,
+        }
+    }
+
+    /// Queries and service calls can share a host until the next transaction.
+    /// This uses the same live state, service budget and error path as `command`.
+    /// It cannot issue a plan, publish a selection, retire or stop the host.
+    pub async fn shared_command(&self, cmd: &str) -> Result<Value> {
         if let Some(args) = cmd.trim().strip_prefix("call ") {
             // Parse only the two identifiers. Keep whitespace in JSON strings.
             let (key, rest) = args
@@ -287,47 +340,17 @@ impl Host {
             let payload = serde_json::from_str(input)?;
             return Ok(json!({"result":self.call(key, method, payload).await?}));
         }
-        match cmd.split_whitespace().collect::<Vec<_>>().as_slice() {
+        match cmd.split_whitespace().take(3).collect::<Vec<_>>().as_slice() {
             ["services"] => Ok(json!({"services":self.services()})),
             ["status"] => self.diagnostics(),
             ["explain"] => self.explain(None),
             ["explain", id] => self.explain(Some(id)),
-            #[cfg(feature = "bridge")]
-            ["retire", pool, instance] => match &self.kernel {
-                super::Engine::Network(running) => running.retire(pool, instance).await,
-                _ => Err("retire requires a bridge export".into()),
-            },
             ["inspect", id] => {
                 let (inspection, policy) = self.inspect_with_policy(id)?;
                 let mut value = serde_json::to_value(inspection)?;
                 value["policy"] = policy;
                 value["observed_revision"] = self.observed_revision().into();
                 Ok(value)
-            }
-            ["plan", name] => Ok(serde_json::to_value(self.plan(name)?)?),
-            ["load", name, "--if-plan", token] => {
-                let (result, receipt) = self.load_if_with_receipt(name, token).await?;
-                // Do not make a successful publication depend on a subsequent
-                // procfs scan. Full host diagnostics remain available via status.
-                Ok(json!({"selected":result.selected, "replaced":result.replaced,
-                    "revision":result.revision, "current":receipt.current, "receipt":receipt}))
-            }
-            ["load", name] => {
-                let (result, receipt) = self.load_with_receipt(name).await?;
-                let mut reply = Self::with_diagnostics(json!({
-                    "replaced":result.replaced, "selected":result.selected,
-                    "current":receipt.current, "receipt":receipt
-                }), self.diagnostics());
-                if let Some(revision) = result.revision {
-                    reply["revision"] = revision.into();
-                }
-                Ok(reply)
-            }
-            ["remove", id] => {
-                let (revision, receipt) = self.remove_with_receipt(id).await?;
-                Ok(Self::with_diagnostics(json!({
-                    "revision":revision, "removed":id, "receipt":receipt
-                }), self.diagnostics()))
             }
             ["manifest", name] => {
                 let source = self.source.as_ref().ok_or("no plugin directory configured")?;
