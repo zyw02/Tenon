@@ -55,6 +55,56 @@ pub(crate) fn reactivate(policy_changed: bool, changed: bool, granted: bool, own
     policy_changed || (changed && (granted || owned))
 }
 
+/// Publication invalidates plans even on an implementation-only edit.
+/// A later cleanup failure cannot turn identical input into an edit.
+#[cfg_attr(verus_keep_ghost, verus_spec(published =>
+    ensures
+        published <==> edited || !same_image || !same_version,
+))]
+pub(crate) fn selection_changed(edited: bool, same_image: bool, same_version: bool) -> bool {
+    edited || !same_image || !same_version
+}
+
+/// Evidence for one step at the time the host returned the receipt.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(
+    not(verus_keep_ghost),
+    derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)
+)]
+#[cfg_attr(not(verus_keep_ghost), serde(rename_all = "snake_case"))]
+pub enum UpdateStage {
+    Completed,
+    Pending,
+    Failed,
+    Unknown,
+    NotApplicable,
+}
+
+/// Only the previous serials of the changed slot count toward release.
+#[cfg_attr(verus_keep_ghost, verus_spec(stage =>
+    ensures
+        matches!(stage, UpdateStage::NotApplicable) <==> !published || !tracked,
+        matches!(stage, UpdateStage::Failed) <==> published && tracked && isolated,
+        matches!(stage, UpdateStage::Pending) <==> published && tracked && !isolated && live,
+        matches!(stage, UpdateStage::Completed) <==> published && tracked && !isolated && !live,
+))]
+pub(crate) fn release_stage(
+    published: bool,
+    tracked: bool,
+    live: bool,
+    isolated: bool,
+) -> UpdateStage {
+    if !published || !tracked {
+        UpdateStage::NotApplicable
+    } else if isolated {
+        UpdateStage::Failed
+    } else if live {
+        UpdateStage::Pending
+    } else {
+        UpdateStage::Completed
+    }
+}
+
 /// A conditional request needs a live preview generation and the exact inputs
 /// it reviewed. The ordinary unconditional operator command is unchanged.
 #[cfg_attr(verus_keep_ghost, verus_spec(allowed =>

@@ -1,5 +1,8 @@
 //! Drive the public CLI from a standalone Cargo project. Deployment subprocesses
 //! run without a compiler, a source checkout, a Python interpreter or a PATH.
+#[path = "receipts.rs"]
+mod receipts;
+
 use super::*;
 use serde_json::json;
 
@@ -396,6 +399,10 @@ fn guarded_load_distinguishes_startup_rejection_from_failed_retirement() {
     let planned = token("b");
     let rejected = reject("broken", &token("broken"));
     assert_eq!(rejected["code"], "command_failed");
+    assert_eq!(rejected["details"]["publication"], "failed");
+    assert_eq!(rejected["details"]["current"]["name"], "a");
+    assert_eq!(rejected["details"]["registered"], true);
+    assert_eq!(rejected["details"]["published"], false);
     assert!(
         rejected["message"]
             .as_str()
@@ -404,7 +411,26 @@ fn guarded_load_distinguishes_startup_rejection_from_failed_retirement() {
     );
     check("a");
     assert_eq!(token("b"), planned);
-    assert_eq!(reject("b", &planned)["code"], "published_with_error");
+    let published = reject("b", &planned);
+    assert_eq!(published["code"], "published_with_error");
+    let details = &published["details"];
+    assert_eq!(details["published"], true);
+    assert_eq!(details["operation"], "load");
+    assert_eq!(details["id"], "greeting");
+    assert_eq!(details["current"]["name"], "b");
+    assert_eq!(details["restart_required"], true);
+    assert_eq!(details["release"], "failed", "{details}");
+    assert_eq!(details["quarantined"], json!(["greeting"]));
+    assert_eq!(details["remaining_images"].as_array().unwrap().len(), 1);
+    // An unchanged request that observes the old quarantine did not publish.
+    let unchanged = reject("b", &token("b"));
+    assert_eq!(unchanged["code"], "restart_required");
+    assert_eq!(unchanged["details"]["published"], false);
+    for stage in ["publication", "retirement", "release"] {
+        assert_eq!(unchanged["details"][stage], "not_applicable", "{unchanged}");
+    }
+    assert_eq!(unchanged["details"]["current"], details["current"]);
+    assert_eq!(unchanged["details"]["quarantined"], details["quarantined"]);
     check("b");
     assert_eq!(reject("b", &planned)["code"], "stale_plan");
     let status = exec(&["status"], true);
@@ -550,4 +576,68 @@ fn load_cannot_acknowledge_an_unapplied_provider_budget() {
         json!(["scheduling"])
     );
     app.stop(host, true);
+}
+
+#[test]
+#[ignore = "requires PLUGIN_SDK_HOME from kernel prepare and rustc on PATH"]
+fn unguarded_load_and_remove_report_the_published_selection_on_cleanup_error() {
+    let app = LocalPlugin::new("partial");
+    app.profile(json!([{"id":"greeting","name":"a"}]));
+    app.install(
+        "a",
+        &GREETING.replace(
+            "ctx.provide(",
+            r#"ctx.defer(|_| Err("retirement failed".into())); ctx.provide("#,
+        ),
+    );
+    app.install("b", &GREETING.replace("Hello", "Goodbye"));
+    for op in ["load", "remove"] {
+        let host = app.serve();
+        let name = if op == "load" { "b" } else { "greeting" };
+        let err = app.run(&[op, name], false);
+        assert_eq!(err["code"], "published_with_error", "{err}");
+        let d = &err["details"];
+        assert_eq!(d["published"], true);
+        assert_eq!(d["id"], "greeting");
+        assert_eq!(d["operation"], op);
+        assert_eq!(d["stage"], "retirement", "{d}");
+        assert_eq!(d["publication"], "completed");
+        assert_eq!(d["retirement"], "failed", "{d}");
+        assert_eq!(d["release"], "failed");
+        assert!(
+            d["errors"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|issue| issue["stage"] == "release")
+        );
+        assert_eq!(d["restart_required"], true);
+        assert_eq!(d["registered"], op == "load");
+        assert_eq!(
+            d["current"],
+            app.run(&["inspect", "greeting"], true)["current"]
+        );
+        if op == "load" {
+            assert_eq!(d["current"]["name"], "b");
+            assert_eq!(
+                app.run(&["call", "greeting", "greet", r#""Ada""#], true)["result"],
+                "Goodbye, Ada!"
+            );
+        } else {
+            assert!(d["current"].is_null());
+            // ReconcileError::Reclamation can lack the exact publication
+            // revision. The separately sampled scope revision is still visible.
+            assert!(d["observed_revision"].as_u64().unwrap() > 1);
+            if let Some(revision) = d["revision"].as_u64() {
+                assert_eq!(d["observed_revision"], revision);
+            }
+            assert!(
+                app.run(&["status"], true)["selected"]
+                    .as_object()
+                    .unwrap()
+                    .is_empty()
+            );
+        }
+        app.stop(host, false);
+    }
 }

@@ -273,12 +273,24 @@ models = ["ReferenceGrants", "ReferenceReservations", "RelayReferenceGrants"]
 [contract.host_retirement]
 # The host waits for a fixed prefix. A later retirement still pending at
 # the final collection must not yield a successful lifecycle receipt.
-# See collector_reports_later_retirement_pending_at_the_last_receipt.
-requirements = [1, 2, 5, 8, 11]
-paths = ["host/src/runtime.rs", "src/runtime/reaper.rs", "src/runtime.rs",
+# Publication follows the kernel result even if a descendant or cleanup
+# fails. A loader serial must disappear before release is acknowledged.
+# See collector_reports_later_retirement_pending_at_the_last_receipt,
+# descendant_retirement_and_unregister_errors_survive_one_publication and
+# failed_child_refresh_cannot_revert_an_already_published_service_on_reactivation.
+requirements = [1, 2, 4, 5, 7, 8, 11]
+paths = ["host/src/runtime.rs", "host/src/runtime/receipts*", "host/src/runtime/rules.rs",
+         "host/src/runtime/updates.rs", "host/src/runtime/control.rs", "host/src/control.rs",
+         "host/tests/commands/receipts.rs", "host/tests/commands/updates.rs", "host/tests/embedding.rs",
+         "native/dylib/src/host.rs", "native/dylib/src/services.rs", "native/dylib/tests/services.rs",
+         "src/runtime/reaper.rs", "src/runtime.rs",
          "bridge/src/routing/handoff.rs", "bridge/cordis/index.mjs", "bridge/verification/cordis-unload.test.mjs"]
 models = ["RetirementReceipts", "RetirementWake", "CollectorHandoff", "EffectCleanup"]
-proofs = ["retire: reopen on a delayed receipt",
+proofs = ["receipt: publish an unchanged request",
+          "receipt: keep a plan across a version change",
+          "receipt: acknowledge a live image",
+          "receipt: treat quarantine as a completed release",
+          "retire: reopen on a delayed receipt",
           "retire: ignore active bindings",
           "retire: ignore draining bindings",
           "retire: ignore pending transfers"]

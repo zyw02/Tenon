@@ -2,6 +2,7 @@ mod control;
 #[cfg(feature = "bridge")]
 mod network;
 pub(crate) mod profile;
+pub(crate) mod receipts;
 mod rules;
 pub(crate) mod updates;
 use dylib_loader::{
@@ -13,6 +14,7 @@ use plugin_sdk::{
     host::{self, Kernel, PluginBatch, Target},
 };
 use profile::{GroupBinding, PluginSource, Profile, approved};
+use receipts::{Failures, Publication, UpdateReceipt, UpdateStage};
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -429,7 +431,7 @@ impl Host {
         runtime.budgets = budgets;
         runtime.registered = registered;
         if !next.is_empty() {
-            runtime.commit(next, false).await?;
+            runtime.commit(next, false).await.failures.check(&runtime)?;
         }
         Ok(runtime)
     }
@@ -443,7 +445,10 @@ impl Host {
                 Engine::Local(_) => Ok(()),
                 Engine::Network(running) => running.close().await,
             };
-            self.commit(BTreeMap::new(), false).await?;
+            self.commit(BTreeMap::new(), false)
+                .await
+                .failures
+                .check(self)?;
             self.stopped = true;
             #[cfg(feature = "bridge")]
             close?;
@@ -459,7 +464,10 @@ impl Host {
             && running.protects_exports()
         {
             running.check_planned_stop()?;
-            self.commit(BTreeMap::new(), true).await?;
+            self.commit(BTreeMap::new(), true)
+                .await
+                .failures
+                .check(self)?;
         }
         Ok(())
     }
@@ -500,96 +508,97 @@ impl Host {
         &mut self,
         next: BTreeMap<&'static str, Selected>,
         planned: bool,
-    ) -> std::pin::Pin<Box<dyn Future<Output = Result<u64>> + Send + '_>> {
-        Box::pin(self.apply_selection(next, planned))
+    ) -> std::pin::Pin<Box<dyn Future<Output = Publication> + Send + '_>> {
+        Box::pin(async move {
+            let mut change = match self.apply_selection(&next, planned).await {
+                Ok(report) => Publication::applied(Some(report.revision), true),
+                Err(error) => Publication::error(error),
+            };
+            if change.published() {
+                self.plan_nonce = None;
+                self.active = next;
+            }
+            self.collect_into(&mut change.failures).await;
+            change
+        })
     }
 
     async fn apply_selection(
-        &mut self,
-        next: BTreeMap<&'static str, Selected>,
+        &self,
+        next: &BTreeMap<&'static str, Selected>,
         _planned: bool,
-    ) -> Result<u64> {
-        let result: Result<host::TargetReport> = match &self.kernel {
+    ) -> Result<host::TargetReport> {
+        match &self.kernel {
             Engine::Local(kernel) => kernel
-                .set_target_async(self.scope(), selection_target(Target::default(), &next)?)
+                .set_target_async(self.scope(), selection_target(Target::default(), next)?)
                 .await
                 .map_err(Into::into),
             #[cfg(feature = "bridge")]
-            Engine::Network(running) if _planned => running.apply_planned(&next).await,
+            Engine::Network(running) if _planned => running.apply_planned(next).await,
             #[cfg(feature = "bridge")]
-            Engine::Network(running) => running.apply(&next).await,
-        };
-        if result.is_ok()
-            || result.as_ref().err().is_some_and(|error| {
-                matches!(
-                    error.downcast_ref::<host::ReconcileError>(),
-                    Some(
-                        host::ReconcileError::Descendant { .. }
-                            | host::ReconcileError::Reclamation {
-                                published: true,
-                                ..
-                            }
-                    )
-                )
-            })
-        {
-            self.plan_nonce = None;
-            self.active = next;
+            Engine::Network(running) => running.apply(next).await,
         }
-        self.collect().await?;
-        Ok(result?.revision)
     }
+
     async fn collect(&self) -> Result<()> {
+        let mut failures = Failures::default();
+        self.collect_into(&mut failures).await;
+        failures.check(self)
+    }
+
+    async fn collect_into(&self, failures: &mut Failures) {
         // A cancelled timer may still own the old image until the executor
         // polls it. Wait on the kernel notification, never spin or sleep.
-        let retired = tokio::time::timeout(LIMIT, async {
+        let waited = tokio::time::timeout(LIMIT, async {
             let snapshot = self.kernel.registry(self.scope());
             if let Some(view) = &snapshot {
                 self.kernel.wait_retired_work(view).await?;
             }
             let mut retired = self.kernel.collect_retired_async().await;
-            // A worker can already own cleanup when the last call returns.
-            // Its retired view may still hold instances reused by a later
-            // revision. Wait for the earliest receipt, then collect again
-            // so a newly unpinned revision can actually be reclaimed.
-            let pending = &retired.pending_retirements;
-            if let Some(through) = pending.iter().map(|r| r.revision).max() {
-                let Some(view) =
-                    snapshot.filter(|_| pending.iter().all(|r| r.scope == self.scope()))
-                else {
-                    return Result::Err(
+            // Keep a fixed prefix. A peer may be cleaning an earlier revision
+            // that still pins the next one. Recollect even after the last wait.
+            let through = retired.pending_retirements.iter().map(|r| r.revision).max();
+            loop {
+                // Save each completed failure before another fallible wait.
+                for issue in &retired.cleaned {
+                    if !issue.failures.is_empty()
+                        || !issue.task_failures.is_empty()
+                        || issue.omitted_task_failures != 0
+                    {
+                        failures.retirement(
+                            UpdateStage::Failed,
+                            format!("retirement failed, inspect status: {issue:?}").into(),
+                        );
+                    }
+                }
+                let pending = &retired.pending_retirements;
+                if retired.pending == 0 && pending.is_empty() {
+                    return Result::Ok(());
+                }
+                let next = pending
+                    .iter()
+                    .filter(|r| r.scope == self.scope() && Some(r.revision) <= through)
+                    .map(|r| r.revision)
+                    .min();
+                let view = snapshot
+                    .as_ref()
+                    .filter(|_| pending.iter().all(|r| r.scope == self.scope()));
+                let (Some(view), Some(revision)) = (view, next) else {
+                    failures.retirement(
+                        UpdateStage::Pending,
                         format!("retirement incomplete, inspect status: {retired:?}").into(),
                     );
+                    return Ok(());
                 };
-                while let Some(revision) = retired
-                    .pending_retirements
-                    .iter()
-                    .filter(|r| r.scope == self.scope() && r.revision <= through)
-                    .map(|r| r.revision)
-                    .min()
-                {
-                    self.kernel.wait_reclaimed_at(&view, revision).await?;
-                    // Keep the wait bound fixed, but refresh even after the
-                    // last receipt. A target refresh may have retired another
-                    // view while we waited. Never acknowledge it as complete.
-                    let mut next = self.kernel.collect_retired_async().await;
-                    retired.cleaned.append(&mut next.cleaned);
-                    retired.pending = next.pending;
-                    retired.pending_retirements = next.pending_retirements;
-                    retired.closed_scopes.append(&mut next.closed_scopes);
-                }
+                self.kernel.wait_reclaimed_at(view, revision).await?;
+                retired = self.kernel.collect_retired_async().await;
             }
-            Ok(retired)
         })
-        .await??;
-        if self
-            .loader
-            .report()
-            .live
-            .iter()
-            .any(|entry| entry.quarantine.is_some())
-        {
-            return Err("restart_required: image quarantined".into());
+        .await;
+        match waited {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => failures.retirement(UpdateStage::Unknown, error),
+            Err(elapsed) => failures.retirement(UpdateStage::Pending, elapsed.into()),
         }
         // A peer collector can finish even before we take our first
         // snapshot. Its failure lives on the managed target, never in our
@@ -604,34 +613,62 @@ impl Host {
                     .swap(failure.revision, Ordering::Relaxed)
                     != failure.revision
             });
-        if retired.cleaned.iter().any(|r| {
-            !r.failures.is_empty() || !r.task_failures.is_empty() || r.omitted_task_failures != 0
-        }) {
-            return Err(format!("retirement failed, inspect status: {retired:?}").into());
-        }
         if let Some(failure) = failure {
-            return Err(format!("retirement failed, inspect status: {failure:?}").into());
+            failures.retirement(
+                UpdateStage::Failed,
+                format!("retirement failed, inspect status: {failure:?}").into(),
+            );
         }
-        if retired.pending != 0 || !retired.pending_retirements.is_empty() {
-            return Err(format!("retirement incomplete, inspect status: {retired:?}").into());
-        }
-        Ok(())
     }
 
     /// Select an approved local image by artifact name. The profile must
     /// admit the plugin ID. A failed candidate is never used as a fallback.
     /// Await to completion: retirement errors may occur after publication.
     pub async fn load(&mut self, name: &str) -> Result<LoadResult> {
+        Ok(self.load_with_receipt(name).await?.0)
+    }
+
+    /// As `load`, with independent publication, retirement and image evidence.
+    pub async fn load_with_receipt(&mut self, name: &str) -> Result<(LoadResult, UpdateReceipt)> {
         self.load_selected(name, None).await
     }
 
-    async fn load_selected(&mut self, name: &str, token: Option<&str>) -> Result<LoadResult> {
-        let activation: std::pin::Pin<Box<dyn Future<Output = Result<LoadResult>> + Send + '_>> =
-            Box::pin(self.select_image(name, token));
-        activation.await
+    async fn load_selected(
+        &mut self,
+        name: &str,
+        token: Option<&str>,
+    ) -> Result<(LoadResult, UpdateReceipt)> {
+        let _read = self
+            .read_installation()
+            .map_err(|e| self.validation_error(e))?;
+        let candidate = self
+            .candidate(name, token)
+            .map_err(|e| self.validation_error(e))?;
+        let id = candidate.id;
+        let previous = self.previous_images(id);
+        // Retain the installation lock through the commit, cleanup, any
+        // registration rollback and the receipt's final loader snapshot.
+        let activation = Box::pin(self.select_image(name, candidate));
+        let (replaced, change) = match activation.await {
+            Ok(outcome) => outcome,
+            Err(error) => (false, Publication::rejected("preparation", error)),
+        };
+        let receipt = change.finish(self, "load", id, if replaced { &previous } else { &[] })?;
+        Ok((
+            LoadResult {
+                selected: id,
+                replaced,
+                revision: receipt.revision,
+            },
+            receipt,
+        ))
     }
 
-    async fn select_image(&mut self, name: &str, token: Option<&str>) -> Result<LoadResult> {
+    async fn select_image(
+        &mut self,
+        name: &str,
+        candidate: Candidate,
+    ) -> Result<(bool, Publication)> {
         let Candidate {
             id,
             approval,
@@ -640,7 +677,7 @@ impl Host {
             owner,
             force_activation,
             ..
-        } = self.candidate(name, token)?;
+        } = candidate;
         let scope = self.scope().to_owned();
         let version = approval.version(name);
         let mut staged = None;
@@ -686,31 +723,37 @@ impl Host {
                 force_activation,
                 owner.is_some(),
             ) {
-                Replacement::Target(
+                Ok(Replacement::Target(
                     self.registered[id]
                         .registration
                         .select(&scope, image.clone()),
-                )
+                ))
             } else if same_image {
-                Replacement::Applied(false)
+                Ok(Replacement::Applied(false))
             } else {
-                selected.deployment.replace_or_select(image.clone()).await?
+                selected.deployment.replace_or_select(image.clone()).await
             };
-            match replacement {
-                Replacement::Applied(changed) => {
-                    if !same_image || selected.version != version {
-                        self.plan_nonce = None;
-                    }
+            if let Ok(Replacement::Target(deployment)) = replacement {
+                row.apply_groups(deployment)?
+            } else {
+                let edited = matches!(replacement, Ok(Replacement::Applied(true)));
+                let mut change = match replacement {
+                    Ok(_) => Publication::applied(
+                        None,
+                        rules::selection_changed(edited, same_image, selected.version == version),
+                    ),
+                    Err(error) => Publication::error(error),
+                };
+                // A late failure also changed the old service. Metadata-only
+                // changes invalidate plans without retiring the current image.
+                let replaced = edited || (change.published() && !same_image);
+                if change.published() {
+                    self.plan_nonce = None;
                     selected.version = version;
                     selected.image = image;
-                    self.collect().await?;
-                    return Ok(LoadResult {
-                        selected: id,
-                        replaced: changed,
-                        revision: None,
-                    });
                 }
-                Replacement::Target(deployment) => row.apply_groups(deployment)?,
+                self.collect_into(&mut change.failures).await;
+                return Ok((replaced, change));
             }
         } else {
             row.apply_groups(
@@ -730,27 +773,50 @@ impl Host {
                 owner,
             },
         );
-        let result = self.commit(next, true).await;
+        let mut change = self.commit(next, true).await;
         if let Some(catalog) = staged {
-            // collect() can report a retirement failure after publication.
-            // Roll back only if this candidate really was never published.
-            if self.active.contains_key(id) {
+            // A published catalog remains current even if retirement failed.
+            if change.published() {
                 self.contracts = catalog;
             } else {
-                self.kernel.unregister_components_async(&[id]).await?;
-                self.registered.remove(id);
+                self.unregister(id, &mut change).await;
             }
         }
-        let revision = result?;
-        Ok(LoadResult {
-            selected: id,
-            replaced,
-            revision: Some(revision),
-        })
+        Ok((replaced, change))
+    }
+
+    async fn unregister(&mut self, id: &'static str, change: &mut Publication) {
+        let result = self.kernel.unregister_components_async(&[id]).await;
+        // Only InUse proves that the kernel still holds the registration.
+        // A missing component is an error too, but must not leave a stale slot.
+        if !matches!(result, Err(host::UnregisterError::InUse { .. })) {
+            self.registered.remove(id);
+        }
+        if let Err(error) = result {
+            change.failures.record("unregister", error.into());
+        }
     }
 
     /// Withdraw a selected plugin ID and return the new assembly revision.
     pub async fn remove(&mut self, id: &str) -> Result<u64> {
+        Ok(self.remove_with_receipt(id).await?.0)
+    }
+
+    /// Withdraw an ID, reporting any surviving registration independently.
+    pub async fn remove_with_receipt(&mut self, id: &str) -> Result<(u64, UpdateReceipt)> {
+        let previous = self.previous_images(id);
+        let change = match self.withdraw(id).await {
+            Ok(change) => change,
+            Err(error) => Publication::rejected("validation", error),
+        };
+        let receipt = change.finish(self, "remove", id, &previous)?;
+        Ok((
+            receipt.revision.expect("successful whole-target removal"),
+            receipt,
+        ))
+    }
+
+    async fn withdraw(&mut self, id: &str) -> Result<Publication> {
         // An operator must still be able to remove an already selected ID
         // after deleting it from the admission list.
         let (&id, _) = self.active.get_key_value(id).ok_or("plugin not selected")?;
@@ -759,11 +825,13 @@ impl Host {
             running.check_planned_plugin_change(id)?;
         }
         let mut next = self.active.clone();
-        next.remove(id).ok_or("plugin not selected")?;
-        let revision = self.commit(next, true).await?;
-        self.kernel.unregister_components_async(&[id]).await?;
-        self.registered.remove(id);
-        Ok(revision)
+        next.remove(id);
+        let mut change = self.commit(next, true).await;
+        if change.published() {
+            // Try even after failed retirement. Keep any registration in use.
+            self.unregister(id, &mut change).await;
+        }
+        Ok(change)
     }
 }
 

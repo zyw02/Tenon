@@ -10,6 +10,8 @@
 2. 用 `Plugin::register` 将工厂加入构建器或运行中的 PluginBatch。提交包含 `Registered::select` 结果的装配目标。依赖满足后，宿主进入相应库的 apply。通过 ctx 登记的服务由常驻代理转发，插件内部对象不交给其他库持有。
 3. 更新同一声明的插件时调用 `Deployment::replace_or_select`。`Replacement::Applied(changed)` 表示单项服务更新已经结束。`Replacement::Target(next)` 要求把 `next.selection()` 纳入完整目标，提交成功后再保存新部署。首次增加局部登记的候选已执行 `apply`，无需再选一次。撤下插件时先移出目标，之后再移除工厂。
 
+单项服务提交后仍可能收到 `ReconcileError::Descendant` 或 `ReconcileError::Reclamation { published: true, .. }`。此时当前服务和再次激活使用的镜像都已更新。调用方应按已发布处理，检查子装配及清理状态。候选启动与撤销同时失败时，保留两次失败的原因，隔离状态以 `DylibLoader::report().live` 中的镜像序号及 `quarantine` 为准。
+
 ### 局部挂载和隔离
 
 `ctx.plugin` 和 `ctx.inject` 将子插件登记到现有内核的生命周期管理模块。在 `apply` 内同步登记，在调用期异步登记。局部依赖来自声明的 `optional` 或 `inject`。`ctx.effect` 的清理动作由对应挂载持有。`ctx.isolate` 可在同一实例中为指定服务选择独立实现。`ctx.set` 只修改本次挂载已提供的单实例服务，在途调用结束前保留原值。参见[插件接口](../../docs/ctx-sdk/dylib-api.md#局部挂载与清理)。

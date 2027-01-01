@@ -277,6 +277,14 @@ Verus 对 [`compatible_profile`](../host/src/runtime/rules.rs) 检查三个布�
 
 服务撤下与代码卸载分开确认。正常停用时若清理失败，内核报告 `Reclamation { published: true, .. }`，表示装配变更已经生效，资源回收仍有错误。初始化回滚时，候选未曾发布，宿主同样检查清理结果。两条路径都要求失败映射进入隔离状态，直至宿主重启。该行为由真实动态库测试覆盖。
 
+### 宿主热更新回执
+
+[宿主](../host/src/runtime.rs)在独占变更期间读取选择，安装目录的共享锁覆盖校验、提交、回收和候选回滚。整批提交和单服务替换都以底座提交结果为准。`Descendant` 和 `Reclamation { published: true, .. }` 证明父级已经发布，此时更新选择、作废计划，并保留后续清理与注销错误。整批提交只在取得目标报告时记录确切修订号。发生回执丢失时，客户端报告 `outcome_unknown`，不重放。
+
+[回执模块](../host/src/runtime/receipts.rs)独立核对旧实例回收和加载器登记。每轮等待只覆盖初次收集时已出现的修订区间，重新收集后仍有工作则报告待完成。等待预算结束不会释放旧调用的绑定，也不会撤销已经生效的选择。进度依赖旧调用和清理动作最终结束，隔离镜像必须通过进程重启清除。并行收集者的失败信息以底座保留的最后一次失败为限。只有获得的错误才会写入回执，回执不提供持久化审计记录。
+
+`contract.host_retirement` 中的 Verus 证明直接使用[生产判定](../host/src/runtime/rules.rs)。`selection_changed` 核对单服务编辑、制品输入及版本变化。`release_stage` 的前提是宿主能按操作前记录的序号在同一加载器读取真实存活和隔离状态。四个[反例](../verification/proof_mutations.py)分别制造无变化发布、版本变化保留旧计划、存活镜像提前释放、隔离误报释放。证明不涉及系统调用、序号采样与异步执行顺序。这些边界分别由[动态库测试](../native/dylib/tests/services.rs)、[宿主测试](../host/src/runtime/receipts/tests.rs)和[命令行回归](../host/tests/commands/receipts.rs)核对。
+
 ### 增量契约与按名访问
 
 对准则 3、4、5、9 和 10，`ctx.get(name)` 先解析调用方已声明的依赖，沿用服务契约对应的编码器、绑定和访问检查。可选依赖缺失或被隔离时不会改用发现授权。只有未声明的增量服务才走 [`discovery_allowed`](../src/rules.rs)。该谓词由 Verus 校验，要求已提交调用、已获授权、非已有声明或路由目标且非自身导出。字符串匹配、声明优先级、目录可见性、实际授权传递及动态库装载由 [SDK 测试](../sdk/tests/lookup.rs)和[动态库调用测试](../sdk/interop/tests/discovery.py)覆盖。

@@ -571,7 +571,7 @@ K=./widget-runtime/kernel
 "$K" plan widget-b
 ```
 
-- `inspect` 返回当前选择 `current`、下次启动的构建名 `startup` 和按名称排序的安装批准记录 `versions`。当前值保留选中时的摘要和来源标识。同名磁盘文件变化不会改写这个值。如果从 profile 中移除仍在运行的插件，仍可查询当前选择，此时 `startup` 为 `null`，新的加载请求会被拒绝。批准记录不代表文件仍然完好，选中也不保证依赖均已就绪。
+- `inspect` 返回当前选择 `current`、查询时观测到的作用域修订号 `observed_revision`、下次启动的构建名 `startup` 和按名称排序的安装批准记录 `versions`。当前值保留选中时的摘要和来源标识。同名磁盘文件变化不会改写这个值。如果从 profile 中移除仍在运行的插件，仍可查询当前选择，此时 `startup` 为 `null`，新的加载请求会被拒绝。批准记录不代表文件仍然完好，选中也不保证依赖均已就绪。
 - `plan` 核对制品摘要、已登记的契约、发现授权和宿主可检查的替换约束，返回 `current`、`candidate`、`action`、`manifest`、`declared_consumers` 和 `token`。操作为 `load`、`replace` 或 `unchanged`。使用方列表只覆盖已选插件中显式声明相同服务键的直接依赖，不包含动态发现、事件、间接依赖或远端调用。预检不执行插件代码，不预留资源。启动、依赖就绪和清理结果以实际运行情况为准。
 - 核对当前版本和候选的 `sha256` 后，使用**此次预检**返回的 `token`。要回退到 A，重新预检并选择 A。以下两个变量分别来自两次预检。
 
@@ -599,11 +599,29 @@ TOKEN=$(printf '%s\n' "$PLAN" | jq -er --arg a "$APPROVED_A" --arg b "$APPROVED_
 
 **程序调用。** `new`、`build`、`sdk-id`、`export-runtime`、`profile`、`check`、`install` 和单次运行管理命令均可加 `--json`。标准输出为一个 JSON 对象，包含 `command`、`ok`、`diagnostics` 和成功时的 `result` 或失败时的 `error`。失败退出码非零。Cargo 和单文件构建保留编译器的错误码及源码位置，可读取 `diagnostics[].code.code` 和 `diagnostics[].spans`。没有编译器诊断的错误查看 `error.message`。常驻开发会话沿用原有逐行输出。
 
-| `error.code` | 处理方式 |
+#### 热更新回执和重试
+
+`load NAME`、`load NAME --if-plan TOKEN` 和 `remove ID` 共用一份回执。使用 `--json` 时，成功看 `result.receipt`，失败先看 `error.code`，有回执时再看 `error.details`。交互控制台直接输出成功对象，错误行保留 `error` 文本及宿主提供的 `code`、`message` 和 `details`。插件错误文本不能决定是否重发。
+
+| 字段 | 含义 |
+|---|---|
+| `operation`、`id`、`current`、`registered` | 操作、槽位、回执时的选择以及工厂是否仍登记。撤下后 `current` 为空，注销失败时可能仍有登记。校验尚未确认 ID 时这三项为空。 |
+| `published`、`publication` | 本次是否改变选择。`completed` 表示已经发布，`failed` 表示提交前失败，`not_applicable` 表示相同输入没有再次发布。已选版本仍可能等待依赖。 |
+| `retirement` | 旧实例回收或本次回收检查的结果。`completed` 表示已确认完成，`pending` 表示仍需等待，`failed` 表示清理失败，`unknown` 表示未能取得确认。没有相关旧实例或回收问题时为 `not_applicable`。 |
+| `release`、`remaining_images` | 按本槽位先前的动态库序号确认释放。已全部消失为 `completed`，仍在映射为 `pending`，发生隔离为 `failed`。没有需要撤下的旧镜像为 `not_applicable`。候选撤销失败或既有隔离另见 `errors` 和 `quarantined`。 |
+| `revision`、`observed_revision` | 只有取得整批发布的确切修订号才填写 `revision`。快速替换或只收到发布后错误时它可以为空。`observed_revision` 是随后采样的作用域修订号，可能已发生其他变化。 |
+| `stage`、`errors`、`unregister_error` | 首个失败阶段、按观察顺序保留的错误来源及原因、注销错误。子装配、回收、释放和注销可同时报错。`diagnostics_error` 仅表示附带状态读取失败。 |
+| `restart_required`、`quarantined` | 当前宿主有隔离的镜像时需要重启进程。旧隔离也会列在这里，包括重复选择相同版本的情况。 |
+
+例如，A 换到 B 后旧实例清理失败，`error.code` 为 `published_with_error`。先按 `current.name` 和 `current.sha256` 确认 B，再处理 `errors` 中的清理问题。若 `remove` 已经发布，当前选择应为空。两种情况都不要重复提交原命令。回滚需要独立审核并重新执行 `plan`。
+
+| `error.code` | 自动部署时的处理方式 |
 |---|---|
 | `compiler_error` | 根据诊断修改源码。前一次成功生成的包保持原样。 |
-| `restart_required` | 若 `error.details.changed` 列出启动设置，按[运行中的预算](#确认运行中的预算)核对差异。该次加载未发布。 |
+| `restart_required` | 本次未发布。若 `error.details.changed` 列出启动设置，按[运行中的预算](#确认运行中的预算)核对差异，恢复原配置或按审核结果重启。若有隔离镜像，保存诊断并核对下次启动配置，再重启进程。 |
 | `stale_plan` | 本次没有提交。重新查看当前版本和候选，确认后再提交。 |
-| `published_with_error` | 条件换版已发布，后续处理报错。用 `inspect` 和 `status` 核对选择及回收情况。 |
-| `outcome_unknown` | 请求已开始发送但未取得可靠回执。先查证结果，避免直接重发。 |
-| `command_failed` | 查看具体错误。若涉及装卸，先核对宿主状态。 |
+| `published_with_error` | 选择已经生效。禁止重放。用 `inspect ID` 比对版本、摘要和观测修订号，用 `status` 比对 `mapped[].serial` 与 `remaining_images`。待完成时等待排空，隔离时安排重启。 |
+| `outcome_unknown` | 请求已开始发送，未收到有效回执。即使连接已恢复也不自动重发。先查当前选择、修订和映射，再根据实际状态决定是否需要新的计划。 |
+| `command_failed` | 有 `published: false` 时本次未发布，先处理拒绝原因和可能的回滚错误。检查隔离与残留登记，确认可以继续后重新预检。没有回执时先查证结果。 |
+
+收到成功回执后无需重发。`publication` 为 `not_applicable` 时保留已有计划。重启会使旧令牌失效，并按启动配置重新选择，运行时的 `load` 和 `remove` 不会改写启动配置。

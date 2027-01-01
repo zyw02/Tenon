@@ -105,19 +105,22 @@ impl std::error::Error for RestartRequired {}
 
 /// The target changed before retirement reported an error. Do not replay.
 #[derive(Debug)]
-pub struct PublishedLoadError(pub(crate) Box<dyn std::error::Error + Send + Sync>);
+pub struct PublishedLoadError {
+    pub details: Value,
+    pub(super) cause: plugin_sdk::ComponentError,
+}
 impl fmt::Display for PublishedLoadError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
             "selection published, inspect the host before continuing: {}",
-            self.0
+            self.cause
         )
     }
 }
 impl std::error::Error for PublishedLoadError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        Some(self.0.as_ref())
+        Some(self.cause.as_ref())
     }
 }
 
@@ -135,7 +138,7 @@ impl Host {
     // Pair with the installer and profile writer. A conditional load retains
     // this shared lock until publication/retirement finishes. The operator
     // still exclusively controls this directory, including all approvals.
-    fn read_installation(&self) -> Result<fs::File> {
+    pub(super) fn read_installation(&self) -> Result<fs::File> {
         let source = self
             .source
             .as_ref()
@@ -360,15 +363,16 @@ impl Host {
     /// Check and submit within the same exclusive host operation. As for
     /// load(), retirement can report failure after the new selection was made.
     pub async fn load_if(&mut self, name: &str, token: &str) -> Result<LoadResult> {
-        let _read = self.read_installation()?;
-        let issued = self.plan_nonce.is_some();
-        let result = self.load_selected(name, Some(token)).await;
-        if issued && self.plan_nonce.is_none() {
-            // The publication point clears the nonce *before* collection.
-            result.map_err(|e| PublishedLoadError(e).into())
-        } else {
-            result
-        }
+        Ok(self.load_if_with_receipt(name, token).await?.0)
+    }
+
+    /// As `load_if`, retaining the update evidence on success as well.
+    pub async fn load_if_with_receipt(
+        &mut self,
+        name: &str,
+        token: &str,
+    ) -> Result<(LoadResult, super::UpdateReceipt)> {
+        self.load_selected(name, Some(token)).await
     }
 
     pub(super) fn candidate(&self, name: &str, expected: Option<&str>) -> Result<Candidate> {
