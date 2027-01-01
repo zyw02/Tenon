@@ -677,6 +677,35 @@ test("sync timeout and AbortSignal send distinct bounded cancel reasons", TEST_O
   assert.equal(a.requestSync("meta", "inspect", null, { timeoutMs: 1_000 }).hasDeadline, true);
 });
 
+test("owner abort notifications outlive the request that triggers cancellation", TEST_OPTIONS, async t => {
+  const { host, a, b, handlersA, handlersB } = await createEndpointPair(t);
+  const owner = createValueCodec(a);
+  const peer = createValueCodec(b);
+  const controller = new AbortController();
+  let remoteSignal;
+  handlersB.set("signals.capture", payload => {
+    remoteSignal = peer.decode(payload);
+    return null;
+  });
+  handlersA.set("control.cancel", (_, context) => {
+    controller.abort();
+    return context.deadline;
+  });
+  host.provide("signals", "b");
+  host.provide("control", "a");
+  await a.request("signals", "capture", owner.encode(controller.signal));
+
+  // The host may retire this short RPC before it routes the notification.
+  const aborted = once(remoteSignal, "abort");
+  const deadline = await b.request("control", "cancel", null, { timeoutMs: 1_000 });
+  await aborted;
+  const { frame } = host.received.find(({ source, frame }) => source === "a"
+    && frame.service === "interop.reference" && frame.method === "signalAbort");
+  assert.equal(frame.parentRequestId, undefined);
+  assert.ok(Number.isSafeInteger(frame.deadline) && frame.deadline > deadline);
+  assert.equal(peer.referenceStats().remoteSignals, 0);
+});
+
 test("AbortSignal references propagate abort and ignore duplicate notification", TEST_OPTIONS, async t => {
   const { host, a, b, handlersB } = await createEndpointPair(t);
   const aCodec = createValueCodec(a);
