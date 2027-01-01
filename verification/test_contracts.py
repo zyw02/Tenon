@@ -67,10 +67,11 @@ class Routing(unittest.TestCase):
                         <= set(work["required"]))
 
     def test_runtime_extractions_preserve_lifecycle_coverage(self):
-        expected = make("affected", "src/runtime.rs")["contracts"].keys()
-        for path in (HERE.parent / "src/runtime").glob("*.rs"):
+        expected = {"activation", "binding", "cleanup", "scheduling", "host_retirement"}
+        root = HERE.parent / "src"
+        for path in [root / "runtime.rs", *sorted((root / "runtime").rglob("*.rs"))]:
             with self.subTest(module=path.name):
-                work = make("affected", "src/runtime/" + path.name)
+                work = make("affected", path.relative_to(root.parent).as_posix())
                 self.assertFalse(work["fallback"])
                 self.assertLessEqual(expected, work["contracts"].keys())
 
