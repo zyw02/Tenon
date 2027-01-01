@@ -6,6 +6,8 @@ mod receipts;
 use super::*;
 use serde_json::json;
 
+#[path = "explain.rs"]
+mod explain;
 #[path = "policy.rs"]
 mod policy;
 

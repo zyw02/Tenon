@@ -55,12 +55,14 @@ pub use registry::{
     ComponentInstance, ComponentState, RegisteredService, RegistrySnapshot, ScopePhase,
     StaleRegistry,
 };
+#[cfg(feature = "scheduling")]
+pub use runtime::ProviderSnapshot;
 pub use runtime::{
     AssemblyCapacity, AssemblyPreview, CapacityBlocker, CapacityUsage, CleanupFailure, ClosedScope,
     CommitError, ComponentChange, Kernel, KernelBuilder, OpenScopeError, PendingRetirement,
     PrepareError, Prepared, ReapReport, ReconcileError, ReconcileReport, RestartReason,
-    RetiredAssembly, RetirementWaitError, ScopeClosure, ScopeStatus, ScopeUsage, Target,
-    TargetReport, TaskFailure, TaskInfo,
+    RetiredAssembly, RetirementWaitError, ScopeClosure, ScopeSnapshot, ScopeStatus, ScopeUsage,
+    Target, TargetReport, TaskFailure, TaskInfo,
 };
 #[cfg(feature = "joint-scheduling")]
 pub use scheduling::ExecutionLanes;

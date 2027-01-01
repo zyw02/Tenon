@@ -313,6 +313,23 @@ proofs = ["profile: accept a plan after its generation ended",
           "profile: accept a changed bridge configuration"]
 models = ["SlotReplacement"]
 
+[contract.diagnostics]
+# Local read-only callers may race a publication. Registry, target and scope
+# usage must agree on its revision. Never identify a withdrawn standby winner,
+# traverse a pool for status, or substitute the CPU seed for the policy cap.
+# The real CLI tests additionally check image state, privacy and plan reuse.
+# Live counters, mappings and disk state are observations outside the commit.
+requirements = [1, 3, 4, 5, 7, 8, 9, 11]
+paths = ["src/runtime/diagnostics.rs", "src/runtime/composition.rs", "src/scheduling.rs",
+         "sdk/src/resident.rs", "host/src/runtime/explain*", "host/src/runtime/control.rs",
+         "host/src/cli/mod.rs", "tests/diagnostics.rs", "tests/scheduling.rs",
+         "host/tests/commands/updates*", "host/tests/commands/explain.rs"]
+models = ["ComponentRegistry", "ManagedAssembly", "Availability", "CapacityResume",
+          "AsyncAdmission", "RetirementReceipts", "SlotReplacement"]
+proofs = ["publish stale", "invert priority", "ignore the host channel ceiling",
+          "exceed one feedback round", "profile: accept a plan after its generation ended"]
+suites = ["diagnostics", "scheduling"]
+
 [contract.delivery]
 requirements = [1, 4, 5, 9, 11]
 paths = ["host/*", "sdk/*", "examples/*", "docs/ctx-sdk/*", "tools/check_dylib.py",
