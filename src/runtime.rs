@@ -54,7 +54,6 @@ pub use composition::{Target, TargetReport};
 #[cfg(feature = "scheduling")]
 pub use diagnostics::ProviderSnapshot;
 pub use diagnostics::ScopeSnapshot;
-pub(crate) use retirement::wake_retirement_waiters;
 #[cfg(feature = "ctx")]
 pub(crate) use startup::FiberStartup;
 
@@ -769,6 +768,31 @@ impl Generation {
     pub(crate) fn events_for(&self, component: &'static str) -> ComponentEvents {
         ComponentEvents {
             owner: self.owners[component].clone(),
+        }
+    }
+}
+
+// The producers release their call or task locks before checking for waiters.
+// The pool identity prevents delayed notifications reaching a reopened scope.
+pub(crate) fn wake_retirement_waiters(
+    state: &Weak<Mutex<State>>,
+    name: &str,
+    pool: &Arc<TaskPool>,
+) {
+    let Some(state) = state.upgrade() else {
+        return;
+    };
+    let mut wakes = WakeBatch::default();
+    let mut state = state.lock().expect("kernel state");
+    if let Some(scope) = state.scopes.get_mut(name)
+        && Arc::ptr_eq(&scope.task_pool, pool)
+    {
+        scope.event_waits.wake_retirement(&mut wakes);
+        let sweep = state.auto_sweep(name);
+        drop(state);
+        drop(wakes);
+        if let Some(sweep) = sweep {
+            sweep.start();
         }
     }
 }
