@@ -152,6 +152,12 @@ and `signalAbort`. It is not a business service slot. `invoke` has payload
 `{ references: [<tag>, ...] }`; `signalAbort` has `{ reference: <tag> }`.
 The target tag and every tag nested in `args` are authorized separately.
 
+The Node codec sends owner `signalAbort` notifications with an independent
+10-second deadline and no parent request ID. The handler that triggers
+cancellation can return before the host routes the notification. The host
+still checks the signal owner, epoch and grants. Nested business calls
+continue to inherit their parent and deadline.
+
 ## Tagged values and ownership
 
 The JS codec represents values outside lossless JSON as:

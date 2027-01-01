@@ -253,6 +253,12 @@ Verus 检查[自动准入的判定条件](../src/rules.rs)，包括 `cold_ceilin
 
 Verus 对 [probe_width 与 growth_room](../src/rules.rs) 核验增幅不超过当前名额、结果不越过声明上限、可用内存与进程常驻内存的比较条件。[Linux 探测](../src/scheduling/service/memory.rs)读取可见 cgroup v2 各层 memory.high、memory.max 和 memory.current，并与系统可用内存取较小值。仅在增长前探测，读取失败时不扩张。该判断属于试探保护，无法预测单次调用未来的分配量，不能替代宿主总限额和操作系统隔离。证明不覆盖运行时测量精度、吞吐最优性或实际内存峰值。
 
+### 启动预算与换版
+
+标准宿主假设配置与批准记录来自受信任的操作者，启动后不在线替换服务通道、任务池或桥接节点。[Profile](../host/src/runtime/profile.rs) 使用 SDK 校验每份服务预算，将副本范围和准入选项归一化，按插件 ID 保存。全局设置按类型比较。若新配置与启动预算冲突，[预检和加载](../host/src/runtime/updates.rs) 在注册或发布前拒绝，保留原选择。恢复相同预算后可以重新预检。应用不同预算要求操作者重启，并且启动依赖、插件和资源可用。
+
+Verus 对 [`compatible_profile`](../host/src/runtime/rules.rs) 检查三个布尔输入的充要条件，[三个反例](../verification/proof_mutations.py) 分别跳过服务、执行池或桥接比较。`admit_plan` 单独检查条件加载是否持有有效的计划和一致的输入。证明假定输入比较正确。文件解析、摘要采集、预算归一化、拒绝前后的服务行为及重启效果由 [Rust 与 CLI 用例](../host/tests/commands/policy.rs) 检查。下述 `SlotReplacement` 模型只覆盖换版本身。
+
 ### 动态库初始化与依赖清理
 
 [SlotReplacement](../verification/SlotReplacement.tla) 检查一次单服务换版。可选服务的绑定、注册身份或就绪状态可以在初始化期间发生一次变化。运行时以注册凭据和插件实例共同校验访问权限，释放临时视图后才允许提交。若准备时的注册或修订已失效，必须放弃候选。模型假定初始化、提交或拒绝最终得到调度。模型不覆盖任意插件的内部状态和外部副作用。
@@ -418,6 +424,7 @@ Verus 检查 `join_search` 只允许同一组授权下的重叠冷查共享一�
 | 多个服务共享执行额度 | [JointAdmission](../verification/JointAdmission.tla) 在四个提供方分别有一个队首、两个下游各有一个名额的条件下检查互斥、等待登记、交接计费和顺序。假定持续可用的名额最终交付，获准的调用最终归还名额，检查等待能结束。共 4,637 个状态，检出 5 个违规变体。[公开接口测试](../tests/joint_scheduling.rs)另核对实际唤醒、并发归还、嵌套调用、换版与撤销。模型未覆盖任意规模的锁实现、跨进程联合提交或耗时预测准确率 |
 | 撤回与实例隔离 | 等待记录同时核对队列身份、票号和目标链表。旧连接或已回收的记录不能取消新请求。历史适配层测试 `agent/tests/replica_channel.rs` 通过原版 DSH 工具验证不同挂载共享一个进程，两个保序标识可以同时获得名额，回收时分别卸载 |
 | 多路请求与应答 | [RequestChannel](../verification/RequestChannel.tla) 用两个串行目标、三个独立请求和两个连接名额检查乱序应答、单请求取消、停止前计量和断连。共检查 229 个不同状态，检出 4 个违规变体。模型假定已受理的处理最终结束或连接关闭，不覆盖任意插件代码和传输实现 |
+| 跨进程取消通知 | [Node 代理](../adapter/interop/node/proxy.mjs)发送 `signalAbort` 时使用独立的 10 秒时限。只要工作进程、授权和连接仍有效，触发取消的请求先结束也不会使通知因父请求失效而被拒绝。[端点测试](../adapter/interop/node/test/interop.test.mjs)与 [DSH HTTP 联调](../adapter/ecosystems/dsh/tests/web-fetch-http.rs)提供运行时证据。该范围不保证断连后送达。 |
 | 跨生态并发 | [有界队列](../tests/transport.rs)检查字节和条数上限、撤回与轮转。历史测试分别检查准入（`agent/src/adapter/channel_tests.rs`）、取消后名额回收和断连（`agent/src/adapter/process_tests.rs`），以及并发时的跨生态回调归属（`agent/tests/channel_composition.rs`） |
 | 清理交接 | [CollectorHandoff](../verification/CollectorHandoff.tla) 检查一个自动清理方与一个显式回收方。完成登记移除后再通知等待方。清理中断时归还原任务。共检查 27 个不同状态，检出 3 个违规变体 |
 | 运行时接线 | [公开接口测试](../tests/scheduling.rs)覆盖后注册插件自动受限、同一作用域按调用插件轮转、预算合并、别名和继承授权、一次性监听、被取消的 Future、扩缩回滚、阻塞任务、回执和热替换。[回收竞争测试](../tests/composability.rs)检查等待预算与唯一清理权。另用反例分别移除来源区分、跳过激活时绑定、忽略产品上限，要求对应测试失败 |

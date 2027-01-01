@@ -957,6 +957,41 @@ done
 <p><strong>升级提示</strong>　新版 <code>kernel install</code> 会保存动态库的契约。在 <code>profile.json</code> 中省略 <code>discover</code>，新安装的插件可以发现当前作用域内可见的增量服务。旧批准记录没有 <code>contracts</code> 字段时，省略 <code>discover</code> 仍关闭发现，显式授权只允许按名查找。旧版 <code>cordis.json</code> 省略该项以及仅有 <code>allowed-plugins.json</code> 时也保持关闭。若要在重新安装后保持关闭，请先设置 <code>"discover": []</code>。如需启用新默认，使用 <code>profile.json</code> 并通过新版 <code>kernel install</code> 重新安装。已加载的插件若授权范围改变，须先撤下再加载。</p>
 <p><code>kernel build</code> 将编入动态库的服务契约随镜像打包。<code>kernel install</code> 校验镜像摘要后读取契约。宿主装配时只为授权范围内的增量服务建立默认绑定，并检查版本、方法名、参数个数和签名。宿主会检查发现范围内编入库中的全部契约，即使当前分支没有调用它们。显式声明的同键契约在首次装载和热替换时都要一致，关闭发现也不能跳过校验。已有的显式依赖、具名路由、组和自身导出优先。只声明具名实现时，<code>ctx.get("memory")</code> 和 <code>ctx.get(MemoryService)</code> 都不会从其他提供方补上默认实现。宿主内置服务仍沿用原声明。</p>
 <p>更改授权或已绑定的契约集合时，先撤回调用方，再重新加载。升级 SDK 时，先用 <code>kernel sdk-id</code> 比较兼容标识，再用目标宿主的 <code>kernel check</code> 核验原包。详见<a href="#handbook-runtime--本次变更需要编译什么">本次变更需要编译什么</a>。</p>
+<h4 id="handbook-runtime--确认运行中的预算">确认运行中的预算</h4>
+<p><code>kernel profile NAME --file FILE</code> 校验并保存下次启动使用的配置。标准宿主在启动时按插件 ID 安装服务预算。<code>disabled: true</code> 只跳过自动加载，该 ID 的预算仍会保留到进程结束。运行中更换制品或先 <code>remove</code> 再 <code>load</code> 都沿用这份预算。</p>
+<p>例如，在运行中的 <code>basic</code> 配置里把 <code>echo</code> 的 <code>maxInFlight</code> 从 16 调到 2。导入后先查看差异。以下命令假设插件 ID 和构建名均为 <code>echo</code>，<code>jq</code> 只用于选取输出字段。</p>
+<div class="snippet"><div class="code-head">SH<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-sh">kernel profile basic --file basic.json &gt;/dev/null
+kernel inspect echo --profile basic --json | jq '.result.policy'
+kernel plan echo --profile basic --json
+</code></pre></div>
+<p>此时 <code>active.scheduling.maxInFlight</code> 为 16，<code>requested.scheduling.maxInFlight</code> 为 2，<code>changed</code> 为 <code>["scheduling.maxInFlight"]</code>。<code>plan</code> 和普通 <code>load</code> 以非零状态退出，<code>error.code</code> 为 <code>restart_required</code>，<code>error.details</code> 与相同配置下的 <code>inspect</code> 结果中的 <code>policy</code> 一致。当前选择和既有调用保持原样。恢复旧预算后可重新预检。要应用新预算，请安排宿主重启，再次查看 <code>policy</code>，确认 <code>active</code> 符合预期、<code>changed</code> 为空且 <code>restart_required</code> 为 <code>false</code>。</p>
+<div class="table-wrap" tabindex="0"><table>
+<thead>
+<tr>
+<th><code>policy</code> 字段</th>
+<th>含义</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>id</code>、<code>admitted</code></td>
+<td>插件 ID 和当前配置是否仍允许手动加载。撤销准入后仍能查询并移除已选插件。</td>
+</tr>
+<tr>
+<td><code>active</code>、<code>requested</code></td>
+<td>启动时和当前配置中的提供方预算。<code>scheduling: null</code> 表示未指定专用预算，实际并发还受插件声明和调节窗口约束。</td>
+</tr>
+<tr>
+<td><code>active_execution</code>、<code>requested_execution</code></td>
+<td>启动时和当前配置中的宿主任务池预算。<code>null</code> 表示未配置。</td>
+</tr>
+<tr>
+<td><code>changed</code>、<code>restart_required</code></td>
+<td>变化字段和应用这些变化是否需要重启。新增或删除整份预算记为 <code>scheduling</code>。任务池和桥接配置影响所有插件，分别记为 <code>execution</code> 和 <code>bridge</code>。诊断只标明桥接是否变化，不回显凭据或业务 <code>config</code>。</td>
+</tr>
+</tbody>
+</table></div>
+<p>省略 <code>adaptiveAdmission</code> 与显式 <code>false</code> 等价。副本上下限相同的 <code>adaptive</code> 和 <code>fixed</code> 统一显示为 <code>fixed</code>。其他插件单独改变服务预算，不影响当前 ID 的新预检。<code>load --if-plan</code> 先检查整份批准记录和配置文件是否与预检时一致，输入有变会返回 <code>stale_plan</code>，即使修改仅涉及其他插件或等价写法也要重新预检。</p>
 <h4 id="handbook-runtime--配置宿主级任务预算和跨节点服务">配置宿主级任务预算和跨节点服务</h4>
 <p>已有数组格式保持有效。若插件需要在 <code>ctx.task_scope()</code> 上提交有限的阻塞工作，部署者可以用对象配置开启底座的共享任务池。此配置也适用于单机。以下参数最多允许两个并行阻塞任务，等待队列同时受 12 项和 256 KiB 申报载荷上限约束。</p>
 <div class="snippet"><div class="code-head">JSON<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-json">{
@@ -1475,6 +1510,10 @@ TOKEN=$(printf '%s\n' "$PLAN" | jq -er --arg a "$APPROVED_A" --arg b "$APPROVED_
 <td>根据诊断修改源码。前一次成功生成的包保持原样。</td>
 </tr>
 <tr>
+<td><code>restart_required</code></td>
+<td>若 <code>error.details.changed</code> 列出启动设置，按<a href="#handbook-runtime--确认运行中的预算">运行中的预算</a>核对差异。该次加载未发布。</td>
+</tr>
+<tr>
 <td><code>stale_plan</code></td>
 <td>本次没有提交。重新查看当前版本和候选，确认后再提交。</td>
 </tr>
@@ -1661,6 +1700,10 @@ async unsafe fn open_host(directory: &amp;Path) -&gt; Result&lt;Host&gt; {
 <td>查看已选插件 ID、当前映射数和累计解除映射数。已选插件可能仍在等待依赖。</td>
 </tr>
 <tr>
+<td><code>host.inspect_with_policy(id)?</code></td>
+<td>同一次读取返回 <code>(Inspection, policy)</code>。<code>policy</code> 是与 <a href="#handbook-runtime--确认运行中的预算">CLI 预算诊断</a>一致的 JSON 对象。仅需版本时可继续调用 <code>host.inspect(id)?</code>。</td>
+</tr>
+<tr>
 <td><code>host.services()</code></td>
 <td>查询已就绪的增量服务及其方法签名。</td>
 </tr>
@@ -1682,6 +1725,7 @@ async unsafe fn open_host(directory: &amp;Path) -&gt; Result&lt;Host&gt; {
 </tr>
 </tbody>
 </table></div>
+<p>当 <code>host.plan(name)</code> 或 <code>host.load(name).await</code> 因启动预算不一致而失败时，使用 <code>error.downcast_ref::&lt;plugin_host::RestartRequired&gt;()</code> 取得 <code>details</code>。其中的 <code>changed</code> 列出变化的设置。配置文件已更新时，带旧令牌的 <code>load_if</code> 先返回 <code>StalePlan</code>。</p>
 <p><strong>构建要求。</strong> 宿主与插件必须使用配套的 ABI 库、工具链和标准库。独立 Cargo 工程的依赖与链接结果可能不同。先按<a href="#handbook-runtime--不同单位独立构建">独立构建流程</a>准备 SDK。嵌入应用时，应使用与目标 SDK 相同的依赖锁文件、路径映射和动态链接参数。</p>
 <p>如果目标 SDK 由 <code>kernel prepare</code> 生成，给构建嵌入式宿主的 Cargo 命令设置 <code>PLUGIN_PORTABLE_HOST=1</code>，使宿主使用与 SDK 相同的 ABI 构建方式。这个变量只对该次构建生效即可。插件作者运行 <code>kernel build</code> 时无需设置。装载前核对应用实际链接的 <code>libplugin_abi.so</code> 与插件 SDK 中该文件的 SHA-256。宿主控制接口只应向受信任的管理端开放。</p>
 <p><strong>条件换版。</strong> 对管理中的宿主调用 <code>host.inspect(id)?</code> 查询安装与当前版本，<code>let plan = host.plan(name)?;</code> 生成计划。核对 <code>plan.current</code> 和 <code>plan.candidate</code> 后调用 <code>host.load_if(name, &amp;plan.token).await?</code>。可通过 <code>downcast_ref</code> 区分 <code>plugin_host::StalePlan</code> 和 <code>plugin_host::PublishedLoadError</code>。管理权限保留在宿主侧。见<a href="#handbook-runtime--预检并按条件换版">预检并按条件换版</a>。</p>
@@ -9772,6 +9816,7 @@ pub fn apply(ctx: &amp;mut Ctx&lt;'_, Setup&gt;) -&gt; StartResult {
 }
 </code></pre></div>
 <p><code>adaptiveAdmission</code> 是宿主选项，与 <code>scheduling</code> 同级。默认值为 <code>false</code>。启用时必须提供预算并使用单副本范围。可重入的异步单实例从 CPU 并行度起步，始终遵守插件声明和 <code>maxInFlight</code> 中较低的上限。串行声明仍只给一个名额。内置宿主可对 <code>ChannelLimits</code> 调用 <code>with_adaptive_admission()?</code>，再通过 <code>service_channel</code> 设置预算。更改预算后重启宿主。</p>
+<p>用 <code>kernel inspect ID --json</code> 查看<a href="#handbook-runtime--确认运行中的预算">当前预算和待应用的差异</a>。<code>maxInFlight</code> 是显式上限。自适应启动窗口取决于可见 CPU、插件声明和预算，首个响应之前已有可能扩容。</p>
 <p>旧版宿主会拒绝包含 <code>adaptiveAdmission</code> 的配置，即使值为 <code>false</code>。升级时先更新宿主，再添加该字段。回滚到旧版前删除该字段，保留 <code>scheduling</code> 会恢复固定额度。</p>
 <p>例如，可用并行度为 4 时，默认冷启动最多在首答前放行 1,024 项。启用上述配置后，在途请求全部处于符合条件的同类计时等待，且时间和内存余量均充足时，底座可继续逐项放行，最多到 2,000 项。下游可能立即拒绝超额调用。应根据实测容量设置上限，给其他调用方预留空间。</p>
 <h3 id="channels--3-调用如何取得执行名额">3. 调用如何取得执行名额</h3>

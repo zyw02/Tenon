@@ -67,6 +67,18 @@ pub(crate) fn admit_plan(conditional: bool, issued: bool, same_inputs: bool) -> 
     !conditional || (issued && same_inputs)
 }
 
+/// All parts fixed by the running builder must still match the candidate.
+#[cfg_attr(verus_keep_ghost, verus_spec(ok =>
+    ensures ok <==> same_provider && same_execution && same_bridge,
+))]
+pub(crate) fn compatible_profile(
+    same_provider: bool,
+    same_execution: bool,
+    same_bridge: bool,
+) -> bool {
+    same_provider && same_execution && same_bridge
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -77,6 +89,20 @@ mod tests {
             for matches in [false, true] {
                 assert!(admit_plan(false, issued, matches));
                 assert_eq!(admit_plan(true, issued, matches), issued && matches);
+            }
+        }
+    }
+
+    #[test]
+    fn startup_settings_must_all_match_for_an_online_load() {
+        for provider in [false, true] {
+            for execution in [false, true] {
+                for bridge in [false, true] {
+                    assert_eq!(
+                        compatible_profile(provider, execution, bridge),
+                        [provider, execution, bridge].into_iter().all(|same| same)
+                    );
+                }
             }
         }
     }

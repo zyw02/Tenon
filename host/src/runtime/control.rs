@@ -261,7 +261,12 @@ impl Host {
                 super::Engine::Network(running) => running.retire(pool, instance).await,
                 _ => Err("retire requires a bridge export".into()),
             },
-            ["inspect", id] => Ok(serde_json::to_value(self.inspect(id)?)?),
+            ["inspect", id] => {
+                let (inspection, policy) = self.inspect_with_policy(id)?;
+                let mut value = serde_json::to_value(inspection)?;
+                value["policy"] = policy;
+                Ok(value)
+            }
             ["plan", name] => Ok(serde_json::to_value(self.plan(name)?)?),
             ["load", name, "--if-plan", token] => {
                 let result = self.load_if(name, token).await?;
