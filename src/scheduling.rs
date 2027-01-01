@@ -25,7 +25,7 @@ pub use joint::ExecutionLanes;
 pub(crate) use receipt::Signal;
 pub use receipt::{TaskCancelHandle, TaskReceipt};
 pub use routing::RouteGrant;
-pub(crate) use service::{ChannelScope, Permit, ServicePool};
+pub(crate) use service::{ChannelScope, Permit, ServicePool, WaitCharge};
 pub(crate) use timer::Clock;
 #[cfg(feature = "ctx")]
 pub(crate) use timer::WaitTimer;
@@ -51,6 +51,9 @@ pub(crate) struct DispatchSlot {
     clock_micros: std::sync::atomic::AtomicU32,
     waitable: bool,
     credit: Credit,
+    // Only resident adapters handing work to another executor use this.
+    #[cfg(all(feature = "ctx", feature = "contract-metadata"))]
+    pub(crate) external: service::External,
     // A nested continuation has its own re-entry guard, but consumes the
     // original permit. Sibling awaits must not inflate the blocked count.
     original: Option<std::num::NonZeroUsize>,
@@ -83,6 +86,8 @@ impl DispatchSlot {
     pub(crate) fn continuation(parent: Option<&Self>) -> Self {
         Self {
             original: parent.map(Self::identity),
+            #[cfg(feature = "contract-metadata")]
+            external: parent.map(|p| p.external.loan()).unwrap_or_default(),
             waitable: parent.is_some_and(|p| p.waitable),
             ..Self::default()
         }

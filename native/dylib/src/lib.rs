@@ -33,7 +33,7 @@ use std::{path::PathBuf, sync::Arc};
 
 /// The in-process loader. `Host` remains available for existing library users.
 pub use host::Host as DylibLoader;
-pub use host::{Host, Mapping, Report};
+pub use host::{Host, ImageStage, ImageTimeout, ImageTimeouts, Mapping, Report};
 #[cfg(feature = "services")]
 #[doc(hidden)]
 pub use image::describe_local_build;
@@ -223,7 +223,7 @@ impl Host {
         if declared.jobs {
             let activation = instance.clone();
             ctx.spawn_critical_on_activation("activate Rust plugin jobs", move |_| {
-                activation.dispatch(Op::Activate, &|| false)?;
+                activation.activate()?;
                 Ok(())
             })?;
         }

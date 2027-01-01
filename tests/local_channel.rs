@@ -185,6 +185,55 @@ fn host(setup: impl FnOnce(&mut KernelBuilder)) -> (Kernel, ServiceHandle<Store>
     let s = k.service::<Store>("app").unwrap();
     (k, s)
 }
+#[cfg(feature = "ctx")]
+#[test]
+fn cancelling_an_owner_call_preserves_the_credit_until_the_last_external_exit() {
+    let (_k, service) = host(|_| {});
+    let load = || service.load().unwrap().unwrap();
+    let mut cx = Context::from_waker(Waker::noop());
+    let mut other = Box::pin(service.call_async(|_, _| Box::pin(pending::<()>())));
+    assert!(other.as_mut().poll(&mut cx).is_pending());
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut current = Box::pin(service.call_async(move |_, ctx| {
+        let (lease, _) = ctx.invocation_edits().unwrap();
+        let borrowed = lease.isolate_keys(&[]).hold_execution().unwrap();
+        tx.send((ctx.hold_execution().unwrap(), borrowed)).unwrap();
+        Box::pin(pending::<()>())
+    }));
+    assert!(current.as_mut().poll(&mut cx).is_pending());
+    let (owner, borrowed) = rx.recv_timeout(Duration::from_secs(1)).unwrap();
+    drop(current);
+    assert_eq!(load().running, 2);
+    let mut next = Box::pin(service.call_async(|_, _| Box::pin(async { 77 })));
+    let flag = Arc::new(Flag(AtomicBool::new(false)));
+    let waker = Waker::from(flag.clone());
+    let mut wake = Context::from_waker(&waker);
+    assert!(next.as_mut().poll(&mut wake).is_pending());
+    assert_eq!(load().queued, 1);
+    drop(owner);
+    assert!(!flag.0.load(Ordering::Acquire));
+    assert_eq!((load().running, load().queued), (2, 1));
+    std::thread::spawn(move || drop(borrowed)).join().unwrap();
+    assert!(flag.0.load(Ordering::Acquire));
+    assert_eq!(next.as_mut().poll(&mut wake), Poll::Ready(Ok(77)));
+    drop(other);
+    assert_eq!(
+        (load().running, load().pending(), load().queued_bytes),
+        (0, 0, 0)
+    );
+
+    // If the worker finishes first, only the original caller can release.
+    assert_eq!(
+        service.call(|_, ctx| {
+            drop(ctx.hold_execution().unwrap());
+            load().running
+        }),
+        Ok(1)
+    );
+    assert_eq!(load().running, 0);
+}
+
 #[test]
 fn a_transfer_excludes_native_entry_until_the_worker_drains() {
     let (k, s) = host(|_| {});
@@ -350,6 +399,54 @@ fn striped_host() -> (Kernel, ServiceHandle<Store>) {
     k.set_target("app", Target::from_ids(&["cache"])).unwrap();
     let h = k.service::<Store>("app").unwrap();
     (k, h)
+}
+
+#[cfg(feature = "ctx")]
+#[test]
+fn simultaneous_exit_and_cancellation_return_one_stripe_and_allow_delegation() {
+    use std::sync::mpsc;
+
+    let (_k, store) = striped_host();
+    let load = || store.load().unwrap().unwrap();
+    let unused = store
+        .call(|_, ctx| {
+            let (_lender, edits) = ctx.invocation_edits().unwrap();
+            edits
+        })
+        .unwrap();
+    assert!(unused.task_scope(None).is_err());
+    assert_eq!(load().running, 0);
+
+    let (send, owner) = mpsc::channel();
+    let (go, start) = mpsc::channel();
+    let (done, exited) = mpsc::channel();
+    let timeout = Duration::from_secs(5);
+    let rounds = 64;
+    std::thread::scope(|threads| {
+        threads.spawn(move || {
+            for _ in 0..rounds {
+                let hold = owner.recv_timeout(timeout).unwrap();
+                start.recv_timeout(timeout).unwrap();
+                drop(hold);
+                done.send(()).unwrap();
+            }
+        });
+        let mut cx = Context::from_waker(Waker::noop());
+        for _ in 0..rounds {
+            let mut task = Box::pin(store.call_async(|_, ctx| {
+                send.send(ctx.hold_execution().unwrap()).unwrap();
+                Box::pin(pending::<()>())
+            }));
+            assert!(task.as_mut().poll(&mut cx).is_pending());
+            assert_eq!(load().running, 1);
+            go.send(()).unwrap();
+            drop(task);
+            exited.recv_timeout(timeout).unwrap();
+            assert_eq!((load().running, load().pending()), (0, 0));
+        }
+    });
+    assert_eq!(load().admitted, rounds + 1);
+    assert!(store.delegate_local().is_ok());
 }
 
 #[test]

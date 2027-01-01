@@ -139,7 +139,7 @@ struct Timers {
     state: Mutex<State>,
     epoch: Instant,
     // No live timer has a deadline strictly before this tick. Only the
-    // driver and arm() write this hint, both under the timer lock.
+    // driver and register() write this hint, both under the timer lock.
     drained_before: AtomicU64,
 }
 
@@ -162,6 +162,61 @@ pub(crate) struct Clock(Arc<Timers>);
 pub(super) struct Alarm {
     clock: Clock,
     key: Key,
+}
+
+// One observer per scheduled operation. Keep it outside the queue and
+// permit so handoff, quota retries and a timeout during execution cannot
+// lose or double count an expiry. The timer thread never owns this borrow.
+struct Budget<'a, 'c> {
+    clock: &'c Clock,
+    end: Option<Instant>,
+    pool: Option<(&'a super::ServicePool, &'a super::WaitCharge)>,
+    // The clock and immutable deadline are already pinned by this budget.
+    // A suspended call only needs the unique ticket and waker identity.
+    alarm: Option<(u64, Waker)>,
+}
+
+impl Budget<'_, '_> {
+    fn watch(&mut self, at: Instant, waker: &Waker) -> Result<(), ScheduleError> {
+        if self
+            .alarm
+            .as_ref()
+            .is_some_and(|(_, old)| old.will_wake(waker))
+        {
+            return Ok(());
+        }
+        let task = waker.clone();
+        let ticket = self.clock.register(at, waker.clone())?;
+        if let Some((old, _task)) = self.alarm.replace((ticket, task)) {
+            self.clock.0.cancel(&(at, old));
+        }
+        Ok(())
+    }
+
+    fn finish(&mut self, expired: bool) {
+        if let Some((pool, wait)) = self.pool.take() {
+            if expired {
+                pool.record_expiry();
+            } else if wait.pending() {
+                pool.record_wait_cancellation();
+            }
+        }
+        if let Some((ticket, _task)) = self.alarm.take() {
+            self.clock
+                .0
+                .cancel(&(self.end.expect("armed deadline"), ticket));
+        }
+    }
+}
+
+impl Drop for Budget<'_, '_> {
+    fn drop(&mut self) {
+        // A parent may drop a suspended child after their common deadline
+        // without ever polling the child again.
+        if self.pool.is_some() || self.alarm.is_some() {
+            self.finish(self.pool.is_some() && self.end.is_some_and(|at| Instant::now() >= at));
+        }
+    }
 }
 
 impl Clock {
@@ -214,6 +269,14 @@ impl Clock {
     }
 
     pub(super) fn arm(&self, deadline: Instant, waker: Waker) -> Result<Alarm, ScheduleError> {
+        let ticket = self.register(deadline, waker)?;
+        Ok(Alarm {
+            clock: self.clone(),
+            key: (deadline, ticket),
+        })
+    }
+
+    fn register(&self, deadline: Instant, waker: Waker) -> Result<u64, ScheduleError> {
         let mut s = self.0.state.lock().expect("deadline clock");
         s.next = s
             .next
@@ -238,10 +301,7 @@ impl Clock {
         if s.timers.insert(key, waker) {
             self.0.changed.notify_one();
         }
-        Ok(Alarm {
-            clock: self.clone(),
-            key,
-        })
+        Ok(key.1)
     }
 
     /// Caller pins non-Unpin work at its final location. Keep one copy
@@ -249,30 +309,47 @@ impl Clock {
     pub(crate) fn until<R, E: From<ScheduleError>>(
         &self,
         deadline: Option<Instant>,
+        run: impl Future<Output = Result<R, E>> + Unpin,
+    ) -> impl Future<Output = Result<R, E>> {
+        self.until_service(deadline, None, run)
+    }
+
+    pub(crate) fn until_service<'p, R, E: From<ScheduleError>>(
+        &self,
+        deadline: Option<Instant>,
+        pool: Option<(&'p super::ServicePool, &'p super::WaitCharge)>,
         mut run: impl Future<Output = Result<R, E>> + Unpin,
     ) -> impl Future<Output = Result<R, E>> {
-        let mut alarm: Option<(Alarm, Waker)> = None;
+        let mut budget = Budget {
+            clock: self,
+            end: deadline,
+            pool: deadline.and(pool),
+            alarm: None,
+        };
         poll_fn(move |cx| {
             let mut run = std::pin::Pin::new(&mut run);
-            let Some(deadline) = deadline else {
+            let Some(deadline) = budget.end else {
                 return run.poll(cx);
             };
             if Instant::now() >= deadline {
+                budget.finish(true);
                 return Poll::Ready(Err(ScheduleError::DeadlineExceeded.into()));
             }
             // Ready calls can check their deadline at both boundaries and
             // need no clock entry or timer thread. A pending call always
             // arms the deadline before returning control to its executor.
             let result = run.as_mut().poll(cx);
-            if Instant::now() >= deadline {
-                return Poll::Ready(Err(ScheduleError::DeadlineExceeded.into()));
-            }
-            if result.is_pending()
-                && alarm
-                    .as_ref()
-                    .is_none_or(|(_, waker)| !waker.will_wake(cx.waker()))
-            {
-                alarm = Some((self.arm(deadline, cx.waker().clone())?, cx.waker().clone()));
+            let expired = Instant::now() >= deadline;
+            if result.is_ready() || expired {
+                // A completed future can outlive its last poll. Disarm before
+                // reporting Ready, including when completion loses the tie.
+                budget.finish(expired);
+                if expired {
+                    return Poll::Ready(Err(ScheduleError::DeadlineExceeded.into()));
+                }
+            } else if let Err(error) = budget.watch(deadline, cx.waker()) {
+                budget.finish(false);
+                return Poll::Ready(Err(error.into()));
             }
             result
         })
@@ -281,21 +358,24 @@ impl Clock {
 
 impl Drop for Alarm {
     fn drop(&mut self) {
-        let timers = &self.clock.0;
-        if timers.tick(self.key.0) < timers.drained_before.load(Relaxed) {
-            return;
-        }
-        let mut state = timers.state.lock().expect("deadline clock");
-        let waker = state.timers.remove(&self.key);
-        if waker.is_some() && state.timers.is_empty() {
-            timers.changed.notify_one();
-        }
-        drop(state);
-        drop(waker);
+        self.clock.0.cancel(&self.key);
     }
 }
 
 impl Timers {
+    fn cancel(&self, key: &Key) {
+        if self.tick(key.0) < self.drained_before.load(Relaxed) {
+            return;
+        }
+        let mut state = self.state.lock().expect("deadline clock");
+        let waker = state.timers.remove(key);
+        if waker.is_some() && state.timers.is_empty() {
+            self.changed.notify_one();
+        }
+        drop(state);
+        drop(waker);
+    }
+
     // Equal ticks, including times before the epoch and saturation, always
     // fall back to the exact (Instant, ticket) lookup when cancelling.
     fn tick(&self, at: Instant) -> u64 {
@@ -477,4 +557,208 @@ fn an_alarm_armed_after_its_deadline_can_still_be_cancelled() {
     }
     drop((second, future));
     assert!(clock.0.state.lock().unwrap().timers.is_empty());
+}
+
+#[cfg(test)]
+#[test]
+fn ready_releases_a_deadline_even_if_the_caller_retains_the_future() {
+    use std::task::{Context, Wake};
+    struct Check(Clock);
+    impl Wake for Check {
+        fn wake(self: Arc<Self>) {
+            panic!("cancelled alarm must never fire");
+        }
+    }
+    impl Drop for Check {
+        fn drop(&mut self) {
+            assert!(
+                self.0.0.state.try_lock().is_ok(),
+                "waker dropped under lock"
+            );
+        }
+    }
+    let clock = Clock::default();
+    // No driver. The deadline cannot expire while inspecting the queue.
+    clock.0.state.lock().unwrap().active = true;
+    let end = Instant::now() + Duration::from_secs(60);
+    let mut turns = [
+        Poll::Pending,
+        Poll::Pending,
+        Poll::Ready(Ok::<_, ScheduleError>(())),
+    ]
+    .into_iter();
+    let operation = poll_fn(move |_| turns.next().unwrap());
+    let mut run = Box::pin(clock.until(Some(end), operation));
+    for _ in 0..2 {
+        let waker = Waker::from(Arc::new(Check(clock.clone())));
+        assert!(
+            run.as_mut()
+                .poll(&mut Context::from_waker(&waker))
+                .is_pending()
+        );
+        assert!(clock.0.state.lock().unwrap().timers.first().is_some());
+    }
+    assert_eq!(
+        run.as_mut().poll(&mut Context::from_waker(Waker::noop())),
+        Poll::Ready(Ok(()))
+    );
+    assert!(clock.0.state.lock().unwrap().timers.is_empty());
+    drop(run);
+}
+
+#[cfg(test)]
+#[test]
+fn a_deadline_wake_can_reenter_and_cancel_another_ticket() {
+    use std::{sync::mpsc, task::Wake};
+    struct Reenter(Clock, mpsc::Sender<()>);
+    impl Wake for Reenter {
+        fn wake(self: Arc<Self>) {
+            let later = Instant::now() + Duration::from_secs(60);
+            let ticket = self.0.arm(later, Waker::noop().clone()).unwrap();
+            drop(ticket);
+            self.1.send(()).unwrap();
+        }
+    }
+    let clock = Clock::default();
+    let (tx, rx) = mpsc::channel();
+    let waker = Waker::from(Arc::new(Reenter(clock.clone(), tx)));
+    let ticket = clock.arm(Instant::now(), waker).unwrap();
+    rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    drop(ticket);
+    assert!(clock.0.state.lock().unwrap().timers.is_empty());
+}
+
+#[cfg(test)]
+fn notification() -> (Waker, std::sync::mpsc::Receiver<()>) {
+    use std::sync::mpsc;
+    use std::task::Wake;
+
+    struct Tick(mpsc::Sender<()>);
+    impl Wake for Tick {
+        fn wake(self: Arc<Self>) {
+            self.0.send(()).unwrap();
+        }
+    }
+
+    let (tx, rx) = mpsc::channel();
+    (Waker::from(Arc::new(Tick(tx))), rx)
+}
+
+#[cfg(test)]
+#[test]
+fn a_borrowed_deadline_keeps_one_ticket_until_migration_or_drop() {
+    use std::{sync::mpsc::TryRecvError, task::Context};
+    let clock = Clock::default();
+    // Freeze the driver. Only registrations can affect the queue.
+    clock.0.state.lock().unwrap().active = true;
+    let end = Instant::now() + Duration::from_secs(60);
+    let pending = std::future::pending::<Result<(), ScheduleError>>();
+    let mut run = Box::pin(clock.until(Some(end), pending));
+    let key = || clock.0.state.lock().unwrap().timers.first().unwrap();
+    let (old, stale) = notification();
+    let (new, current) = notification();
+    let mut poll = |waker: &Waker| run.as_mut().poll(&mut Context::from_waker(waker));
+    assert!(poll(&old).is_pending());
+    let first = key();
+    assert_eq!(first.0, end);
+    assert!(poll(&old).is_pending());
+    assert_eq!(key(), first);
+    assert!(poll(&new).is_pending());
+    let moved = key();
+    assert_eq!(moved.0, end);
+    assert_ne!(moved.1, first.1);
+    assert_eq!(Arc::strong_count(&clock.0), 1);
+    drop((old, new));
+    assert_eq!(stale.try_recv(), Err(TryRecvError::Disconnected));
+    assert_eq!(current.try_recv(), Err(TryRecvError::Empty));
+    drop(run);
+    assert_eq!(current.try_recv(), Err(TryRecvError::Disconnected));
+    assert!(clock.0.state.lock().unwrap().timers.is_empty());
+}
+
+#[cfg(test)]
+#[test]
+fn timer_registration_failure_never_turns_into_an_expiry_after_ready() {
+    use std::task::Context;
+
+    let clock = Clock::default();
+    let pool = super::ServicePool::new(super::ServiceSchedule::default());
+    let end = Instant::now() + Duration::from_millis(150);
+    let (tick, fired) = notification();
+    let witness = clock.arm(end, tick).unwrap();
+    let first = super::WaitCharge::default();
+    let moved = super::WaitCharge::default();
+    let pending = || std::future::pending::<Result<(), ScheduleError>>();
+    let mut new = Box::pin(clock.until_service(Some(end), Some((&pool, &first)), pending()));
+    let mut armed = Box::pin(clock.until_service(Some(end), Some((&pool, &moved)), pending()));
+    let (old, stale) = notification();
+    assert!(
+        armed
+            .as_mut()
+            .poll(&mut Context::from_waker(&old))
+            .is_pending()
+    );
+    // Both first registration and migration fail while the driver stays live.
+    clock.0.state.lock().unwrap().next = u64::MAX;
+    let mut cx = Context::from_waker(Waker::noop());
+    for request in [&mut new, &mut armed] {
+        assert_eq!(
+            request.as_mut().poll(&mut cx),
+            Poll::Ready(Err(ScheduleError::ExecutorUnavailable))
+        );
+    }
+    drop(old);
+    assert_eq!(
+        stale.try_recv(),
+        Err(std::sync::mpsc::TryRecvError::Disconnected)
+    );
+    fired.recv_timeout(Duration::from_secs(5)).unwrap();
+    drop((new, armed, witness));
+    assert_eq!(pool.load().expired, 0);
+    assert!(clock.0.state.lock().unwrap().timers.is_empty());
+}
+
+#[cfg(test)]
+#[test]
+fn delayed_unlink_cannot_erase_an_already_cancelled_wait() {
+    use std::task::Context;
+
+    let clock = Clock::default();
+    let pool = super::ServicePool::new(super::ServiceSchedule {
+        backpressure: true,
+        ..Default::default()
+    });
+    let busy = pool.try_enter().unwrap();
+    let wait = super::WaitCharge::default();
+    let end = Instant::now() + Duration::from_millis(150);
+    let (tick, rx) = notification();
+    let witness = clock.arm(end, tick).unwrap();
+    let mut work = Box::pin(async {
+        let scope = super::ChannelScope {
+            name: "app",
+            grant: None,
+        };
+        let options = super::CallOptions::default().with_deadline(end);
+        let _permit = pool
+            .enter(scope, "caller", options, None, &wait, || Ok(()))
+            .await?;
+        Ok::<(), crate::CallError>(())
+    });
+    let mut request = Box::pin(clock.until_service(Some(end), Some((&pool, &wait)), work.as_mut()));
+    assert!(
+        request
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+            .is_pending()
+    );
+    assert_eq!(pool.load().pending(), 1);
+    // As in ServiceHandle, the clock borrows a pinned operation. Its
+    // cancellation precedes dropping the queue node. Delay the latter.
+    drop(request);
+    assert!(Instant::now() < end);
+    rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    drop((work, witness, busy));
+    let load = pool.load();
+    assert_eq!((load.running, load.pending(), load.queued_bytes), (0, 0, 0));
+    assert_eq!((load.cancelled, load.expired), (1, 0));
 }

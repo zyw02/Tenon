@@ -1915,6 +1915,45 @@ async unsafe fn open_host(directory: &amp;Path) -&gt; Result&lt;Host&gt; {
 <p>失败时用 <code>downcast_ref::&lt;plugin_host::PublishedLoadError&gt;()</code> 判断是否已发布。<code>RejectedUpdate</code> 表示本次请求未发布。两者的 <code>details</code> 都可按<a href="#handbook-runtime--热更新回执和重试">热更新回执和重试</a>读取，<code>source()</code> 保留最初的错误。过期计划和需要重启的配置仍分别返回 <code>StalePlan</code> 和 <code>RestartRequired</code>。只有拿到宿主回执才能确认提交结果，取消等待后用 <code>host.inspect(id)?</code> 和 <code>host.observed_revision()</code> 分别核对选择和当前作用域修订号。</p>
 <p><strong>并发查询。</strong> <code>Host::diagnostics</code> 和 <code>Host::explain</code> 都借用 <code>&amp;self</code>，同步返回。<code>explain</code> 尝试共享安装锁，锁忙时跳过文件比较。文件 I/O、加载器和队列锁仍可能耗时。异步宿主应给这些同步查询安排有界执行资源，避免持有装配写锁等待读取。一次查询使用同一份宿主选择和内核快照。不要按装配版本号长期缓存，原地换版、回收结果、队列负载和磁盘配置都可能独立变化。</p>
 <p><strong>换版要求。</strong> 逐次等待装载、移除和停机操作完成。新版本初始化失败时，原版本继续提供服务。若新版本已经发布，旧版本清理报错，先通过 <code>host.diagnostics()</code> 核对当前选择和隔离记录，再决定如何恢复。不要强制卸载仍有调用或任务的动态库。</p>
+<h4 id="handbook-host--调用和回收的时限">调用和回收的时限</h4>
+<p>下表列出标准宿主的默认值。各阶段单独计时，整条管理命令可能经历多个阶段。Profile 的 <code>scheduling.timeoutMs</code> 只限制服务调用。</p>
+<div class="table-wrap" tabindex="0"><table>
+<thead>
+<tr>
+<th>阶段</th>
+<th>默认预算与起算点</th>
+<th>到期后的处理</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>Host::call</code>、控制台业务调用和示例命令</td>
+<td>首次轮询业务入口起 5 秒，进入服务前就确定截止时刻</td>
+<td>宿主返回 <code>HostTimeout</code>，阶段为 <code>TimeoutStage::Call</code>。更早到期的服务保留自己的调度错误。操作可能已有副作用，不能自动重放</td>
+</tr>
+<tr>
+<td>动态库启动</td>
+<td>每个镜像交给执行线程或共享执行器后，等待启动答复 5 秒。打开文件、校验制品等同步准备另计</td>
+<td>候选启动失败，开始单独清理。启动通道断开保留独立错误</td>
+</tr>
+<tr>
+<td>存量文本工具激活后台作业</td>
+<td>发起激活时起 5 秒，包括发往执行线程的等待</td>
+<td>报告激活失败。执行线程在派发每个作业前复查截止时刻，跳过已过期的作业。已派发的作业可能已有副作用</td>
+</tr>
+<tr>
+<td>动态库退出与卸载</td>
+<td>关闭入口后起算，共用 5 秒，等待退出后仅用剩余时间确认关闭</td>
+<td>无法确认就隔离，保留镜像及额度。迟到的成功回执不能重新授权</td>
+</tr>
+<tr>
+<td>宿主等待旧版本回收</td>
+<td>每次进入收集器起 5 秒，等在途工作、逐轮取回回执和复查共用同一个截止时刻</td>
+<td><code>TimeoutStage::Retirement</code> 表示未能在时限内确认回收。以发布回执和当前选择为准，不能据此推断旧版仍生效</td>
+</tr>
+</tbody>
+</table></div>
+<p>调用和回收同时出错时，<code>CallCleanupError</code> 的 <code>call</code> 和 <code>cleanup</code> 保留两份原因。热更新先检查外层 <code>PublishedLoadError</code>，再从错误链读取 <code>HostTimeout</code> 的 <code>stage</code> 和 <code>budget</code>。远端结果未知或传输断开时先核对业务结果。同步执行的原生代码无法被计时器强制中止，需等实际退出才能释放执行资源。</p>
 <h3 id="handbook-host--内置-rust-插件">内置 Rust 插件</h3>
 <p>内置插件的注册与启动分为两个阶段。构建内核前，宿主通过 <code>register</code> 注册每个插件的声明 <code>Manifest</code> 和入口函数 <code>apply</code>。构建内核后，宿主通过 <code>prepare</code> 指定作用域和要启用的插件 ID，再调用 <code>commit</code> 使配置生效。未选用的插件不会随宿主启动。</p>
 <div class="table-wrap" tabindex="0"><table>
@@ -2007,6 +2046,7 @@ kernel.commit(candidate)?;
 <p><strong>宿主如何接纳新契约。</strong> 示例宿主先核验制品，在 <code>contracts.staged()</code> 生成的候选目录中解析声明，注册工厂并提交装配。提交成功后才采用候选目录。自定义宿主应串行提交目录变更，注册成功但提交失败时还需撤销新增的工厂。直接在正式目录上执行 <code>resolve</code> 会登记契约，适合已经批准的声明。</p>
 <p><strong>宿主如何更新插件。</strong> 调用 <code>deployment.replace_or_select(image).await?</code>。返回 <code>Replacement::Applied(changed)</code> 时，服务更新已经结束。返回 <code>Replacement::Target(next)</code> 时，保留其他插件的选择，用 <code>next.selection()</code> 替换目标插件并提交完整 <code>Target</code>。提交成功后保存 <code>next</code>。如果新版新增局部插件或清理动作，<code>next</code> 可能已经完成初始化，重新调用 <code>select</code> 会重复初始化。</p>
 <p><strong>宿主如何调用新服务。</strong> 使用强类型客户端调用 <code>ctx.echo().send(...)</code> 时，需要在编译时引用 <code>Echo</code>。通用管理入口可以使用 <code>contracts.services(&amp;kernel, scope)</code> 查看已就绪的增量服务，再通过 <code>contracts.call(&amp;kernel, scope, key, method, payload).await</code> 调用，无需引入业务契约。</p>
+<p>自建宿主可用 <code>contracts.call_with(&amp;kernel, scope, key, method, payload, options)</code> 传入 <code>CallOptions::with_deadline</code> 设置的绝对上界。原有 <code>contracts.call</code> 继续使用默认调用选项。两者都执行服务自身的调度预算。</p>
 <p><strong>插件如何获得发现权限。</strong> 动态库默认可发现当前作用域内可见的增量服务，profile 的 <code>discover</code> 可进一步限制范围。<code>kernel</code> 将授权和安装时读取的契约传给 <code>Contracts::resolve_with_discovery</code>，同时支持 <code>ctx.get("example.echo")?</code> 和 <code>ctx.get(EchoService)?</code>。内置模式下，宿主可以在登记入口前对调用方的声明设置相同授权。下面的 <code>browser</code> 使用<a href="#handbook-runtime--通用调用方源码">通用调用方源码</a>。</p>
 <p>新版 <code>kernel install</code> 会保存动态库的契约。在 <code>profile.json</code> 中省略 <code>discover</code>，新安装的插件可以发现当前作用域内可见的增量服务。旧批准记录没有 <code>contracts</code> 字段时，省略 <code>discover</code> 仍关闭发现。旧版 <code>cordis.json</code> 省略该项以及仅有 <code>allowed-plugins.json</code> 时也保持关闭。</p>
 <p>对没有 <code>contracts</code> 字段的旧记录，显式的 <code>discover</code> 列表只允许按名查询。比如，允许访问 <code>example.echo</code> 后，可以调用 <code>ctx.get("example.echo")?</code>。仅仅把 <code>EchoService</code> 编译进动态库并不会给旧插件新增强类型绑定。要用 <code>ctx.get(EchoService)?</code> 按需获取服务，先用当前 <code>kernel check</code> 核验原包。若原包通过检查并包含该契约，重新 <code>install</code>、撤下并加载实例即可。缺少契约或 ABI 不匹配时，须用目标 SDK 重新构建并审核制品。</p>
@@ -10013,7 +10053,9 @@ pub fn apply(ctx: &amp;mut Ctx&lt;'_, Setup&gt;) -&gt; StartResult {
 </ol>
 <p>进程内动态库之间的异步调用遵循相同规则。一个插件发起多次调用时，宿主可以同时推进多个请求。等待跨越插件边界时，发送耗时计入接收服务的调用时限。</p>
 <h3 id="channels--4-排队取消与重试">4. 排队、取消与重试</h3>
-<p><strong>受管异步调用遇到暂时满载时，继续等待原请求即可。</strong> 不需要捕获 <code>busy</code> 后循环重试。等待中的调用被取消或超时后，底座撤销等待并回收名额。已开始的调用需等处理器完成或确认停止后才能释放执行资源。</p>
+<p>同一进程内使用单调时钟的绝对截止时刻。服务在进入本次准入流程时，把自身 <code>timeoutMs</code> 与上游剩余时间取较小值。受信任的进程内转交若携带发送时刻，服务从较早的发送时刻计时。没有适用时限时，不登记请求计时器。每次转交只会收紧已有时限，新的调用视图不会改变兄弟调用。</p>
+<p>例如，父调用还剩 40 毫秒，子服务允许 60 毫秒。等待名额和配额用了 25 毫秒，执行最多还剩 15 毫秒。完成时刻等于截止时刻也算过期。计时器只负责唤醒，执行器恢复时会重新检查时间。跨进程调用遵循<a href="#protocol">通信协议</a>的时间和结果确认约定。</p>
+<p><strong>受管异步调用遇到暂时满载时，继续等待原请求即可。</strong> 不需要捕获 <code>busy</code> 后循环重试。等待中的调用被取消或超时后，底座撤销等待并回收名额。已开始的调用需等处理器完成或确认停止后才能释放执行资源。若动态库在独立线程执行，调用方超时后仍可能看到服务占用名额。线程退出本次调用并销毁对应的 Future 后才会归还名额。</p>
 <p>内置同步方法、<code>emit</code>、<code>bail</code> 和同步 <code>waterfall</code> 需立即返回，名额用尽时可返回 <code>busy</code>。动态库的跨插件服务代理始终使用 <code>.await</code>，即使服务端用 <code>fn</code> 实现该方法。宿主显式选择 <code>service_backpressure(false)</code> 时，异步服务也可返回 <code>busy</code> 或 <code>queue_full</code>。跨进程传输和有限任务池分别执行各自的容量规则。</p>
 <p>如果嵌套调用需要等自己释放名额，或底座检测到循环等待，调用会返回 <code>would_deadlock</code>。插件自建的锁和外部系统不在检测范围内。应为可能无限等待的操作设置截止时间。</p>
 <p><strong>资源边界</strong>　底座不会为每个等待请求新建线程或复制整份请求。每个等待中的调用仍需要参数、Future 和调度记录。入口应按下游处理速度读取请求，避免在上游无限创建任务。底座无法限制插件私自创建的线程或直接分配的内存。</p>
@@ -10045,7 +10087,7 @@ pub fn apply(ctx: &amp;mut Ctx&lt;'_, Setup&gt;) -&gt; StartResult {
 </tr>
 <tr>
 <td><code>admitted</code>、<code>rejected</code>、<code>cancelled</code>、<code>expired</code></td>
-<td>名额分配、拒绝、取消及超时计数。一次调用可能多次申请名额，业务完成数需按实际返回结果统计</td>
+<td>名额分配、拒绝、取消及超时计数。单次受管异步操作跨队列、配额重试和执行最多记一次过期。异步服务的排队取消统计到领取名额为止，含已预留但未领取的名额。取消与到期按操作结束时刻判定，稍后清理队列不会重新计数。不同服务或独立任务分别计量。一次调用可能多次申请名额，业务完成数需按实际返回结果统计</td>
 </tr>
 </tbody>
 </table></div>

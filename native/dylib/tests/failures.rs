@@ -37,7 +37,18 @@ fn delayed_exit(id: &'static str, flag: &str, entered: &str, release: &str) {
     let img = lab.build("traced.rs", id);
     let dir = img.parent().unwrap();
     mark(dir, flag);
-    let h = Host::new(BUDGET, 2, Duration::from_millis(300)).unwrap();
+    use plugin_dylib_host::{ImageStage, ImageTimeout, ImageTimeouts};
+    let budget = Duration::from_millis(300);
+    let h = Host::new_with_timeouts(
+        BUDGET,
+        2,
+        ImageTimeouts {
+            startup: WAIT,
+            activation: WAIT,
+            retirement: budget,
+        },
+    )
+    .unwrap();
     let mut b = KernelBuilder::new();
     h.register(&mut b, id, true).unwrap();
     let k = b.build();
@@ -46,6 +57,13 @@ fn delayed_exit(id: &'static str, flag: &str, entered: &str, release: &str) {
     let inode = h.report().live[0].inode.unwrap();
     withdraw(&k);
     watch(dir, entered);
+    assert_eq!(
+        h.retirement_timeout(h.report().live[0].serial),
+        Some(ImageTimeout {
+            stage: ImageStage::Join,
+            budget
+        })
+    );
     assert!(quarantined(&h).contains("join timeout"));
     assert!(mapped(inode));
     if flag == "delay-tls" {

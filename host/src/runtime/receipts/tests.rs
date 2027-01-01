@@ -270,6 +270,11 @@ async fn old_call_outlives_the_receipt_and_can_drain_after_the_wait_budget() -> 
     let change = runtime.commit(Default::default(), true).await;
     let error = change.finish(&runtime, "remove", "slow", &[]).unwrap_err();
     let d = &error.downcast_ref::<PublishedLoadError>().unwrap().details;
+    let cause = error.source().unwrap();
+    let timeout = cause.downcast_ref::<crate::HostTimeout>().unwrap();
+    assert_eq!(timeout.stage, crate::TimeoutStage::Retirement);
+    assert_eq!(timeout.budget, std::time::Duration::from_secs(5));
+    assert!(cause.source().unwrap().is::<tokio::time::error::Elapsed>());
     assert_eq!(d["publication"], "completed");
     assert_eq!(d["retirement"], "pending");
     assert_eq!(d["stage"], "retirement");

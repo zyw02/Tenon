@@ -181,6 +181,20 @@ impl super::Contracts {
         method: &str,
         payload: Value,
     ) -> Result<Value> {
+        self.call_with(kernel, scope, key, method, payload, CallOptions::default())
+            .await
+    }
+
+    /// Trusted ingress carrying the host's absolute deadline and charge.
+    pub async fn call_with(
+        &self,
+        kernel: &Kernel,
+        scope: &str,
+        key: &str,
+        method: &str,
+        payload: Value,
+        options: CallOptions,
+    ) -> Result<Value> {
         let entry = self
             .2
             .as_ref()
@@ -197,7 +211,7 @@ impl super::Contracts {
             .service_named::<IncrementalServiceService>(scope, entry.name)
             .ok_or("service unavailable")?;
         entry.method(method, &payload)?;
-        let options = CallOptions::default().with_payload_bytes(request_charge(method, &payload)?);
+        let options = options.at_least_bytes(request_charge(method, &payload)?);
         IncrementalServiceService::bind_with(&handle, options)
             .request(method.to_owned(), payload)
             .await

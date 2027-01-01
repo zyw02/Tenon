@@ -66,7 +66,9 @@ fn setup(joint: bool) -> (Kernel, ExecutionLanes, [Handle; 4]) {
 fn poll<T: Future + ?Sized>(f: &mut Pin<Box<T>>) -> Poll<T::Output> {
     f.as_mut().poll(&mut Context::from_waker(Waker::noop()))
 }
-fn hold(h: &Handle) -> Pin<Box<impl Future<Output = Result<(), CallError>> + '_>> {
+// A scoped thread may drop this suspended call. Check Send at the
+// point of construction, independently of the thread's closure type.
+fn hold(h: &Handle) -> Pin<Box<impl Future<Output = Result<(), CallError>> + Send + '_>> {
     let mut p = Box::pin(h.call_async(|_, _| Box::pin(pending())));
     assert!(poll(&mut p).is_pending());
     p

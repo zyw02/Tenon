@@ -45,11 +45,7 @@ pub(super) fn derive<'c>(
         })
         .transpose()?;
     if let Some(at) = options.deadline {
-        view = Some(
-            view.as_ref()
-                .unwrap_or(ctx)
-                .with_timeout(at.saturating_duration_since(Instant::now())),
-        );
+        view = Some(view.as_ref().unwrap_or(ctx).with_deadline(at));
     }
     if let Some(bytes) = options.bytes {
         view = Some(view.as_ref().unwrap_or(ctx).with_payload_floor(bytes));
@@ -67,4 +63,51 @@ pub(super) fn wait(
 ) -> impl Future<Output = plugin_abi::StartResult> {
     use futures_util::TryFutureExt;
     Ctx::wait_until(ctx, until, deadline).map_err(|e| e.to_string())
+}
+
+#[test]
+fn image_options_keep_the_exact_parent_or_child_instant_even_after_expiry() {
+    use kernel::{CallOptions, KernelBuilder, Manifest, Service, ServiceId};
+    use std::time::Duration;
+
+    struct Port;
+    impl Service for Port {
+        const ID: ServiceId = ServiceId {
+            name: "test.due",
+            major: 1,
+        };
+        type Api = ();
+    }
+    let mut builder = KernelBuilder::new();
+    builder
+        .register(Manifest::new("test").provides::<Port>(0), |ctx| {
+            ctx.publish::<Port>(Box::new(()))
+        })
+        .unwrap();
+    let k = builder.build();
+    k.commit(k.prepare("app", &["test"]).unwrap()).unwrap();
+    let handle = k.service::<Port>("app").unwrap();
+    let now = Instant::now();
+    let parent = now + Duration::from_secs(60);
+    handle
+        .call_with(CallOptions::default().with_deadline(parent), |_, raw| {
+            let ctx = Ctx::from_invocation(raw);
+            for at in [
+                now,
+                parent - Duration::from_secs(1),
+                parent,
+                parent + Duration::from_secs(1),
+            ] {
+                let options = Options {
+                    deadline: Some(at),
+                    bytes: Some(3),
+                    ..Options::default()
+                };
+                let child = derive(&ctx, options, None).unwrap().unwrap();
+                assert_eq!(child.deadline(), Some(at.min(parent)));
+                assert_eq!(child.cancelled(), at == now);
+            }
+            assert_eq!(ctx.deadline(), Some(parent));
+        })
+        .unwrap();
 }

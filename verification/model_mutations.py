@@ -9,6 +9,14 @@ import tempfile
 from evidence import Report
 
 CASES = [
+    ("CallDeadline", r"/\ due' = due", r"/\ due' = NextDeadline(now)", "FixedBudget is violated"),
+    ("CallDeadline", r'phase = "reserved" /\ now < due', r'phase = "reserved" /\ now <= due', "SafeEntry is violated"),
+    ("CallDeadline", r'now < due /\ Finish("ok")', r'now <= due /\ Finish("ok")', "NoLateSuccess is violated"),
+    ("CallDeadline", r'outcome = "expired" THEN 1', r'outcome = "expired" THEN 2', "OneExpiry is violated"),
+    ("CallDeadline", "ticket' = FALSE", "ticket' = ticket", "NoStaleTicket is violated"),
+    ("CallDeadline", r"withdrawn' = withdrawn", r"withdrawn' = (withdrawn /\ now < due)", "OneWithdrawal is violated"),
+    ("CallDeadline", r"""permit' = (phase' \in {"return", "stopping"})""", "permit' = FALSE", "OwnsCredit is violated"),
+    ("CallDeadline", "WF_v(Exit)", "TRUE", "Temporal properties were violated"),
     ("AuthorityContinuity", "~up /\\ image = witness /\\ up' = TRUE", "~up /\\ up' = TRUE", "NoStaleAuthority is violated"),
     ("AuthorityContinuity", 'phase = "witnessed"\n    /\\ image\' = staged', 'phase \\in {"staged", "witnessed"}\n    /\\ image\' = staged', "NoStaleAuthority is violated"),
     ("DeadlineTransfer", "(now + receiver) - Skew", "(now + receiver)", "NeverExtends is violated"),
@@ -552,7 +560,7 @@ MODELS = (
     "EffectSlots", "CodeUpdate", "NativeUnload", "ImageBranches", "ImageImports",
     "ManagedControl", "SlotReplacement", "Scheduling", "ReplicaRouting", "JointAdmission", "TaskScope",
     "RequestChannel", "NativeAdmission", "CollectorHandoff", "ScopedFibers", "FiberControl",
-    "SerialWaits", "CapacityWaits", "SenderBackpressure",
+    "SerialWaits", "CapacityWaits", "SenderBackpressure", "CallDeadline",
 )
 JAR_SHA256 = "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88"
 

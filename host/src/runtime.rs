@@ -5,6 +5,7 @@ mod network;
 pub(crate) mod profile;
 pub(crate) mod receipts;
 mod rules;
+pub(crate) mod timeouts;
 pub(crate) mod updates;
 use dylib_loader::{
     Artifact, DylibLoader,
@@ -17,17 +18,17 @@ use plugin_sdk::{
 use profile::{GroupBinding, PluginSource, Profile, approved};
 use receipts::{Failures, Publication, UpdateReceipt, UpdateStage};
 use serde_json::Value;
+#[cfg(any(feature = "bridge", test))]
+use std::time::Duration;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
     },
-    time::Duration,
 };
 use updates::{Candidate, ImageVersion};
 
-const LIMIT: Duration = Duration::from_secs(5);
 #[derive(Clone)]
 struct Selected {
     version: ImageVersion,
@@ -80,8 +81,7 @@ impl ProfileAssembly {
         builder: &mut host::KernelBuilder,
         contracts: Contracts,
     ) -> Result<Self> {
-        let loader =
-            DylibLoader::new(64 * 1024 * 1024, 4, LIMIT)?.with_shared_runtime(1.try_into()?);
+        let loader = timeouts::loader()?;
         let profile = Profile::read(&source.directory, &source.profile)?;
         #[cfg(feature = "bridge")]
         if profile.bridge.is_some() {
@@ -245,6 +245,7 @@ impl std::ops::Deref for Engine {
 #[must_use = "call shutdown().await before shutting down the Tokio runtime"]
 pub struct Host {
     kernel: Engine,
+    timeouts: timeouts::Timeouts,
     loader: DylibLoader,
     contracts: Contracts,
     source: Option<PluginSource>,
@@ -321,6 +322,7 @@ impl Host {
     ) -> Self {
         Self {
             kernel,
+            timeouts: timeouts::Timeouts::default(),
             loader,
             contracts,
             source,
@@ -369,8 +371,7 @@ impl Host {
 
     async fn initialize(startup: HostStartup) -> Result<Self> {
         let contracts = Self::initial_contracts()?;
-        let loader =
-            DylibLoader::new(64 * 1024 * 1024, 4, LIMIT)?.with_shared_runtime(1.try_into()?);
+        let loader = timeouts::loader()?;
         let mut builder = host::builder();
         // Use the application's executor. Timers share the plugin's existing
         // limits and are cancelled along with its other tasks.
@@ -491,16 +492,17 @@ impl Host {
     /// Invoke a service as the trusted host, with the same timeout and
     /// retirement checks as the operator console. Plugin code uses its ctx.
     pub async fn call(&self, key: &str, method: &str, input: Value) -> Result<Value> {
-        let result = tokio::time::timeout(
-            LIMIT,
-            self.contracts
-                .call(&self.kernel, self.scope(), key, method, input),
-        )
-        .await;
+        let result = self
+            .timeouts
+            .call(|options| {
+                self.contracts
+                    .call_with(&self.kernel, self.scope(), key, method, input, options)
+            })
+            .await;
         if self.active.values().any(|v| v.owner.is_some()) {
-            self.collect().await?;
+            return timeouts::after_cleanup(result, self.collect().await);
         }
-        result?
+        result
     }
 
     // Shutdown and removal also cross the public async boundary. As with
@@ -550,7 +552,7 @@ impl Host {
     async fn collect_into(&self, failures: &mut Failures) {
         // A cancelled timer may still own the old image until the executor
         // polls it. Wait on the kernel notification, never spin or sleep.
-        let waited = tokio::time::timeout(LIMIT, async {
+        let work = async {
             let snapshot = self.kernel.registry(self.scope());
             if let Some(view) = &snapshot {
                 self.kernel.wait_retired_work(view).await?;
@@ -594,12 +596,12 @@ impl Host {
                 self.kernel.wait_reclaimed_at(view, revision).await?;
                 retired = self.kernel.collect_retired_async().await;
             }
-        })
-        .await;
+        };
+        let waited = self.timeouts.collect(work).await;
         match waited {
             Ok(Ok(())) => {}
             Ok(Err(error)) => failures.retirement(UpdateStage::Unknown, error),
-            Err(elapsed) => failures.retirement(UpdateStage::Pending, elapsed.into()),
+            Err(expired) => failures.retirement(UpdateStage::Pending, expired.into()),
         }
         // A peer collector can finish even before we take our first
         // snapshot. Its failure lives on the managed target, never in our

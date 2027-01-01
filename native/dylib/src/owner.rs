@@ -108,7 +108,7 @@ impl Root {
 pub(super) enum Op {
     Call(Request),
     After(Reply),
-    Activate,
+    Activate(crate::host::Activation),
     #[cfg(feature = "services")]
     Service(Box<crate::services::Delivery>),
     #[cfg(feature = "services")]
@@ -317,8 +317,11 @@ impl Registrations {
         }
         result
     }
-    fn activate(&mut self) -> Result<()> {
+    fn activate(&mut self, activation: crate::host::Activation) -> Result<()> {
         for task in self.staged.drain(..) {
+            // Once issued, a job may have effects. A late activation may
+            // neither start a queued job nor authorize the next one.
+            activation.check()?;
             let stop = Stop::new(self.stop.clone());
             let thread = thread::Builder::new()
                 .name("rust-plugin-job".into())
@@ -457,6 +460,7 @@ async fn run(
                 } else if let Some(table) = plugin.value.services() {
                     let crate::services::Delivery {
                         binding_hold,
+                        execution,
                         service,
                         implementation,
                         method,
@@ -464,6 +468,7 @@ async fn run(
                         mut path,
                         reply,
                     } = *delivery;
+                    let deadline = path.info.deadline;
                     path.cancellation = Some(cmd.cancelled.clone());
                     let mut fut = root.pin(
                         Kind::Future,
@@ -479,6 +484,13 @@ async fn run(
                         if cmd.cancelled.cancelled(cx) {
                             return Poll::Ready(Err("call cancelled".into()));
                         }
+                        // The caller may not have been scheduled to cancel
+                        // yet. Do not re-enter the image after its deadline.
+                        if deadline.is_some_and(|at| std::time::Instant::now() >= at) {
+                            return Poll::Ready(Err(
+                                kernel::ScheduleError::DeadlineExceeded.to_string()
+                            ));
+                        }
                         fut.value.as_mut().poll(cx)
                     })
                     .await;
@@ -486,13 +498,14 @@ async fn run(
                     // Cancellation of the waiting host future does not
                     // imply that an in-progress image poll has returned.
                     drop(binding_hold);
+                    drop(execution);
                     let _ = reply.send(answer);
                     Ok(None)
                 } else {
                     Err("expected a service plugin".into())
                 }
             }
-            Op::Activate => ctx.activate().map(|()| None),
+            Op::Activate(timer) => ctx.activate(timer).map(|()| None),
             Op::After(mut reply) => ctx
                 .hooks
                 .iter_mut()

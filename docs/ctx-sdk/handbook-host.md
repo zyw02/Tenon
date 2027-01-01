@@ -137,6 +137,20 @@ async unsafe fn open_host(directory: &Path) -> Result<Host> {
 
 **换版要求。** 逐次等待装载、移除和停机操作完成。新版本初始化失败时，原版本继续提供服务。若新版本已经发布，旧版本清理报错，先通过 `host.diagnostics()` 核对当前选择和隔离记录，再决定如何恢复。不要强制卸载仍有调用或任务的动态库。
 
+### 调用和回收的时限
+
+下表列出标准宿主的默认值。各阶段单独计时，整条管理命令可能经历多个阶段。Profile 的 `scheduling.timeoutMs` 只限制服务调用。
+
+| 阶段 | 默认预算与起算点 | 到期后的处理 |
+|---|---|---|
+| `Host::call`、控制台业务调用和示例命令 | 首次轮询业务入口起 5 秒，进入服务前就确定截止时刻 | 宿主返回 `HostTimeout`，阶段为 `TimeoutStage::Call`。更早到期的服务保留自己的调度错误。操作可能已有副作用，不能自动重放 |
+| 动态库启动 | 每个镜像交给执行线程或共享执行器后，等待启动答复 5 秒。打开文件、校验制品等同步准备另计 | 候选启动失败，开始单独清理。启动通道断开保留独立错误 |
+| 存量文本工具激活后台作业 | 发起激活时起 5 秒，包括发往执行线程的等待 | 报告激活失败。执行线程在派发每个作业前复查截止时刻，跳过已过期的作业。已派发的作业可能已有副作用 |
+| 动态库退出与卸载 | 关闭入口后起算，共用 5 秒，等待退出后仅用剩余时间确认关闭 | 无法确认就隔离，保留镜像及额度。迟到的成功回执不能重新授权 |
+| 宿主等待旧版本回收 | 每次进入收集器起 5 秒，等在途工作、逐轮取回回执和复查共用同一个截止时刻 | `TimeoutStage::Retirement` 表示未能在时限内确认回收。以发布回执和当前选择为准，不能据此推断旧版仍生效 |
+
+调用和回收同时出错时，`CallCleanupError` 的 `call` 和 `cleanup` 保留两份原因。热更新先检查外层 `PublishedLoadError`，再从错误链读取 `HostTimeout` 的 `stage` 和 `budget`。远端结果未知或传输断开时先核对业务结果。同步执行的原生代码无法被计时器强制中止，需等实际退出才能释放执行资源。
+
 ## 内置 Rust 插件
 
 内置插件的注册与启动分为两个阶段。构建内核前，宿主通过 `register` 注册每个插件的声明 `Manifest` 和入口函数 `apply`。构建内核后，宿主通过 `prepare` 指定作用域和要启用的插件 ID，再调用 `commit` 使配置生效。未选用的插件不会随宿主启动。
@@ -195,6 +209,8 @@ let contracts = Contracts::new()
 **宿主如何更新插件。** 调用 `deployment.replace_or_select(image).await?`。返回 `Replacement::Applied(changed)` 时，服务更新已经结束。返回 `Replacement::Target(next)` 时，保留其他插件的选择，用 `next.selection()` 替换目标插件并提交完整 `Target`。提交成功后保存 `next`。如果新版新增局部插件或清理动作，`next` 可能已经完成初始化，重新调用 `select` 会重复初始化。
 
 **宿主如何调用新服务。** 使用强类型客户端调用 `ctx.echo().send(...)` 时，需要在编译时引用 `Echo`。通用管理入口可以使用 `contracts.services(&kernel, scope)` 查看已就绪的增量服务，再通过 `contracts.call(&kernel, scope, key, method, payload).await` 调用，无需引入业务契约。
+
+自建宿主可用 `contracts.call_with(&kernel, scope, key, method, payload, options)` 传入 `CallOptions::with_deadline` 设置的绝对上界。原有 `contracts.call` 继续使用默认调用选项。两者都执行服务自身的调度预算。
 
 **插件如何获得发现权限。** 动态库默认可发现当前作用域内可见的增量服务，profile 的 `discover` 可进一步限制范围。`kernel` 将授权和安装时读取的契约传给 `Contracts::resolve_with_discovery`，同时支持 `ctx.get("example.echo")?` 和 `ctx.get(EchoService)?`。内置模式下，宿主可以在登记入口前对调用方的声明设置相同授权。下面的 `browser` 使用[通用调用方源码](handbook-runtime.md#通用调用方源码)。
 
