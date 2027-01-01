@@ -304,10 +304,7 @@ impl Host {
     ) -> Result<(Arc<Instance>, Declared)> {
         match result {
             Ok(info) => Ok((instance, info)),
-            Err(e) => {
-                instance.shutdown()?;
-                Err(e)
-            }
+            Err(error) => Err(instance.reject(error)),
         }
     }
 }
@@ -462,6 +459,15 @@ impl Instance {
         let result = rx.await.map_err(|_| "plugin execution failed")?;
         cancel.acknowledged = true;
         result
+    }
+
+    // Preserve the activation error even if undo also quarantines the image.
+    // The registry keeps the independent, typed evidence of quarantine.
+    pub(super) fn reject(&self, reason: String) -> String {
+        match self.shutdown() {
+            Ok(()) => reason,
+            Err(cleanup) => format!("{reason}, candidate cleanup failed: {cleanup}"),
+        }
     }
 
     pub fn shutdown(&self) -> Result<()> {

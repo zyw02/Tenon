@@ -356,8 +356,22 @@ def run_one(
 
         sampler.set_phase("idle")
         time.sleep(idle_seconds)
-        sampler.set_phase("measured")
+        if warmup > 0:
+            sampler.set_phase("warmup")
         (control / "start").write_text("start\n", encoding="utf-8")
+        if warmup > 0:
+            # The driver runs warmup jobs first and writes measured.json when
+            # the first measured job starts; keep warmup allocations out of the
+            # measured phase samples.
+            measured_marker = control / "measured.json"
+            deadline = time.monotonic() + timeout
+            while not measured_marker.exists():
+                if process.poll() is not None:
+                    raise RuntimeError("benchmark process exited before measured phase")
+                if time.monotonic() > deadline:
+                    break
+                time.sleep(0.05)
+        sampler.set_phase("measured")
         result = wait_json(control / "result.json", process, timeout)
         sampler.set_phase("post")
         time.sleep(1)

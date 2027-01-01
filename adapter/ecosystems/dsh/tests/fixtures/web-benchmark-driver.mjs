@@ -376,8 +376,15 @@ export function apply(ctx, config = {}) {
       if (stopped) return;
 
       const resultsPath = join(controlDir, 'results.jsonl');
+      let measuredMarked = false;
       for (const { job, phase } of planned) {
         if (stopped) break;
+        if (phase === 'measured' && !measuredMarked) {
+          measuredMarked = true;
+          // Tell the sampler the warmup jobs are done so resource samples for
+          // measured work are not polluted by cold-start warmup peaks.
+          await writeAtomic(join(controlDir, 'measured.json'), JSON.stringify({ measuredAt: Date.now() }) + '\n');
+        }
         const record = await runJob(job, phase, scenario, createUserMessage);
         records.push(record);
         const lines = records.map(item => JSON.stringify(item)).join('\n');

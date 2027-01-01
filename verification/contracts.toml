@@ -78,6 +78,21 @@ suites = ["ctx", "inline_events", "extension_contract"]
 # check live finite waits, cold saturation, cancellation during memory checks,
 # waker migration and limited retries after an apparent refusal. The dynamic
 # backpressure fixture checks short waits, eligible waits and explicit budgets.
+# Row::channel -> ChannelLimits::with_adaptive_admission -> Scheduling::resolve
+# caps a singleton at both declarations and starts it at most at CPU width.
+# Reject missing budgets, replica ranges or spending the ceiling on startup.
+# Permit::run -> try_cold may renew a saturated 256C checkpoint only under
+# this bounded policy, with a fresh timer vote. cold_ceiling keeps the
+# original default bound. AsyncAdmission scales the listener checkpoint to 2C.
+# Reject renewal without a vote, above twice the width or above any prior
+# memory ceiling. Rust tests interrupt the unlocked check with cancellation,
+# a normal reply and a fast refusal. Only the last must retract staged slots.
+# Waiting::poll owns cancellation and deadline precedence for either driver.
+# The host factory must wake the latest task and release on drop. Scope tests
+# reject early completion, stale wakers, re-polling a completed timer, feedback
+# on fixed credits or losing the single adaptive vote on task migration.
+# The synchronous-wake test must see Busy on both release and cancellation
+# while the next fixed credit is reserved, even when its waker re-enters.
 # An unusable clock history can re-enter the existing cold state after drain.
 # Window tests require a complete wave, bounded timer delays and no veto.
 # Delayed polls can count only toward a fresh cold start. Their frequency
@@ -103,12 +118,16 @@ suites = ["ctx", "inline_events", "extension_contract"]
 # final admission check must still reject withdrawal during a queued call.
 requirements = [1, 4, 5, 6, 9, 11]
 paths = ["src/scheduling*", "src/task.rs", "src/quota.rs", "src/channel.rs", "src/service*",
+         "src/runtime.rs", "host/src/runtime.rs", "host/src/runtime/profile.rs",
+         "sdk/interop/tests/backpressure.py",
+         "sdk/interop/tests/pressure_provider.rs",
          "tests/scheduling.rs", "tests/replica_routing.rs", "tests/task_scope.rs",
          "tests/local_channel.rs", "tests/joint_scheduling.rs", "verification/concurrency/theory/*.smt2"]
 models = ["AsyncAdmission", "Scheduling", "TaskScope", "ReplicaRouting", "JointAdmission",
           "Continuation", "LocalChannel", "CapacityWaits", "SerialWaits", "CreditHandoff",
           "RequestChannel", "SenderBackpressure", "AsyncCallback", "CallbackQueue"]
-proofs = ["exceed one feedback round", "misread a binding provider quota as spare capacity",
+proofs = ["renew a cold trial without a product ceiling",
+          "exceed one feedback round", "misread a binding provider quota as spare capacity",
           "ignore the host channel ceiling", "ignore unclassified handlers",
           "route to draining replica", "widen a plugin with no async work",
           "expand without memory headroom", "round the last stripe above its budget",
@@ -254,25 +273,44 @@ models = ["ReferenceGrants", "ReferenceReservations", "RelayReferenceGrants"]
 [contract.host_retirement]
 # The host waits for a fixed prefix. A later retirement still pending at
 # the final collection must not yield a successful lifecycle receipt.
-# See collector_reports_later_retirement_pending_at_the_last_receipt.
-requirements = [1, 2, 5, 8, 11]
-paths = ["host/src/runtime.rs", "src/runtime/reaper.rs", "src/runtime.rs",
+# Publication follows the kernel result even if a descendant or cleanup
+# fails. A loader serial must disappear before release is acknowledged.
+# See collector_reports_later_retirement_pending_at_the_last_receipt,
+# descendant_retirement_and_unregister_errors_survive_one_publication and
+# failed_child_refresh_cannot_revert_an_already_published_service_on_reactivation.
+requirements = [1, 2, 4, 5, 7, 8, 11]
+paths = ["host/src/runtime.rs", "host/src/runtime/receipts*", "host/src/runtime/rules.rs",
+         "host/src/runtime/updates.rs", "host/src/runtime/control.rs", "host/src/control.rs",
+         "host/tests/commands/receipts.rs", "host/tests/commands/updates.rs", "host/tests/embedding.rs",
+         "native/dylib/src/host.rs", "native/dylib/src/services.rs", "native/dylib/tests/services.rs",
+         "src/runtime/reaper.rs", "src/runtime.rs",
          "bridge/src/routing/handoff.rs", "bridge/cordis/index.mjs", "bridge/verification/cordis-unload.test.mjs"]
 models = ["RetirementReceipts", "RetirementWake", "CollectorHandoff", "EffectCleanup"]
-proofs = ["retire: reopen on a delayed receipt",
+proofs = ["receipt: publish an unchanged request",
+          "receipt: keep a plan across a version change",
+          "receipt: acknowledge a live image",
+          "receipt: treat quarantine as a completed release",
+          "retire: reopen on a delayed receipt",
           "retire: ignore active bindings",
           "retire: ignore draining bindings",
           "retire: ignore pending transfers"]
 
 [contract.plugin_update]
 # Conditional operator loads must match both a live selection generation and
-# the approved inputs. The CLI tests exercise real A -> B -> A and restart.
+# the approved inputs. With a trusted installation and an immutable builder,
+# plan and load must reject a different provider, execution or bridge budget
+# before opening the image. An unchanged result for any mismatch is a failure.
+# CLI tests check the resolved service after rejection and after restart.
 requirements = [1, 4, 5, 7, 11]
 paths = ["host/src/runtime/updates.rs", "host/src/runtime/rules.rs", "host/src/runtime.rs",
          "host/src/runtime/profile.rs", "host/src/runtime/control.rs", "host/src/control.rs",
-         "host/src/cli/*", "host/tests/commands/updates.rs"]
+         "host/src/runtime/network*", "sdk/src/policy.rs", "host/src/cli/*",
+         "host/tests/commands/updates.rs", "host/tests/commands/policy.rs"]
 proofs = ["profile: accept a plan after its generation ended",
-          "profile: accept changed plan inputs"]
+          "profile: accept changed plan inputs",
+          "profile: accept a changed provider budget",
+          "profile: accept a changed execution budget",
+          "profile: accept a changed bridge configuration"]
 models = ["SlotReplacement"]
 
 [contract.delivery]
@@ -302,8 +340,12 @@ paths = ["host/*", "sdk/*", "examples/*", "docs/ctx-sdk/*", "tools/check_dylib.p
 # must fail closed with `permission_denied`; a lost provider connection during
 # an in-flight question fails the turn instead of hanging (web-present,
 # web-tool-ask-user).
+# With live workers and a granted signal, an owner may abort from a short
+# cancellation RPC. The Node "owner abort notifications" test rejects an
+# inherited parent or deadline. The DSH web-fetch-http cancellation test
+# requires WEB_ABORTED and a real disconnect for native and split providers.
 [contract.adapter]
-requirements = [4, 5, 7, 9]
+requirements = [1, 2, 4, 5, 7, 9]
 paths = ["adapter/*", "verification/adapter-env/*"]
 
 [contract.documentation]

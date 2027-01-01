@@ -1,7 +1,6 @@
 //! Only the interactive executable owns a reader and writes replies.
 use crate::process::send;
 use plugin_host::{Host, Result};
-use serde_json::json;
 
 pub(crate) async fn serve(host: &mut Host, stop: impl Future<Output = ()>) -> Result<()> {
     send(host.diagnostics()?)?;
@@ -43,13 +42,13 @@ pub(crate) async fn serve(host: &mut Host, stop: impl Future<Output = ()>) -> Re
             let _ = reply.send(result.is_ok());
             match result {
                 Ok(()) => break,
-                Err(error) => send(json!({"error":error.to_string()}))?,
+                Err(error) => send(crate::control::console_error(error.as_ref()))?,
             }
             continue;
         }
         match host.command(&cmd).await {
             Ok(data) => send(data)?,
-            Err(e) => send(json!({"error":e.to_string()}))?,
+            Err(e) => send(crate::control::console_error(e.as_ref()))?,
         }
     }
     reader.join().map_err(|_| "console reader panicked")??;

@@ -48,7 +48,7 @@ pub fn apply(ctx: &mut Ctx<'_, Setup>) -> StartResult {
 
 持续有请求等待时，底座根据处理过程中的等待占比尝试增加名额。每轮最多增加当前名额数，始终遵守插件安全上限。若估算的吞吐没有提高，底座回退。Linux 下还会检查宿主可用内存、当前进程常驻内存及可见的 cgroup v2 限额。余量不足或无法获取数据时，保留初始额度。全部请求结束后恢复起始值。
 
-此调节仅用于未指定产品预算的可重入异步单实例。产品有明确的并发预算时，在 `profile.json` 对应插件条目中设置 `scheduling`。宿主优先采用专用预算，其次采用产品默认预算。两者均须遵守插件声明。产品限额、队列容量和超时应根据部署条件确定。
+未指定产品预算时，自动调节用于可重入的异步单实例。产品有明确的并发预算时，在 `profile.json` 对应插件条目中设置 `scheduling`。宿主优先采用专用预算，其次采用产品默认预算。两者均须遵守插件声明。产品限额、队列容量和超时应根据部署条件确定。
 
 | 字段 | 含义 |
 |---|---|
@@ -59,6 +59,34 @@ pub fn apply(ctx: &mut Ctx<'_, Setup>) -> StartResult {
 | `replicas`、`scaling` | 允许的副本范围和扩缩策略，独立于单实例的并发控制 |
 
 `queueCapacity` 和 `queueBytes` 必须同时为正或同时为零。零表示接收端不缓存请求。此时受管异步调用仍能在发送方等待。完整配置见[插件清单与运行配置](developer.html#manifest)。
+
+### 在产品预算内自动调节
+
+只有 `scheduling` 时，服务使用固定额度。已知下游能承受的并发量，且调用可以独立等待时，可在提供方的宿主条目上增加 `adaptiveAdmission`。例如下面这个 `profile.json` 条目将并发上限设为 2,000。
+
+~~~json
+{
+  "id": "memory",
+  "name": "memory",
+  "adaptiveAdmission": true,
+  "scheduling": {
+    "maxInFlight": 2000,
+    "queueCapacity": 0,
+    "queueBytes": 0,
+    "timeoutMs": 30000,
+    "replicas": { "min": 1, "max": 1 },
+    "scaling": "fixed"
+  }
+}
+~~~
+
+`adaptiveAdmission` 是宿主选项，与 `scheduling` 同级。默认值为 `false`。启用时必须提供预算并使用单副本范围。可重入的异步单实例从 CPU 并行度起步，始终遵守插件声明和 `maxInFlight` 中较低的上限。串行声明仍只给一个名额。内置宿主可对 `ChannelLimits` 调用 `with_adaptive_admission()?`，再通过 `service_channel` 设置预算。更改预算后重启宿主。
+
+用 `kernel inspect ID --json` 查看[当前预算和待应用的差异](developer.html#handbook-runtime--确认运行中的预算)。`maxInFlight` 是显式上限。自适应启动窗口取决于可见 CPU、插件声明和预算，首个响应之前已有可能扩容。
+
+旧版宿主会拒绝包含 `adaptiveAdmission` 的配置，即使值为 `false`。升级时先更新宿主，再添加该字段。回滚到旧版前删除该字段，保留 `scheduling` 会恢复固定额度。
+
+例如，可用并行度为 4 时，默认冷启动最多在首答前放行 1,024 项。启用上述配置后，在途请求全部处于符合条件的同类计时等待，且时间和内存余量均充足时，底座可继续逐项放行，最多到 2,000 项。下游可能立即拒绝超额调用。应根据实测容量设置上限，给其他调用方预留空间。
 
 ## 3. 调用如何取得执行名额
 

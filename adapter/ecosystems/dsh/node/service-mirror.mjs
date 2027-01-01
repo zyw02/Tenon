@@ -469,6 +469,9 @@ function valueSync(path, value) {
   if (service === 'dsh.tools.root') return toolRootValueSync(path, value);
   if (path.length === 0) return typeof value === 'function';
   const semantic = nested.filter(segment => segment !== 'args' && !Number.isInteger(segment));
+  if (service === 'dsh.tools.result' && method === 'subscribe') {
+    return semantic.length === 0 && typeof value === 'function';
+  }
   if (semantic.length === 0 && typeof value === 'function'
     && ((service === 'dsh.tools' && method === 'register')
       || (service === 'dsh.systemPrompt' && method === 'section'))) {
@@ -1903,10 +1906,23 @@ export async function createServiceMirror({
                   if (localCallbacks.length > 0) codec.releaseOwnedCallbacks(localCallbacks);
                   const released = await codec.releaseReference(tag ?? decoded);
                   if (!released) {
-                    throw Object.assign(
-                      new Error(`failed to release remote disposer reference for ${address}`),
-                      { code: 'dependency_unavailable' },
-                    );
+                    // A handle-kind false is either a confirmed withdrawal
+                    // (bookkeeping cleared by a successful drain) or a
+                    // retained release failure; only the retained case blocks
+                    // convergence. A callback-kind false is always a real
+                    // continuation failure worth reporting.
+                    const releaseTag = tag ?? decoded;
+                    const retained = releaseTag.kind === "handle"
+                      && codec.releaseDiagnostics().some(entry =>
+                        entry.tag.owner === releaseTag.owner
+                        && entry.tag.ownerEpoch === releaseTag.ownerEpoch
+                        && entry.tag.token === releaseTag.token);
+                    if (!releaseTag.kind || releaseTag.kind === "handle" ? retained : true) {
+                      throw Object.assign(
+                        new Error(`failed to release remote disposer reference for ${address}`),
+                        { code: 'dependency_unavailable' },
+                      );
+                    }
                   }
                   for (const readyTag of projectionReadyReferences.values()) {
                     const readyReleased = await codec.releaseReference(readyTag, { includeCallbacks: true });

@@ -1769,6 +1769,53 @@ fn every_reserved_slot_goes_to_the_selected_waiter_only_once() {
 }
 
 #[test]
+fn synchronous_wake_cannot_steal_a_reserved_fixed_credit() {
+    struct Reenter {
+        handle: ServiceHandle<Port>,
+        calls: AtomicUsize,
+    }
+    impl Wake for Reenter {
+        fn wake(self: Arc<Self>) {
+            // Calling the kernel synchronously requires an unlocked queue.
+            // Both the first grant and its replacement are already charged.
+            let load = self.handle.load().unwrap().unwrap();
+            assert_eq!(load.running, 1);
+            assert_eq!(
+                self.handle.call(|_, _| ()),
+                Err(CallError::Scheduling(ScheduleError::Busy))
+            );
+            self.calls.fetch_add(1, SeqCst);
+        }
+    }
+
+    let mut b = KernelBuilder::with_service_channels();
+    provider(&mut b, "p", policy(1, 3), 42);
+    let k = b.build();
+    k.set_target("app", Target::from_ids(&["p"])).unwrap();
+    let port = k.service::<Port>("app").unwrap();
+    let watcher = Arc::new(Reenter {
+        handle: k.service::<Port>("app").unwrap(),
+        calls: AtomicUsize::new(0),
+    });
+    let waker = Waker::from(watcher.clone());
+    let mut cx = Context::from_waker(&waker);
+    let held = hold(&port);
+    let mut first = request(&port, 0, 3);
+    let mut sender = request(&port, 0, 3);
+    assert!(first.as_mut().poll(&mut cx).is_pending());
+    assert!(sender.as_mut().poll(&mut cx).is_pending());
+    assert_eq!(watcher.calls.load(SeqCst), 0);
+    drop(held);
+    assert_eq!(watcher.calls.load(SeqCst), 1);
+    drop(first);
+    assert_eq!(watcher.calls.load(SeqCst), 2);
+    assert_eq!(step(&mut sender), Poll::Ready(Ok(42)));
+    let load = port.load().unwrap().unwrap();
+    assert_eq!((load.admitted, load.rejected, load.cancelled), (3, 2, 1));
+    assert_eq!((load.running, load.pending(), load.queued_bytes), (0, 0, 0));
+}
+
+#[test]
 fn a_waiter_can_move_to_a_different_executor_without_losing_the_grant() {
     struct Counter(AtomicUsize);
     impl Wake for Counter {
@@ -2305,6 +2352,77 @@ fn automatic_admission_covers_mixed_handlers_and_respects_unknowns_and_limits() 
             width
         );
     }
+}
+
+#[test]
+fn adaptive_admission_starts_at_cpu_width_and_keeps_the_product_budget() {
+    use kernel::{ChannelLimits, Scheduling};
+    let cpu = std::thread::available_parallelism().unwrap_or(n(1)).get();
+    let timeout = Duration::from_secs(30);
+    let budget =
+        ChannelLimits::new(n(cpu + 3), QueueLimits::new(2, 16).unwrap()).with_timeout(timeout);
+    let bounded = budget.with_adaptive_admission().unwrap();
+    assert!(bounded.with_replicas(n(1), n(2)).is_err());
+    assert!(
+        budget
+            .with_replicas(n(1), n(2))
+            .unwrap()
+            .with_adaptive_admission()
+            .is_err()
+    );
+    let async_handler = Scheduling {
+        concurrency: Concurrency::Unlimited,
+        ..Scheduling::SINGLE
+    };
+    let fixed = async_handler.resolve(Some(budget)).unwrap();
+    let adaptive = async_handler.resolve(Some(bounded)).unwrap();
+    assert_eq!(fixed.initial_concurrency(), n(cpu + 3));
+    assert_eq!(adaptive.initial_concurrency(), n(cpu));
+    assert_eq!(adaptive.queue_limits(), (2, 16));
+    assert_eq!(adaptive.timeout(), Some(timeout));
+    for declaration in [Scheduling::SINGLE, Scheduling::default()] {
+        assert_eq!(
+            declaration
+                .resolve(Some(bounded))
+                .unwrap()
+                .initial_concurrency(),
+            n(1)
+        );
+    }
+    let mut builder = KernelBuilder::with_service_channels();
+    builder.service_channel("p", bounded);
+    builder
+        .register(
+            Manifest::new("p")
+                .provides::<Port>(0)
+                .scheduling(async_handler),
+            |ctx| ctx.publish::<Port>(Box::new(42)),
+        )
+        .unwrap();
+    let k = builder.build();
+    k.set_target("app", Target::from_ids(&["p"])).unwrap();
+    let port = k.service::<Port>("app").unwrap();
+    let held: Vec<_> = (0..cpu).map(|_| hold(&port)).collect();
+    let mut senders: Vec<_> = (0..3).map(|_| request(&port, 0, 8)).collect();
+    for f in &mut senders {
+        assert!(step(f).is_pending());
+    }
+    let l = port.load().unwrap().unwrap();
+    assert_eq!(
+        (l.running, l.queued, l.queued_bytes, l.backpressured),
+        (cpu, 2, 16, 1)
+    );
+    drop(senders.remove(0));
+    drop(held);
+    for mut f in senders {
+        assert_eq!(step(&mut f), Poll::Ready(Ok(42)));
+    }
+    let l = port.load().unwrap().unwrap();
+    assert_eq!(
+        (l.concurrency_limit, l.running, l.pending(), l.queued_bytes),
+        (cpu, 0, 0, 0)
+    );
+    assert_eq!((l.cancelled, l.rejected), (1, 0));
 }
 
 #[test]

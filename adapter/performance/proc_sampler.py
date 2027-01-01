@@ -480,7 +480,10 @@ def summarize_samples(
     # phase is attributed to that phase instead of being dropped.
     last_cpu: dict[tuple[int, Any], int] = {}
     for phase_name in phase_names:
-        phase_samples = [s for s in raw if s.get("phase") == phase_name]
+        phase_samples = sorted(
+            (s for s in raw if s.get("phase") == phase_name),
+            key=lambda sample: sample.get("time", 0),
+        )
         rss_values = [s["total_rss_kib"] for s in phase_samples]
         pss_values = [s["total_pss_kib"] for s in phase_samples]
         peak_count = max(

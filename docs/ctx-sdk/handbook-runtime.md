@@ -247,6 +247,7 @@ echo-v1/
 | `groups` | 调用方声明的服务组。示例 `[{"service":"format","name":"steps","members":["b","a"]}]` 指定按 b、a 的顺序取得客户端。 |
 | `owner` | 独立子插件的父插件 ID。须指向同一 profile 中的插件，禁止循环归属。省略时该插件为根插件。 |
 | `scheduling` | 可选。产品指定并发、缓冲和超时预算。未指定时，含异步服务或异步监听的 SDK 插件默认自适应调节。插件显式指定的 `single` 始终生效。详见[插件并发控制](channels.md)。 |
+| `adaptiveAdmission` | 可选布尔值，默认 `false`。设为 `true` 时须同时配置 `scheduling` 和单副本范围。允许可重入的异步单实例在指定的并发上限内调节。 |
 
 若要让一个插件控制另一个独立动态库的启停，可为子插件设置 `owner`。以下示例授权 `parent` 管理 `memory`。
 
@@ -276,6 +277,29 @@ echo-v1/
 `kernel build` 将编入动态库的服务契约随镜像打包。`kernel install` 校验镜像摘要后读取契约。宿主装配时只为授权范围内的增量服务建立默认绑定，并检查版本、方法名、参数个数和签名。宿主会检查发现范围内编入库中的全部契约，即使当前分支没有调用它们。显式声明的同键契约在首次装载和热替换时都要一致，关闭发现也不能跳过校验。已有的显式依赖、具名路由、组和自身导出优先。只声明具名实现时，`ctx.get("memory")` 和 `ctx.get(MemoryService)` 都不会从其他提供方补上默认实现。宿主内置服务仍沿用原声明。
 
 更改授权或已绑定的契约集合时，先撤回调用方，再重新加载。升级 SDK 时，先用 `kernel sdk-id` 比较兼容标识，再用目标宿主的 `kernel check` 核验原包。详见[本次变更需要编译什么](#本次变更需要编译什么)。
+
+### 确认运行中的预算
+
+`kernel profile NAME --file FILE` 校验并保存下次启动使用的配置。标准宿主在启动时按插件 ID 安装服务预算。`disabled: true` 只跳过自动加载，该 ID 的预算仍会保留到进程结束。运行中更换制品或先 `remove` 再 `load` 都沿用这份预算。
+
+例如，在运行中的 `basic` 配置里把 `echo` 的 `maxInFlight` 从 16 调到 2。导入后先查看差异。以下命令假设插件 ID 和构建名均为 `echo`，`jq` 只用于选取输出字段。
+
+```sh
+kernel profile basic --file basic.json >/dev/null
+kernel inspect echo --profile basic --json | jq '.result.policy'
+kernel plan echo --profile basic --json
+```
+
+此时 `active.scheduling.maxInFlight` 为 16，`requested.scheduling.maxInFlight` 为 2，`changed` 为 `["scheduling.maxInFlight"]`。`plan` 和普通 `load` 以非零状态退出，`error.code` 为 `restart_required`，`error.details` 与相同配置下的 `inspect` 结果中的 `policy` 一致。当前选择和既有调用保持原样。恢复旧预算后可重新预检。要应用新预算，请安排宿主重启，再次查看 `policy`，确认 `active` 符合预期、`changed` 为空且 `restart_required` 为 `false`。
+
+| `policy` 字段 | 含义 |
+|---|---|
+| `id`、`admitted` | 插件 ID 和当前配置是否仍允许手动加载。撤销准入后仍能查询并移除已选插件。 |
+| `active`、`requested` | 启动时和当前配置中的提供方预算。`scheduling: null` 表示未指定专用预算，实际并发还受插件声明和调节窗口约束。 |
+| `active_execution`、`requested_execution` | 启动时和当前配置中的宿主任务池预算。`null` 表示未配置。 |
+| `changed`、`restart_required` | 变化字段和应用这些变化是否需要重启。新增或删除整份预算记为 `scheduling`。任务池和桥接配置影响所有插件，分别记为 `execution` 和 `bridge`。诊断只标明桥接是否变化，不回显凭据或业务 `config`。 |
+
+省略 `adaptiveAdmission` 与显式 `false` 等价。副本上下限相同的 `adaptive` 和 `fixed` 统一显示为 `fixed`。其他插件单独改变服务预算，不影响当前 ID 的新预检。`load --if-plan` 先检查整份批准记录和配置文件是否与预检时一致，输入有变会返回 `stale_plan`，即使修改仅涉及其他插件或等价写法也要重新预检。
 
 ### 配置宿主级任务预算和跨节点服务
 
@@ -547,7 +571,7 @@ K=./widget-runtime/kernel
 "$K" plan widget-b
 ```
 
-- `inspect` 返回当前选择 `current`、下次启动的构建名 `startup` 和按名称排序的安装批准记录 `versions`。当前值保留选中时的摘要和来源标识。同名磁盘文件变化不会改写这个值。如果从 profile 中移除仍在运行的插件，仍可查询当前选择，此时 `startup` 为 `null`，新的加载请求会被拒绝。批准记录不代表文件仍然完好，选中也不保证依赖均已就绪。
+- `inspect` 返回当前选择 `current`、查询时观测到的作用域修订号 `observed_revision`、下次启动的构建名 `startup` 和按名称排序的安装批准记录 `versions`。当前值保留选中时的摘要和来源标识。同名磁盘文件变化不会改写这个值。如果从 profile 中移除仍在运行的插件，仍可查询当前选择，此时 `startup` 为 `null`，新的加载请求会被拒绝。批准记录不代表文件仍然完好，选中也不保证依赖均已就绪。
 - `plan` 核对制品摘要、已登记的契约、发现授权和宿主可检查的替换约束，返回 `current`、`candidate`、`action`、`manifest`、`declared_consumers` 和 `token`。操作为 `load`、`replace` 或 `unchanged`。使用方列表只覆盖已选插件中显式声明相同服务键的直接依赖，不包含动态发现、事件、间接依赖或远端调用。预检不执行插件代码，不预留资源。启动、依赖就绪和清理结果以实际运行情况为准。
 - 核对当前版本和候选的 `sha256` 后，使用**此次预检**返回的 `token`。要回退到 A，重新预检并选择 A。以下两个变量分别来自两次预检。
 
@@ -575,10 +599,29 @@ TOKEN=$(printf '%s\n' "$PLAN" | jq -er --arg a "$APPROVED_A" --arg b "$APPROVED_
 
 **程序调用。** `new`、`build`、`sdk-id`、`export-runtime`、`profile`、`check`、`install` 和单次运行管理命令均可加 `--json`。标准输出为一个 JSON 对象，包含 `command`、`ok`、`diagnostics` 和成功时的 `result` 或失败时的 `error`。失败退出码非零。Cargo 和单文件构建保留编译器的错误码及源码位置，可读取 `diagnostics[].code.code` 和 `diagnostics[].spans`。没有编译器诊断的错误查看 `error.message`。常驻开发会话沿用原有逐行输出。
 
-| `error.code` | 处理方式 |
+#### 热更新回执和重试
+
+`load NAME`、`load NAME --if-plan TOKEN` 和 `remove ID` 共用一份回执。使用 `--json` 时，成功看 `result.receipt`，失败先看 `error.code`，有回执时再看 `error.details`。交互控制台直接输出成功对象，错误行保留 `error` 文本及宿主提供的 `code`、`message` 和 `details`。插件错误文本不能决定是否重发。
+
+| 字段 | 含义 |
+|---|---|
+| `operation`、`id`、`current`、`registered` | 操作、槽位、回执时的选择以及工厂是否仍登记。撤下后 `current` 为空，注销失败时可能仍有登记。校验尚未确认 ID 时这三项为空。 |
+| `published`、`publication` | 本次是否改变选择。`completed` 表示已经发布，`failed` 表示提交前失败，`not_applicable` 表示相同输入没有再次发布。已选版本仍可能等待依赖。 |
+| `retirement` | 旧实例回收或本次回收检查的结果。`completed` 表示已确认完成，`pending` 表示仍需等待，`failed` 表示清理失败，`unknown` 表示未能取得确认。没有相关旧实例或回收问题时为 `not_applicable`。 |
+| `release`、`remaining_images` | 按本槽位先前的动态库序号确认释放。已全部消失为 `completed`，仍在映射为 `pending`，发生隔离为 `failed`。没有需要撤下的旧镜像为 `not_applicable`。候选撤销失败或既有隔离另见 `errors` 和 `quarantined`。 |
+| `revision`、`observed_revision` | 只有取得整批发布的确切修订号才填写 `revision`。快速替换或只收到发布后错误时它可以为空。`observed_revision` 是随后采样的作用域修订号，可能已发生其他变化。 |
+| `stage`、`errors`、`unregister_error` | 首个失败阶段、按观察顺序保留的错误来源及原因、注销错误。子装配、回收、释放和注销可同时报错。`diagnostics_error` 仅表示附带状态读取失败。 |
+| `restart_required`、`quarantined` | 当前宿主有隔离的镜像时需要重启进程。旧隔离也会列在这里，包括重复选择相同版本的情况。 |
+
+例如，A 换到 B 后旧实例清理失败，`error.code` 为 `published_with_error`。先按 `current.name` 和 `current.sha256` 确认 B，再处理 `errors` 中的清理问题。若 `remove` 已经发布，当前选择应为空。两种情况都不要重复提交原命令。回滚需要独立审核并重新执行 `plan`。
+
+| `error.code` | 自动部署时的处理方式 |
 |---|---|
 | `compiler_error` | 根据诊断修改源码。前一次成功生成的包保持原样。 |
+| `restart_required` | 本次未发布。若 `error.details.changed` 列出启动设置，按[运行中的预算](#确认运行中的预算)核对差异，恢复原配置或按审核结果重启。若有隔离镜像，保存诊断并核对下次启动配置，再重启进程。 |
 | `stale_plan` | 本次没有提交。重新查看当前版本和候选，确认后再提交。 |
-| `published_with_error` | 条件换版已发布，后续处理报错。用 `inspect` 和 `status` 核对选择及回收情况。 |
-| `outcome_unknown` | 请求已开始发送但未取得可靠回执。先查证结果，避免直接重发。 |
-| `command_failed` | 查看具体错误。若涉及装卸，先核对宿主状态。 |
+| `published_with_error` | 选择已经生效。禁止重放。用 `inspect ID` 比对版本、摘要和观测修订号，用 `status` 比对 `mapped[].serial` 与 `remaining_images`。待完成时等待排空，隔离时安排重启。 |
+| `outcome_unknown` | 请求已开始发送，未收到有效回执。即使连接已恢复也不自动重发。先查当前选择、修订和映射，再根据实际状态决定是否需要新的计划。 |
+| `command_failed` | 有 `published: false` 时本次未发布，先处理拒绝原因和可能的回滚错误。检查隔离与残留登记，确认可以继续后重新预检。没有回执时先查证结果。 |
+
+收到成功回执后无需重发。`publication` 为 `not_applicable` 时保留已有计划。重启会使旧令牌失效，并按启动配置重新选择，运行时的 `load` 和 `remove` 不会改写启动配置。

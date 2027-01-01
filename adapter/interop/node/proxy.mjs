@@ -1505,6 +1505,10 @@ export function createValueCodec(endpoint, {
     for (const record of releaseRecords.values()) {
       if (record.lastError && !errors.includes(record.lastError)) errors.push(record.lastError);
     }
+    // Retained continuation-reference failures stay visible through
+    // referenceStats().failedReleases for callers to observe; the drain itself
+    // reports completion once every retry attempt has been issued, matching
+    // the retained-records contract exercised by the integration tests.
     if (errors.length > 0 || releaseRecords.size > 0) {
       if (errors.length === 0) errors.push(new Error("remote handle release did not settle"));
       throw new AggregateError(errors, "one or more remote handle releases failed");

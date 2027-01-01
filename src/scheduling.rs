@@ -27,6 +27,18 @@ pub use receipt::{TaskCancelHandle, TaskReceipt};
 pub use routing::RouteGrant;
 pub(crate) use service::{ChannelScope, Permit, ServicePool};
 pub(crate) use timer::Clock;
+#[cfg(feature = "ctx")]
+pub(crate) use timer::WaitTimer;
+
+// A fixed local credit must be returned to its original stripe. Only
+// adaptive credits need the timer evidence collected by the service poll.
+#[derive(Default)]
+enum Credit {
+    #[default]
+    Fixed,
+    Local(u8),
+    Adaptive,
+}
 
 // Borrowed from the stack of the admitting future. This is local scheduling
 // state, never a field supplied on a wire or a transferable execution right.
@@ -38,8 +50,7 @@ pub(crate) struct DispatchSlot {
     // Only the first unambiguous finite wait may seed a cold probe.
     clock_micros: std::sync::atomic::AtomicU32,
     waitable: bool,
-    // Physical accounting only. Continuations borrow the original permit.
-    stripe: Option<u8>,
+    credit: Credit,
     // A nested continuation has its own re-entry guard, but consumes the
     // original permit. Sibling awaits must not inflate the blocked count.
     original: Option<std::num::NonZeroUsize>,
@@ -50,9 +61,14 @@ impl DispatchSlot {
     // invalidate the observation.
     const CLOCK_FINISHED: u32 = u32::MAX - 1;
 
-    fn new(waitable: bool) -> Self {
+    fn new(policy: &ServiceSchedule) -> Self {
         Self {
-            waitable,
+            waitable: policy.waitable(),
+            credit: if policy.automatic() {
+                Credit::Adaptive
+            } else {
+                Credit::Fixed
+            },
             ..Self::default()
         }
     }
@@ -67,7 +83,6 @@ impl DispatchSlot {
     pub(crate) fn continuation(parent: Option<&Self>) -> Self {
         Self {
             original: parent.map(Self::identity),
-            stripe: None,
             waitable: parent.is_some_and(|p| p.waitable),
             ..Self::default()
         }
@@ -210,6 +225,7 @@ pub struct ChannelLimits {
     queue: QueueLimits,
     replicas: Option<(NonZeroUsize, NonZeroUsize)>,
     timeout: Option<Duration>,
+    adaptive: bool,
 }
 
 impl ChannelLimits {
@@ -219,7 +235,20 @@ impl ChannelLimits {
             queue,
             replicas: None,
             timeout: None,
+            adaptive: false,
         }
+    }
+
+    /// Let a reentrant async singleton grow from CPU width up to the
+    /// explicit max_in_flight. This may renew a cold trial beyond 256 CPU
+    /// groups. Use the real downstream capacity, including any shared limit.
+    /// Other channel budgets are unchanged. This does not create replicas.
+    pub fn with_adaptive_admission(mut self) -> Result<Self, ScheduleError> {
+        if self.replicas.is_some_and(|(_, max)| max.get() != 1) {
+            return Err(ScheduleError::InvalidConfiguration);
+        }
+        self.adaptive = true;
+        Ok(self)
     }
 
     /// The minimum is the initial number of handlers. The host may resize
@@ -229,7 +258,7 @@ impl ChannelLimits {
         min: NonZeroUsize,
         max: NonZeroUsize,
     ) -> Result<Self, ScheduleError> {
-        if min > max {
+        if min > max || (self.adaptive && max.get() != 1) {
             return Err(ScheduleError::InvalidConfiguration);
         }
         self.replicas = Some((min, max));
@@ -251,7 +280,7 @@ impl ChannelLimits {
                 ..ServiceSchedule::default()
             };
         };
-        policy.automatic = false;
+        policy.window = WindowPolicy::Fixed;
         policy.max_in_flight = channel_bound(policy.max_in_flight, self.max_in_flight.get());
         policy.queue.capacity = channel_bound(policy.queue.capacity, self.queue.capacity);
         policy.queue.bytes = channel_bound(policy.queue.bytes, self.queue.bytes);
@@ -311,7 +340,9 @@ impl Channels {
             // Preserve explicit low-level try-admission for unmanaged hosts.
             // SDK registrations, including live installs, always use the host policy.
             policy.backpressure = self.backpressure.unwrap_or(self.require_channel);
-            policy.automatic &= policy.backpressure;
+            if !policy.backpressure {
+                policy.window = WindowPolicy::Fixed;
+            }
         }
         Ok(manifest)
     }
@@ -411,17 +442,17 @@ impl Scheduling {
         if matches!(self.execution, Execution::Cpu | Execution::Blocking) {
             return Err(ScheduleError::Unsupported);
         }
-        // Probe only when activating a reentrant service without a product
-        // budget. Respect the process CPU affinity and OS constraints. No
-        // thread or replica is created by choosing an admission window.
+        // Read CPU affinity only at activation, and only for dynamic
+        // windows. A fixed product limit never needs this probe.
+        let cpu = || match self.concurrency {
+            Concurrency::Single => NonZeroUsize::MIN,
+            _ => std::thread::available_parallelism().unwrap_or(NonZeroUsize::MIN),
+        };
         let unbudgeted = limits.is_none();
-        let limits = limits.unwrap_or_else(|| {
-            let width = match self.concurrency {
-                Concurrency::Single => NonZeroUsize::MIN,
-                _ => std::thread::available_parallelism().unwrap_or(NonZeroUsize::MIN),
-            };
-            ChannelLimits::new(width, QueueLimits::NONE)
-        });
+        let limits = limits.unwrap_or_else(|| ChannelLimits::new(cpu(), QueueLimits::NONE));
+        if limits.adaptive && self.replication != Replication::Singleton {
+            return Err(ScheduleError::InvalidConfiguration);
+        }
         let (min, max) = limits
             .replicas
             .unwrap_or((NonZeroUsize::MIN, NonZeroUsize::MIN));
@@ -433,20 +464,36 @@ impl Scheduling {
             limits.queue,
         )?;
         policy.timeout = limits.timeout;
-        if unbudgeted
-            && self.replication == Replication::Singleton
-            && self.execution == Execution::Async
-        {
-            if self.concurrency == Concurrency::Unlimited {
-                policy.per_replica = usize::MAX;
+        if self.replication == Replication::Singleton && self.execution == Execution::Async {
+            if limits.adaptive {
+                policy.per_replica =
+                    crate::rules::channel_bound(policy.per_replica, limits.max_in_flight.get());
+                policy.max_in_flight = cpu().get().min(policy.per_replica);
+                if policy.per_replica > policy.max_in_flight {
+                    policy.window = WindowPolicy::Bounded;
+                }
+            } else if unbudgeted {
+                if self.concurrency == Concurrency::Unlimited {
+                    policy.per_replica = usize::MAX;
+                }
+                if policy.per_replica > policy.max_in_flight {
+                    policy.window = WindowPolicy::Automatic;
+                }
             }
-            policy.automatic = policy.per_replica > policy.max_in_flight;
         }
         if min != max {
             policy = policy.with_replica_range(min, max)?;
         }
         Ok(policy)
     }
+}
+
+// Only a host-approved adaptive limit may renew a saturated cold trial.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum WindowPolicy {
+    Fixed,
+    Automatic,
+    Bounded,
 }
 
 /// The provider's declaration combined with a host-approved execution budget.
@@ -462,10 +509,14 @@ pub struct ServiceSchedule {
     queue: QueueLimits,
     pub(crate) timeout: Option<Duration>,
     backpressure: bool,
-    automatic: bool,
+    window: WindowPolicy,
 }
 
 impl ServiceSchedule {
+    fn automatic(&self) -> bool {
+        self.window != WindowPolicy::Fixed
+    }
+
     fn waitable(&self) -> bool {
         self.backpressure || self.queue.capacity != 0
     }
@@ -495,7 +546,7 @@ impl ServiceSchedule {
             queue,
             timeout: None,
             backpressure: false,
-            automatic: false,
+            window: WindowPolicy::Fixed,
         })
     }
 
@@ -568,7 +619,7 @@ impl Default for ServiceSchedule {
             queue: QueueLimits::NONE,
             timeout: None,
             backpressure: false,
-            automatic: false,
+            window: WindowPolicy::Fixed,
         }
     }
 }
