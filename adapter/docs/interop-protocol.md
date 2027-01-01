@@ -287,13 +287,12 @@ frame never mixes owners, and each batch is NOT atomic: the host processes
 `{ references: [...] }`
 sequentially, so a retryable failure on a later tag can leave an already-released
 prefix already destroyed on its owner and stripped of its grant. Retryable failure
-records are retained for unresolved tags in observable
-`failedContinuationReleases` state and stats, and `drainReleases()` retries them
-(and waits for already-settled/in-flight releases) without silently swallowing
-errors. Retries are safe and idempotent (re-releasing an already-released tag
+records are retained for unresolved tags. `drainReleases()` waits for
+in-flight releases, retries failures and rejects with an `AggregateError`
+if any release still fails. A successful codec drain returns `true`. Retries are safe and idempotent (re-releasing an already-released tag
 owned by the caller resolves without recreating owner locals) and restore the
 final baseline; no atomic batch rollback is claimed. `referenceStats()` and `endpointReferenceStats()`
-carry `pendingContinuationReleases` and `failedContinuationReleases` counters.
+include continuation releases in `pendingReleases` and `failedReleases`.
 Ordinary callback invocations (`method: null`), non-function or nested arguments
 of continuations, and non-promise handle methods (such as registration methods)
 keep their explicit lifetime. Method-name matching (`isPromiseMethod`) still
@@ -311,12 +310,19 @@ stays synchronous on the unchanged handle proxy. Generic handle methods and
 with `binding_retired` (owner epoch retired, restart,
 or revoke), the tag is treated as already withdrawn: local entries and consumer
 remote-cache entries are dropped instead of keeping an unretriable failure
-record. `codec.releaseReference(valueOrTag)` uses this exact bounded,
-independent release path for explicit reference disposal and resolves `true`
-for both released and `binding_retired` (already withdrawn) outcomes, and
-`false` only for retryable failures retained for `drainReleases()`. A tag
-absent from `remotes`, `pendingReleaseTags`, and `failedContinuationReleases`
-resolves `true` locally without a network release frame (idempotent repeat).
+record. For ordinary callbacks `codec.releaseReference(valueOrTag)` resolves
+`true` on success, withdrawal or an already released tag, and `false` for a
+retained continuation failure. Handles and callbacks explicitly released with
+`includeCallbacks: true` use tracked release records. These reject on a
+retryable transport error and return `false` for an absent or withdrawn
+reference with no pending retry. The caller can inspect `releaseDiagnostics()`
+to distinguish a retained record from a completed withdrawal.
+
+A split Present tool keeps its execution proxy alive through synchronous
+`tools/result` dispatch. The native listener uses the execution object as a
+key, so constructing a replacement proxy would lose the pending delivery.
+After dispatch the listener releases the execution and its snapshot handles.
+Failed calls release during callback cleanup.
 
 The DSH service mirror uses `releaseReference` for returned sync registration
 disposers: after native disposal succeeds (or reports `binding_retired`), the
@@ -413,7 +419,11 @@ Codec and service-proxy reference calls default to a 30-second timeout. A
 component adapter can explicitly raise that bound when the native contract is
 longer. The persistent-Bash adapter uses 305 seconds for tool and terminal
 callbacks so the native 300-second command deadline remains authoritative;
-cancellation and parent deadlines still apply.
+cancellation and parent deadlines still apply. For DSH `ask_user_question`,
+the enclosing execute callback adds no deadline. The native `ask` can wait
+indefinitely. The `askTimed(question, callId, waitMs)` transport allows 30
+seconds beyond the native wait, omitting its own timer when the sum exceeds
+Node's signed timer range. Both calls inherit parent deadlines and cancellation.
 
 ## Calls, cancellation, and failure
 

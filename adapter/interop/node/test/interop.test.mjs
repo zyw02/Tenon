@@ -1338,9 +1338,10 @@ test("failed continuation release retains records and drainReleases retries", TE
   assert.equal(endpointReferenceStats(b).pendingReleases, 0);
   assert.deepEqual(aCodec.referenceStats(), baselineA);
 
-  // A failing drain retry also retains the observable failure records.
+  // A failed retry must be visible to callers as well as to diagnostics.
   host.failNextReleases(1);
-  assert.equal(await bCodec.drainReleases(), true);
+  await assert.rejects(bCodec.drainReleases(), error =>
+    error instanceof AggregateError && error.errors.some(cause => cause.code === "dependency_unavailable"));
   assert.equal(bCodec.referenceStats().pendingReleases, 0);
   assert.equal(bCodec.referenceStats().failedReleases, 1);
   assert.equal(bCodec.referenceStats().localReferences, baselineB.localReferences + 1);

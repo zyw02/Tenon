@@ -71,6 +71,15 @@ class RenderReportTests(unittest.TestCase):
     def tearDown(self) -> None:
         self._tmp.cleanup()
 
+    def test_missing_tree_pss_stays_absent_while_rss_is_available(self) -> None:
+        memory = render_report._extract_memory({"resources": {"phases": {
+            "idle": {"pss_kib": {"median": None}},
+            "measured": {"pss_kib": {"max": None}, "rss_kib": {"max": 4096}},
+        }}})
+        self.assertIsNone(memory["idle_median_pss_mib"])
+        self.assertIsNone(memory["peak_measured_pss_mib"])
+        self.assertEqual(memory["peak_measured_rss_mib"], 4)
+
     def write_suite(
         self,
         name: str,

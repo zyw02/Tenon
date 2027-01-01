@@ -42,7 +42,7 @@ import os
 import statistics
 import threading
 import time
-from collections import deque
+from collections import Counter, deque
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any, TextIO
@@ -477,20 +477,31 @@ def summarize_samples(
             phase_names.append(name)
 
     phases_summary: dict[str, dict[str, Any]] = {}
-    # Keep counters across phase boundaries so the first interval of a new
-    # phase is attributed to that phase instead of being dropped.
+    # Charge each interval to the phase of its ending sample. Grouping first
+    # would reorder warmup, custom or repeated phases and corrupt the deltas.
     last_cpu: dict[tuple[int, Any], int] = {}
+    used: Counter[tuple[str, int]] = Counter()
+    for sample in sorted(raw, key=lambda s: s.get("monotonic", 0)):
+        phase = sample.get("phase")
+        if not isinstance(phase, str):
+            continue
+        for proc in sample.get("processes", []):
+            pid = int(proc["pid"])
+            key = (pid, proc.get("starttime_ticks"))
+            cpu = int(proc.get("cpu_ticks", 0))
+            used[phase, pid] += max(0, cpu - last_cpu.get(key, cpu))
+            last_cpu[key] = cpu
+
     for phase_name in phase_names:
-        phase_samples = sorted(
-            (s for s in raw if s.get("phase") == phase_name),
-            key=lambda sample: sample.get("time", 0),
-        )
+        phase_samples = [s for s in raw if s.get("phase") == phase_name]
         rss_values = [s["total_rss_kib"] for s in phase_samples]
         # Samples with unreadable smaps_rollup carry partial PSS totals; keep
         # them out of the PSS aggregates instead of reporting them as complete.
         pss_values = [
             s["total_pss_kib"] for s in phase_samples
-            if not s.get("total_pss_partial")
+            if s.get("total_pss_kib") is not None
+            and not s.get("total_pss_partial")
+            and not s.get("pss_missing_count")
         ]
         peak_count = max(
             (int(s.get("process_count", len(s.get("processes", [])))) for s in phase_samples),
@@ -501,15 +512,7 @@ def summarize_samples(
         for sample in phase_samples:
             for proc in sample.get("processes", []):
                 pid = int(proc["pid"])
-                key = (pid, proc.get("starttime_ticks"))
                 cpu = int(proc.get("cpu_ticks", 0))
-                prev_cpu = last_cpu.get(key)
-                if prev_cpu is not None and cpu >= prev_cpu:
-                    cpu_delta = cpu - prev_cpu
-                else:
-                    cpu_delta = 0
-                last_cpu[key] = cpu
-
                 pid_key = str(pid)
                 entry = per_proc.get(pid_key)
                 if entry is None:
@@ -519,7 +522,7 @@ def summarize_samples(
                         "max_rss_kib": None,
                         "max_pss_kib": None,
                         "max_cpu_ticks": None,
-                        "cpu_ticks_used": 0,
+                        "cpu_ticks_used": used[phase_name, pid],
                     }
                     per_proc[pid_key] = entry
                 entry["samples_seen"] += 1
@@ -536,7 +539,6 @@ def summarize_samples(
                 entry["max_cpu_ticks"] = (
                     cpu if entry["max_cpu_ticks"] is None else max(entry["max_cpu_ticks"], cpu)
                 )
-                entry["cpu_ticks_used"] += cpu_delta
 
         if ticks_per_sec:
             for entry in per_proc.values():
@@ -549,6 +551,7 @@ def summarize_samples(
             "sample_count": len(phase_samples),
             "rss_kib": _metric_stats(rss_values),
             "pss_kib": _metric_stats(pss_values),
+            "pss_incomplete_samples": len(phase_samples) - len(pss_values),
             "peak_process_count": peak_count,
             "per_process": per_proc,
         }

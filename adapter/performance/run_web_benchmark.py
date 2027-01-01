@@ -52,10 +52,46 @@ def wait_json(path: Path, process: subprocess.Popen[Any], timeout: float) -> dic
         except json.JSONDecodeError:
             # Writers use rename, but a reader may still catch a replacement race.
             pass
+        if path.name != "result.json" and (path.parent / "result.json").exists():
+            raise RuntimeError(f"benchmark ended before {path.name}")
         if process.poll() is not None:
             raise RuntimeError(f"process exited with code {process.returncode} before {path.name}")
         time.sleep(0.05)
     raise TimeoutError(f"timed out waiting for {path}")
+
+
+def wait_ready(
+    control: Path, process: subprocess.Popen[Any], architecture: str, timeout: float
+) -> dict[str, Any]:
+    ready = wait_json(control / "ready.json", process, timeout)
+    if ready.get("profile") != "web" or not ready.get("webApp") or not ready.get("webServer"):
+        raise RuntimeError(f"not an official ready Web host: {ready}")
+    if architecture == "split":
+        assembled = wait_json(control / "assembled.json", process, timeout)
+        if (assembled.get("pid") != process.pid or not ready.get("pid")
+                or assembled.get("providerPid") != ready["pid"]):
+            raise RuntimeError("split assembly does not match the launched runner and ready Web host")
+    elif ready.get("pid") != process.pid:
+        raise RuntimeError("native ready PID is not the directly launched Node process")
+    return ready
+
+
+def start_workload(
+    control: Path,
+    process: subprocess.Popen[Any],
+    sampler: ProcessTreeSampler,
+    warmup: int,
+    idle_seconds: float,
+    timeout: float,
+) -> None:
+    sampler.set_phase("idle")
+    time.sleep(idle_seconds)
+    sampler.set_phase("warmup" if warmup else "measured")
+    (control / "start").touch()
+    if warmup:
+        wait_json(control / "measured.json", process, timeout)
+        sampler.set_phase("measured")
+        (control / "measure").touch()
 
 
 def process_record(pid: int) -> dict[str, Any] | None:
@@ -341,37 +377,9 @@ def run_one(
         )
         sampler = ProcessTreeSampler(process.pid, output=control / "resources.jsonl")
         sampler.start()
-        ready = wait_json(control / "ready.json", process, min(timeout, 180))
+        outcome["ready"] = wait_ready(control, process, architecture, min(timeout, 180))
         outcome["startupMs"] = (time.monotonic() - launch_started) * 1000
-        outcome["ready"] = ready
-        if ready.get("profile") != "web" or not ready.get("webApp") or not ready.get("webServer"):
-            raise RuntimeError(f"not an official ready Web host: {ready}")
-        if architecture == "native" and ready.get("pid") != process.pid:
-            raise RuntimeError("native ready PID is not the directly launched Node process")
-        if architecture == "split" and idle_seconds < 1:
-            # Split assembly continues after ready.json (mirror replace/reconcile
-            # across both workers). A short or zero idle window can release the
-            # workload before A's routes are live, so enforce a floor.
-            time.sleep(1.0)
-
-        sampler.set_phase("idle")
-        time.sleep(idle_seconds)
-        if warmup > 0:
-            sampler.set_phase("warmup")
-        (control / "start").write_text("start\n", encoding="utf-8")
-        if warmup > 0:
-            # The driver runs warmup jobs first and writes measured.json when
-            # the first measured job starts; keep warmup allocations out of the
-            # measured phase samples.
-            measured_marker = control / "measured.json"
-            deadline = time.monotonic() + timeout
-            while not measured_marker.exists():
-                if process.poll() is not None:
-                    raise RuntimeError("benchmark process exited before measured phase")
-                if time.monotonic() > deadline:
-                    break
-                time.sleep(0.05)
-        sampler.set_phase("measured")
+        start_workload(control, process, sampler, warmup, idle_seconds, timeout)
         result = wait_json(control / "result.json", process, timeout)
         sampler.set_phase("post")
         time.sleep(1)

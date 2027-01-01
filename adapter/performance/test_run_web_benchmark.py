@@ -12,7 +12,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -22,11 +22,58 @@ from run_web_benchmark import (  # noqa: E402
     observed_identities,
     open_private,
     process_record,
+    start_workload,
     terminate_group,
+    wait_ready,
 )
 
 
 class OrchestratorTests(unittest.TestCase):
+    def test_split_readiness_requires_the_launched_assembly(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            control = Path(directory)
+            process = Mock(pid=12)
+            process.poll.return_value = None
+            ready = {"pid": 13, "profile": "web", "webApp": True, "webServer": True}
+            (control / "ready.json").write_text(json.dumps(ready))
+            with self.assertRaisesRegex(TimeoutError, "assembled.json"):
+                wait_ready(control, process, "split", 0.02)
+            for runner, provider in [(11, 13), (12, 14)]:
+                (control / "assembled.json").write_text(json.dumps({"pid": runner, "providerPid": provider}))
+                with self.assertRaisesRegex(RuntimeError, "split assembly"):
+                    wait_ready(control, process, "split", 1)
+            (control / "assembled.json").write_text(json.dumps({"pid": 12, "providerPid": 13}))
+            self.assertEqual(wait_ready(control, process, "split", 1), ready)
+
+    def test_zero_idle_phase_barriers_with_and_without_warmup(self) -> None:
+        for warmup in (0, 1):
+            with self.subTest(warmup=warmup), tempfile.TemporaryDirectory() as directory:
+                control = Path(directory)
+                phases = []
+                sampler = Mock()
+                sampler.set_phase.side_effect = lambda name: phases.append(
+                    (name, (control / "start").exists(), (control / "measure").exists())
+                )
+                if warmup:
+                    (control / "measured.json").write_text('{"measuredAt": 123}')
+                start_workload(control, Mock(), sampler, warmup, 0, 1)
+                expected = [("idle", False, False)]
+                if warmup:
+                    expected.append(("warmup", False, False))
+                expected.append(("measured", bool(warmup), False))
+                self.assertEqual(phases, expected)
+                self.assertTrue((control / "start").exists())
+                self.assertEqual((control / "measure").exists(), bool(warmup))
+
+    def test_missing_measured_marker_does_not_release_jobs(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            control = Path(directory)
+            process = Mock()
+            process.poll.return_value = None
+            with self.assertRaisesRegex(TimeoutError, "measured.json"):
+                start_workload(control, process, Mock(), 1, 0, 0.02)
+            self.assertFalse((control / "measure").exists())
+
     def test_private_logs_are_owner_only(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "stdout.log"

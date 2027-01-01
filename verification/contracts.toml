@@ -405,7 +405,12 @@ paths = ["host/*", "sdk/*", "examples/*", "docs/ctx-sdk/*", "tools/check_dylib.p
 # component on ToB, routing an unauthorized service, or a forged subscription
 # must fail closed with `permission_denied`; a lost provider connection during
 # an in-flight question fails the turn instead of hanging (web-present,
-# web-tool-ask-user).
+# web-tool-ask-user). With both workers live, the synchronous result listener
+# must use the original execution identity and publish before the next turn
+# (5, web-present). A timed or indefinite ask must not inherit an arbitrary
+# tool cap or escape a caller deadline (4, service-mirror.test.mjs). A failed
+# callback release must keep drain unsuccessful until retry or withdrawal,
+# without repeating native disposal (9, interop.test.mjs, service-mirror.test.mjs).
 # With live workers and a granted signal, an owner may abort from a short
 # cancellation RPC. The Node "owner abort notifications" test rejects an
 # inherited parent or deadline. The DSH web-fetch-http cancellation test

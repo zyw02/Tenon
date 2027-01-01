@@ -46,7 +46,13 @@ cargo test --manifest-path adapter/Cargo.toml -p unified-adapter-dsh \
 
 The orchestrator locates the resulting `web_performance-*` test binary in
 `CARGO_TARGET_DIR`; set `AIOS_BENCH_SPLIT_BINARY` to select one explicitly.
-Cargo compilation is never part of startup latency.
+Cargo compilation is never part of startup latency. Startup ends at Web
+readiness and, for split runs, the runner's assembly acknowledgement for that
+same provider PID. Idle starts after both are ready even with zero idle delay.
+With warmup enabled, the driver waits for the sampler to enter the measured
+phase before launching the first measured job. CPU deltas are charged to the
+phase at the end of each sampling interval. Incomplete tree PSS samples are
+counted separately and omitted from PSS statistics. RSS remains available.
 
 ## Deterministic real-tool suite
 
@@ -112,8 +118,9 @@ normalization is disclosed in `summary.md`.
 
 ## Metric boundaries
 
-- `startupMs`: process launch to the native driver reporting a ready official
-  Web host; Cargo build time is excluded.
+- `startupMs` covers the interval from process launch until the Web driver is
+  ready and, for split runs, the same provider is assembled. It excludes Cargo
+  build time.
 - `createMs`, `runMs`, `disposeMs`: monotonic driver timings for Agent creation,
   `followup → whenIdle`, and disposal.
 - `turnMs`: native Session `turn/start → turn/end` timestamps.

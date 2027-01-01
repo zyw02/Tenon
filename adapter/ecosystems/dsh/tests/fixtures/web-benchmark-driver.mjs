@@ -342,6 +342,18 @@ export function apply(ctx, config = {}) {
       : [];
   }
 
+  async function waitForSignal(file) {
+    while (!stopped) {
+      try {
+        await access(join(controlDir, file));
+        return;
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error;
+        await sleep(START_POLL_MS);
+      }
+    }
+  }
+
   async function runBenchmark() {
     const startedAt = Date.now();
     await mkdir(controlDir, { recursive: true });
@@ -364,15 +376,7 @@ export function apply(ctx, config = {}) {
         readyAt: Date.now(),
       }, null, 2) + '\n');
 
-      const startPath = join(controlDir, 'start');
-      while (!stopped) {
-        try {
-          await access(startPath);
-          break;
-        } catch {
-          await sleep(START_POLL_MS);
-        }
-      }
+      await waitForSignal('start');
       if (stopped) return;
 
       const resultsPath = join(controlDir, 'results.jsonl');
@@ -384,6 +388,11 @@ export function apply(ctx, config = {}) {
           // Tell the sampler the warmup jobs are done so resource samples for
           // measured work are not polluted by cold-start warmup peaks.
           await writeAtomic(join(controlDir, 'measured.json'), JSON.stringify({ measuredAt: Date.now() }) + '\n');
+          // A short first job could finish before the sampler's next poll.
+          if (scenario.warmup.length) {
+            await waitForSignal('measure');
+            if (stopped) return;
+          }
         }
         const record = await runJob(job, phase, scenario, createUserMessage);
         records.push(record);

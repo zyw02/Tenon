@@ -779,6 +779,18 @@ function signalArgument(service, method, args) {
   return undefined;
 }
 
+function serviceTimeoutMs(address, args) {
+  // Legacy and indefinite timed questions use ask(). Infinity omits a
+  // local timer only: the endpoint still inherits cancellation and deadline.
+  if (address === 'dsh.userQuestions.ask') return Infinity;
+  if (address !== 'dsh.userQuestions.askTimed') return 30_000;
+  const waitMs = args[2]; // askTimed(question, callId, milliseconds)
+  if (waitMs === -1) return Infinity;
+  if (!Number.isSafeInteger(waitMs) || waitMs <= 0) return 30_000;
+  // Above Node's signed timer range setTimeout would fire after just 1 ms.
+  return waitMs > 0x7fff_ffff - 30_000 ? Infinity : waitMs + 30_000;
+}
+
 function derivedSignal(service, method, args) {
   const parent = signalArgument(service, method, args);
   if (!parent) return { args, derived: undefined, controller: undefined };
@@ -1126,10 +1138,7 @@ export async function createServiceMirror({
           return valueSync([baseService, baseMethod, ...path], value);
         },
         requestTimeoutMs: address === 'dsh.web.registerFetchProvider' ? 65_000
-          // The sync-channel ceiling stays at the 305s tool-call grant; the
-          // async path derives the precise deadline from the requested wait.
-          : address === 'dsh.tools.register' || address.startsWith('dsh.terminals.')
-            || address === 'dsh.userQuestions.ask' || address === 'dsh.userQuestions.askTimed' ? 305_000 : 30_000,
+          : address === 'dsh.tools.register' || address.startsWith('dsh.terminals.') ? 305_000 : 30_000,
         cleanupSignals: true,
         operationHandles: address === 'dsh.terminals.startSend',
         preserveUndefined: baseService === 'dsh.fs' || baseService === 'dsh.fs.mutations'
@@ -1170,8 +1179,15 @@ export async function createServiceMirror({
               ...scheduleContextReference.preserveUndefinedMethods,
               ...FS_EVENT_PRESERVE_UNDEFINED_METHODS,
             ],
+            // The mounted tool owns the default wait, which need not appear
+            // in the model arguments. Let its nested ask decide the deadline.
+            callbackTimeoutMs: (_tag, [, exec]) =>
+              isToolExecution(exec) && exec.name === 'ask_user_question' ? Infinity : undefined,
             isHandle: (_path, value) => isToolExecution(value),
             retainRemoteHandle: tag => isToolExecutionTag(tag),
+            // Present keys its pending delivery by the execution object. Its
+            // result listener releases this same proxy after synchronous emit.
+            deferHandleRelease: tag => bridgesToolResult && isToolExecutionTag(tag),
             resolveHandleProperty: (path, property, tag) => {
               const propertyPath = [...path, property].join('.');
               if (propertyPath !== 'session.seq' && propertyPath !== 'session.surface.nodes') {
@@ -1972,18 +1988,7 @@ export async function createServiceMirror({
             const request = derivedSignal(service, method, callArgs);
             const payload = { args: request.args.map((value, index) => codec.encode(value, [service, method, 'args', index])) };
             const outcome = await withDerivedCleanup(codec, request.controller, request.derived, async () => {
-              // The transport deadline must never cut a question short that the
-              // configured wait still allows: derive it from the requested
-              // timeout (seconds; -1 = indefinite) and keep the 305s tool-call
-              // ceiling as the floor for legacy indefinite asks.
-              let timeoutMs = 30_000;
-              if (address === 'dsh.userQuestions.ask' || address === 'dsh.userQuestions.askTimed') {
-                const requestedSeconds = address === 'dsh.userQuestions.askTimed'
-                  ? request.args[0]?.timeout_ms : undefined;
-                timeoutMs = typeof requestedSeconds === 'number' && requestedSeconds > 0
-                  ? Math.min(requestedSeconds * 1000 + 30_000, 305_000)
-                  : 305_000;
-              }
+              const timeoutMs = serviceTimeoutMs(address, request.args);
               const result = await endpoint.request(service, method, payload, { timeoutMs }, VERSION)
                 .then(value => value, error => {
                   throw decodeError(error);

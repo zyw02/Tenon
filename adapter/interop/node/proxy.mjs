@@ -233,6 +233,7 @@ export function endpointReferenceStats(endpoint) {
 export function createValueCodec(endpoint, {
   isSync = false,
   requestTimeoutMs = 30_000,
+  callbackTimeoutMs,
   cleanupSignals = false,
   continuationReleaseTimeoutMs = 5_000,
   operationHandles = false,
@@ -248,6 +249,7 @@ export function createValueCodec(endpoint, {
   onReferenceRelease,
   isHandle,
   retainRemoteHandle,
+  deferHandleRelease,
   resolveHandleProperty,
   decodeError = error => error,
 } = {}) {
@@ -260,6 +262,9 @@ export function createValueCodec(endpoint, {
   }
   if (!Number.isSafeInteger(requestTimeoutMs) || requestTimeoutMs <= 0) {
     throw new TypeError("requestTimeoutMs must be a positive safe integer");
+  }
+  if (callbackTimeoutMs !== undefined && typeof callbackTimeoutMs !== "function") {
+    throw new TypeError("callbackTimeoutMs must be a function");
   }
   if (!Number.isSafeInteger(continuationReleaseTimeoutMs) || continuationReleaseTimeoutMs <= 0) {
     throw new TypeError("continuationReleaseTimeoutMs must be a positive safe integer");
@@ -278,6 +283,9 @@ export function createValueCodec(endpoint, {
   }
   if (retainRemoteHandle !== undefined && typeof retainRemoteHandle !== "function") {
     throw new TypeError("retainRemoteHandle must be a function");
+  }
+  if (deferHandleRelease !== undefined && typeof deferHandleRelease !== "function") {
+    throw new TypeError("deferHandleRelease must be a function");
   }
   if (isMethodSync !== undefined && typeof isMethodSync !== "function") {
     throw new TypeError("isMethodSync must be a function");
@@ -638,6 +646,9 @@ export function createValueCodec(endpoint, {
     }
     for (const controller of scope.controllers) controller.abort();
     for (const handle of scope.releaseHandles ?? []) {
+      // A successful callback may hand an argument to a later synchronous
+      // notification. A rejected callback never makes that handoff.
+      if (!failure && !cleanupFailure && deferHandleRelease?.(remoteTags.get(handle))) continue;
       try {
         await releaseReference(handle);
       } catch {
@@ -778,7 +789,12 @@ export function createValueCodec(endpoint, {
     const methodSync = isMethodSync?.(method, tag, undefined, args, argRefs);
     const asynchronous = tag.kind === "promise" || isPromiseMethod(method) || methodSync === false;
     const synchronous = !asynchronous && (tag.sync || methodSync === true);
-    const cleanupCallback = cleanupSignals && tag.kind === "callback" && method === null && !tag.sync;
+    const asyncCallback = tag.kind === "callback" && method === null && !synchronous;
+    const timeoutMs = asyncCallback ? callbackTimeoutMs?.(tag, args) ?? requestTimeoutMs : requestTimeoutMs;
+    if (timeoutMs !== Infinity && (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0)) {
+      throw new TypeError("callbackTimeoutMs must return a positive safe integer, Infinity or undefined");
+    }
+    const cleanupCallback = cleanupSignals && asyncCallback;
     const cleanupHandle = !synchronous && tag.kind === "handle" && method !== null
       && !isPromiseMethod(method) && cleanupHandleMethods?.(method) === true;
     const invocationScopeKey = method === null && tag.kind === "callback"
@@ -831,13 +847,8 @@ export function createValueCodec(endpoint, {
       onMethodResult?.(method, tag, args, resultTagOf(decoded));
       return decoded;
     }
-    const request = cleanup
-      ? callbackScopes.run(scope, () => endpoint.request(REFERENCE_SERVICE, "invoke", payload, {
-        timeoutMs: requestTimeoutMs,
-      }, REFERENCE_VERSION))
-      : endpoint.request(REFERENCE_SERVICE, "invoke", payload, {
-        timeoutMs: requestTimeoutMs,
-      }, REFERENCE_VERSION);
+    const send = () => endpoint.request(REFERENCE_SERVICE, "invoke", payload, { timeoutMs }, REFERENCE_VERSION);
+    const request = cleanup ? callbackScopes.run(scope, send) : send();
     const remoteRequest = request.then(undefined, error => {
       throw decodeError(error);
     });
@@ -1505,10 +1516,9 @@ export function createValueCodec(endpoint, {
     for (const record of releaseRecords.values()) {
       if (record.lastError && !errors.includes(record.lastError)) errors.push(record.lastError);
     }
-    // Retained continuation-reference failures stay visible through
-    // referenceStats().failedReleases for callers to observe; the drain itself
-    // reports completion once every retry attempt has been issued, matching
-    // the retained-records contract exercised by the integration tests.
+    for (const { error } of failedContinuationReleases.values()) {
+      if (!errors.includes(error)) errors.push(error);
+    }
     if (errors.length > 0 || releaseRecords.size > 0) {
       if (errors.length === 0) errors.push(new Error("remote handle release did not settle"));
       throw new AggregateError(errors, "one or more remote handle releases failed");

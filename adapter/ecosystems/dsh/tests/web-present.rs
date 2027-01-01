@@ -478,10 +478,6 @@ fn assert_reference_counts_eq(actual: &Value, expected: &Value, label: &str) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-// Split-leg durable deliverables/presented delivery is not yet bridged across
-// the mirror boundary; re-enable once the tools/result session append lands on
-// the driver-side session (tracked for the follow-up slice).
-#[ignore]
 async fn scripted_web_native_split_failure_restart_and_inflight_lstat() -> TestResult<()> {
     let node = node_24();
     let dsh_root = default_dsh_root();
@@ -1674,8 +1670,6 @@ async fn scripted_present_config_admission_and_invalid_cleanup() -> TestResult<(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-// Same split-leg durable deliverables/presented gap as the failure-restart case.
-#[ignore]
 async fn scripted_present_max_files_one_matrix_restart_remount_and_references() -> TestResult<()> {
     let node = node_24();
     let dsh_root = default_dsh_root();

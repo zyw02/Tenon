@@ -296,6 +296,10 @@ test('web benchmark driver runs scenario via control files, isolates turns, disp
     assert.equal(await exists(join(controlDir, 'results.jsonl')), false);
 
     await writeFile(join(controlDir, 'start'), 'go\n');
+    await waitForFile(join(controlDir, 'measured.json'));
+    assert.equal(mock.created.length, 1, 'only warmup runs before the sampler acknowledges');
+    assert.equal(await exists(join(controlDir, 'result.json')), false);
+    await writeFile(join(controlDir, 'measure'), 'go\n');
     await waitForFile(join(controlDir, 'result.json'));
 
     const finalResult = JSON.parse(await readFile(join(controlDir, 'result.json'), 'utf8'));

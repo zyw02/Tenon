@@ -221,6 +221,11 @@ class FakeProcTests(unittest.TestCase):
 
         with mock.patch.object(proc_sampler, "_read_text", side_effect=deny_smaps):
             procs, _ = collect_process_tree(100, proc_root=self.proc_root, page_size_kib=4)
+            sampler = ProcessTreeSampler(100, proc_root=self.proc_root)
+            sampler._sample_once()
+            self.assertTrue(sampler.samples[0]["total_pss_partial"])
+            self.assertIsNone(sampler.samples[0]["total_pss_kib"])
+            self.assertIsNone(sampler.summary()["phases"]["startup"]["pss_kib"]["max"])
 
         self.assertEqual(len(procs), 1)
         self.assertEqual(procs[0]["rss_kib"], 200)
@@ -276,6 +281,35 @@ class SummarizeTests(unittest.TestCase):
                 for pid, prss, cpu in procs
             ],
         }
+
+    def test_cpu_deltas_use_monotonic_order_before_grouping(self) -> None:
+        points = [("startup", 10), ("idle", 20), ("warmup", 70), ("measured", 90),
+                  ("post", 100), ("measured", 105), ("post", 600)]
+        samples = [self._sample(phase, t, 100, 50, [(10, 100, cpu)])
+                   for t, (phase, cpu) in enumerate(points)]
+        samples[-1]["processes"][0]["starttime_ticks"] += 1  # reused PID
+        samples.reverse()
+        summary = summarize_samples(samples, clk_tck=100)
+        self.assertEqual(summary["samples"], samples)
+        for phase, expected in [("startup", 0), ("idle", 10), ("warmup", 50),
+                                ("measured", 25), ("post", 10)]:
+            entry = summary["phases"][phase]["per_process"]["10"]
+            self.assertEqual(entry["cpu_ticks_used"], expected, phase)
+
+    def test_incomplete_pss_is_not_a_zero_or_partial_tree_total(self) -> None:
+        base = self._sample("measured", 0, 100, 50, [(10, 100, 20)])
+        denied = [
+            dict(base, total_pss_kib=None),
+            dict(base, total_pss_kib=0, pss_missing_count=1),
+            dict(base, total_pss_kib=20, total_pss_partial=True),
+        ]
+        phase = summarize_samples(denied)["phases"]["measured"]
+        self.assertIsNone(phase["pss_kib"]["max"])
+        self.assertEqual(phase["rss_kib"]["max"], 100)
+        self.assertEqual(phase["pss_incomplete_samples"], 3)
+        phase = summarize_samples([*denied, base, dict(base, total_pss_kib=0)])["phases"]["measured"]
+        self.assertEqual(phase["pss_kib"]["median"], 25)
+        self.assertEqual(phase["pss_kib"]["min"], 0)
 
     def test_phase_stats_cpu_and_raw_preservation(self) -> None:
         samples = [

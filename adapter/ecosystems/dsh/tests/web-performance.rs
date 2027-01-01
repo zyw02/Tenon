@@ -162,6 +162,16 @@ async fn benchmark_split_runner() -> TestResult<()> {
         std::io::Result::Ok(())
     });
 
+    // The Web driver can be ready while A is still mounting. Only this
+    // runner observes both the completed assembly and the current B epoch.
+    write_json_atomic(
+        &control_dir.join("assembled.json"),
+        &json!({
+            "pid": std::process::id(),
+            "providerPid": provider_snapshot.pid,
+        }),
+    )?;
+
     let result = wait_for_result(&result_path, DEFAULT_TIMEOUT).await;
     output.abort();
     let _ = output.await;

@@ -447,6 +447,54 @@ test('failed reports stay dirty and flush retries the full snapshot', TEST_OPTIO
   assert.deepEqual(lastServices(reports), []);
 });
 
+test('user questions respect native waits and inherited deadlines', TEST_OPTIONS, async t => {
+  const { ctx, mirror, host, handlersB } = await fixture(t);
+  const service = 'dsh.userQuestions';
+  const methods = ['ask', 'askTimed'].map(name => ({ name, sync: false }));
+  for (const { name } of methods) handlersB.set(service + '.' + name, () => true);
+  host.provide(service, 'b');
+  await mirror.replace({ services: [{ service, version: 1, methods }] });
+  const questions = ctx.reflect.get('userQuestions');
+  const deadline = () => host.received.findLast(({ frame }) => frame.service === service).frame.deadline;
+  await questions.ask({});
+  assert.equal(deadline(), undefined);
+  const before = Date.now();
+  await questions.askTimed({}, 'wait', 600_000);
+  assert.ok(deadline() >= before + 630_000 && deadline() <= Date.now() + 630_000);
+  await questions.askTimed({}, 'max', 2_147_483_000);
+  assert.equal(deadline(), undefined, 'timer overflow must not turn into a 1ms wait');
+  const parent = { requestId: 'parent', deadline: Date.now() + 5_000 };
+  await mirror.endpoint.runWithRequestContext(parent, () => questions.ask({}));
+  assert.equal(deadline(), parent.deadline);
+  await mirror.endpoint.runWithRequestContext(parent, () => questions.askTimed({}, 'wait', 600_000));
+  assert.equal(deadline(), parent.deadline);
+});
+
+test('only ask_user_question execution defers its timeout to the nested ask', TEST_OPTIONS, async t => {
+  const { ctx, host, handlers, b } = await fixture(t);
+  const codec = createValueCodec(b);
+  const tools = new Map();
+  ctx.provide('tools', {
+    register(tool) {
+      tools.set(tool.name, tool);
+      return () => tools.delete(tool.name);
+    },
+  });
+  for (const name of ['ask_user_question', 'bash']) {
+    handlers.get('dsh.tools.register')({
+      args: [codec.encode({ name, execute: async () => true })],
+    }, { version: '1', sync: true });
+    const before = Date.now();
+    await tools.get(name).execute({}, {
+      callId: name, name, arguments: {}, host: {}, token: Symbol(), deferContext() {},
+      signal: new AbortController().signal,
+    });
+    const { frame } = host.received.findLast(({ frame }) => frame.method === 'invoke');
+    if (name === 'ask_user_question') assert.equal(frame.deadline, undefined);
+    else assert.ok(frame.deadline >= before + 305_000 && frame.deadline <= Date.now() + 305_000);
+  }
+});
+
 test('native registration disposers remain synchronous', TEST_OPTIONS, async t => {
   const { ctx, handlers, mirror } = await fixture(t);
   const tools = new Set();
@@ -611,7 +659,9 @@ test('disposer release failure after native disposal retries release without dou
   assert.equal((await hostRpc('grantTotal')).value, baselineGrants + 1);
   assert.equal(endpointReferenceStats(mirror.endpoint).failedReleases, 1);
 
-  // A real retry releases the reference and never invokes the native disposer again.
+  // A drain may finish the release before the caller retries disposal.
+  await mirror.drainReleases();
+  assert.equal(endpointReferenceStats(mirror.endpoint).failedReleases, 0);
   await mirror.disposeCaller(ownerFiber);
   await mirror.drainReleases();
   assert.equal(mirror.describe().callerRegistrations, 0);
@@ -1288,6 +1338,23 @@ test('PR03 shared registration callback survives another registration disposal',
   assert.equal((await hostRpc('grantTotal')).value, baselineGrants);
 });
 
+
+test('withdrawn projection ready callbacks do not leave a caller registration', TEST_OPTIONS, async t => {
+  const { hostRpc, ctx, mirror } = await syncMirrorFixture(t);
+  await mirror.replace({ services: [SESSION_PROJECTIONS_DESCRIPTOR] });
+  const before = endpointReferenceStats(mirror.endpoint);
+  let registration;
+  await ctx.plugin(pluginCtx => {
+    registration = pluginCtx.reflect.get('sessionProjections').register({ key: 'withdrawn-ready' });
+  });
+  const handle = await registration;
+  assert.equal(typeof handle.stateOf, 'function');
+  await hostRpc('failNextReleases', { count: 1, code: 'binding_retired' });
+  await registration();
+  assert.equal(mirror.describe().callerRegistrations, 0);
+  assert.deepEqual(endpointReferenceStats(mirror.endpoint), before);
+  await mirror.close();
+});
 
 test('PR03 failed projection disposal preserves ready handle until retry', TEST_OPTIONS, async t => {
   const { hostRpc, peerRpc, ctx, mirror } = await syncMirrorFixture(t);
