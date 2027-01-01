@@ -1,3 +1,4 @@
+use super::super::Permit;
 use super::*;
 use crate::scheduling::WindowPolicy;
 
