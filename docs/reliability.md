@@ -253,6 +253,12 @@ Verus 检查[自动准入的判定条件](../src/rules.rs)，包括 `cold_ceilin
 
 Verus 对 [probe_width 与 growth_room](../src/rules.rs) 核验增幅不超过当前名额、结果不越过声明上限、可用内存与进程常驻内存的比较条件。[Linux 探测](../src/scheduling/service/memory.rs)读取可见 cgroup v2 各层 memory.high、memory.max 和 memory.current，并与系统可用内存取较小值。仅在增长前探测，读取失败时不扩张。该判断属于试探保护，无法预测单次调用未来的分配量，不能替代宿主总限额和操作系统隔离。证明不覆盖运行时测量精度、吞吐最优性或实际内存峰值。
 
+### 启动预算与换版
+
+标准宿主假设配置与批准记录来自受信任的操作者，启动后不在线替换服务通道、任务池或桥接节点。[Profile](../host/src/runtime/profile.rs) 使用 SDK 校验每份服务预算，将副本范围和准入选项归一化，按插件 ID 保存。全局设置按类型比较。若新配置与启动预算冲突，[预检和加载](../host/src/runtime/updates.rs) 在注册或发布前拒绝，保留原选择。恢复相同预算后可以重新预检。应用不同预算要求操作者重启，并且启动依赖、插件和资源可用。
+
+Verus 对 [`compatible_profile`](../host/src/runtime/rules.rs) 检查三个布尔输入的充要条件，[三个反例](../verification/proof_mutations.py) 分别跳过服务、执行池或桥接比较。`admit_plan` 单独检查条件加载是否持有有效的计划和一致的输入。证明假定输入比较正确。文件解析、摘要采集、预算归一化、拒绝前后的服务行为及重启效果由 [Rust 与 CLI 用例](../host/tests/commands/policy.rs) 检查。下述 `SlotReplacement` 模型只覆盖换版本身。
+
 ### 动态库初始化与依赖清理
 
 [SlotReplacement](../verification/SlotReplacement.tla) 检查一次单服务换版。可选服务的绑定、注册身份或就绪状态可以在初始化期间发生一次变化。运行时以注册凭据和插件实例共同校验访问权限，释放临时视图后才允许提交。若准备时的注册或修订已失效，必须放弃候选。模型假定初始化、提交或拒绝最终得到调度。模型不覆盖任意插件的内部状态和外部副作用。

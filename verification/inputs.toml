@@ -69,7 +69,7 @@
 "host/src/runtime" = ["control.rs", "network.rs", "profile.rs", "rules.rs", "updates.rs"]
 "host/src/runtime/network" = ["config.rs", "grants.rs"]
 "host/tests" = ["commands.rs", "embedding.rs"]
-"host/tests/commands" = ["updates.rs"]
+"host/tests/commands" = ["policy.rs", "updates.rs"]
 "native" = ["Cargo.lock", "Cargo.toml"]
 "native/dylib" = [".gitignore", "Cargo.lock", "Cargo.toml"]
 "native/dylib/.cargo" = ["config.toml"]

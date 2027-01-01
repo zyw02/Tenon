@@ -81,6 +81,8 @@ pub(crate) fn request(dir: &Path, profile: &str, line: &str) -> Result<Value> {
 struct ControlError {
     code: String,
     message: String,
+    #[serde(default)]
+    details: Option<Value>,
 }
 
 impl std::fmt::Display for ControlError {
@@ -94,6 +96,51 @@ impl std::error::Error for ControlError {}
 pub(crate) fn error_code<'a>(e: &'a (dyn std::error::Error + 'static)) -> Option<&'a str> {
     e.downcast_ref::<ControlError>()
         .map(|err| err.code.as_str())
+}
+
+pub(crate) fn error_details<'a>(e: &'a (dyn std::error::Error + 'static)) -> Option<&'a Value> {
+    e.downcast_ref::<ControlError>()
+        .and_then(|err| err.details.as_ref())
+}
+
+// Classify only host-owned errors. Never interpret plugin-provided text
+// as a publication receipt, a timeout stage or a request to retry.
+fn classification<'a>(
+    e: &'a (dyn std::error::Error + 'static),
+) -> Option<(&'static str, Option<&'a Value>)> {
+    if e.is::<plugin_host::StalePlan>() {
+        Some(("stale_plan", None))
+    } else if e.is::<plugin_host::PublishedLoadError>() {
+        Some(("published_with_error", None))
+    } else if let Some(restart) = e.downcast_ref::<plugin_host::RestartRequired>() {
+        Some(("restart_required", Some(&restart.details)))
+    } else {
+        None
+    }
+}
+
+fn rejection(e: &(dyn std::error::Error + 'static)) -> Value {
+    match classification(e) {
+        Some((code, details)) => {
+            let mut err = json!({"code":code, "message":e.to_string()});
+            if let Some(info) = details {
+                err["details"] = info.clone();
+            }
+            json!({"rejected":err})
+        }
+        None => json!({"error":e.to_string()}),
+    }
+}
+
+pub(crate) fn console_error(e: &(dyn std::error::Error + 'static)) -> Value {
+    let mut row = json!({"error":e.to_string()});
+    if let Some((code, details)) = classification(e) {
+        row["code"] = code.into();
+        if let Some(info) = details {
+            row["details"] = info.clone();
+        }
+    }
+    row
 }
 
 /// The server can complete a retirement or a plugin write and then exit
@@ -110,6 +157,7 @@ fn exchange(mut conn: UnixStream, line: &str) -> Result<Value> {
     let unknown = |why: String| ControlError {
         code: "outcome_unknown".into(),
         message: format!("control command outcome unknown: {why}"),
+        details: None,
     };
     conn.write_all(line.as_bytes())
         .and_then(|()| conn.shutdown(Shutdown::Write))
@@ -211,7 +259,7 @@ impl Endpoint {
             };
             if line == "stop" {
                 if let Err(error) = host.prepare_planned_stop().await {
-                    let _ = reply.send(json!({"error":error.to_string()}));
+                    let _ = reply.send(rejection(error.as_ref()));
                     continue;
                 }
                 self.stop = Some(reply);
@@ -221,13 +269,7 @@ impl Endpoint {
             // cannot cancel a half-published replacement.
             let response = match host.command(&line).await {
                 Ok(value) => json!({"ok":value}),
-                Err(e) if e.is::<plugin_host::StalePlan>() => {
-                    json!({"rejected":{"code":"stale_plan","message":e.to_string()}})
-                }
-                Err(e) if e.is::<plugin_host::PublishedLoadError>() => {
-                    json!({"rejected":{"code":"published_with_error","message":e.to_string()}})
-                }
-                Err(e) => json!({"error":e.to_string()}),
+                Err(e) => rejection(e.as_ref()),
             };
             let _ = reply.send(response);
         }
@@ -237,7 +279,7 @@ impl Endpoint {
         if let Some(reply) = self.stop {
             let _ = reply.send(match shutdown {
                 Ok(()) => json!({"ok":status}),
-                Err(e) => json!({"error":e.to_string()}),
+                Err(e) => rejection(e.as_ref()),
             });
         }
         if let Some(worker) = self.worker {

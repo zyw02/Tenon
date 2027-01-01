@@ -662,6 +662,7 @@ pub(super) async fn start(
         Some(images.source),
         profile.execution,
     );
+    runtime.budgets = images.budgets;
     runtime.registered = images.registered;
     runtime.active = images.active;
     Ok(runtime)

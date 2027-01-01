@@ -24,5 +24,5 @@ pub use plugin_sdk::Result;
 pub use runtime::{
     Host, HostStartup, HostStatus, LoadResult, ProfileAssembly,
     profile::PluginSource,
-    updates::{ImageVersion, Inspection, LoadPlan, PublishedLoadError, StalePlan},
+    updates::{ImageVersion, Inspection, LoadPlan, PublishedLoadError, RestartRequired, StalePlan},
 };
