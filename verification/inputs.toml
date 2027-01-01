@@ -67,7 +67,7 @@
 "host/src/cli" = ["cargo.rs", "compiler.rs", "dev.rs", "files.rs", "manifest.rs", "mod.rs", "package.rs",
   "scaffold.rs"]
 "host/src/cli/scaffold" = ["build.rs", "greeting.rs"]
-"host/src/runtime" = ["control.rs", "explain.rs", "network.rs", "profile.rs", "receipts.rs", "rules.rs", "updates.rs"]
+"host/src/runtime" = ["control.rs", "explain.rs", "network.rs", "profile.rs", "receipts.rs", "rules.rs", "timeouts.rs", "updates.rs"]
 "host/src/runtime/explain" = ["tests.rs"]
 "host/src/runtime/network" = ["config.rs", "grants.rs"]
 "host/src/runtime/receipts" = ["tests.rs"]
@@ -88,7 +88,7 @@
 "native/dylib/tests" = ["event_capacity.rs", "events.rs", "failures.rs", "incremental_events.rs",
     "late_close.rs", "lifecycle.rs", "parallel.rs", "preflight.rs", "scale.rs", "scheduled.rs",
     "service_capacity.rs", "services.rs", "shared.rs"]
-"native/dylib/tests/fixtures" = ["bad.rs", "compact.rs", "cooperative.rs", "echo.rs",
+"native/dylib/tests/fixtures" = ["bad.rs", "blocked_owner.rs", "compact.rs", "cooperative.rs", "echo.rs",
     "event_contracts.rs", "event_image.rs", "failed_undo.rs", "handoff.rs", "implicit_reader.rs",
     "incremental_emitter.rs", "incremental_gate.rs", "incremental_listener.rs", "late.rs",
     "late_wire.rs", "raw.rs", "scheduled.rs", "scheduled_service.rs", "startup_load.rs",
@@ -196,7 +196,7 @@
     "CollectorHandoff.cfg", "CollectorHandoff.tla", "ComponentRegistry.cfg",
     "ComponentRegistry.tla", "ComposedLifecycle.cfg", "ComposedLifecycle.tla",
     "ConcurrentInspect.cfg", "ConcurrentInspect.tla", "Continuation.cfg", "Continuation.tla",
-    "CreditHandoff.cfg", "CreditHandoff.tla", "DeadlineTransfer.cfg", "DeadlineTransfer.tla",
+    "CallDeadline.cfg", "CallDeadline.tla", "CreditHandoff.cfg", "CreditHandoff.tla", "DeadlineTransfer.cfg", "DeadlineTransfer.tla",
     "DirectedInspect.cfg", "DirectedInspect.tla",
     "DialBudget.cfg", "DialBudget.tla", "DialRetry.cfg", "DialRetry.tla",
     "DirectoryRecovery.cfg", "DirectoryRecovery.tla", "EffectCleanup.cfg", "EffectCleanup.tla",

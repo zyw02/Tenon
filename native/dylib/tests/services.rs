@@ -58,6 +58,94 @@ fn loader() -> (
     (k, host, binding)
 }
 
+#[tokio::test]
+async fn an_expired_owner_poll_keeps_its_service_permit_until_actual_exit() {
+    use kernel::{CallOptions, ChannelLimits, QueueLimits};
+    use std::{
+        num::NonZeroUsize,
+        task::{Context, Waker},
+        time::Instant,
+    };
+
+    let lab = Lab::new();
+    let image = lab.build("blocked_owner.rs", "blocked");
+    let mut spec = spec();
+    spec.scheduling = Some(Default::default());
+    assert!(!spec.direct_dispatch());
+    let mut contracts = Contracts::new();
+    contracts.add::<TextService>().unwrap();
+    let h = Host::new(BUDGET, 4, WAIT).unwrap();
+    let mut builder = host::builder();
+    builder.service_channel(
+        "text-provider",
+        ChannelLimits::new(NonZeroUsize::MIN, QueueLimits::NONE),
+    );
+    let k = builder.build();
+    let mut batch = host::PluginBatch::new();
+    let registered = contracts
+        .resolve("text-provider", spec)
+        .unwrap()
+        .register(&mut batch, &h)
+        .unwrap();
+    batch.install(&k).unwrap();
+    let selection = registered.select(SCOPE, artifact(&image, lab.0.to_str().unwrap()));
+    k.set_target(SCOPE, Target::new(&[selection.selection()]))
+        .unwrap();
+
+    let port = k.service::<TextService>(SCOPE).unwrap();
+    let end = Instant::now() + Duration::from_millis(200);
+    let client = TextService::bind_with(&port, CallOptions::default().with_deadline(end));
+    let mut pending = Box::pin(client.read_value(0));
+    assert!(
+        pending
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+            .is_pending()
+    );
+    wait(|| lab.0.join("entered").exists());
+    let error = tokio::time::timeout(WAIT, pending)
+        .await
+        .unwrap()
+        .unwrap_err();
+    let before = port.load().unwrap().unwrap();
+    let still_polling = h.report().live[0].outstanding[1];
+    mark(&lab.0, "exit");
+    wait(|| lab.0.join("exited").exists() && port.load().unwrap().unwrap().running == 0);
+    assert!(Instant::now() >= end);
+    assert!(matches!(
+        error.downcast_ref::<kernel::CallError>(),
+        Some(kernel::CallError::Scheduling(
+            kernel::ScheduleError::DeadlineExceeded
+        ))
+    ));
+    assert_eq!(still_polling, 1);
+    assert_eq!((before.running, before.expired), (1, 1));
+    let after = port.load().unwrap().unwrap();
+    assert_eq!((after.running, after.pending(), after.expired), (0, 0, 1));
+    assert_eq!(TextService::bind(&port).read_value(1).await.unwrap(), "1");
+
+    // The caller is deliberately not repolled. The owner must check the
+    // inherited instant independently before re-entering plugin code.
+    let deadline = Instant::now() + Duration::from_millis(200);
+    let call = TextService::bind_with(&port, CallOptions::default().with_deadline(deadline));
+    let mut delayed = Box::pin(call.read_value(2));
+    assert!(
+        delayed
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+            .is_pending()
+    );
+    wait(|| lab.0.join("polling").exists() && h.report().live[0].outstanding[1] == 0);
+    assert!(Instant::now() >= deadline);
+    assert!(
+        !lab.0.join("late").exists(),
+        "entered an expired owner poll"
+    );
+    assert!(delayed.await.is_err());
+    assert_eq!(port.load().unwrap().unwrap().expired, 2);
+    unload(&k, &h);
+}
+
 #[test]
 fn compiled_discovery_grants_can_only_change_during_resolution() {
     use plugin_sdk::discovery::IncrementalServiceService;
@@ -1318,9 +1406,17 @@ async fn async_image_deadline_drops_pending_effect_before_unmapping() {
     let lab = Lab::new();
     let file = lab.build("typed_async.rs", "timeout");
     let log = lab.0.join("trace");
-    let h = Host::new(BUDGET, 2, Duration::from_millis(500))
-        .unwrap()
-        .with_shared_runtime(1.try_into().unwrap());
+    let h = Host::new_with_timeouts(
+        BUDGET,
+        2,
+        plugin_dylib_host::ImageTimeouts {
+            startup: Duration::from_millis(500),
+            activation: WAIT,
+            retirement: WAIT,
+        },
+    )
+    .unwrap()
+    .with_shared_runtime(1.try_into().unwrap());
     let mut contracts = Contracts::new();
     contracts.add::<TextService>().unwrap();
     let mut builder = host::builder();
@@ -1337,7 +1433,10 @@ async fn async_image_deadline_drops_pending_effect_before_unmapping() {
         .set_target_async(SCOPE, Target::new(&[selected.selection()]))
         .await
         .unwrap_err();
-    assert!(error.to_string().contains("timeout"), "{error:?}");
+    assert!(
+        error.to_string().contains("startup timeout (budget 500ms)"),
+        "{error:?}"
+    );
     assert_eq!(std::fs::read_to_string(log).unwrap(), "ABa");
     assert!(k.service::<TextService>(SCOPE).is_none());
     assert!(h.report().live.is_empty());

@@ -397,6 +397,7 @@ impl<T: Topic> Delivery<'_, T> {
             .options
             .bounded(pool.and_then(|p| p.policy.timeout))
             .at_least_bytes(T::retained_bytes(payload).max(std::mem::size_of_val(payload)));
+        let wait = crate::scheduling::WaitCharge::default();
         let run = async {
             self.check()?;
             let depth = parent.map_or(1, |f| f.depth + 1);
@@ -430,6 +431,7 @@ impl<T: Topic> Delivery<'_, T> {
                         self.emitter.owner.id,
                         request.options,
                         request.callers,
+                        &wait,
                         || self.check(),
                     )
                     .await?,
@@ -485,7 +487,11 @@ impl<T: Topic> Delivery<'_, T> {
         };
         owner
             .clock
-            .until(request.options.deadline, std::pin::pin!(run))
+            .until_service(
+                request.options.deadline,
+                pool.map(|p| (p, &wait)),
+                std::pin::pin!(run),
+            )
             .await
     }
 }

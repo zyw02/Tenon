@@ -313,7 +313,7 @@ Agent 的 `inspect_scheduling` 保留 `blocking_pool` 汇总字段，新增 `exe
 | `admitted` | `u64` | 累计取得执行名额的次数。业务成功数另行统计 |
 | `rejected` | `u64` | 调度器因容量不足拒绝的累计次数 |
 | `cancelled` | `u64` | 调度器记录的累计取消次数 |
-| `expired` | `u64` | 调度器记录的累计超时次数 |
+| `expired` | `u64` | 调度器记录的累计超时次数。异步服务的等待、配额重试和执行按同一次操作计量 |
 
 `ServiceHandle::load()` 返回服务负载。`Kernel::blocking_load()` 和宿主查询操作 `inspect_scheduling` 用于查看线程池负载，线程池只使用表中后十项。作用域另增 `ScopeUsage.queued_tasks`，与记录已占用任务名额的 `managed_tasks` 分开统计。
 

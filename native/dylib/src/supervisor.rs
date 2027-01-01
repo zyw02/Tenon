@@ -2,7 +2,7 @@
 //! channel, joins the owning OS thread or the TLS-free local actor and issues one
 //! permission to close. A late acknowledgement cannot undo quarantine.
 use crate::{
-    Result, gate,
+    ImageStage, ImageTimeout, gate,
     image::{Handle, Image},
     owner::{Command, End, Root},
 };
@@ -63,7 +63,10 @@ impl ClosePermit {
     }
 }
 
-pub(super) fn retire(lane: Lane, timeout: Duration) -> Result<bool> {
+pub(super) fn retire(
+    lane: Lane,
+    timeout: Duration,
+) -> std::result::Result<bool, kernel::ComponentError> {
     let Lane {
         tx,
         worker,
@@ -88,40 +91,60 @@ pub(super) fn retire(lane: Lane, timeout: Duration) -> Result<bool> {
                 let outcome = Handle::close(permit);
                 let _ = done.send(outcome);
             }
-        })
-        .map_err(|e| e.to_string())?;
-    let joined = result
-        .recv_timeout(remaining())
-        .map_err(|_| "owner join timeout or supervisor failure")?;
+        })?;
+    let expired = |stage| ImageTimeout {
+        stage,
+        budget: timeout,
+    };
+    let joined = match result.recv_timeout(remaining()) {
+        Ok(value) => value,
+        Err(mpsc::RecvTimeoutError::Timeout) => return Err(expired(ImageStage::Join).into()),
+        Err(mpsc::RecvTimeoutError::Disconnected) => {
+            return Err("join supervisor disconnected".into());
+        }
+    };
     let stopped = joined.as_ref().is_ok_and(|end| end.stopped.is_ok());
+    let in_time = !remaining().is_zero();
     if !gate::permit(
         Arc::strong_count(&root.leases),
         joined.is_ok(),
         stopped,
         root.counts.empty(),
-        !remaining().is_zero(),
+        in_time,
     ) {
-        return Err(joined
-            .ok()
-            .and_then(|e| e.stopped.err())
-            .unwrap_or_else(|| "incomplete drain or outstanding code lease".into()));
+        joined?.stopped?;
+        if !in_time {
+            return Err(expired(ImageStage::Join).into());
+        }
+        return Err("incomplete drain or outstanding code lease".into());
     }
     // Consume the owner, don't rely solely on a sampled count.
     Arc::try_unwrap(root.leases).map_err(|_| "outstanding code lease")?;
     match joined?.handle {
-        None if !image.mapped(None)? => Ok(false),
+        None if !image.mapped(None)? => {
+            if remaining().is_zero() {
+                return Err(expired(ImageStage::Close).into());
+            }
+            Ok(false)
+        }
         None => Err("failed dlopen left a mapping".into()),
         Some(handle) => {
             if remaining().is_zero() {
-                return Err("close deadline expired".into());
+                return Err(expired(ImageStage::Close).into());
             }
             release
                 .send(ClosePermit(handle, image))
                 .map_err(|_| "close supervisor failed")?;
-            closed
-                .recv_timeout(remaining())
-                .map_err(|_| "close timed out or could not be confirmed")??;
-            Ok(true)
+            // A queued acknowledgement can arrive after the deadline even
+            // when recv_timeout succeeds. Never reverse quarantine on a tie.
+            match closed.recv_timeout(remaining()) {
+                Ok(Ok(())) if !remaining().is_zero() => Ok(true),
+                Ok(Err(error)) => Err(error.into()),
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    Err("close supervisor disconnected".into())
+                }
+                _ => Err(expired(ImageStage::Close).into()),
+            }
         }
     }
 }

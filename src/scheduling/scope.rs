@@ -925,6 +925,7 @@ impl<'a> TaskScope<'a> {
         let owner = self.owner()?;
         let channel = &self.tree.channel;
         let options = self.request.options.bounded(channel.policy.timeout);
+        let wait = super::WaitCharge::default();
         let signal = TaskSignal {
             signal: member.signal(),
             deadline: options.deadline,
@@ -957,7 +958,7 @@ impl<'a> TaskScope<'a> {
                     };
                     Some(
                         channel
-                            .enter(scope, owner.id.component, options, None, || {
+                            .enter(scope, owner.id.component, options, None, &wait, || {
                                 if member.signal.cancelled() {
                                     Err(ScheduleError::Cancelled.into())
                                 } else {
@@ -1001,8 +1002,9 @@ impl<'a> TaskScope<'a> {
         let mut operation = std::pin::pin!(operation);
         owner
             .clock
-            .until(
+            .until_service(
                 options.deadline,
+                Some((channel.as_ref(), &wait)),
                 poll_fn(|cx| {
                     if member.signal.cancelled() {
                         return Poll::Ready(Err(ScheduleError::Cancelled.into()));
@@ -1142,7 +1144,9 @@ impl<'a> Waiting<'a> {
             let micros = u32::try_from(micros)
                 .ok()
                 .filter(|micros| (1..super::DispatchSlot::CLOCK_FINISHED).contains(micros));
-            if deadline != Some(due)
+            // finish() rejects a tie. Even before the first wake this
+            // suspension can never prove a successful finite sleep.
+            if limit.is_some_and(|end| end <= due)
                 || !micros.is_some_and(|micros| {
                     slot.clock_micros
                         .compare_exchange(0, micros, Ordering::Relaxed, Ordering::Relaxed)
@@ -1681,5 +1685,34 @@ fn call_waits_keep_private_parent_membership_and_absolute_deadlines() {
             Poll::Ready(Err(CallError::Scheduling(ScheduleError::Cancelled)))
         );
         assert_eq!(group.status().outstanding, 0);
+    });
+}
+
+#[cfg(all(test, feature = "ctx"))]
+#[test]
+fn a_wait_ending_at_the_request_limit_never_votes_for_early_admission() {
+    use std::task::Context;
+    use std::time::Duration;
+    with_clock_call(|_, ctx| {
+        let slot = ctx.request.inline.unwrap();
+        let at = Instant::now() + Duration::from_secs(60);
+        let mut wait = Box::pin(ctx.wait_until(at, Some(at)));
+        assert!(
+            wait.as_mut()
+                .poll(&mut Context::from_waker(Waker::noop()))
+                .is_pending()
+        );
+        assert_eq!(slot.clock_micros.load(Ordering::Relaxed), u32::MAX);
+        drop(wait);
+        assert_eq!(slot.clock_waits.load(Ordering::Relaxed), 0);
+        let now = Instant::now();
+        let mut expired = Box::pin(ctx.wait_until(now, Some(now)));
+        assert_eq!(
+            expired
+                .as_mut()
+                .poll(&mut Context::from_waker(Waker::noop())),
+            Poll::Ready(Err(CallError::Scheduling(ScheduleError::DeadlineExceeded)))
+        );
+        assert_eq!(slot.clock_waits.load(Ordering::Relaxed), 0);
     });
 }
