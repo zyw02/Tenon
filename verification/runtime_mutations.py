@@ -103,6 +103,12 @@ SCHEDULING_CASES = [
     ("9. count a suspended sender as rejected", "scheduling.rs",
      "self.backpressured += 1;", "self.backpressured += 1; self.rejected += 1;",
      "managed_senders_share_one_rotation_and_never_spend_a_second_queue_budget"),
+    ("9. report the initial CPU window as the admission ceiling", "scheduling.rs",
+     "if self.automatic() {\n            self.per_replica", "if self.automatic() {\n            self.max_in_flight",
+     "admission_ceiling_is_independent_of_initial_width_and_respects_both_limits"),
+    ("9. collect every pool in a readiness-only request", "runtime/diagnostics.rs",
+     ".filter(|_| _sample_loads)", ".filter(|_| true)",
+     "scope_observation_keeps_one_revision_without_pinning_an_old_provider"),
     ("9. spend a full adaptive budget at startup", "scheduling.rs",
      "policy.max_in_flight = cpu().get().min(policy.per_replica);",
      "policy.max_in_flight = policy.per_replica;",
@@ -417,7 +423,16 @@ OVERLAY_CASES = [
      "crate::rules::keep_hold(*fault == Fault::Revoked, selected(id))", "true",
      "revocation_survives_health_refresh_but_not_a_new_grant"),
 ]
-SUITES = {"target_overlay": OVERLAY_CASES, "local_channel": LOCAL_CASES, "inline_events": EVENT_CASES, "ctx": CTX_CASES, "composability": BASE_CASES, "extension_contract": EXTENSION_CASES,
+DIAGNOSTICS_CASES = [
+    ("5. report a withdrawn winner for a waiting alternative", "runtime/diagnostics.rs",
+     ".filter(|c| c.state == ComponentState::Active)", ".filter(|_| true)",
+     "readiness_distinguishes_standby_from_a_refresh_waiting_for_capacity"),
+    ("9. report usage from a different revision", "runtime/diagnostics.rs",
+     "let usage = scope.usage();", "let mut usage = scope.usage(); usage.revision -= 1;",
+     "concurrent_replacement_never_splices_two_revisions_into_one_read"),
+]
+
+SUITES = {"diagnostics": DIAGNOSTICS_CASES, "target_overlay": OVERLAY_CASES, "local_channel": LOCAL_CASES, "inline_events": EVENT_CASES, "ctx": CTX_CASES, "composability": BASE_CASES, "extension_contract": EXTENSION_CASES,
           "replica_routing": ROUTING_CASES, "dispatch": DISPATCH_CASES,
           "scheduling": SCHEDULING_CASES, "transport": TRANSPORT_CASES,
           "joint_scheduling": JOINT_SCHEDULING_CASES, "task_scope": TASK_SCOPE_CASES}

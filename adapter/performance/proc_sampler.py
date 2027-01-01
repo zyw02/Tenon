@@ -380,7 +380,8 @@ class ProcessTreeSampler:
             "root_pid": self.root_pid,
             "process_count": len(processes),
             "total_rss_kib": total_rss,
-            "total_pss_kib": total_pss,
+            "total_pss_kib": None if pss_missing else total_pss,
+            "total_pss_partial": bool(pss_missing),
             "total_cpu_ticks": total_cpu,
             "pss_missing_count": pss_missing,
             "processes": processes,
@@ -485,7 +486,12 @@ def summarize_samples(
             key=lambda sample: sample.get("time", 0),
         )
         rss_values = [s["total_rss_kib"] for s in phase_samples]
-        pss_values = [s["total_pss_kib"] for s in phase_samples]
+        # Samples with unreadable smaps_rollup carry partial PSS totals; keep
+        # them out of the PSS aggregates instead of reporting them as complete.
+        pss_values = [
+            s["total_pss_kib"] for s in phase_samples
+            if not s.get("total_pss_partial")
+        ]
         peak_count = max(
             (int(s.get("process_count", len(s.get("processes", [])))) for s in phase_samples),
             default=0,
