@@ -170,8 +170,8 @@
     "lib.rs", "message.rs", "preparation_cancellation.rs", "quota.rs", "registry.rs", "resource.rs",
     "rules.rs", "runtime.rs", "scheduling.rs", "service.rs", "task.rs", "transport.rs"]
 "src/effect" = ["group.rs"]
-"src/runtime" = ["builder.rs", "composition.rs", "diagnostics.rs", "preparation.rs", "reaper.rs",
-    "registration.rs", "startup.rs"]
+"src/runtime" = ["builder.rs", "composition.rs", "diagnostics.rs", "preparation.rs",
+    "publication.rs", "reaper.rs", "registration.rs", "startup.rs"]
 "src/runtime/composition" = ["children.rs"]
 "src/scheduling" = ["blocking.rs", "joint.rs", "levels.rs", "loan.rs", "receipt.rs", "routing.rs",
     "scope.rs", "service.rs", "timer.rs", "waits.rs"]
