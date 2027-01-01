@@ -6,6 +6,7 @@
 /bridge/**/__pycache__/
 /native/target/
 /adapter/target/
+/adapter/performance/__pycache__/
 /verification/__pycache__/
 /verification/native-composition/target/
 /verification/concurrency/target/

@@ -1,0 +1,618 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="2004" viewBox="0 0 1920 2004" role="img" aria-label="Memory — idle median PSS &amp; peak measured PSS/RSS">
+<title>Memory — idle median PSS &amp; peak measured PSS/RSS</title>
+<style>
+  svg { background: #0d1117; }
+  text { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace; fill: #e6edf3; }
+  .title { font-size: 24px; font-weight: 700; fill: #58a6ff; }
+  .subtitle { font-size: 13px; fill: #9da7b3; }
+  .card { fill: #11161d; stroke: #30363d; stroke-width: 1.5; }
+  .bar-card { fill: #0f141b; stroke: #30363d; }
+  .card-head { font-size: 19px; font-weight: 700; fill: #3fb950; }
+  .card-head-split { font-size: 19px; font-weight: 700; fill: #d29922; }
+  .section-title { font-size: 20px; font-weight: 700; fill: #58a6ff; }
+  .label { font-size: 14px; font-weight: 700; fill: #e6edf3; }
+  .text { font-size: 13px; fill: #c9d1d9; }
+  .muted { font-size: 12px; fill: #8b949e; }
+  .good { font-size: 13px; font-weight: 700; fill: #3fb950; }
+  .warn { font-size: 13px; font-weight: 700; fill: #d29922; }
+  .bad { font-size: 13px; font-weight: 700; fill: #f85149; }
+  .track { fill: #1c2330; stroke: #2d333b; stroke-width: 1; }
+  .bar-native { fill: #39c5cf; }
+  .bar-split { fill: #f0883e; }
+  .panel-head { font-size: 14px; font-weight: 700; fill: #79c0ff; }
+</style>
+<rect x="0" y="0" width="1920" height="2004" fill="#0d1117"/>
+<text x="28" y="42" class="title">Memory — idle median PSS &amp; peak measured PSS/RSS</text>
+<text x="28" y="66" class="subtitle">mock: runId=fcc889497aa14f33883fdbd846200b98 git=5eca5df7 | real: runId=1bfe0e3c0dcf4860aeedb2a0e1970eaf git=5eca5df7</text>
+<rect x="28" y="82" width="18" height="14" class="bar-native"/>
+<text x="54" y="96" class="label">NATIVE DIRECT NODE</text>
+<rect x="288" y="82" width="18" height="14" class="bar-split"/>
+<text x="316" y="96" class="label">SPLIT A+B+RUST</text>
+<text x="628" y="96" class="muted">Per-mode independent x-scales (section max shown); empty values are INSUFFICIENT, never zero-filled. Labels show value and valid measured job count n.</text>
+<rect x="28" y="120" width="1864" height="96" rx="8" fill="#161b22" stroke="#30363d"/>
+<text x="46" y="150" class="section-title">MOCK MODE — scripted model</text>
+<text x="46" y="176" class="text">runs=20 | valid measured jobs=200 | invalid measured jobs=0 | invalid jobs (all phases)=0 | orchestration failures=0</text>
+<text x="788" y="150" class="warn">STATUS: PARTIAL/FULL — inspect valid vs invalid counts per component</text>
+<text x="788" y="200" class="muted">Bars aggregate runs with valid measured jobs; invalid attempts remain counted above and per row.</text>
+<text x="358" y="248" class="panel-head">Median idle PSS (MiB)</text>
+<text x="358" y="268" class="muted">section max value: 404.02 MiB</text>
+<text x="868" y="248" class="panel-head">Peak measured PSS (MiB)</text>
+<text x="868" y="268" class="muted">section max value: 447.14 MiB</text>
+<text x="1378" y="248" class="panel-head">Peak measured RSS (MiB)</text>
+<text x="1378" y="268" class="muted">section max value: 558.68 MiB</text>
+<text x="40" y="248" class="panel-head">Component (valid measured n)</text>
+<rect x="28" y="278" width="1864" height="70" rx="6" class="bar-card"/>
+<text x="40" y="300" class="label">tool-fs</text>
+<text x="40" y="321" class="muted">valid measured=20 | invalid measured=0</text>
+<text x="40" y="339" class="muted">orchestration failed runs=0</text>
+<rect x="358" y="288" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="tool-fs" data-architecture="native" data-metric="median_idle_pss_mib" data-value="330.111328"><rect x="358" y="288" width="188.22" height="20" rx="3" class="bar-native"/></g>
+<text x="340" y="303" class="muted">N</text>
+<text x="624" y="303" class="text" style="font-size:11.5px">330.11 MiB (n=10, inv=0)</text>
+<rect x="358" y="314" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="tool-fs" data-architecture="split" data-metric="median_idle_pss_mib" data-value="396.378906"><rect x="358" y="314" width="226.00" height="20" rx="3" class="bar-split"/></g>
+<text x="340" y="329" class="muted">S</text>
+<text x="624" y="329" class="text" style="font-size:11.5px">396.38 MiB (n=10, inv=0)</text>
+<rect x="868" y="288" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="tool-fs" data-architecture="native" data-metric="peak_measured_pss_mib" data-value="358.175781"><rect x="868" y="288" width="184.53" height="20" rx="3" class="bar-native"/></g>
+<text x="850" y="303" class="muted">N</text>
+<text x="1134" y="303" class="text" style="font-size:11.5px">358.18 MiB (n=10, inv=0)</text>
+<rect x="868" y="314" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="tool-fs" data-architecture="split" data-metric="peak_measured_pss_mib" data-value="427.646484"><rect x="868" y="314" width="220.32" height="20" rx="3" class="bar-split"/></g>
+<text x="850" y="329" class="muted">S</text>
+<text x="1134" y="329" class="text" style="font-size:11.5px">427.65 MiB (n=10, inv=0)</text>
+<rect x="1378" y="288" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="tool-fs" data-architecture="native" data-metric="peak_measured_rss_mib" data-value="398.929688"><rect x="1378" y="288" width="164.49" height="20" rx="3" class="bar-native"/></g>
+<text x="1360" y="303" class="muted">N</text>
+<text x="1644" y="303" class="text" style="font-size:11.5px">398.93 MiB (n=10, inv=0)</text>
+<rect x="1378" y="314" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="tool-fs" data-architecture="split" data-metric="peak_measured_rss_mib" data-value="536.046875"><rect x="1378" y="314" width="221.03" height="20" rx="3" class="bar-split"/></g>
+<text x="1360" y="329" class="muted">S</text>
+<text x="1644" y="329" class="text" style="font-size:11.5px">536.05 MiB (n=10, inv=0)</text>
+<rect x="28" y="352" width="1864" height="70" rx="6" class="bar-card"/>
+<text x="40" y="374" class="label">persistent-bash</text>
+<text x="40" y="395" class="muted">valid measured=20 | invalid measured=0</text>
+<text x="40" y="413" class="muted">orchestration failed runs=0</text>
+<rect x="358" y="362" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="persistent-bash" data-architecture="native" data-metric="median_idle_pss_mib" data-value="332.46582"><rect x="358" y="362" width="189.56" height="20" rx="3" class="bar-native"/></g>
+<text x="340" y="377" class="muted">N</text>
+<text x="624" y="377" class="text" style="font-size:11.5px">332.47 MiB (n=10, inv=0)</text>
+<rect x="358" y="388" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="persistent-bash" data-architecture="split" data-metric="median_idle_pss_mib" data-value="397.567383"><rect x="358" y="388" width="226.68" height="20" rx="3" class="bar-split"/></g>
+<text x="340" y="403" class="muted">S</text>
+<text x="624" y="403" class="text" style="font-size:11.5px">397.57 MiB (n=10, inv=0)</text>
+<rect x="868" y="362" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="persistent-bash" data-architecture="native" data-metric="peak_measured_pss_mib" data-value="361.791016"><rect x="868" y="362" width="186.39" height="20" rx="3" class="bar-native"/></g>
+<text x="850" y="377" class="muted">N</text>
+<text x="1134" y="377" class="text" style="font-size:11.5px">361.79 MiB (n=10, inv=0)</text>
+<rect x="868" y="388" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="persistent-bash" data-architecture="split" data-metric="peak_measured_pss_mib" data-value="430.110352"><rect x="868" y="388" width="221.58" height="20" rx="3" class="bar-split"/></g>
+<text x="850" y="403" class="muted">S</text>
+<text x="1134" y="403" class="text" style="font-size:11.5px">430.11 MiB (n=10, inv=0)</text>
+<rect x="1378" y="362" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="persistent-bash" data-architecture="native" data-metric="peak_measured_rss_mib" data-value="415.503906"><rect x="1378" y="362" width="171.32" height="20" rx="3" class="bar-native"/></g>
+<text x="1360" y="377" class="muted">N</text>
+<text x="1644" y="377" class="text" style="font-size:11.5px">415.50 MiB (n=10, inv=0)</text>
+<rect x="1378" y="388" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="persistent-bash" data-architecture="split" data-metric="peak_measured_rss_mib" data-value="544.0"><rect x="1378" y="388" width="224.31" height="20" rx="3" class="bar-split"/></g>
+<text x="1360" y="403" class="muted">S</text>
+<text x="1644" y="403" class="text" style="font-size:11.5px">544.00 MiB (n=10, inv=0)</text>
+<rect x="28" y="426" width="1864" height="70" rx="6" class="bar-card"/>
+<text x="40" y="448" class="label">tool-schedule</text>
+<text x="40" y="469" class="muted">valid measured=20 | invalid measured=0</text>
+<text x="40" y="487" class="muted">orchestration failed runs=0</text>
+<rect x="358" y="436" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="tool-schedule" data-architecture="native" data-metric="median_idle_pss_mib" data-value="324.96582"><rect x="358" y="436" width="185.28" height="20" rx="3" class="bar-native"/></g>
+<text x="340" y="451" class="muted">N</text>
+<text x="624" y="451" class="text" style="font-size:11.5px">324.97 MiB (n=10, inv=0)</text>
+<rect x="358" y="462" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="tool-schedule" data-architecture="split" data-metric="median_idle_pss_mib" data-value="404.019043"><rect x="358" y="462" width="230.36" height="20" rx="3" class="bar-split"/></g>
+<text x="340" y="477" class="muted">S</text>
+<text x="624" y="477" class="text" style="font-size:11.5px">404.02 MiB (n=10, inv=0)</text>
+<rect x="868" y="436" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="tool-schedule" data-architecture="native" data-metric="peak_measured_pss_mib" data-value="352.775391"><rect x="868" y="436" width="181.74" height="20" rx="3" class="bar-native"/></g>
+<text x="850" y="451" class="muted">N</text>
+<text x="1134" y="451" class="text" style="font-size:11.5px">352.78 MiB (n=10, inv=0)</text>
+<rect x="868" y="462" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="tool-schedule" data-architecture="split" data-metric="peak_measured_pss_mib" data-value="444.988281"><rect x="868" y="462" width="229.25" height="20" rx="3" class="bar-split"/></g>
+<text x="850" y="477" class="muted">S</text>
+<text x="1134" y="477" class="text" style="font-size:11.5px">444.99 MiB (n=10, inv=0)</text>
+<rect x="1378" y="436" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="tool-schedule" data-architecture="native" data-metric="peak_measured_rss_mib" data-value="395.730469"><rect x="1378" y="436" width="163.17" height="20" rx="3" class="bar-native"/></g>
+<text x="1360" y="451" class="muted">N</text>
+<text x="1644" y="451" class="text" style="font-size:11.5px">395.73 MiB (n=10, inv=0)</text>
+<rect x="1378" y="462" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="tool-schedule" data-architecture="split" data-metric="peak_measured_rss_mib" data-value="553.113281"><rect x="1378" y="462" width="228.06" height="20" rx="3" class="bar-split"/></g>
+<text x="1360" y="477" class="muted">S</text>
+<text x="1644" y="477" class="text" style="font-size:11.5px">553.11 MiB (n=10, inv=0)</text>
+<rect x="28" y="500" width="1864" height="70" rx="6" class="bar-card"/>
+<text x="40" y="522" class="label">web-fetch-http</text>
+<text x="40" y="543" class="muted">valid measured=20 | invalid measured=0</text>
+<text x="40" y="561" class="muted">orchestration failed runs=0</text>
+<rect x="358" y="510" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="web-fetch-http" data-architecture="native" data-metric="median_idle_pss_mib" data-value="329.413086"><rect x="358" y="510" width="187.82" height="20" rx="3" class="bar-native"/></g>
+<text x="340" y="525" class="muted">N</text>
+<text x="624" y="525" class="text" style="font-size:11.5px">329.41 MiB (n=10, inv=0)</text>
+<rect x="358" y="536" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="web-fetch-http" data-architecture="split" data-metric="median_idle_pss_mib" data-value="393.193359"><rect x="358" y="536" width="224.18" height="20" rx="3" class="bar-split"/></g>
+<text x="340" y="551" class="muted">S</text>
+<text x="624" y="551" class="text" style="font-size:11.5px">393.19 MiB (n=10, inv=0)</text>
+<rect x="868" y="510" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="web-fetch-http" data-architecture="native" data-metric="peak_measured_pss_mib" data-value="377.945312"><rect x="868" y="510" width="194.71" height="20" rx="3" class="bar-native"/></g>
+<text x="850" y="525" class="muted">N</text>
+<text x="1134" y="525" class="text" style="font-size:11.5px">377.95 MiB (n=10, inv=0)</text>
+<rect x="868" y="536" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="web-fetch-http" data-architecture="split" data-metric="peak_measured_pss_mib" data-value="447.137695"><rect x="868" y="536" width="230.36" height="20" rx="3" class="bar-split"/></g>
+<text x="850" y="551" class="muted">S</text>
+<text x="1134" y="551" class="text" style="font-size:11.5px">447.14 MiB (n=10, inv=0)</text>
+<rect x="1378" y="510" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="web-fetch-http" data-architecture="native" data-metric="peak_measured_rss_mib" data-value="421.570312"><rect x="1378" y="510" width="173.82" height="20" rx="3" class="bar-native"/></g>
+<text x="1360" y="525" class="muted">N</text>
+<text x="1644" y="525" class="text" style="font-size:11.5px">421.57 MiB (n=10, inv=0)</text>
+<rect x="1378" y="536" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="web-fetch-http" data-architecture="split" data-metric="peak_measured_rss_mib" data-value="558.675781"><rect x="1378" y="536" width="230.36" height="20" rx="3" class="bar-split"/></g>
+<text x="1360" y="551" class="muted">S</text>
+<text x="1644" y="551" class="text" style="font-size:11.5px">558.68 MiB (n=10, inv=0)</text>
+<rect x="28" y="574" width="1864" height="70" rx="6" class="bar-card"/>
+<text x="40" y="596" class="label">tool-todo</text>
+<text x="40" y="617" class="muted">valid measured=20 | invalid measured=0</text>
+<text x="40" y="635" class="muted">orchestration failed runs=0</text>
+<rect x="358" y="584" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="tool-todo" data-architecture="native" data-metric="median_idle_pss_mib" data-value="324.709961"><rect x="358" y="584" width="185.14" height="20" rx="3" class="bar-native"/></g>
+<text x="340" y="599" class="muted">N</text>
+<text x="624" y="599" class="text" style="font-size:11.5px">324.71 MiB (n=10, inv=0)</text>
+<rect x="358" y="610" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="tool-todo" data-architecture="split" data-metric="median_idle_pss_mib" data-value="395.030762"><rect x="358" y="610" width="225.23" height="20" rx="3" class="bar-split"/></g>
+<text x="340" y="625" class="muted">S</text>
+<text x="624" y="625" class="text" style="font-size:11.5px">395.03 MiB (n=10, inv=0)</text>
+<rect x="868" y="584" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="tool-todo" data-architecture="native" data-metric="peak_measured_pss_mib" data-value="347.957031"><rect x="868" y="584" width="179.26" height="20" rx="3" class="bar-native"/></g>
+<text x="850" y="599" class="muted">N</text>
+<text x="1134" y="599" class="text" style="font-size:11.5px">347.96 MiB (n=10, inv=0)</text>
+<rect x="868" y="610" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="tool-todo" data-architecture="split" data-metric="peak_measured_pss_mib" data-value="425.138672"><rect x="868" y="610" width="219.02" height="20" rx="3" class="bar-split"/></g>
+<text x="850" y="625" class="muted">S</text>
+<text x="1134" y="625" class="text" style="font-size:11.5px">425.14 MiB (n=10, inv=0)</text>
+<rect x="1378" y="584" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="tool-todo" data-architecture="native" data-metric="peak_measured_rss_mib" data-value="381.003906"><rect x="1378" y="584" width="157.10" height="20" rx="3" class="bar-native"/></g>
+<text x="1360" y="599" class="muted">N</text>
+<text x="1644" y="599" class="text" style="font-size:11.5px">381.00 MiB (n=10, inv=0)</text>
+<rect x="1378" y="610" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="tool-todo" data-architecture="split" data-metric="peak_measured_rss_mib" data-value="533.714844"><rect x="1378" y="610" width="220.07" height="20" rx="3" class="bar-split"/></g>
+<text x="1360" y="625" class="muted">S</text>
+<text x="1644" y="625" class="text" style="font-size:11.5px">533.71 MiB (n=10, inv=0)</text>
+<rect x="28" y="648" width="1864" height="70" rx="6" class="bar-card"/>
+<text x="40" y="670" class="label">tool-registry-native</text>
+<text x="40" y="691" class="muted">valid measured=20 | invalid measured=0</text>
+<text x="40" y="709" class="muted">orchestration failed runs=0</text>
+<rect x="358" y="658" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="tool-registry-native" data-architecture="native" data-metric="median_idle_pss_mib" data-value="324.143555"><rect x="358" y="658" width="184.82" height="20" rx="3" class="bar-native"/></g>
+<text x="340" y="673" class="muted">N</text>
+<text x="624" y="673" class="text" style="font-size:11.5px">324.14 MiB (n=10, inv=0)</text>
+<rect x="358" y="684" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="tool-registry-native" data-architecture="split" data-metric="median_idle_pss_mib" data-value="394.017578"><rect x="358" y="684" width="224.65" height="20" rx="3" class="bar-split"/></g>
+<text x="340" y="699" class="muted">S</text>
+<text x="624" y="699" class="text" style="font-size:11.5px">394.02 MiB (n=10, inv=0)</text>
+<rect x="868" y="658" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="tool-registry-native" data-architecture="native" data-metric="peak_measured_pss_mib" data-value="349.639648"><rect x="868" y="658" width="180.13" height="20" rx="3" class="bar-native"/></g>
+<text x="850" y="673" class="muted">N</text>
+<text x="1134" y="673" class="text" style="font-size:11.5px">349.64 MiB (n=10, inv=0)</text>
+<rect x="868" y="684" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="tool-registry-native" data-architecture="split" data-metric="peak_measured_pss_mib" data-value="439.885742"><rect x="868" y="684" width="226.62" height="20" rx="3" class="bar-split"/></g>
+<text x="850" y="699" class="muted">S</text>
+<text x="1134" y="699" class="text" style="font-size:11.5px">439.89 MiB (n=10, inv=0)</text>
+<rect x="1378" y="658" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="tool-registry-native" data-architecture="native" data-metric="peak_measured_rss_mib" data-value="394.054688"><rect x="1378" y="658" width="162.48" height="20" rx="3" class="bar-native"/></g>
+<text x="1360" y="673" class="muted">N</text>
+<text x="1644" y="673" class="text" style="font-size:11.5px">394.05 MiB (n=10, inv=0)</text>
+<rect x="1378" y="684" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="tool-registry-native" data-architecture="split" data-metric="peak_measured_rss_mib" data-value="506.484375"><rect x="1378" y="684" width="208.84" height="20" rx="3" class="bar-split"/></g>
+<text x="1360" y="699" class="muted">S</text>
+<text x="1644" y="699" class="text" style="font-size:11.5px">506.48 MiB (n=10, inv=0)</text>
+<rect x="28" y="722" width="1864" height="70" rx="6" class="bar-card"/>
+<text x="40" y="744" class="label">skill-filesystem</text>
+<text x="40" y="765" class="muted">valid measured=20 | invalid measured=0</text>
+<text x="40" y="783" class="muted">orchestration failed runs=0</text>
+<rect x="358" y="732" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="skill-filesystem" data-architecture="native" data-metric="median_idle_pss_mib" data-value="323.578125"><rect x="358" y="732" width="184.49" height="20" rx="3" class="bar-native"/></g>
+<text x="340" y="747" class="muted">N</text>
+<text x="624" y="747" class="text" style="font-size:11.5px">323.58 MiB (n=10, inv=0)</text>
+<rect x="358" y="758" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="skill-filesystem" data-architecture="split" data-metric="median_idle_pss_mib" data-value="392.677734"><rect x="358" y="758" width="223.89" height="20" rx="3" class="bar-split"/></g>
+<text x="340" y="773" class="muted">S</text>
+<text x="624" y="773" class="text" style="font-size:11.5px">392.68 MiB (n=10, inv=0)</text>
+<rect x="868" y="732" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="skill-filesystem" data-architecture="native" data-metric="peak_measured_pss_mib" data-value="351.856445"><rect x="868" y="732" width="181.27" height="20" rx="3" class="bar-native"/></g>
+<text x="850" y="747" class="muted">N</text>
+<text x="1134" y="747" class="text" style="font-size:11.5px">351.86 MiB (n=10, inv=0)</text>
+<rect x="868" y="758" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="skill-filesystem" data-architecture="split" data-metric="peak_measured_pss_mib" data-value="433.498047"><rect x="868" y="758" width="223.33" height="20" rx="3" class="bar-split"/></g>
+<text x="850" y="773" class="muted">S</text>
+<text x="1134" y="773" class="text" style="font-size:11.5px">433.50 MiB (n=10, inv=0)</text>
+<rect x="1378" y="732" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="skill-filesystem" data-architecture="native" data-metric="peak_measured_rss_mib" data-value="393.566406"><rect x="1378" y="732" width="162.28" height="20" rx="3" class="bar-native"/></g>
+<text x="1360" y="747" class="muted">N</text>
+<text x="1644" y="747" class="text" style="font-size:11.5px">393.57 MiB (n=10, inv=0)</text>
+<rect x="1378" y="758" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="skill-filesystem" data-architecture="split" data-metric="peak_measured_rss_mib" data-value="539.09375"><rect x="1378" y="758" width="222.28" height="20" rx="3" class="bar-split"/></g>
+<text x="1360" y="773" class="muted">S</text>
+<text x="1644" y="773" class="text" style="font-size:11.5px">539.09 MiB (n=10, inv=0)</text>
+<rect x="28" y="796" width="1864" height="70" rx="6" class="bar-card"/>
+<text x="40" y="818" class="label">tool-present</text>
+<text x="40" y="839" class="muted">valid measured=20 | invalid measured=0</text>
+<text x="40" y="857" class="muted">orchestration failed runs=0</text>
+<rect x="358" y="806" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="tool-present" data-architecture="native" data-metric="median_idle_pss_mib" data-value="325.117188"><rect x="358" y="806" width="185.37" height="20" rx="3" class="bar-native"/></g>
+<text x="340" y="821" class="muted">N</text>
+<text x="624" y="821" class="text" style="font-size:11.5px">325.12 MiB (n=10, inv=0)</text>
+<rect x="358" y="832" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="tool-present" data-architecture="split" data-metric="median_idle_pss_mib" data-value="391.438477"><rect x="358" y="832" width="223.18" height="20" rx="3" class="bar-split"/></g>
+<text x="340" y="847" class="muted">S</text>
+<text x="624" y="847" class="text" style="font-size:11.5px">391.44 MiB (n=10, inv=0)</text>
+<rect x="868" y="806" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="tool-present" data-architecture="native" data-metric="peak_measured_pss_mib" data-value="360.413086"><rect x="868" y="806" width="185.68" height="20" rx="3" class="bar-native"/></g>
+<text x="850" y="821" class="muted">N</text>
+<text x="1134" y="821" class="text" style="font-size:11.5px">360.41 MiB (n=10, inv=0)</text>
+<rect x="868" y="832" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="tool-present" data-architecture="split" data-metric="peak_measured_pss_mib" data-value="427.517578"><rect x="868" y="832" width="220.25" height="20" rx="3" class="bar-split"/></g>
+<text x="850" y="847" class="muted">S</text>
+<text x="1134" y="847" class="text" style="font-size:11.5px">427.52 MiB (n=10, inv=0)</text>
+<rect x="1378" y="806" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="tool-present" data-architecture="native" data-metric="peak_measured_rss_mib" data-value="405.242188"><rect x="1378" y="806" width="167.09" height="20" rx="3" class="bar-native"/></g>
+<text x="1360" y="821" class="muted">N</text>
+<text x="1644" y="821" class="text" style="font-size:11.5px">405.24 MiB (n=10, inv=0)</text>
+<rect x="1378" y="832" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="tool-present" data-architecture="split" data-metric="peak_measured_rss_mib" data-value="533.703125"><rect x="1378" y="832" width="220.06" height="20" rx="3" class="bar-split"/></g>
+<text x="1360" y="847" class="muted">S</text>
+<text x="1644" y="847" class="text" style="font-size:11.5px">533.70 MiB (n=10, inv=0)</text>
+<rect x="28" y="870" width="1864" height="70" rx="6" class="bar-card"/>
+<text x="40" y="892" class="label">tool-ask-user</text>
+<text x="40" y="913" class="muted">valid measured=20 | invalid measured=0</text>
+<text x="40" y="931" class="muted">orchestration failed runs=0</text>
+<rect x="358" y="880" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="tool-ask-user" data-architecture="native" data-metric="median_idle_pss_mib" data-value="321.826172"><rect x="358" y="880" width="183.49" height="20" rx="3" class="bar-native"/></g>
+<text x="340" y="895" class="muted">N</text>
+<text x="624" y="895" class="text" style="font-size:11.5px">321.83 MiB (n=10, inv=0)</text>
+<rect x="358" y="906" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="tool-ask-user" data-architecture="split" data-metric="median_idle_pss_mib" data-value="392.601562"><rect x="358" y="906" width="223.85" height="20" rx="3" class="bar-split"/></g>
+<text x="340" y="921" class="muted">S</text>
+<text x="624" y="921" class="text" style="font-size:11.5px">392.60 MiB (n=10, inv=0)</text>
+<rect x="868" y="880" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="tool-ask-user" data-architecture="native" data-metric="peak_measured_pss_mib" data-value="353.615234"><rect x="868" y="880" width="182.18" height="20" rx="3" class="bar-native"/></g>
+<text x="850" y="895" class="muted">N</text>
+<text x="1134" y="895" class="text" style="font-size:11.5px">353.62 MiB (n=10, inv=0)</text>
+<rect x="868" y="906" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="tool-ask-user" data-architecture="split" data-metric="peak_measured_pss_mib" data-value="430.588867"><rect x="868" y="906" width="221.83" height="20" rx="3" class="bar-split"/></g>
+<text x="850" y="921" class="muted">S</text>
+<text x="1134" y="921" class="text" style="font-size:11.5px">430.59 MiB (n=10, inv=0)</text>
+<rect x="1378" y="880" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="tool-ask-user" data-architecture="native" data-metric="peak_measured_rss_mib" data-value="393.050781"><rect x="1378" y="880" width="162.07" height="20" rx="3" class="bar-native"/></g>
+<text x="1360" y="895" class="muted">N</text>
+<text x="1644" y="895" class="text" style="font-size:11.5px">393.05 MiB (n=10, inv=0)</text>
+<rect x="1378" y="906" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="tool-ask-user" data-architecture="split" data-metric="peak_measured_rss_mib" data-value="539.140625"><rect x="1378" y="906" width="222.30" height="20" rx="3" class="bar-split"/></g>
+<text x="1360" y="921" class="muted">S</text>
+<text x="1644" y="921" class="text" style="font-size:11.5px">539.14 MiB (n=10, inv=0)</text>
+<rect x="28" y="944" width="1864" height="70" rx="6" class="bar-card"/>
+<text x="40" y="966" class="label">tool-skill</text>
+<text x="40" y="987" class="muted">valid measured=20 | invalid measured=0</text>
+<text x="40" y="1005" class="muted">orchestration failed runs=0</text>
+<rect x="358" y="954" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="tool-skill" data-architecture="native" data-metric="median_idle_pss_mib" data-value="324.129883"><rect x="358" y="954" width="184.81" height="20" rx="3" class="bar-native"/></g>
+<text x="340" y="969" class="muted">N</text>
+<text x="624" y="969" class="text" style="font-size:11.5px">324.13 MiB (n=10, inv=0)</text>
+<rect x="358" y="980" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="tool-skill" data-architecture="split" data-metric="median_idle_pss_mib" data-value="392.097656"><rect x="358" y="980" width="223.56" height="20" rx="3" class="bar-split"/></g>
+<text x="340" y="995" class="muted">S</text>
+<text x="624" y="995" class="text" style="font-size:11.5px">392.10 MiB (n=10, inv=0)</text>
+<rect x="868" y="954" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="tool-skill" data-architecture="native" data-metric="peak_measured_pss_mib" data-value="352.772461"><rect x="868" y="954" width="181.74" height="20" rx="3" class="bar-native"/></g>
+<text x="850" y="969" class="muted">N</text>
+<text x="1134" y="969" class="text" style="font-size:11.5px">352.77 MiB (n=10, inv=0)</text>
+<rect x="868" y="980" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="tool-skill" data-architecture="split" data-metric="peak_measured_pss_mib" data-value="426.831055"><rect x="868" y="980" width="219.90" height="20" rx="3" class="bar-split"/></g>
+<text x="850" y="995" class="muted">S</text>
+<text x="1134" y="995" class="text" style="font-size:11.5px">426.83 MiB (n=10, inv=0)</text>
+<rect x="1378" y="954" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="tool-skill" data-architecture="native" data-metric="peak_measured_rss_mib" data-value="395.089844"><rect x="1378" y="954" width="162.91" height="20" rx="3" class="bar-native"/></g>
+<text x="1360" y="969" class="muted">N</text>
+<text x="1644" y="969" class="text" style="font-size:11.5px">395.09 MiB (n=10, inv=0)</text>
+<rect x="1378" y="980" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="mock" data-component="tool-skill" data-architecture="split" data-metric="peak_measured_rss_mib" data-value="514.273438"><rect x="1378" y="980" width="212.05" height="20" rx="3" class="bar-split"/></g>
+<text x="1360" y="995" class="muted">S</text>
+<text x="1644" y="995" class="text" style="font-size:11.5px">514.27 MiB (n=10, inv=0)</text>
+<rect x="28" y="1036" width="1864" height="96" rx="8" fill="#161b22" stroke="#30363d"/>
+<text x="46" y="1066" class="section-title">REAL MODE — live model API</text>
+<text x="46" y="1092" class="text">runs=20 | valid measured jobs=60 | invalid measured jobs=0 | invalid jobs (all phases)=0 | orchestration failures=0</text>
+<text x="788" y="1066" class="warn">STATUS: PARTIAL/FULL — inspect valid vs invalid counts per component</text>
+<text x="788" y="1116" class="muted">Bars aggregate runs with valid measured jobs; invalid attempts remain counted above and per row.</text>
+<text x="358" y="1164" class="panel-head">Median idle PSS (MiB)</text>
+<text x="358" y="1184" class="muted">section max value: 411.89 MiB</text>
+<text x="868" y="1164" class="panel-head">Peak measured PSS (MiB)</text>
+<text x="868" y="1184" class="muted">section max value: 445.16 MiB</text>
+<text x="1378" y="1164" class="panel-head">Peak measured RSS (MiB)</text>
+<text x="1378" y="1184" class="muted">section max value: 551.83 MiB</text>
+<text x="40" y="1164" class="panel-head">Component (valid measured n)</text>
+<rect x="28" y="1194" width="1864" height="70" rx="6" class="bar-card"/>
+<text x="40" y="1216" class="label">tool-fs</text>
+<text x="40" y="1237" class="muted">valid measured=6 | invalid measured=0</text>
+<text x="40" y="1255" class="muted">orchestration failed runs=0</text>
+<rect x="358" y="1204" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="tool-fs" data-architecture="native" data-metric="median_idle_pss_mib" data-value="325.96582"><rect x="358" y="1204" width="182.30" height="20" rx="3" class="bar-native"/></g>
+<text x="340" y="1219" class="muted">N</text>
+<text x="624" y="1219" class="text" style="font-size:11.5px">325.97 MiB (n=3, inv=0)</text>
+<rect x="358" y="1230" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="tool-fs" data-architecture="split" data-metric="median_idle_pss_mib" data-value="393.317871"><rect x="358" y="1230" width="219.97" height="20" rx="3" class="bar-split"/></g>
+<text x="340" y="1245" class="muted">S</text>
+<text x="624" y="1245" class="text" style="font-size:11.5px">393.32 MiB (n=3, inv=0)</text>
+<rect x="868" y="1204" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="tool-fs" data-architecture="native" data-metric="peak_measured_pss_mib" data-value="359.822266"><rect x="868" y="1204" width="186.20" height="20" rx="3" class="bar-native"/></g>
+<text x="850" y="1219" class="muted">N</text>
+<text x="1134" y="1219" class="text" style="font-size:11.5px">359.82 MiB (n=3, inv=0)</text>
+<rect x="868" y="1230" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="tool-fs" data-architecture="split" data-metric="peak_measured_pss_mib" data-value="425.457031"><rect x="868" y="1230" width="220.16" height="20" rx="3" class="bar-split"/></g>
+<text x="850" y="1245" class="muted">S</text>
+<text x="1134" y="1245" class="text" style="font-size:11.5px">425.46 MiB (n=3, inv=0)</text>
+<rect x="1378" y="1204" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="tool-fs" data-architecture="native" data-metric="peak_measured_rss_mib" data-value="404.234375"><rect x="1378" y="1204" width="168.74" height="20" rx="3" class="bar-native"/></g>
+<text x="1360" y="1219" class="muted">N</text>
+<text x="1644" y="1219" class="text" style="font-size:11.5px">404.23 MiB (n=3, inv=0)</text>
+<rect x="1378" y="1230" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="tool-fs" data-architecture="split" data-metric="peak_measured_rss_mib" data-value="522.765625"><rect x="1378" y="1230" width="218.22" height="20" rx="3" class="bar-split"/></g>
+<text x="1360" y="1245" class="muted">S</text>
+<text x="1644" y="1245" class="text" style="font-size:11.5px">522.77 MiB (n=3, inv=0)</text>
+<rect x="28" y="1268" width="1864" height="70" rx="6" class="bar-card"/>
+<text x="40" y="1290" class="label">persistent-bash</text>
+<text x="40" y="1311" class="muted">valid measured=6 | invalid measured=0</text>
+<text x="40" y="1329" class="muted">orchestration failed runs=0</text>
+<rect x="358" y="1278" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="persistent-bash" data-architecture="native" data-metric="median_idle_pss_mib" data-value="328.723145"><rect x="358" y="1278" width="183.85" height="20" rx="3" class="bar-native"/></g>
+<text x="340" y="1293" class="muted">N</text>
+<text x="624" y="1293" class="text" style="font-size:11.5px">328.72 MiB (n=3, inv=0)</text>
+<rect x="358" y="1304" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="persistent-bash" data-architecture="split" data-metric="median_idle_pss_mib" data-value="395.523926"><rect x="358" y="1304" width="221.21" height="20" rx="3" class="bar-split"/></g>
+<text x="340" y="1319" class="muted">S</text>
+<text x="624" y="1319" class="text" style="font-size:11.5px">395.52 MiB (n=3, inv=0)</text>
+<rect x="868" y="1278" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="persistent-bash" data-architecture="native" data-metric="peak_measured_pss_mib" data-value="366.645508"><rect x="868" y="1278" width="189.73" height="20" rx="3" class="bar-native"/></g>
+<text x="850" y="1293" class="muted">N</text>
+<text x="1134" y="1293" class="text" style="font-size:11.5px">366.65 MiB (n=3, inv=0)</text>
+<rect x="868" y="1304" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="persistent-bash" data-architecture="split" data-metric="peak_measured_pss_mib" data-value="433.330078"><rect x="868" y="1304" width="224.24" height="20" rx="3" class="bar-split"/></g>
+<text x="850" y="1319" class="muted">S</text>
+<text x="1134" y="1319" class="text" style="font-size:11.5px">433.33 MiB (n=3, inv=0)</text>
+<rect x="1378" y="1278" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="persistent-bash" data-architecture="native" data-metric="peak_measured_rss_mib" data-value="413.203125"><rect x="1378" y="1278" width="172.49" height="20" rx="3" class="bar-native"/></g>
+<text x="1360" y="1293" class="muted">N</text>
+<text x="1644" y="1293" class="text" style="font-size:11.5px">413.20 MiB (n=3, inv=0)</text>
+<rect x="1378" y="1304" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="persistent-bash" data-architecture="split" data-metric="peak_measured_rss_mib" data-value="546.808594"><rect x="1378" y="1304" width="228.26" height="20" rx="3" class="bar-split"/></g>
+<text x="1360" y="1319" class="muted">S</text>
+<text x="1644" y="1319" class="text" style="font-size:11.5px">546.81 MiB (n=3, inv=0)</text>
+<rect x="28" y="1342" width="1864" height="70" rx="6" class="bar-card"/>
+<text x="40" y="1364" class="label">tool-schedule</text>
+<text x="40" y="1385" class="muted">valid measured=6 | invalid measured=0</text>
+<text x="40" y="1403" class="muted">orchestration failed runs=0</text>
+<rect x="358" y="1352" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="tool-schedule" data-architecture="native" data-metric="median_idle_pss_mib" data-value="328.973633"><rect x="358" y="1352" width="183.99" height="20" rx="3" class="bar-native"/></g>
+<text x="340" y="1367" class="muted">N</text>
+<text x="624" y="1367" class="text" style="font-size:11.5px">328.97 MiB (n=3, inv=0)</text>
+<rect x="358" y="1378" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="tool-schedule" data-architecture="split" data-metric="median_idle_pss_mib" data-value="411.887695"><rect x="358" y="1378" width="230.36" height="20" rx="3" class="bar-split"/></g>
+<text x="340" y="1393" class="muted">S</text>
+<text x="624" y="1393" class="text" style="font-size:11.5px">411.89 MiB (n=3, inv=0)</text>
+<rect x="868" y="1352" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="tool-schedule" data-architecture="native" data-metric="peak_measured_pss_mib" data-value="361.982422"><rect x="868" y="1352" width="187.32" height="20" rx="3" class="bar-native"/></g>
+<text x="850" y="1367" class="muted">N</text>
+<text x="1134" y="1367" class="text" style="font-size:11.5px">361.98 MiB (n=3, inv=0)</text>
+<rect x="868" y="1378" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="tool-schedule" data-architecture="split" data-metric="peak_measured_pss_mib" data-value="445.15918"><rect x="868" y="1378" width="230.36" height="20" rx="3" class="bar-split"/></g>
+<text x="850" y="1393" class="muted">S</text>
+<text x="1134" y="1393" class="text" style="font-size:11.5px">445.16 MiB (n=3, inv=0)</text>
+<rect x="1378" y="1352" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="tool-schedule" data-architecture="native" data-metric="peak_measured_rss_mib" data-value="388.792969"><rect x="1378" y="1352" width="162.30" height="20" rx="3" class="bar-native"/></g>
+<text x="1360" y="1367" class="muted">N</text>
+<text x="1644" y="1367" class="text" style="font-size:11.5px">388.79 MiB (n=3, inv=0)</text>
+<rect x="1378" y="1378" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="tool-schedule" data-architecture="split" data-metric="peak_measured_rss_mib" data-value="551.832031"><rect x="1378" y="1378" width="230.36" height="20" rx="3" class="bar-split"/></g>
+<text x="1360" y="1393" class="muted">S</text>
+<text x="1644" y="1393" class="text" style="font-size:11.5px">551.83 MiB (n=3, inv=0)</text>
+<rect x="28" y="1416" width="1864" height="70" rx="6" class="bar-card"/>
+<text x="40" y="1438" class="label">web-fetch-http</text>
+<text x="40" y="1459" class="muted">valid measured=6 | invalid measured=0</text>
+<text x="40" y="1477" class="muted">orchestration failed runs=0</text>
+<rect x="358" y="1426" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="web-fetch-http" data-architecture="native" data-metric="median_idle_pss_mib" data-value="324.789551"><rect x="358" y="1426" width="181.65" height="20" rx="3" class="bar-native"/></g>
+<text x="340" y="1441" class="muted">N</text>
+<text x="624" y="1441" class="text" style="font-size:11.5px">324.79 MiB (n=3, inv=0)</text>
+<rect x="358" y="1452" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="web-fetch-http" data-architecture="split" data-metric="median_idle_pss_mib" data-value="394.208008"><rect x="358" y="1452" width="220.47" height="20" rx="3" class="bar-split"/></g>
+<text x="340" y="1467" class="muted">S</text>
+<text x="624" y="1467" class="text" style="font-size:11.5px">394.21 MiB (n=3, inv=0)</text>
+<rect x="868" y="1426" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="web-fetch-http" data-architecture="native" data-metric="peak_measured_pss_mib" data-value="362.126953"><rect x="868" y="1426" width="187.39" height="20" rx="3" class="bar-native"/></g>
+<text x="850" y="1441" class="muted">N</text>
+<text x="1134" y="1441" class="text" style="font-size:11.5px">362.13 MiB (n=3, inv=0)</text>
+<rect x="868" y="1452" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="web-fetch-http" data-architecture="split" data-metric="peak_measured_pss_mib" data-value="444.939453"><rect x="868" y="1452" width="230.24" height="20" rx="3" class="bar-split"/></g>
+<text x="850" y="1467" class="muted">S</text>
+<text x="1134" y="1467" class="text" style="font-size:11.5px">444.94 MiB (n=3, inv=0)</text>
+<rect x="1378" y="1426" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="web-fetch-http" data-architecture="native" data-metric="peak_measured_rss_mib" data-value="405.535156"><rect x="1378" y="1426" width="169.29" height="20" rx="3" class="bar-native"/></g>
+<text x="1360" y="1441" class="muted">N</text>
+<text x="1644" y="1441" class="text" style="font-size:11.5px">405.54 MiB (n=3, inv=0)</text>
+<rect x="1378" y="1452" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="web-fetch-http" data-architecture="split" data-metric="peak_measured_rss_mib" data-value="515.160156"><rect x="1378" y="1452" width="215.05" height="20" rx="3" class="bar-split"/></g>
+<text x="1360" y="1467" class="muted">S</text>
+<text x="1644" y="1467" class="text" style="font-size:11.5px">515.16 MiB (n=3, inv=0)</text>
+<rect x="28" y="1490" width="1864" height="70" rx="6" class="bar-card"/>
+<text x="40" y="1512" class="label">tool-todo</text>
+<text x="40" y="1533" class="muted">valid measured=6 | invalid measured=0</text>
+<text x="40" y="1551" class="muted">orchestration failed runs=0</text>
+<rect x="358" y="1500" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="tool-todo" data-architecture="native" data-metric="median_idle_pss_mib" data-value="329.723633"><rect x="358" y="1500" width="184.41" height="20" rx="3" class="bar-native"/></g>
+<text x="340" y="1515" class="muted">N</text>
+<text x="624" y="1515" class="text" style="font-size:11.5px">329.72 MiB (n=3, inv=0)</text>
+<rect x="358" y="1526" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="tool-todo" data-architecture="split" data-metric="median_idle_pss_mib" data-value="400.125977"><rect x="358" y="1526" width="223.78" height="20" rx="3" class="bar-split"/></g>
+<text x="340" y="1541" class="muted">S</text>
+<text x="624" y="1541" class="text" style="font-size:11.5px">400.13 MiB (n=3, inv=0)</text>
+<rect x="868" y="1500" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="tool-todo" data-architecture="native" data-metric="peak_measured_pss_mib" data-value="366.333008"><rect x="868" y="1500" width="189.57" height="20" rx="3" class="bar-native"/></g>
+<text x="850" y="1515" class="muted">N</text>
+<text x="1134" y="1515" class="text" style="font-size:11.5px">366.33 MiB (n=3, inv=0)</text>
+<rect x="868" y="1526" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="tool-todo" data-architecture="split" data-metric="peak_measured_pss_mib" data-value="436.831055"><rect x="868" y="1526" width="226.05" height="20" rx="3" class="bar-split"/></g>
+<text x="850" y="1541" class="muted">S</text>
+<text x="1134" y="1541" class="text" style="font-size:11.5px">436.83 MiB (n=3, inv=0)</text>
+<rect x="1378" y="1500" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="tool-todo" data-architecture="native" data-metric="peak_measured_rss_mib" data-value="410.554688"><rect x="1378" y="1500" width="171.38" height="20" rx="3" class="bar-native"/></g>
+<text x="1360" y="1515" class="muted">N</text>
+<text x="1644" y="1515" class="text" style="font-size:11.5px">410.55 MiB (n=3, inv=0)</text>
+<rect x="1378" y="1526" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="tool-todo" data-architecture="split" data-metric="peak_measured_rss_mib" data-value="545.171875"><rect x="1378" y="1526" width="227.58" height="20" rx="3" class="bar-split"/></g>
+<text x="1360" y="1541" class="muted">S</text>
+<text x="1644" y="1541" class="text" style="font-size:11.5px">545.17 MiB (n=3, inv=0)</text>
+<rect x="28" y="1564" width="1864" height="70" rx="6" class="bar-card"/>
+<text x="40" y="1586" class="label">tool-registry-native</text>
+<text x="40" y="1607" class="muted">valid measured=6 | invalid measured=0</text>
+<text x="40" y="1625" class="muted">orchestration failed runs=0</text>
+<rect x="358" y="1574" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="tool-registry-native" data-architecture="native" data-metric="median_idle_pss_mib" data-value="325.149414"><rect x="358" y="1574" width="181.85" height="20" rx="3" class="bar-native"/></g>
+<text x="340" y="1589" class="muted">N</text>
+<text x="624" y="1589" class="text" style="font-size:11.5px">325.15 MiB (n=3, inv=0)</text>
+<rect x="358" y="1600" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="tool-registry-native" data-architecture="split" data-metric="median_idle_pss_mib" data-value="396.887695"><rect x="358" y="1600" width="221.97" height="20" rx="3" class="bar-split"/></g>
+<text x="340" y="1615" class="muted">S</text>
+<text x="624" y="1615" class="text" style="font-size:11.5px">396.89 MiB (n=3, inv=0)</text>
+<rect x="868" y="1574" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="tool-registry-native" data-architecture="native" data-metric="peak_measured_pss_mib" data-value="351.507812"><rect x="868" y="1574" width="181.90" height="20" rx="3" class="bar-native"/></g>
+<text x="850" y="1589" class="muted">N</text>
+<text x="1134" y="1589" class="text" style="font-size:11.5px">351.51 MiB (n=3, inv=0)</text>
+<rect x="868" y="1600" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="tool-registry-native" data-architecture="split" data-metric="peak_measured_pss_mib" data-value="443.838867"><rect x="868" y="1600" width="229.67" height="20" rx="3" class="bar-split"/></g>
+<text x="850" y="1615" class="muted">S</text>
+<text x="1134" y="1615" class="text" style="font-size:11.5px">443.84 MiB (n=3, inv=0)</text>
+<rect x="1378" y="1574" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="tool-registry-native" data-architecture="native" data-metric="peak_measured_rss_mib" data-value="381.945312"><rect x="1378" y="1574" width="159.44" height="20" rx="3" class="bar-native"/></g>
+<text x="1360" y="1589" class="muted">N</text>
+<text x="1644" y="1589" class="text" style="font-size:11.5px">381.95 MiB (n=3, inv=0)</text>
+<rect x="1378" y="1600" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="tool-registry-native" data-architecture="split" data-metric="peak_measured_rss_mib" data-value="537.375"><rect x="1378" y="1600" width="224.32" height="20" rx="3" class="bar-split"/></g>
+<text x="1360" y="1615" class="muted">S</text>
+<text x="1644" y="1615" class="text" style="font-size:11.5px">537.38 MiB (n=3, inv=0)</text>
+<rect x="28" y="1638" width="1864" height="70" rx="6" class="bar-card"/>
+<text x="40" y="1660" class="label">skill-filesystem</text>
+<text x="40" y="1681" class="muted">valid measured=6 | invalid measured=0</text>
+<text x="40" y="1699" class="muted">orchestration failed runs=0</text>
+<rect x="358" y="1648" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="skill-filesystem" data-architecture="native" data-metric="median_idle_pss_mib" data-value="329.963867"><rect x="358" y="1648" width="184.54" height="20" rx="3" class="bar-native"/></g>
+<text x="340" y="1663" class="muted">N</text>
+<text x="624" y="1663" class="text" style="font-size:11.5px">329.96 MiB (n=3, inv=0)</text>
+<rect x="358" y="1674" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="skill-filesystem" data-architecture="split" data-metric="median_idle_pss_mib" data-value="401.224609"><rect x="358" y="1674" width="224.39" height="20" rx="3" class="bar-split"/></g>
+<text x="340" y="1689" class="muted">S</text>
+<text x="624" y="1689" class="text" style="font-size:11.5px">401.22 MiB (n=3, inv=0)</text>
+<rect x="868" y="1648" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="skill-filesystem" data-architecture="native" data-metric="peak_measured_pss_mib" data-value="368.702148"><rect x="868" y="1648" width="190.79" height="20" rx="3" class="bar-native"/></g>
+<text x="850" y="1663" class="muted">N</text>
+<text x="1134" y="1663" class="text" style="font-size:11.5px">368.70 MiB (n=3, inv=0)</text>
+<rect x="868" y="1674" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="skill-filesystem" data-architecture="split" data-metric="peak_measured_pss_mib" data-value="431.507812"><rect x="868" y="1674" width="223.29" height="20" rx="3" class="bar-split"/></g>
+<text x="850" y="1689" class="muted">S</text>
+<text x="1134" y="1689" class="text" style="font-size:11.5px">431.51 MiB (n=3, inv=0)</text>
+<rect x="1378" y="1648" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="skill-filesystem" data-architecture="native" data-metric="peak_measured_rss_mib" data-value="414.515625"><rect x="1378" y="1648" width="173.04" height="20" rx="3" class="bar-native"/></g>
+<text x="1360" y="1663" class="muted">N</text>
+<text x="1644" y="1663" class="text" style="font-size:11.5px">414.52 MiB (n=3, inv=0)</text>
+<rect x="1378" y="1674" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="skill-filesystem" data-architecture="split" data-metric="peak_measured_rss_mib" data-value="524.398438"><rect x="1378" y="1674" width="218.91" height="20" rx="3" class="bar-split"/></g>
+<text x="1360" y="1689" class="muted">S</text>
+<text x="1644" y="1689" class="text" style="font-size:11.5px">524.40 MiB (n=3, inv=0)</text>
+<rect x="28" y="1712" width="1864" height="70" rx="6" class="bar-card"/>
+<text x="40" y="1734" class="label">tool-present</text>
+<text x="40" y="1755" class="muted">valid measured=6 | invalid measured=0</text>
+<text x="40" y="1773" class="muted">orchestration failed runs=0</text>
+<rect x="358" y="1722" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="tool-present" data-architecture="native" data-metric="median_idle_pss_mib" data-value="333.30127"><rect x="358" y="1722" width="186.41" height="20" rx="3" class="bar-native"/></g>
+<text x="340" y="1737" class="muted">N</text>
+<text x="624" y="1737" class="text" style="font-size:11.5px">333.30 MiB (n=3, inv=0)</text>
+<rect x="358" y="1748" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="tool-present" data-architecture="split" data-metric="median_idle_pss_mib" data-value="392.624023"><rect x="358" y="1748" width="219.58" height="20" rx="3" class="bar-split"/></g>
+<text x="340" y="1763" class="muted">S</text>
+<text x="624" y="1763" class="text" style="font-size:11.5px">392.62 MiB (n=3, inv=0)</text>
+<rect x="868" y="1722" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="tool-present" data-architecture="native" data-metric="peak_measured_pss_mib" data-value="364.461914"><rect x="868" y="1722" width="188.60" height="20" rx="3" class="bar-native"/></g>
+<text x="850" y="1737" class="muted">N</text>
+<text x="1134" y="1737" class="text" style="font-size:11.5px">364.46 MiB (n=3, inv=0)</text>
+<rect x="868" y="1748" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="tool-present" data-architecture="split" data-metric="peak_measured_pss_mib" data-value="430.407227"><rect x="868" y="1748" width="222.72" height="20" rx="3" class="bar-split"/></g>
+<text x="850" y="1763" class="muted">S</text>
+<text x="1134" y="1763" class="text" style="font-size:11.5px">430.41 MiB (n=3, inv=0)</text>
+<rect x="1378" y="1722" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="tool-present" data-architecture="native" data-metric="peak_measured_rss_mib" data-value="393.328125"><rect x="1378" y="1722" width="164.19" height="20" rx="3" class="bar-native"/></g>
+<text x="1360" y="1737" class="muted">N</text>
+<text x="1644" y="1737" class="text" style="font-size:11.5px">393.33 MiB (n=3, inv=0)</text>
+<rect x="1378" y="1748" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="tool-present" data-architecture="split" data-metric="peak_measured_rss_mib" data-value="537.21875"><rect x="1378" y="1748" width="224.26" height="20" rx="3" class="bar-split"/></g>
+<text x="1360" y="1763" class="muted">S</text>
+<text x="1644" y="1763" class="text" style="font-size:11.5px">537.22 MiB (n=3, inv=0)</text>
+<rect x="28" y="1786" width="1864" height="70" rx="6" class="bar-card"/>
+<text x="40" y="1808" class="label">tool-ask-user</text>
+<text x="40" y="1829" class="muted">valid measured=6 | invalid measured=0</text>
+<text x="40" y="1847" class="muted">orchestration failed runs=0</text>
+<rect x="358" y="1796" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="tool-ask-user" data-architecture="native" data-metric="median_idle_pss_mib" data-value="321.367188"><rect x="358" y="1796" width="179.73" height="20" rx="3" class="bar-native"/></g>
+<text x="340" y="1811" class="muted">N</text>
+<text x="624" y="1811" class="text" style="font-size:11.5px">321.37 MiB (n=3, inv=0)</text>
+<rect x="358" y="1822" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="tool-ask-user" data-architecture="split" data-metric="median_idle_pss_mib" data-value="395.415527"><rect x="358" y="1822" width="221.14" height="20" rx="3" class="bar-split"/></g>
+<text x="340" y="1837" class="muted">S</text>
+<text x="624" y="1837" class="text" style="font-size:11.5px">395.42 MiB (n=3, inv=0)</text>
+<rect x="868" y="1796" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="tool-ask-user" data-architecture="native" data-metric="peak_measured_pss_mib" data-value="349.233398"><rect x="868" y="1796" width="180.72" height="20" rx="3" class="bar-native"/></g>
+<text x="850" y="1811" class="muted">N</text>
+<text x="1134" y="1811" class="text" style="font-size:11.5px">349.23 MiB (n=3, inv=0)</text>
+<rect x="868" y="1822" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="tool-ask-user" data-architecture="split" data-metric="peak_measured_pss_mib" data-value="428.181641"><rect x="868" y="1822" width="221.57" height="20" rx="3" class="bar-split"/></g>
+<text x="850" y="1837" class="muted">S</text>
+<text x="1134" y="1837" class="text" style="font-size:11.5px">428.18 MiB (n=3, inv=0)</text>
+<rect x="1378" y="1796" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="tool-ask-user" data-architecture="native" data-metric="peak_measured_rss_mib" data-value="353.429688"><rect x="1378" y="1796" width="147.54" height="20" rx="3" class="bar-native"/></g>
+<text x="1360" y="1811" class="muted">N</text>
+<text x="1644" y="1811" class="text" style="font-size:11.5px">353.43 MiB (n=3, inv=0)</text>
+<rect x="1378" y="1822" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="tool-ask-user" data-architecture="split" data-metric="peak_measured_rss_mib" data-value="532.523438"><rect x="1378" y="1822" width="222.30" height="20" rx="3" class="bar-split"/></g>
+<text x="1360" y="1837" class="muted">S</text>
+<text x="1644" y="1837" class="text" style="font-size:11.5px">532.52 MiB (n=3, inv=0)</text>
+<rect x="28" y="1860" width="1864" height="70" rx="6" class="bar-card"/>
+<text x="40" y="1882" class="label">tool-skill</text>
+<text x="40" y="1903" class="muted">valid measured=6 | invalid measured=0</text>
+<text x="40" y="1921" class="muted">orchestration failed runs=0</text>
+<rect x="358" y="1870" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="tool-skill" data-architecture="native" data-metric="median_idle_pss_mib" data-value="324.015137"><rect x="358" y="1870" width="181.21" height="20" rx="3" class="bar-native"/></g>
+<text x="340" y="1885" class="muted">N</text>
+<text x="624" y="1885" class="text" style="font-size:11.5px">324.02 MiB (n=3, inv=0)</text>
+<rect x="358" y="1896" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="tool-skill" data-architecture="split" data-metric="median_idle_pss_mib" data-value="397.420898"><rect x="358" y="1896" width="222.27" height="20" rx="3" class="bar-split"/></g>
+<text x="340" y="1911" class="muted">S</text>
+<text x="624" y="1911" class="text" style="font-size:11.5px">397.42 MiB (n=3, inv=0)</text>
+<rect x="868" y="1870" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="tool-skill" data-architecture="native" data-metric="peak_measured_pss_mib" data-value="356.050781"><rect x="868" y="1870" width="184.25" height="20" rx="3" class="bar-native"/></g>
+<text x="850" y="1885" class="muted">N</text>
+<text x="1134" y="1885" class="text" style="font-size:11.5px">356.05 MiB (n=3, inv=0)</text>
+<rect x="868" y="1896" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="tool-skill" data-architecture="split" data-metric="peak_measured_pss_mib" data-value="432.003906"><rect x="868" y="1896" width="223.55" height="20" rx="3" class="bar-split"/></g>
+<text x="850" y="1911" class="muted">S</text>
+<text x="1134" y="1911" class="text" style="font-size:11.5px">432.00 MiB (n=3, inv=0)</text>
+<rect x="1378" y="1870" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="tool-skill" data-architecture="native" data-metric="peak_measured_rss_mib" data-value="393.40625"><rect x="1378" y="1870" width="164.22" height="20" rx="3" class="bar-native"/></g>
+<text x="1360" y="1885" class="muted">N</text>
+<text x="1644" y="1885" class="text" style="font-size:11.5px">393.41 MiB (n=3, inv=0)</text>
+<rect x="1378" y="1896" width="258" height="20" rx="3" class="track"/>
+<g class="metric-bar" data-mode="real" data-component="tool-skill" data-architecture="split" data-metric="peak_measured_rss_mib" data-value="498.914062"><rect x="1378" y="1896" width="208.27" height="20" rx="3" class="bar-split"/></g>
+<text x="1360" y="1911" class="muted">S</text>
+<text x="1644" y="1911" class="text" style="font-size:11.5px">498.91 MiB (n=3, inv=0)</text>
+<text x="28" y="1958" class="muted">Memory bars: median of per-run idle PSS medians; peak measured PSS/RSS = max observed run measured-phase max. PSS is additive across processes; RSS double-counts shared pages.</text>
+<text x="28" y="1978" class="muted">Short-lived processes between /proc polls are missed; real mode has small n and model/network noise; no browser UI claim for ask-user.</text>
+</svg>

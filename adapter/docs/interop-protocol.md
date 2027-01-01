@@ -422,10 +422,10 @@ retry, cancellation, and outcome handling; a domain code cannot impersonate
 `permission_denied`, `outcome_unknown`, or another protocol result. Rust
 forwards the optional metadata without changing that distinction. The DSH
 layer uses a closed constructor whitelist to restore native `FsError`,
-`ScheduleInputError`, `WebError`, `TerminalError`, `SkillError`,
-`AttachmentError`, and exact `HarnessError` values for original plugin
-`instanceof` and domain-code branches. Unknown names remain ordinary protocol
-errors.
+`ScheduleInputError`, `WebError`, `TerminalError`, `UserQuestionError`,
+`SkillError`, `AttachmentError`, and exact `HarnessError` values for original
+plugin `instanceof` and domain-code branches. Unknown names remain ordinary
+protocol errors.
 
 A failure before dispatch is `dependency_unavailable` or `binding_retired`.
 Once a request may have executed, loss of its provider connection returns

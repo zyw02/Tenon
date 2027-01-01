@@ -29,5 +29,5 @@ exclude = ["native", "bridge", "sdk/macros/entry", "sdk/consumer", "sdk/interop"
 
 [workspace.dependencies]
 serde = "1"
-serde_json = "1"
+serde_json = { version = "1", features = ["preserve_order"] }
 tokio = "1"

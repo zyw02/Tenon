@@ -40,11 +40,14 @@ pub fn web_agent_test_contract() -> Contract {
         vec![
             Method::new("run", false),
             Method::new("dispose", false),
+            Method::new("events", false),
             Method::new("describe", false),
+            Method::new("skillsSnapshot", false),
             Method::new("cancel", false),
             Method::new("webFetch", false),
             Method::new("todoProbe", false),
-            Method::new("skillsSnapshot", false),
+            Method::new("presentProbe", false),
+            Method::new("questionProbe", false),
         ],
     )
 }
@@ -76,6 +79,8 @@ pub enum SplitComponent {
     WebFetchHttp,
     ToolTodo,
     SkillFilesystem,
+    ToolPresent,
+    ToolAskUser,
     ToolSkill,
 }
 
@@ -140,6 +145,21 @@ impl SplitComponent {
                         MirrorService::SkillsProvider | MirrorService::Fs | MirrorService::FsEvents
                     )
             }
+            Self::ToolPresent => {
+                direction == MirrorDirection::ToA
+                    && matches!(
+                        service,
+                        MirrorService::Tools
+                            | MirrorService::ToolsResult
+                            | MirrorService::Fs
+                            | MirrorService::Agents
+                            | MirrorService::WorkingDirectory
+                    )
+            }
+            Self::ToolAskUser => {
+                direction == MirrorDirection::ToA
+                    && matches!(service, MirrorService::Tools | MirrorService::UserQuestions)
+            }
             Self::ToolSkill => {
                 direction == MirrorDirection::ToA
                     && matches!(
@@ -166,11 +186,13 @@ impl SplitComponent {
             && self != Self::WebFetchHttp
             && self != Self::ToolTodo
             && self != Self::SkillFilesystem
+            && self != Self::ToolPresent
+            && self != Self::ToolAskUser
             && self != Self::ToolSkill
         {
             return Err(unified_adapter_interop::InteropError::new(
                 "invalid_request",
-                "configured mounts are only supported for tool-fs, persistent-bash, web-fetch-http, tool-todo, skill-filesystem and tool-skill",
+                "configured mounts are only supported for tool-fs, persistent-bash, web-fetch-http, tool-todo, skill-filesystem, tool-present, tool-ask-user and tool-skill",
             ));
         }
         match self {
@@ -216,6 +238,22 @@ impl SplitComponent {
                 )
                 .await
             }
+            Self::ToolPresent => {
+                crate::tool_present::mount(
+                    worker,
+                    timeout,
+                    config
+                        .cloned()
+                        .unwrap_or_else(crate::tool_present::default_tool_present_config),
+                )
+                .await
+            }
+            Self::ToolAskUser => match config {
+                Some(config) => {
+                    crate::tool_ask_user::mount_with_config(worker, timeout, config.clone()).await
+                }
+                None => crate::tool_ask_user::mount(worker, timeout).await,
+            },
             Self::ToolSkill => {
                 crate::tool_skill::mount(
                     worker,
@@ -245,6 +283,8 @@ impl SplitComponent {
             Self::WebFetchHttp => crate::tool_web_fetch::unmount(worker, timeout).await,
             Self::ToolTodo => crate::tool_todo::unmount(worker, timeout).await,
             Self::SkillFilesystem => crate::skill_filesystem::unmount(worker, timeout).await,
+            Self::ToolPresent => crate::tool_present::unmount(worker, timeout).await,
+            Self::ToolAskUser => crate::tool_ask_user::unmount(worker, timeout).await,
             Self::ToolSkill => crate::tool_skill::unmount(worker, timeout).await,
         }
     }
@@ -380,10 +420,12 @@ impl DshHost {
             && component != SplitComponent::WebFetchHttp
             && component != SplitComponent::ToolTodo
             && component != SplitComponent::SkillFilesystem
+            && component != SplitComponent::ToolPresent
+            && component != SplitComponent::ToolAskUser
             && component != SplitComponent::ToolSkill
         {
             return Err(
-                "configured mounts are only supported for tool-fs, persistent-bash, web-fetch-http, tool-todo, skill-filesystem and tool-skill in this slice"
+                "configured mounts are only supported for tool-fs, persistent-bash, web-fetch-http, tool-todo, skill-filesystem, tool-present, tool-ask-user and tool-skill"
                     .into(),
             );
         }
@@ -452,10 +494,12 @@ impl DshHost {
             && component != SplitComponent::WebFetchHttp
             && component != SplitComponent::ToolTodo
             && component != SplitComponent::SkillFilesystem
+            && component != SplitComponent::ToolPresent
+            && component != SplitComponent::ToolAskUser
             && component != SplitComponent::ToolSkill
         {
             return Err(
-                "configured mounts are only supported for tool-fs, persistent-bash, web-fetch-http, tool-todo, skill-filesystem and tool-skill"
+                "configured mounts are only supported for tool-fs, persistent-bash, web-fetch-http, tool-todo, skill-filesystem, tool-present, tool-ask-user and tool-skill"
                     .into(),
             );
         }
@@ -1118,6 +1162,63 @@ mod tests {
                 "FsEvents ToA authorization for {component:?}"
             );
             assert!(!component.allows(MirrorDirection::ToB, MirrorService::FsEvents));
+        }
+    }
+    #[test]
+    fn tool_ask_user_authorizes_only_tools_and_user_questions_to_a() {
+        for service in MirrorService::ALL {
+            assert_eq!(
+                SplitComponent::ToolAskUser.allows(MirrorDirection::ToA, service),
+                matches!(service, MirrorService::Tools | MirrorService::UserQuestions),
+                "unexpected ToolAskUser ToA service {service:?}"
+            );
+            assert!(!SplitComponent::ToolAskUser.allows(MirrorDirection::ToB, service));
+        }
+        let contract = web_agent_test_contract();
+        assert_eq!(contract.methods.len(), 10);
+        assert!(
+            contract
+                .methods
+                .iter()
+                .any(|method| method.name == "events")
+        );
+        assert!(
+            contract
+                .methods
+                .iter()
+                .any(|method| method.name == "questionProbe")
+        );
+        assert!(
+            contract
+                .methods
+                .iter()
+                .any(|method| method.name == "webFetch")
+        );
+        assert!(
+            contract
+                .methods
+                .iter()
+                .any(|method| method.name == "presentProbe")
+        );
+        assert!(contract.methods.iter().all(|method| method.name != "call"));
+    }
+
+    #[test]
+    fn tool_present_authorizes_only_the_five_to_a_services() {
+        for service in MirrorService::ALL {
+            assert_eq!(
+                SplitComponent::ToolPresent.allows(MirrorDirection::ToA, service),
+                matches!(
+                    service,
+                    MirrorService::Tools
+                        | MirrorService::ToolsResult
+                        | MirrorService::Fs
+                        | MirrorService::Agents
+                        | MirrorService::WorkingDirectory
+                ),
+                "unexpected ToolPresent service {service:?}"
+            );
+            assert!(!SplitComponent::ToolPresent.allows(MirrorDirection::ToB, service));
         }
     }
 }

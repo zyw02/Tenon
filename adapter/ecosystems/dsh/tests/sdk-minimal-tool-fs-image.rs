@@ -772,7 +772,7 @@ async fn native_and_split_image_formats_store_bytes_restart_and_unmount_parity()
 
         host.drain_mirror_releases().await?;
         assert_eq!(
-            host.describe_plugin().await?["mirror"]["references"]["failedContinuationReleases"],
+            host.describe_plugin().await?["mirror"]["references"]["failedReleases"],
             json!(0)
         );
 

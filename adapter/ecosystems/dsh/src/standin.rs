@@ -12,11 +12,12 @@ use crate::contracts::{
     AGENT_PRE_STEP_CONTRACT, AGENTS_CONTRACT, ATTACHMENTS_CONTRACT, ContractDescriptor,
     DshAgentPreStep, DshAgents, DshAttachments, DshFs, DshFsBytes, DshFsEvents, DshFsMutations,
     DshFsStream, DshLlm, DshSchedule, DshSessionProjections, DshSkills, DshSkillsProvider,
-    DshSystemPrompt, DshTerminals, DshToolRoot, DshTools, DshToolsLookup, DshWeb,
-    DshWorkingDirectory, FS_BYTES_CONTRACT, FS_CONTRACT, FS_EVENTS_CONTRACT, FS_MUTATIONS_CONTRACT,
-    FS_STREAM_CONTRACT, LLM_CONTRACT, SCHEDULE_CONTRACT, SESSION_PROJECTIONS_CONTRACT,
-    SKILLS_CONTRACT, SKILLS_PROVIDER_CONTRACT, SYSTEM_PROMPT_CONTRACT, TERMINALS_CONTRACT,
-    TOOLS_CONTRACT, TOOLS_LOOKUP_CONTRACT, TOOLS_ROOT_CONTRACT, WEB_CONTRACT,
+    DshSystemPrompt, DshTerminals, DshToolRoot, DshTools, DshToolsLookup, DshToolsResult,
+    DshUserQuestions, DshWeb, DshWorkingDirectory, FS_BYTES_CONTRACT, FS_CONTRACT,
+    FS_EVENTS_CONTRACT, FS_MUTATIONS_CONTRACT, FS_STREAM_CONTRACT, LLM_CONTRACT, SCHEDULE_CONTRACT,
+    SESSION_PROJECTIONS_CONTRACT, SKILLS_CONTRACT, SKILLS_PROVIDER_CONTRACT,
+    SYSTEM_PROMPT_CONTRACT, TERMINALS_CONTRACT, TOOLS_CONTRACT, TOOLS_LOOKUP_CONTRACT,
+    TOOLS_RESULT_CONTRACT, TOOLS_ROOT_CONTRACT, USER_QUESTIONS_CONTRACT, WEB_CONTRACT,
     WORKING_DIRECTORY_CONTRACT,
 };
 
@@ -563,11 +564,37 @@ impl DshSkills for Standin {
     }
 }
 
+impl DshToolsResult for Standin {
+    async fn subscribe(&self, listener: Value) -> Result<Value> {
+        self.call(&TOOLS_RESULT_CONTRACT, "subscribe", json!([listener]))
+            .await
+            .map_err(Into::into)
+    }
+}
+
 impl DshAgents for Standin {
     async fn turn_boundary_of(&self, session: Value) -> Result<Value> {
         self.call(&AGENTS_CONTRACT, "turnBoundaryOf", json!([session]))
             .await
             .map_err(Into::into)
+    }
+}
+
+impl DshUserQuestions for Standin {
+    async fn ask(&self, request: Value) -> Result<Value> {
+        self.call(&USER_QUESTIONS_CONTRACT, "ask", json!([request]))
+            .await
+            .map_err(Into::into)
+    }
+
+    async fn ask_timed(&self, request: Value, call_id: Value, timeout_ms: Value) -> Result<Value> {
+        self.call(
+            &USER_QUESTIONS_CONTRACT,
+            "askTimed",
+            json!([request, call_id, timeout_ms]),
+        )
+        .await
+        .map_err(Into::into)
     }
 }
 

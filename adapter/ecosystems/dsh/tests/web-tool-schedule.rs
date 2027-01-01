@@ -1485,8 +1485,8 @@ async fn default_schedule_behavior_native_and_split() -> TestResult<()> {
         b_before["localReferences"].as_u64().unwrap_or(0) + 1,
         "only the canonical Agent handle may remain on B after a split turn: {b_after}"
     );
-    assert_eq!(a_after["failedContinuationReleases"], 0);
-    assert_eq!(b_after["failedContinuationReleases"], 0);
+    assert_eq!(a_after["failedReleases"], 0);
+    assert_eq!(b_after["failedReleases"], 0);
     record(
         &mut cleanup_errors,
         async {

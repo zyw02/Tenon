@@ -717,6 +717,9 @@ export async function connectEndpoint({
     runWithoutRequestContext(callback) {
       return handlerContext.run(undefined, callback);
     },
+    runWithRequestContext(context, callback) {
+      return handlerContext.run(context, callback);
+    },
     [kEndpointState]: {
       handlers: handlerMap,
       addCloseListener(listener) {

@@ -609,7 +609,7 @@ test('disposer release failure after native disposal retries release without dou
   assert.equal(endpointReferenceStats(mirror.endpoint).remoteReferences, baselineA.remoteReferences + 1);
   assert.equal(peerStats.references.localReferences, baselinePeer.references.localReferences + 1);
   assert.equal((await hostRpc('grantTotal')).value, baselineGrants + 1);
-  assert.equal(endpointReferenceStats(mirror.endpoint).failedContinuationReleases, 1);
+  assert.equal(endpointReferenceStats(mirror.endpoint).failedReleases, 1);
 
   // A real retry releases the reference and never invokes the native disposer again.
   await mirror.disposeCaller(ownerFiber);
@@ -734,7 +734,7 @@ test('startSend handles stay strongly tracked until done settles and restore exa
   await hostRpc('failNextReleases', { count: 2, code: 'dependency_unavailable' });
   await peerRpc('peer:finishSend', { id: 'op-flaky-release' });
   await operation.done;
-  await waitFor(() => endpointReferenceStats(mirror.endpoint).failedContinuationReleases > 0);
+  await waitFor(() => endpointReferenceStats(mirror.endpoint).failedReleases > 0);
   await mirror.drainReleases();
   assert.equal(mirror.describe().trackedOperations, 0);
   assert.deepEqual(endpointReferenceStats(mirror.endpoint), baselineA);
@@ -909,14 +909,14 @@ test('binding_retired on disposer release after native disposal completes withou
   const statsA = endpointReferenceStats(mirror.endpoint);
   assert.equal(statsA.localReferences, baselineA.localReferences);
   assert.equal(statsA.remoteReferences, baselineA.remoteReferences);
-  assert.equal(statsA.pendingContinuationReleases, 0);
-  assert.equal(statsA.failedContinuationReleases, 0);
+  assert.equal(statsA.pendingReleases, 0);
+  assert.equal(statsA.failedReleases, 0);
   assert.equal((await peerRpc('peer:stats')).nativeDisposerCalls, nativeCallsBefore + 1);
   const releaseFrames = (await hostRpc('releaseFrameCount')).value;
   await delay(40);
   await mirror.drainReleases();
   assert.equal((await hostRpc('releaseFrameCount')).value, releaseFrames, 'withdrawn release is not retried');
-  assert.equal(endpointReferenceStats(mirror.endpoint).failedContinuationReleases, 0);
+  assert.equal(endpointReferenceStats(mirror.endpoint).failedReleases, 0);
   await mirror.close();
 });
 

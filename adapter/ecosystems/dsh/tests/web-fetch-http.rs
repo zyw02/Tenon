@@ -1447,8 +1447,8 @@ async fn scripted_web_native_and_split_fetch_with_live_restart() -> TestResult<(
             "remoteReferences",
             "localSignals",
             "remoteSignals",
-            "pendingContinuationReleases",
-            "failedContinuationReleases",
+            "pendingReleases",
+            "failedReleases",
         ] {
             assert_eq!(
                 references[field], 0,

@@ -2451,11 +2451,11 @@ async fn scripted_web_todo_reminder_native_and_split_restart_and_unmount() -> Te
     );
     host.drain_mirror_releases().await?;
     assert_eq!(
-        host.describe_plugin().await?["mirror"]["references"]["failedContinuationReleases"],
+        host.describe_plugin().await?["mirror"]["references"]["failedReleases"],
         0
     );
     assert_eq!(
-        host.describe_provider().await?["references"]["failedContinuationReleases"],
+        host.describe_provider().await?["references"]["failedReleases"],
         0
     );
     let a_unmount_refs = host.describe_plugin().await?["mirror"]["references"].clone();
@@ -2477,8 +2477,8 @@ async fn scripted_web_todo_reminder_native_and_split_restart_and_unmount() -> Te
         for field in [
             "localSignals",
             "remoteSignals",
-            "pendingContinuationReleases",
-            "failedContinuationReleases",
+            "pendingReleases",
+            "failedReleases",
         ] {
             assert_eq!(
                 references[field], 0,

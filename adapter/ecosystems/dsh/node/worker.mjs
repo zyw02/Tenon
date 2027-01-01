@@ -14,6 +14,8 @@ const COMPONENT_MODULES = Object.freeze({
   'tool-todo': '@deepseek-ai/dsh-tool-todo',
   'skill-filesystem': '@deepseek-ai/dsh-skill-filesystem',
   'tool-skill': '@deepseek-ai/dsh-tool-skill',
+  present: '@deepseek-ai/dsh-tool-present',
+  'tool-ask-user': '@deepseek-ai/dsh-tool-ask-user',
 });
 const COMPONENT_SERVICES = Object.freeze({
   'tool-fs': ['dsh.fs', 'dsh.fs.mutations', 'dsh.tools', 'dsh.systemPrompt', 'dsh.workingDirectory', 'dsh.fs.events', 'dsh.fs.stream', 'dsh.fs.bytes', 'dsh.attachments', 'dsh.llm'],
@@ -27,6 +29,8 @@ const COMPONENT_SERVICES = Object.freeze({
   'tool-skill': [
     'dsh.agents', 'dsh.tools', 'dsh.skills', 'dsh.workingDirectory', 'dsh.agent.preStep',
   ],
+  present: ['dsh.tools', 'dsh.tools.result', 'dsh.fs', 'dsh.agents', 'dsh.workingDirectory'],
+  'tool-ask-user': ['dsh.tools', 'dsh.userQuestions'],
 });
 const COMPONENT_EXPORTS = Object.freeze({
   filesystem: [{
@@ -146,6 +150,42 @@ function toolSkillConfig(supplied) {
     throw invalidRequest('tool-skill excludedSkills must be an array of skill names');
   }
   return { catalogDescriptionMaxLength: maxLength, excludedSkills: excluded.slice() };
+}
+
+const TOOL_PRESENT_CONFIG = Object.freeze({ maxFiles: 8 });
+
+function toolPresentConfig(supplied) {
+  if (supplied === undefined) return { ...TOOL_PRESENT_CONFIG };
+  if (!isPlainObject(supplied)) throw invalidRequest('present config must be a plain object');
+  for (const key of Object.keys(supplied)) {
+    if (key !== 'maxFiles') throw invalidRequest(`unsupported present config field: ${key}`);
+  }
+  const maxFiles = supplied.maxFiles === undefined ? TOOL_PRESENT_CONFIG.maxFiles : supplied.maxFiles;
+  if (!Number.isSafeInteger(maxFiles) || maxFiles < 1) {
+    throw invalidRequest('present maxFiles must be a positive safe integer');
+  }
+  return { maxFiles };
+}
+
+const TOOL_ASK_USER_CONFIG = Object.freeze({ mode: 'legacy', timeout: 120 });
+
+function toolAskUserConfig(supplied) {
+  if (supplied === undefined) return { ...TOOL_ASK_USER_CONFIG };
+  if (!isPlainObject(supplied)) throw invalidRequest('tool-ask-user config must be a plain object');
+  for (const key of Object.keys(supplied)) {
+    if (key !== 'mode' && key !== 'timeout') {
+      throw invalidRequest(`unsupported tool-ask-user config field: ${key}`);
+    }
+  }
+  const mode = supplied.mode === undefined ? TOOL_ASK_USER_CONFIG.mode : supplied.mode;
+  const timeout = supplied.timeout === undefined ? TOOL_ASK_USER_CONFIG.timeout : supplied.timeout;
+  if (mode !== 'legacy' && mode !== 'timed') {
+    throw invalidRequest('tool-ask-user mode must be legacy or timed');
+  }
+  if (timeout !== -1 && (!Number.isInteger(timeout) || timeout < 1 || timeout > 2147483)) {
+    throw invalidRequest('tool-ask-user timeout must be -1 or a positive integer up to 2147483');
+  }
+  return { mode, timeout };
 }
 
 export function toolFsConfig(supplied) {
@@ -345,6 +385,8 @@ function componentConfig(instance, supplied) {
   if (instance === 'tool-todo') return toolTodoConfig(supplied);
   if (instance === 'tool-skill') return toolSkillConfig(supplied);
   if (instance === 'skill-filesystem') return skillFilesystemConfig(supplied);
+  if (instance === 'present') return toolPresentConfig(supplied);
+  if (instance === 'tool-ask-user') return toolAskUserConfig(supplied);
   if (supplied !== undefined) {
     if (instance !== 'tool-registry-native') {
       throw invalidRequest(`config override is unsupported for DSH component: ${instance}`);
