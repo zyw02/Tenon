@@ -454,6 +454,10 @@ fn guarded_load_distinguishes_startup_rejection_from_failed_retirement() {
 
 // Exercise the same installed SDK and local operator channel as a deployment.
 struct LocalPlugin(Workspace);
+
+#[path = "timeouts.rs"]
+mod timeouts;
+
 impl LocalPlugin {
     fn new(label: &str) -> Self {
         let dir = std::env::temp_dir().join(format!("local {label} {}", std::process::id()));

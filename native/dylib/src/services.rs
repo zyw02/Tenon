@@ -45,6 +45,7 @@ use tokio::sync::{mpsc, oneshot};
 
 pub(super) struct Delivery {
     pub binding_hold: Option<plugin_sdk::affinity::InvocationHold>,
+    pub execution: Option<Arc<dyn Send + Sync>>,
     pub service: &'static str,
     pub implementation: Option<Arc<dyn Dispatch>>,
     pub method: Cow<'static, str>,
@@ -1330,6 +1331,7 @@ impl Proxy {
             let (reply, mut result) = oneshot::channel();
             let dispatch = self.instance.dispatch_async(Op::Service(Box::new(Delivery {
                 binding_hold: ctx.binding_hold(),
+                execution: ctx.hold_execution(),
                 service,
                 implementation: self.implementation.clone(),
                 method,

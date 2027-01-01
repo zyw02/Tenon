@@ -25,6 +25,8 @@ pub(crate) struct ServicePool {
     // Hint only. The controller rechecks eligibility under the queue lock.
     ramping: std::sync::atomic::AtomicU8,
     ready: ready::Ready,
+    #[cfg(all(feature = "ctx", feature = "contract-metadata"))]
+    this: Weak<Self>,
 }
 
 /// Which consumer was authorized, including the lifetime of a parent import.
@@ -100,23 +102,103 @@ impl Permit<'_> {
     }
 }
 
-impl Drop for Permit<'_> {
+// The receiving executor may still be inside a synchronous poll when
+// cancellation drops the caller. Keep the exact credit, not a fresh grant.
+// Plain local calls never allocate. A continuation has the same physical
+// credit as its parent, but the loan alone cannot keep it alive.
+#[cfg(all(feature = "ctx", feature = "contract-metadata"))]
+#[derive(Default)]
+pub(crate) struct External(std::sync::OnceLock<Exit>);
+
+#[cfg(all(feature = "ctx", feature = "contract-metadata"))]
+enum Exit {
+    Owner(Arc<std::sync::OnceLock<Deferred>>),
+    Loan(Weak<std::sync::OnceLock<Deferred>>),
+}
+
+#[cfg(all(feature = "ctx", feature = "contract-metadata"))]
+impl External {
+    fn exit(&self) -> &Exit {
+        self.0.get_or_init(|| Exit::Owner(Arc::default()))
+    }
+
+    pub(super) fn loan(&self) -> Self {
+        let parent = match self.exit() {
+            Exit::Owner(exit) => Arc::downgrade(exit),
+            Exit::Loan(exit) => exit.clone(),
+        };
+        Self(Exit::Loan(parent).into())
+    }
+
+    pub(crate) fn hold(&self) -> Option<Arc<dyn Send + Sync>> {
+        match self.exit() {
+            Exit::Owner(exit) => Some(exit.clone()),
+            Exit::Loan(exit) => Some(exit.upgrade()?),
+        }
+    }
+}
+
+#[cfg(all(feature = "ctx", feature = "contract-metadata"))]
+struct Deferred {
+    pool: Arc<ServicePool>,
+    release: Release,
+}
+
+#[cfg(all(feature = "ctx", feature = "contract-metadata"))]
+impl Drop for Deferred {
     fn drop(&mut self) {
-        if let super::Credit::Local(stripe) = self.inline.credit
-            && self.pool.ready.give_back(stripe)
+        self.release.finish(&self.pool);
+    }
+}
+
+struct Release {
+    slot: usize,
+    key: Option<NonZeroU64>,
+    stripe: Option<u8>,
+    #[cfg(feature = "joint-scheduling")]
+    sample: Option<std::time::Duration>,
+}
+
+impl Release {
+    fn finish(&self, pool: &ServicePool) {
+        if let Some(stripe) = self.stripe
+            && pool.ready.give_back(stripe)
         {
             return;
         }
         let mut wakes = WakeBatch::default();
+        let mut state = pool.state.lock().expect("service queue");
         #[cfg(feature = "joint-scheduling")]
-        let sample = self.started.filter(|_| self.finished).map(|s| s.elapsed());
-        let mut state = self.pool.state.lock().expect("service queue");
-        #[cfg(feature = "joint-scheduling")]
-        if let (Some(elapsed), Some(joint)) = (sample, &mut state.joint) {
+        if let (Some(elapsed), Some(joint)) = (self.sample, &mut state.joint) {
             joint.observe(self.slot, elapsed);
         }
-        self.pool
-            .release(&mut state, self.slot, self.key, &mut wakes);
+        pool.release(&mut state, self.slot, self.key, &mut wakes);
+    }
+}
+
+impl Drop for Permit<'_> {
+    fn drop(&mut self) {
+        let release = Release {
+            slot: self.slot,
+            key: self.key,
+            stripe: match self.inline.credit {
+                super::Credit::Local(stripe) => Some(stripe),
+                _ => None,
+            },
+            #[cfg(feature = "joint-scheduling")]
+            sample: self.started.filter(|_| self.finished).map(|s| s.elapsed()),
+        };
+        #[cfg(all(feature = "ctx", feature = "contract-metadata"))]
+        if let Some(Exit::Owner(mut exit)) = self.inline.external.0.take()
+            && Arc::get_mut(&mut exit).is_none()
+        {
+            // The permit is the sole writer. Our reference prevents a
+            // concurrent last exit from missing the deferred release.
+            let pool = self.pool.this.upgrade().expect("borrowed service pool");
+            assert!(exit.set(Deferred { pool, release }).is_ok());
+            return;
+        }
+        release.finish(self.pool);
     }
 }
 
@@ -388,8 +470,10 @@ impl ServicePool {
     fn build(policy: ServiceSchedule, destination: Option<Destination>) -> Arc<Self> {
         let slots = vec![0; policy.replicas];
         let keyed = policy.replication == Replication::Keyed;
-        Arc::new(Self {
+        Arc::new_cyclic(|_this| Self {
             policy,
+            #[cfg(all(feature = "ctx", feature = "contract-metadata"))]
+            this: _this.clone(),
             ramping: policy.initial_stage(),
             ready: ready::Ready::new(policy),
             state: Mutex::new(State {
@@ -415,6 +499,16 @@ impl ServicePool {
                 nodes: Nodes::default(),
             }),
         })
+    }
+
+    pub(super) fn record_expiry(&self) {
+        let mut state = self.state.lock().expect("service queue");
+        state.load.expired = state.load.expired.saturating_add(1);
+    }
+
+    pub(super) fn record_wait_cancellation(&self) {
+        let mut state = self.state.lock().expect("service queue");
+        state.load.cancelled = state.load.cancelled.saturating_add(1);
     }
 
     pub(crate) fn load(&self) -> Load {
@@ -613,6 +707,7 @@ impl ServicePool {
         source: &'static str,
         options: CallOptions,
         callers: Option<&super::Caller<'_>>,
+        charge: &WaitCharge,
         check: impl Fn() -> Result<(), CallError>,
     ) -> impl Future<Output = Result<Permit<'a>, CallError>> {
         let mut queued: Option<Waiting<'_>> = None;
@@ -669,6 +764,9 @@ impl ServicePool {
                 };
                 state.nodes.remove(&waiter.id);
                 state.reclaim_routes();
+                if options.deadline.is_some() {
+                    charge.set(false);
+                }
                 queued.take().expect("queued request").claimed = true;
                 slot
             } else if let Some(slot) = state.take(&self.policy, key) {
@@ -722,13 +820,16 @@ impl ServicePool {
                         },
                     },
                 );
+                if options.deadline.is_some() {
+                    charge.set(true);
+                }
                 queued = Some(Waiting {
                     pool: self,
                     id,
                     key,
                     line,
                     claimed: false,
-                    deadline: options.deadline,
+                    timed: options.deadline.is_some(),
                 });
                 // Register under the same domain lock that observes availability.
                 // Retrying here closes the gap between a failed try and enqueue.
@@ -758,13 +859,30 @@ impl ServicePool {
     }
 }
 
+// The deadline wrapper borrows the same queue state as the pinned
+// operation. They can be dropped at different instants. Only the wrapper
+// decides whether a timed wait ended in cancellation or expiry. Ordinary
+// calls that never queue do not write the flag.
+#[derive(Default)]
+pub(crate) struct WaitCharge(std::sync::atomic::AtomicBool);
+
+impl WaitCharge {
+    fn set(&self, value: bool) {
+        self.0.store(value, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub(super) fn pending(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
 struct Waiting<'a> {
     pool: &'a ServicePool,
     id: u64,
     key: Option<NonZeroU64>,
     line: usize,
     claimed: bool,
-    deadline: Option<std::time::Instant>,
+    timed: bool,
 }
 
 impl Drop for Waiting<'_> {
@@ -805,12 +923,9 @@ impl Drop for Waiting<'_> {
             // A reserved cancellation goes through release() above.
         }
         state.reclaim_routes();
-        if self
-            .deadline
-            .is_some_and(|d| std::time::Instant::now() >= d)
-        {
-            state.load.expired = state.load.expired.saturating_add(1);
-        } else {
+        // Timed waits were accounted at the operation's terminal poll or
+        // cancellation. Unlinking their nodes can happen much later.
+        if !self.timed {
             state.load.cancelled = state.load.cancelled.saturating_add(1);
         }
         drop(state);

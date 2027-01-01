@@ -2557,3 +2557,256 @@ fn default_reentrant_budget_observes_the_process_and_product_overrides_it() {
         1
     );
 }
+
+mod deadlines {
+    use super::*;
+
+    #[test]
+    fn a_timed_handoff_counts_a_cancelled_wait_only_before_claim() {
+        let (_kernel, port) = setup(policy(1, 4).with_timeout(Duration::from_secs(30)));
+        let load = || port.load().unwrap().unwrap();
+        let held = hold(&port);
+        let mut abandoned = request(&port, 0, 4);
+        assert!(step(&mut abandoned).is_pending());
+        assert_eq!(load().queued, 1);
+        drop(held);
+        assert_eq!(
+            (load().running, load().queued, load().queued_bytes),
+            (1, 0, 0)
+        );
+        drop(abandoned);
+        assert_eq!(
+            (load().running, load().cancelled, load().expired),
+            (0, 1, 0)
+        );
+
+        let held = hold(&port);
+        let mut resumed = request(&port, 0, 4);
+        assert!(step(&mut resumed).is_pending());
+        drop(held);
+        assert_eq!(step(&mut resumed), Poll::Ready(Ok(42)));
+        drop(resumed);
+        let state = load();
+        assert_eq!(
+            (state.running, state.pending(), state.queued_bytes),
+            (0, 0, 0)
+        );
+        assert_eq!((state.cancelled, state.expired), (1, 0));
+    }
+
+    #[test]
+    fn queue_and_execution_share_one_absolute_deadline_and_charge_one_expiry() {
+        let (k, port) = setup(policy(3, 12).with_timeout(Duration::from_secs(30)));
+        let held = hold(&port);
+        let (tx, rx) = mpsc::channel();
+        let waker = Waker::from(Arc::new(Notify(tx)));
+        let mut cx = Context::from_waker(&waker);
+        let end = Instant::now() + Duration::from_millis(150);
+        let options = CallOptions::default()
+            .with_payload_bytes(4)
+            .with_deadline(end);
+        let mut head = Box::pin(port.call_async_with::<()>(options, |_, _| panic!("expired head")));
+        let mut middle = request(&port, 0, 4);
+        let mut tail = Box::pin(port.call_async_with::<()>(options, |_, _| panic!("expired tail")));
+        assert!(head.as_mut().poll(&mut cx).is_pending());
+        assert!(step(&mut middle).is_pending());
+        assert!(tail.as_mut().poll(&mut cx).is_pending());
+        let load = || port.load().unwrap().unwrap();
+        assert_eq!((load().queued, load().queued_bytes), (3, 12));
+        rx.recv_timeout(WAIT).unwrap();
+        assert!(Instant::now() >= end);
+        // The head receives a handoff before its executor processes the alarm.
+        drop(held);
+        let expired = || Poll::Ready(Err(CallError::Scheduling(ScheduleError::DeadlineExceeded)));
+        assert_eq!(step(&mut tail), expired());
+        assert_eq!(step(&mut head), expired());
+        assert_eq!(step(&mut middle), Poll::Ready(Ok(42)));
+        assert_eq!(
+            (
+                load().expired,
+                load().cancelled,
+                load().running,
+                load().pending(),
+                load().queued_bytes
+            ),
+            (2, 0, 0, 0, 0)
+        );
+
+        let held = hold(&port);
+        let (tx, rx) = mpsc::channel();
+        let waker = Waker::from(Arc::new(Notify(tx)));
+        let mut cx = Context::from_waker(&waker);
+        let end = Instant::now() + Duration::from_millis(150);
+        let mut call = Box::pin(port.call_async_with(
+            CallOptions::default().with_deadline(end),
+            |_, ctx| {
+                assert_eq!(ctx.deadline(), Some(end));
+                Box::pin(pending::<()>())
+            },
+        ));
+        assert!(call.as_mut().poll(&mut cx).is_pending());
+        drop(held);
+        rx.recv_timeout(WAIT).unwrap();
+        assert!(call.as_mut().poll(&mut cx).is_pending());
+        assert_eq!(load().running, 1);
+        rx.recv_timeout(WAIT).unwrap();
+        assert_eq!(step(&mut call), expired());
+        assert_eq!(
+            (
+                load().expired,
+                load().cancelled,
+                load().running,
+                load().pending()
+            ),
+            (3, 0, 0, 0)
+        );
+        assert_eq!(k.scope_usage("app").unwrap().in_flight_calls, 0);
+    }
+
+    #[test]
+    fn scope_capacity_wait_does_not_restart_or_lose_the_request_budget() {
+        let mut builder = KernelBuilder::with_service_channels();
+        builder.scope_call_limit(n(1));
+        provider(&mut builder, "p", policy(0, 0), 7);
+        builder
+            .register(Manifest::new("client").provide::<Client>(0), |ctx| {
+                ctx.provide::<Client>(Box::new(()))
+            })
+            .unwrap();
+        let k = builder.build();
+        k.set_target("app", Target::from_ids(&["client", "p"]))
+            .unwrap();
+        let client = k.service::<Client>("app").unwrap();
+        let mut held = Box::pin(client.call_async(|_, _| Box::pin(pending::<()>())));
+        assert!(step(&mut held).is_pending());
+        let port = k.service::<Port>("app").unwrap();
+        let load = || port.load().unwrap().unwrap();
+        let end = Instant::now() + Duration::from_millis(150);
+        let (tx, rx) = mpsc::channel();
+        let waker = Waker::from(Arc::new(Notify(tx)));
+        let mut wait = Box::pin(
+            port.call_async_with::<()>(CallOptions::default().with_deadline(end), |_, _| {
+                panic!("quota wait expired")
+            }),
+        );
+        assert!(
+            wait.as_mut()
+                .poll(&mut Context::from_waker(&waker))
+                .is_pending()
+        );
+        assert_eq!((load().running, load().waiting_for_quota), (0, 1));
+        rx.recv_timeout(WAIT).unwrap();
+        assert!(Instant::now() >= end);
+        assert_eq!(
+            step(&mut wait),
+            Poll::Ready(Err(CallError::Scheduling(ScheduleError::DeadlineExceeded)))
+        );
+        assert_eq!(
+            (load().running, load().waiting_for_quota, load().expired),
+            (0, 0, 1)
+        );
+        drop(held);
+        assert_eq!(k.scope_usage("app").unwrap().in_flight_calls, 0);
+    }
+
+    #[test]
+    fn a_poll_returning_after_expiry_keeps_its_slot_until_exit_and_cannot_succeed() {
+        let (kernel, port) = setup(policy(1, 8));
+        let (entered, ready) = mpsc::channel();
+        let (resume, release) = mpsc::channel();
+        std::thread::scope(|threads| {
+            let service = &port;
+            let running = threads.spawn(move || {
+                let end = Instant::now() + Duration::from_millis(250);
+                let mut call = Box::pin(service.call_async_with(
+                    CallOptions::default().with_deadline(end),
+                    move |_, ctx| {
+                        Box::pin(async move {
+                            entered.send(ctx.deadline().unwrap()).unwrap();
+                            release.recv_timeout(WAIT).unwrap();
+                            assert!(ctx.cancelled());
+                            7
+                        })
+                    },
+                ));
+                step(&mut call)
+            });
+            let end = ready.recv_timeout(WAIT).unwrap();
+            // A queued peer supplies an independent clock notification.
+            // Neither cancellation nor a timer can interrupt an active poll.
+            let (tx, rx) = mpsc::channel();
+            let waker = Waker::from(Arc::new(Notify(tx)));
+            let mut peer = Box::pin(
+                port.call_async_with::<()>(CallOptions::default().with_deadline(end), |_, _| {
+                    panic!("late peer")
+                }),
+            );
+            assert!(
+                peer.as_mut()
+                    .poll(&mut Context::from_waker(&waker))
+                    .is_pending()
+            );
+            rx.recv_timeout(WAIT).unwrap();
+            assert!(Instant::now() >= end);
+            let expired = CallError::Scheduling(ScheduleError::DeadlineExceeded);
+            assert_eq!(step(&mut peer), Poll::Ready(Err(expired)));
+            let load = port.load().unwrap().unwrap();
+            assert_eq!((load.running, load.expired, load.pending()), (1, 1, 0));
+            assert_eq!(kernel.scope_usage("app").unwrap().in_flight_calls, 1);
+            resume.send(()).unwrap();
+            assert_eq!(
+                running.join().unwrap(),
+                Poll::Ready(Err(CallError::Scheduling(ScheduleError::DeadlineExceeded)))
+            );
+        });
+        let load = port.load().unwrap().unwrap();
+        assert_eq!((load.running, load.expired, load.pending()), (0, 2, 0));
+        assert_eq!(kernel.scope_usage("app").unwrap().in_flight_calls, 0);
+    }
+
+    #[test]
+    fn nested_views_keep_the_earliest_instant_without_affecting_siblings() {
+        let mut b = KernelBuilder::new();
+        provider(&mut b, "p", policy(1, 8), 7);
+        b.register(
+            Manifest::new("client")
+                .provides::<Client>(0)
+                .requires::<Port>(0),
+            |ctx| ctx.publish::<Client>(Box::new(())),
+        )
+        .unwrap();
+        let k = b.build();
+        k.set_target("app", Target::from_ids(&["p", "client"]))
+            .unwrap();
+        let entry = k.service::<Client>("app").unwrap();
+        let short = Instant::now() + WAIT;
+        let long = short + WAIT;
+        for (parent, child, expected) in [
+            (None, None, None),
+            (None, Some(long), Some(long)),
+            (Some(short), None, Some(short)),
+            (Some(short), Some(long), Some(short)),
+            (Some(long), Some(short), Some(short)),
+            (Some(short), Some(short), Some(short)),
+        ] {
+            let options = parent.map_or_else(CallOptions::default, |at| {
+                CallOptions::default().with_deadline(at)
+            });
+            let mut call = Box::pin(entry.call_async_with(options, move |_, ctx| {
+                Box::pin(async move {
+                    let derived = child.map(|at| ctx.with_deadline(at));
+                    let view = derived.as_ref().unwrap_or(&ctx);
+                    let at = view
+                        .with_dependency_async::<Port, _>(|_, nested| {
+                            Box::pin(async move { nested.deadline() })
+                        })
+                        .await
+                        .unwrap();
+                    assert_eq!(at, expected);
+                    assert_eq!(ctx.deadline(), parent);
+                })
+            }));
+            assert_eq!(step(&mut call), Poll::Ready(Ok(())));
+        }
+    }
+}

@@ -2118,8 +2118,9 @@ mod tests {
             name: "caller",
             grant: None,
         };
+        let wait = Default::default();
         let mut waiting =
-            Box::pin(pool.enter(scope, "caller", Default::default(), None, || Ok(())));
+            Box::pin(pool.enter(scope, "caller", Default::default(), None, &wait, || Ok(())));
         let mut cx = Context::from_waker(Waker::noop());
         assert!(waiting.as_mut().poll(&mut cx).is_pending());
         {

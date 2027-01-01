@@ -545,6 +545,16 @@ impl<'a> Ctx<'a, Call> {
     pub fn with_timeout(&self, timeout: std::time::Duration) -> Self {
         Ctx(self.0.with_timeout(timeout))
     }
+    #[doc(hidden)]
+    #[cfg(feature = "wire")]
+    pub fn hold_execution(&self) -> Option<std::sync::Arc<dyn Send + Sync>> {
+        self.0.hold_execution()
+    }
+    /// In-process adapters must not restart a relative timer on handoff.
+    #[doc(hidden)]
+    pub fn with_deadline(&self, at: std::time::Instant) -> Self {
+        Ctx(self.0.with_deadline(at))
+    }
     pub fn with_payload_bytes(&self, bytes: usize) -> Self {
         Ctx(self.0.with_payload_bytes(bytes))
     }

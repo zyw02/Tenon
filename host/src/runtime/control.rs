@@ -350,21 +350,25 @@ impl Host {
                     .kernel
                     .service::<ReportService>(self.scope())
                     .ok_or("report unavailable")?;
-                let value =
-                    tokio::time::timeout(super::LIMIT, ReportService::bind(&handle).render(id.parse()?))
-                        .await??;
+                let value = self.timeouts.call(|options| async move {
+                    ReportService::bind_with(&handle, options).render(id.parse()?).await
+                }).await?;
                 Ok(json!({"result":value}))
             }
             #[cfg(feature = "examples")]
             ["action", id] => {
                 let handle=self.kernel.service::<FlowService>(self.scope()).ok_or("flow unavailable")?;
-                let result=tokio::time::timeout(super::LIMIT,FlowService::bind(&handle).run(id.parse()?)).await??;
+                let result = self.timeouts.call(|options| async move {
+                    FlowService::bind_with(&handle, options).run(id.parse()?).await
+                }).await?;
                 Ok(json!({"result":result}))
             }
             #[cfg(feature = "examples")]
             ["stats"] => {
                 let handle=self.kernel.service::<FlowService>(self.scope()).ok_or("flow unavailable")?;
-                let result=tokio::time::timeout(super::LIMIT,FlowService::bind(&handle).stats()).await??;
+                let result = self.timeouts.call(|options| async move {
+                    FlowService::bind_with(&handle, options).stats().await
+                }).await?;
                 Ok(json!({"result":result}))
             }
             #[cfg(feature = "examples")]
@@ -373,8 +377,9 @@ impl Host {
                     .kernel
                     .service::<CatalogService>(self.scope())
                     .ok_or("catalog unavailable")?;
-                let value = tokio::time::timeout(super::LIMIT, CatalogService::bind(&handle).get_source())
-                    .await??;
+                let value = self.timeouts.call(|options| async move {
+                    CatalogService::bind_with(&handle, options).get_source().await
+                }).await?;
                 Ok(json!({"result":value}))
             }
             _ => Err(

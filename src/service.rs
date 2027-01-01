@@ -815,10 +815,26 @@ impl<'view> CallContext<'view> {
 
     #[cfg(feature = "scheduling")]
     pub fn with_timeout(&self, shorter: Duration) -> Self {
-        let mut child = self.derive_request();
-        if let Some(deadline) = std::time::Instant::now().checked_add(shorter) {
-            child.request.options = child.request.options.with_deadline(deadline);
+        match std::time::Instant::now().checked_add(shorter) {
+            Some(at) => self.with_deadline(at),
+            None => self.derive_request(),
         }
+    }
+
+    /// A resident adapter must drop this hold only after its external
+    /// execution has actually exited. It cannot start another operation.
+    #[doc(hidden)]
+    #[cfg(all(feature = "scheduling", feature = "ctx", feature = "contract-metadata"))]
+    pub fn hold_execution(&self) -> Option<Arc<dyn Send + Sync>> {
+        self.request.inline?.external.hold()
+    }
+
+    /// Preserve an in-process adapter's absolute instant, even after expiry.
+    #[doc(hidden)]
+    #[cfg(feature = "scheduling")]
+    pub fn with_deadline(&self, at: std::time::Instant) -> Self {
+        let mut child = self.derive_request();
+        child.request.options = child.request.options.with_deadline(at);
         child
     }
 
@@ -1466,6 +1482,7 @@ impl<S: Service> DependencyMember<'_, S> {
                 .options
                 .bounded(pool.and_then(|p| p.policy.timeout))
                 .deadline;
+            let wait = crate::scheduling::WaitCharge::default();
             let work = std::pin::pin!(async {
                 let scope = self.channel_scope();
                 let check = || {
@@ -1505,6 +1522,7 @@ impl<S: Service> DependencyMember<'_, S> {
                             self.consumer.component(),
                             request().options,
                             request().callers,
+                            &wait,
                             check,
                         )
                         .await?,
@@ -1528,7 +1546,11 @@ impl<S: Service> DependencyMember<'_, S> {
                 crate::scheduling::Permit::complete(permit);
                 Ok(result)
             });
-            return binding.instance.clock.until(deadline, work).await;
+            return binding
+                .instance
+                .clock
+                .until_service(deadline, pool.map(|p| (p.as_ref(), &wait)), work)
+                .await;
         }
         let (api, context) = binding.invocation::<S>(
             self.bindings,
@@ -1764,13 +1786,16 @@ impl<S: Service> ServiceHandle<S> {
             .map(|pool| pool.upgrade().ok_or(CallError::Retired))
             .transpose()?;
         let options = options.bounded(pool.as_ref().and_then(|p| p.policy.timeout));
+        let wait = crate::scheduling::WaitCharge::default();
         // Keep the provider future in one place. The deadline wrapper
         // needs only its pinned reference, even while thousands wait.
         let work = std::pin::pin!(async {
             let (permit, admitted) = if let Some(pool) = &pool {
                 loop {
                     let permit = pool
-                        .enter(self.channel_scope(), "", options, None, || self.recheck())
+                        .enter(self.channel_scope(), "", options, None, &wait, || {
+                            self.recheck()
+                        })
                         .await?;
                     match self.admit() {
                         Ok(admitted) => break (Some(permit), admitted),
@@ -1813,7 +1838,9 @@ impl<S: Service> ServiceHandle<S> {
             }
             result
         });
-        self.clock.until(options.deadline, work).await
+        self.clock
+            .until_service(options.deadline, pool.as_deref().map(|p| (p, &wait)), work)
+            .await
     }
 
     async fn run_admitted<R>(

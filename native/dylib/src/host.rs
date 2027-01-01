@@ -27,6 +27,73 @@ const POLL: Duration = Duration::from_millis(4);
 /// the entire Host. A quarantined id stays blocked for this process.
 static BLOCKED: Mutex<Vec<(&'static str, Arc<Image>)>> = Mutex::new(Vec::new());
 
+/// Per-image limits. Startup begins after handoff to the owner. Activation
+/// only applies to legacy tools. Join and close share one retirement limit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ImageTimeouts {
+    pub startup: Duration,
+    pub activation: Duration,
+    pub retirement: Duration,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImageStage {
+    Startup,
+    Activation,
+    Join,
+    Close,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ImageTimeout {
+    pub stage: ImageStage,
+    pub budget: Duration,
+}
+
+impl std::fmt::Display for ImageTimeout {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let reason = match self.stage {
+            ImageStage::Startup => "Rust plugin startup timeout",
+            ImageStage::Activation => "activation timed out",
+            ImageStage::Join => "owner join timeout",
+            ImageStage::Close => "close timed out",
+        };
+        write!(f, "{reason} (budget {:?})", self.budget)
+    }
+}
+impl std::error::Error for ImageTimeout {}
+
+/// One authorization window, including time spent in the owner's inbox.
+#[derive(Clone, Copy)]
+pub(super) struct Activation {
+    deadline: Instant,
+    budget: Duration,
+}
+
+impl Activation {
+    pub(super) fn start(budget: Duration) -> Result<Self> {
+        let deadline = Instant::now()
+            .checked_add(budget)
+            .ok_or("invalid activation limit")?;
+        Ok(Self { deadline, budget })
+    }
+
+    fn remaining(self) -> Duration {
+        self.deadline.saturating_duration_since(Instant::now())
+    }
+
+    pub(super) fn check(self) -> Result<()> {
+        if self.remaining().is_zero() {
+            return Err(ImageTimeout {
+                stage: ImageStage::Activation,
+                budget: self.budget,
+            }
+            .to_string());
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Mapping {
     pub name: &'static str,
@@ -50,6 +117,8 @@ pub struct Report {
 struct Registry {
     next: u64,
     live: BTreeMap<u64, (Mapping, Arc<Counts>)>,
+    // Only quarantined images. They remain in live and serials are never reused.
+    quarantined_timeouts: BTreeMap<u64, ImageTimeout>,
     unmapped: u64,
     bytes: u64,
 }
@@ -60,21 +129,46 @@ pub struct Host {
     registry: Arc<Mutex<Registry>>,
     limit: u64,
     per_name: usize,
-    timeout: Duration,
+    timeouts: ImageTimeouts,
     #[cfg(feature = "shared-runtime")]
     shared: Option<Arc<crate::shared::Pool>>,
 }
 
+type ImageResult<T> = std::result::Result<T, kernel::ComponentError>;
+
 impl Host {
+    /// Compatibility constructor with the same limit for all three phases.
     pub fn new(limit_bytes: u64, per_name: usize, timeout: Duration) -> Result<Self> {
-        if limit_bytes == 0 || per_name == 0 || timeout.is_zero() {
+        Self::new_with_timeouts(
+            limit_bytes,
+            per_name,
+            ImageTimeouts {
+                startup: timeout,
+                activation: timeout,
+                retirement: timeout,
+            },
+        )
+    }
+
+    pub fn new_with_timeouts(
+        limit_bytes: u64,
+        per_name: usize,
+        timeouts: ImageTimeouts,
+    ) -> Result<Self> {
+        let now = Instant::now();
+        if limit_bytes == 0
+            || per_name == 0
+            || [timeouts.startup, timeouts.activation, timeouts.retirement]
+                .into_iter()
+                .any(|d| d.is_zero() || now.checked_add(d).is_none())
+        {
             return Err("invalid host limits".into());
         }
         Ok(Self {
             registry: Arc::default(),
             limit: limit_bytes,
             per_name,
-            timeout,
+            timeouts,
             #[cfg(feature = "shared-runtime")]
             shared: None,
         })
@@ -86,6 +180,18 @@ impl Host {
     pub fn with_shared_runtime(mut self, lanes: std::num::NonZeroUsize) -> Self {
         self.shared = Some(Arc::new(crate::shared::Pool::new(lanes)));
         self
+    }
+
+    /// If a live mapping was quarantined for a missed retirement deadline,
+    /// return the original limit and stage. A late exit cannot undo it.
+    /// Use the serial from this loader's report.
+    pub fn retirement_timeout(&self, serial: u64) -> Option<ImageTimeout> {
+        self.registry
+            .lock()
+            .unwrap()
+            .quarantined_timeouts
+            .get(&serial)
+            .copied()
     }
 
     pub fn report(&self) -> Report {
@@ -148,7 +254,7 @@ impl Host {
         &self,
         name: &'static str,
         binary: &Artifact,
-    ) -> Result<(Arc<Instance>, Declared)> {
+    ) -> ImageResult<(Arc<Instance>, Declared)> {
         self.load_image(name, binary, None)
     }
     pub(super) fn load_image(
@@ -156,12 +262,23 @@ impl Host {
         name: &'static str,
         binary: &Artifact,
         origin: Option<Origin<'_>>,
-    ) -> Result<(Arc<Instance>, Declared)> {
+    ) -> ImageResult<(Arc<Instance>, Declared)> {
         let (ready, status) = mpsc::sync_channel(1);
         let instance = self.begin_image(name, binary, owner::Signal::Sync(ready), origin)?;
-        let result = status
-            .recv_timeout(self.timeout)
-            .unwrap_or_else(|_| Err("Rust plugin startup timeout or failure".into()));
+        let budget = self.timeouts.startup;
+        let start = Instant::now();
+        let result = match status.recv_timeout(budget) {
+            Ok(Err(error)) => Err(error.into()),
+            Ok(Ok(value)) if start.elapsed() < budget => Ok(value),
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                Err("Rust plugin startup channel closed".into())
+            }
+            _ => Err(ImageTimeout {
+                stage: ImageStage::Startup,
+                budget,
+            }
+            .into()),
+        };
         Self::complete_image(instance, result)
     }
     #[cfg(feature = "services")]
@@ -171,7 +288,7 @@ impl Host {
         binary: &Artifact,
         origin: Origin<'_>,
         startup: Option<Box<plugin_abi::services::ReturnPath>>,
-    ) -> Result<(Arc<Instance>, Declared)> {
+    ) -> ImageResult<(Arc<Instance>, Declared)> {
         // A host may poll a replacement future on a non-Tokio executor.
         // Preserve its original synchronous path and deadline in that case.
         if tokio::runtime::Handle::try_current().is_err() {
@@ -184,10 +301,17 @@ impl Host {
             owner::Signal::Async(Some(ready), startup),
             Some(origin),
         )?;
-        let result = match tokio::time::timeout(self.timeout, status).await {
-            Ok(Ok(result)) => result,
-            Ok(Err(_)) => Err("Rust plugin failed during startup".into()),
-            Err(_) => Err("Rust plugin startup timeout".into()),
+        let budget = self.timeouts.startup;
+        let end = tokio::time::Instant::now() + budget;
+        let result = match tokio::time::timeout_at(end, status).await {
+            Ok(Ok(Err(error))) => Err(error.into()),
+            Ok(Ok(Ok(value))) if tokio::time::Instant::now() < end => Ok(value),
+            Ok(Err(_)) => Err("Rust plugin startup channel closed".into()),
+            _ => Err(ImageTimeout {
+                stage: ImageStage::Startup,
+                budget,
+            }
+            .into()),
         };
         Self::complete_image(instance, result)
     }
@@ -300,12 +424,35 @@ impl Host {
     }
     fn complete_image(
         instance: Arc<Instance>,
-        result: Result<Declared>,
-    ) -> Result<(Arc<Instance>, Declared)> {
+        result: ImageResult<Declared>,
+    ) -> ImageResult<(Arc<Instance>, Declared)> {
         match result {
             Ok(info) => Ok((instance, info)),
-            Err(error) => Err(instance.reject(error)),
+            Err(cause) => match instance.shutdown() {
+                Ok(()) => Err(cause),
+                Err(cleanup) => Err(StartupFailure { cause, cleanup }.into()),
+            },
         }
+    }
+}
+
+#[derive(Debug)]
+struct StartupFailure {
+    cause: kernel::ComponentError,
+    cleanup: String,
+}
+impl std::fmt::Display for StartupFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{}, candidate cleanup failed: {}",
+            self.cause, self.cleanup
+        )
+    }
+}
+impl std::error::Error for StartupFailure {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(self.cause.as_ref())
     }
 }
 
@@ -359,17 +506,23 @@ impl Instance {
         };
         Ok(lane.root.enter_image(hook))
     }
+    pub(super) fn activate(&self) -> Result<()> {
+        let timer = Activation::start(self.host.timeouts.activation)?;
+        self.dispatch(Op::Activate(timer), &|| false)?;
+        Ok(())
+    }
+
     pub fn dispatch(&self, op: Op, cancelled: &dyn Fn() -> bool) -> Result<Option<crate::Reply>> {
-        let start = Instant::now();
-        let activation = matches!(&op, Op::Activate);
-        let check = || {
+        let activation = match &op {
+            Op::Activate(timer) => Some(*timer),
+            _ => None,
+        };
+        let interval = || activation.map_or(POLL, |timer| POLL.min(timer.remaining()));
+        let check = || -> Result<()> {
             if cancelled() {
-                Err("call cancelled")
-            } else if activation && start.elapsed() >= self.host.timeout {
-                Err("activation timed out")
-            } else {
-                Ok(())
+                return Err("call cancelled".into());
             }
+            activation.map_or(Ok(()), Activation::check)
         };
         let mut cancel = Cancel::default();
         let (reply, rx) = mpsc::sync_channel(1);
@@ -392,7 +545,7 @@ impl Instance {
                 Ok(()) => break,
                 Err(mpsc::TrySendError::Full(queued)) => {
                     cmd = queued;
-                    thread::sleep(POLL);
+                    thread::sleep(interval());
                 }
                 Err(mpsc::TrySendError::Disconnected(_)) => {
                     return Err("plugin owner unavailable".into());
@@ -400,12 +553,15 @@ impl Instance {
             }
         }
         loop {
-            match rx.recv_timeout(POLL) {
+            match rx.recv_timeout(interval()) {
                 Ok(v) => {
                     cancel.acknowledged = true;
+                    if activation.is_some() && v.is_ok() {
+                        check()?;
+                    }
                     return v;
                 }
-                Err(mpsc::RecvTimeoutError::Timeout) if activation => check()?,
+                Err(mpsc::RecvTimeoutError::Timeout) if activation.is_some() => check()?,
                 Err(mpsc::RecvTimeoutError::Timeout) => {
                     // Cancellation is a request. Keep this admission until the
                     // owner drops the Future and acknowledges completion.
@@ -463,6 +619,7 @@ impl Instance {
 
     // Preserve the activation error even if undo also quarantines the image.
     // The registry keeps the independent, typed evidence of quarantine.
+    #[cfg(feature = "services")]
     pub(super) fn reject(&self, reason: String) -> String {
         match self.shutdown() {
             Ok(()) => reason,
@@ -496,7 +653,7 @@ impl Instance {
             .0
             .retiring = true;
         let file = lane.image.clone();
-        let outcome = supervisor::retire(lane, self.host.timeout);
+        let outcome = supervisor::retire(lane, self.host.timeouts.retirement);
         let mut state = self.state.lock().unwrap();
         match outcome {
             Ok(unmapped) => {
@@ -511,6 +668,9 @@ impl Instance {
                 let entry = &mut registry.live.get_mut(&self.serial).unwrap().0;
                 BLOCKED.lock().unwrap().push((entry.name, file));
                 entry.quarantine = Some(error.clone());
+                if let Some(expired) = reason.downcast_ref::<ImageTimeout>() {
+                    registry.quarantined_timeouts.insert(self.serial, *expired);
+                }
                 *state = State::Quarantined(error.clone());
                 Err(error)
             }
@@ -527,6 +687,37 @@ impl Drop for Instance {
 mod tests {
     use super::*;
     use crate::support::*;
+
+    #[test]
+    fn legacy_limit_applies_to_all_phases_and_each_new_limit_is_checked() {
+        let host = Host::new(BUDGET, 2, WAIT).unwrap();
+        assert_eq!(
+            host.timeouts,
+            ImageTimeouts {
+                startup: WAIT,
+                activation: WAIT,
+                retirement: WAIT
+            }
+        );
+        for bad in [Duration::ZERO, Duration::MAX] {
+            for timeouts in [
+                ImageTimeouts {
+                    startup: bad,
+                    ..host.timeouts
+                },
+                ImageTimeouts {
+                    activation: bad,
+                    ..host.timeouts
+                },
+                ImageTimeouts {
+                    retirement: bad,
+                    ..host.timeouts
+                },
+            ] {
+                assert!(Host::new_with_timeouts(BUDGET, 2, timeouts).is_err());
+            }
+        }
+    }
 
     #[test]
     fn a_live_code_lease_blocks_close_even_after_a_clean_join() {
@@ -551,6 +742,60 @@ mod tests {
                 .dispatch(Op::Call(request("late")), &|| false)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn an_expired_activation_cannot_start_a_job_after_the_owner_resumes() {
+        let lab = Lab::new();
+        let img = lab.build("traced.rs", "delayed-activation");
+        let directory = img.parent().unwrap();
+        let budget = Duration::from_millis(40);
+        let loader = Host::new_with_timeouts(
+            BUDGET,
+            1,
+            ImageTimeouts {
+                startup: WAIT,
+                activation: budget,
+                retirement: WAIT,
+            },
+        )
+        .unwrap();
+        let (plugin, state) = loader
+            .load(
+                "delayed-activation",
+                &artifact(&img, directory.to_str().unwrap()),
+            )
+            .unwrap();
+        assert!(state.jobs);
+        let result = thread::scope(|threads| {
+            // Occupy the owner without starting the staged background job.
+            let held = threads.spawn(|| {
+                plugin.dispatch(
+                    Op::After(crate::Reply {
+                        text: "test:hold-hook".into(),
+                        call_id: "held".into(),
+                    }),
+                    &|| false,
+                )
+            });
+            watch(directory, "hook");
+            let begin = Instant::now();
+            let result = plugin.activate();
+            let elapsed = begin.elapsed();
+            mark(directory, "allow-hook");
+            held.join().unwrap().unwrap();
+            assert!(elapsed >= budget);
+            result
+        });
+        let expected = ImageTimeout {
+            stage: ImageStage::Activation,
+            budget,
+        };
+        assert_eq!(result.err(), Some(expected.to_string()));
+        plugin.shutdown().unwrap();
+        assert!(!seen(directory, "job-start"), "{:?}", events(directory));
+        assert!(seen(directory, "job-drop"));
+        assert!(loader.report().live.is_empty());
     }
 
     #[test]

@@ -74,6 +74,23 @@ proofs = ["redirect an old call", "cross isolation", "admit revoked", "revoke an
 suites = ["ctx", "inline_events", "extension_contract"]
 
 [contract.scheduling]
+# Host::call / Contracts::call_with -> CallOptions -> Clock::until_service.
+# A monotonic clock, scheduled polls and cooperative teardown are assumed.
+# CallDeadline covers a queued hop with one optional quota retry and a
+# separate exit receipt. Reject later bounds, expired entry/success, stale
+# tickets, double expiry or releasing a still-active handler. The in-process
+# image adapter must transfer the Instant exactly. No network clock model.
+# a_borrowed_deadline_keeps_one_ticket_until_migration_or_drop checks
+# same-task reuse, replacement and cancellation with no service pool.
+# timer_registration_failure_never_turns_into_an_expiry_after_ready holds
+# Ready across the deadline after exhausting ticket IDs. Reject counting
+# ExecutorUnavailable as a later timeout or leaking a previous ticket.
+# WaitCharge stays pending from enqueue through reservation, not past
+# claim. Reject losing a cancellation at delayed unlink or charging a
+# successful handoff. See delayed_unlink_cannot_erase_an_already_cancelled_wait
+# and a_timed_handoff_counts_a_cancelled_wait_only_before_claim.
+# Timeouts::collect bounds observation only. A retirement timeout after
+# publication must retain the publication receipt and never authorize replay.
 # AsyncAdmission abstracts clock eligibility and memory. Scope and window tests
 # check live finite waits, cold saturation, cancellation during memory checks,
 # waker migration and limited retries after an apparent refusal. The dynamic
@@ -108,6 +125,11 @@ suites = ["ctx", "inline_events", "extension_contract"]
 # and allow both increasing sequences to append without tree insertions.
 # The matched immutable export supplies the service ID. Routed calls must
 # preserve the original import name and caller policies across parent scopes.
+# An independently polled image owns an exit hold until its future is
+# destroyed. With a blocked owner the caller can time out, but another
+# waiter must not run until the original credit and all executing loans exit.
+# A revoked lending handle cannot by itself prolong an admission.
+# With the caller suspended the owner must reject a late self-wake.
 # The image SDK may reuse a host future for a plain borrowed typed call.
 # addons exercises both owner and direct dispatch. Unpolled writes must not
 # mutate, expired waits must fail and dropped waits must not block teardown.
@@ -119,11 +141,16 @@ suites = ["ctx", "inline_events", "extension_contract"]
 requirements = [1, 4, 5, 6, 9, 11]
 paths = ["src/scheduling*", "src/task.rs", "src/quota.rs", "src/channel.rs", "src/service*",
          "src/runtime.rs", "host/src/runtime.rs", "host/src/runtime/profile.rs",
+         "host/src/runtime/timeouts.rs", "host/src/runtime/control.rs", "sdk/src/ctx.rs",
+         "host/tests/commands/timeouts.rs",
+         "native/dylib/src/services/incremental.rs", "native/dylib/src/services/request.rs",
+         "native/dylib/src/services.rs", "native/dylib/src/owner.rs",
+         "native/dylib/tests/fixtures/blocked_owner.rs", "native/dylib/tests/services.rs",
          "sdk/interop/tests/backpressure.py",
          "sdk/interop/tests/pressure_provider.rs",
          "tests/scheduling.rs", "tests/replica_routing.rs", "tests/task_scope.rs",
          "tests/local_channel.rs", "tests/joint_scheduling.rs", "verification/concurrency/theory/*.smt2"]
-models = ["AsyncAdmission", "Scheduling", "TaskScope", "ReplicaRouting", "JointAdmission",
+models = ["AsyncAdmission", "CallDeadline", "Scheduling", "TaskScope", "ReplicaRouting", "JointAdmission",
           "Continuation", "LocalChannel", "CapacityWaits", "SerialWaits", "CreditHandoff",
           "RequestChannel", "SenderBackpressure", "AsyncCallback", "CallbackQueue"]
 proofs = ["renew a cold trial without a product ceiling",
@@ -153,6 +180,16 @@ proofs = ["ignore a due fair turn", "omit queued payload", "ignore queue depth",
 suites = ["dispatch", "transport"]
 
 [contract.unload]
+# Startup, legacy tool activation and image retirement have separate
+# budgets. The supervisor shares the latter across join and close. A late
+# receipt cannot reverse quarantine. failures and late_close require the
+# exact typed stage, the original limit and continued reservation of bytes.
+# Instance::activate -> Op::Activate -> Registrations::activate uses the
+# same deadline in the inbox. Hold the owner past the deadline and reject
+# any job-start after it resumes. A job already issued must still drain.
+# Mutation checks also hold one synchronous image poll past expiry and
+# delay caller cancellation. Reject premature handoff and re-entry after
+# expiry in an_expired_owner_poll_keeps_its_service_permit_until_actual_exit.
 requirements = [1, 5, 9, 11]
 paths = ["native/*", "verification/native_unload.rs", "verification/native-composition/*"]
 models = ["NativeUnload", "NativeAdmission", "CodeUpdate", "RetirementWake"]
@@ -279,7 +316,7 @@ models = ["ReferenceGrants", "ReferenceReservations", "RelayReferenceGrants"]
 # descendant_retirement_and_unregister_errors_survive_one_publication and
 # failed_child_refresh_cannot_revert_an_already_published_service_on_reactivation.
 requirements = [1, 2, 4, 5, 7, 8, 11]
-paths = ["host/src/runtime.rs", "host/src/runtime/receipts*", "host/src/runtime/rules.rs",
+paths = ["host/src/runtime.rs", "host/src/runtime/receipts*", "host/src/runtime/timeouts.rs", "host/src/runtime/rules.rs",
          "host/src/runtime/updates.rs", "host/src/runtime/control.rs", "host/src/control.rs",
          "host/tests/commands/receipts.rs", "host/tests/commands/updates.rs", "host/tests/embedding.rs",
          "native/dylib/src/host.rs", "native/dylib/src/services.rs", "native/dylib/tests/services.rs",
