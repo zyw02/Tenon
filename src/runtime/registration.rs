@@ -1,6 +1,12 @@
 //! Registry snapshots and atomic changes to the set of available factories.
 
-use super::*;
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use super::{Kernel, PrepareError, ResolvedSelection, Scope, poll_synchronous};
+
+use crate::message::WakeBatch;
+use crate::{AssemblyError, Catalog, ComponentBatch, Plan, UnregisterError};
 
 impl Kernel {
     /// Read a stable snapshot of the component declarations currently registered.

@@ -1,6 +1,26 @@
 //! Drive private activation and unwind interrupted or partially started instances.
 
-use super::*;
+use std::future::poll_fn;
+use std::sync::{Arc, Mutex};
+use std::task::{Poll, Waker};
+
+use super::{
+    Gate, Generation, Kernel, Preparation, PreparationPermit, PrepareError, Prepared,
+    ResolvedSelection, Scope, StartupWaiter, poll_synchronous, run_component,
+};
+
+use crate::availability::AvailabilityBasis;
+use crate::component_batch::FactoryStart;
+use crate::configuration::Configuration;
+use crate::exclusive::ExclusiveLease;
+use crate::preparation_cancellation::PreparationAttempt;
+use crate::quota::InstancePermits;
+use crate::resource::Resources;
+use crate::service::Started;
+use crate::task::{PendingTasks, TaskOwner, TaskPool};
+use crate::{ComponentEvents, ServiceFuture, StartContext, StartResult};
+#[cfg(feature = "ctx")]
+use crate::{Plan, Suspension};
 
 impl Kernel {
     pub(super) fn prepare_plan(

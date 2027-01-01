@@ -1,61 +1,62 @@
+//! Runtime state and public types shared by the lifecycle modules.
+//! Registration changes the catalog. Preparation reserves one candidate,
+//! startup builds it privately, and publication switches the active view.
+//! Withdrawal revokes access on faults. Retirement drains old views and
+//! delegates resumable cleanup to the reaper.
+
+mod admission;
+mod builder;
+mod composition;
+mod diagnostics;
+mod events;
+mod preparation;
+mod publication;
+mod reaper;
+mod reconciliation;
+mod registration;
+mod retirement;
+mod startup;
+mod tasks;
+mod withdrawal;
+
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::error::Error;
 use std::fmt;
-use std::future::poll_fn;
 use std::num::NonZeroUsize;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Condvar, Mutex, RwLock, Weak};
 use std::task::{Context, Poll, Waker};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use crate::availability::{Availability, AvailabilityBasis};
-mod admission;
-mod builder;
-mod composition;
-mod events;
-mod retirement;
-mod tasks;
-pub(crate) use retirement::wake_retirement_waiters;
-mod publication;
-mod reconciliation;
-mod startup;
-mod withdrawal;
 #[cfg(feature = "ctx")]
-pub(crate) use startup::FiberStartup;
-mod diagnostics;
-mod preparation;
-mod registration;
+use crate::StartResult;
+use crate::availability::{Availability, AvailabilityBasis};
+use crate::component_batch::{Factory, FactoryRegistration, FactoryStart};
+use crate::configuration::Configurations;
+use crate::exclusive::ExclusiveResources;
+use crate::inline_event::{Listeners, Snapshot};
+use crate::message::{EventWaits, MessageLimits, Messages, WakeBatch};
+use crate::preparation_cancellation::PreparationAttempt;
+use crate::quota::{Permit, Quota, ScopeLimits};
+use crate::resource::{Owners, Resources};
+use crate::service::Bindings;
+use crate::task::{AsyncTaskExecutor, InstanceId, PendingTasks, TaskOwner, TaskPool};
+use crate::{
+    AssemblyError, AvailabilityError, CallError, Catalog, CommitEvent, ComponentBatch,
+    ComponentEvents, ComponentInstance, ComponentSelection, ComponentState,
+    ExclusiveResourceConflict, ExclusiveResourceFailure, Plan, RegisteredService, RegistrySnapshot,
+    ScopeChange, ScopePhase, Service, ServiceFuture, ServiceKey, StaleRegistry, Suspension,
+};
+
+use composition::Managed;
+pub(crate) use composition::{ParentView, Recovery};
+pub use composition::{Target, TargetReport};
 #[cfg(feature = "scheduling")]
 pub use diagnostics::ProviderSnapshot;
 pub use diagnostics::ScopeSnapshot;
-mod reaper;
-use crate::component_batch::{Factory, FactoryRegistration, FactoryStart};
-use crate::configuration::{Configuration, Configurations};
-use crate::exclusive::{ExclusiveLease, ExclusiveResources};
-use crate::inline_event::{EmitError, Listeners, Snapshot};
-use crate::message::{
-    EventInterest, EventWaits, MessageLimits, Messages, WaitRegistration, WakeBatch,
-};
-use crate::preparation_cancellation::PreparationAttempt;
-use crate::quota::{InstancePermits, Permit, Quota, ScopeLimits};
-use crate::resource::{Owners, Resources};
-use crate::service::{Binding, Bindings, Started};
-use crate::task::{
-    AsyncTask, AsyncTaskExecutor, InstanceId, PendingTasks, TaskOwner, TaskPool, TaskTicket,
-};
-use crate::{
-    AssemblyError, AvailabilityError, AvailabilityObservation, CallError, Catalog, CommitEvent,
-    ComponentBatch, ComponentEvents, ComponentInstance, ComponentSelection, ComponentState,
-    EventBatch, EventCursor, EventError, EventWaitError, ExclusiveResourceConflict,
-    ExclusiveResourceFailure, Manifest, MessageError, Plan, PreparationCancellation,
-    RegisteredService, RegistrySnapshot, ScopeChange, ScopePhase, Service, ServiceFuture,
-    ServiceHandle, ServiceKey, StaleRegistry, StartContext, StartResult, Suspension, TaskContext,
-    UnregisterError,
-};
-use composition::Managed;
-pub(crate) use composition::ParentView;
-pub(crate) use composition::Recovery;
-pub use composition::{Target, TargetReport};
+pub(crate) use retirement::wake_retirement_waiters;
+#[cfg(feature = "ctx")]
+pub(crate) use startup::FiberStartup;
 
 struct ResolvedSelection {
     managed: Option<Managed>,
@@ -1232,6 +1233,7 @@ impl Error for ReconcileError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Manifest;
 
     #[cfg(feature = "ctx")]
     #[test]

@@ -1,6 +1,13 @@
 //! Reserve task ownership and pin generation resources before dispatch.
 
-use super::*;
+#[cfg(feature = "scheduling")]
+use std::sync::{Arc, Weak};
+
+use super::Generation;
+
+use crate::resource::Resources;
+use crate::task::{AsyncTask, TaskTicket};
+use crate::{CallError, StartResult, TaskContext};
 
 impl Generation {
     #[cfg(feature = "scheduling")]

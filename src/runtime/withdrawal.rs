@@ -1,6 +1,13 @@
 //! Propagate provider loss and critical task failures through dependent snapshots.
 
-use super::*;
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use super::{Activity, Generation, Recovery, Scope, State, TaskFailure};
+
+use crate::message::WakeBatch;
+use crate::task::TaskOwner;
+use crate::{Catalog, CommitEvent, ScopeChange};
 
 impl State {
     pub(crate) fn report_critical_task_failure(

@@ -1,6 +1,12 @@
 //! Revalidate and publish a candidate or discard its private work.
 
-use super::*;
+use std::sync::Arc;
+
+use super::{CleanupFailure, CommitError, Kernel, Prepared, Retirement};
+
+use crate::message::WakeBatch;
+use crate::preparation_cancellation::PreparationAttempt;
+use crate::{CommitEvent, ScopeChange, ScopePhase};
 
 impl Kernel {
     /// Atomically publish a candidate prepared against the current scope revision.

@@ -1,6 +1,21 @@
 //! Resolve a selection, preview changes and reserve a private candidate.
 
-use super::*;
+use std::collections::BTreeMap;
+use std::num::NonZeroUsize;
+use std::sync::Arc;
+
+use super::{
+    AssemblyCapacity, AssemblyPreview, CapacityUsage, ComponentChange, Kernel, Preparation,
+    PreparationPermit, PrepareError, Prepared, ResolvedSelection, Scope, State, unconfigured,
+};
+
+use crate::availability::AvailabilityBasis;
+use crate::configuration::Configurations;
+use crate::preparation_cancellation::PreparationAttempt;
+use crate::resource::Resources;
+use crate::{
+    ComponentBatch, ComponentSelection, Plan, PreparationCancellation, RegistrySnapshot, ScopePhase,
+};
 
 impl Kernel {
     /// Validate a configured assembly without executing any component.

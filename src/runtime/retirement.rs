@@ -1,6 +1,20 @@
 //! Close scopes, wait for old work and collect generations in child-first order.
 
-use super::*;
+use std::collections::BTreeSet;
+use std::future::poll_fn;
+use std::sync::{Arc, Mutex, Weak};
+use std::task::Poll;
+use std::time::{Duration, Instant};
+
+use super::{
+    ClosedScope, Generation, Kernel, PendingRetirement, ReapReport, Retirement,
+    RetirementWaitError, Runtime, Scope, ScopeClosure, State, reaper,
+};
+
+use crate::message::{EventInterest, WaitRegistration, WakeBatch};
+use crate::resource::Resources;
+use crate::task::{InstanceId, TaskPool};
+use crate::{RegistrySnapshot, ScopePhase, StaleRegistry};
 
 impl Kernel {
     /// Revoke the current scope and begin draining its work. Use

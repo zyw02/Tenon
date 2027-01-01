@@ -1,6 +1,20 @@
 //! Initial registration, immutable host limits and runtime construction.
 
-use super::*;
+use std::collections::BTreeMap;
+use std::num::NonZeroUsize;
+use std::sync::{Arc, Condvar, Mutex, RwLock};
+#[cfg(all(feature = "scheduling", feature = "ctx"))]
+use std::time::Instant;
+
+use super::{Kernel, KernelBuilder, Runtime, State};
+
+#[cfg(feature = "scheduling")]
+use crate::ComponentBatch;
+#[cfg(feature = "ctx")]
+use crate::Service;
+use crate::exclusive::ExclusiveResources;
+use crate::quota::Quota;
+use crate::{AssemblyError, Manifest, ServiceFuture, StartContext, StartResult};
 
 impl KernelBuilder {
     /// Read registered declarations without starting a plugin. Used by

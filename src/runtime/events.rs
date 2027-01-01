@@ -1,6 +1,18 @@
 //! Check event owners and track subscriptions across scope revisions.
 
-use super::*;
+use std::future::poll_fn;
+use std::sync::{Arc, Weak};
+use std::task::{Poll, Waker};
+
+use super::{Admission, Kernel, Scope, ScopeStatus, State};
+
+use crate::inline_event::EmitError;
+use crate::message::{EventInterest, WaitRegistration, WakeBatch};
+use crate::task::TaskOwner;
+use crate::{
+    CallError, CommitEvent, ComponentEvents, EventBatch, EventCursor, EventError, EventWaitError,
+    MessageError, RegistrySnapshot, ScopePhase,
+};
 
 impl State {
     pub(crate) fn event_scope(&self, events: &ComponentEvents) -> Result<&Scope, MessageError> {

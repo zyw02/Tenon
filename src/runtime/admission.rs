@@ -1,6 +1,16 @@
 //! Bind service access to a generation and release admission quotas on exit.
 
-use super::*;
+use std::sync::{Arc, Weak};
+use std::time::Duration;
+
+use super::{Activity, Admission, Gate, Generation, Kernel, Scope, State, wake_retirement_waiters};
+
+#[cfg(feature = "scheduling")]
+use crate::message::WakeBatch;
+use crate::quota::Quota;
+use crate::service::Binding;
+use crate::task::TaskOwner;
+use crate::{CallError, RegistrySnapshot, Service, ServiceHandle, ServiceKey, StaleRegistry};
 
 impl Kernel {
     pub fn service<S: Service>(&self, scope: &str) -> Option<ServiceHandle<S>> {

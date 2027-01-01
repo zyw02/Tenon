@@ -1,6 +1,18 @@
 //! Apply availability observations and reconcile the runnable subset.
 
-use super::*;
+use std::collections::BTreeSet;
+
+use super::{
+    Kernel, PrepareError, ReconcileError, ReconcileReport, ResolvedSelection, ScopeStatus,
+    poll_synchronous, unconfigured,
+};
+
+use crate::availability::Availability;
+use crate::message::WakeBatch;
+use crate::{
+    AvailabilityError, AvailabilityObservation, Catalog, ComponentSelection,
+    PreparationCancellation, RegistrySnapshot, Suspension,
+};
 
 impl ResolvedSelection {
     fn filter_available(self, availability: &Availability) -> (Self, Vec<Suspension>) {
