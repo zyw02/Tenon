@@ -337,6 +337,8 @@ export function createValueCodec(endpoint, {
   function notifyAbort(tag) {
     endpoint.request(REFERENCE_SERVICE, "signalAbort", { reference: tag }, {
       timeoutMs: 10_000,
+      // The triggering request can finish before the host routes this notification.
+      parentRequestId: null,
     }, REFERENCE_VERSION).catch(() => {});
   }
 
