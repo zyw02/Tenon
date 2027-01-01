@@ -199,7 +199,7 @@ Verus 直接验证[动态库加载器的三个判断函数](../native/shared/unl
 
 [CallDeadline](../verification/CallDeadline.tla) 在 0 至 4 的离散时间内检查一次调用，父时限和本跳预算可各自缺省。模型允许一次配额重试、迟到交接、正在执行的处理器延后退出和相同时刻的成功与过期竞争。排队或预留时结束的请求可以延后清理，清理期间时钟仍能前进。假设准入、轮询、节点清理和退出得到弱公平调度，实际执行的工作最终能退出。TLC 穷举 1,848 个不同状态，8 个变异分别破坏截止时刻、进入条件、成功边界、过期计数、取消计数、票据撤销、名额归还和最终排空。该模型不证明执行器的实时性，也不强制抢占同步代码。
 
-[调度反例](../tests/scheduling.rs)检查父时限被延长、重复计数、漏记配额等待和接受迟到结果。[宿主测试](../host/src/runtime/timeouts.rs)检查超时与业务错误的来源、发布后等待超时及调用退出后的排空。[真实插件](../host/tests/commands/timeouts.rs)核对 5 秒上界和 5 毫秒服务预算。动态库退出与关闭仍需通过 [gate::permit](../native/dylib/src/gate.rs) 的源码级判定，并由[线程退出](../native/dylib/tests/failures.rs)和[系统卸载](../native/dylib/tests/late_close.rs)测试核对隔离阶段。现有 Verus 判定不覆盖系统时钟、调度延迟或操作系统卸载本身。
+[调度反例](../tests/scheduling.rs)检查父时限被延长、重复计数、漏记配额等待和接受迟到结果。[宿主测试](../host/src/runtime/timeouts.rs)检查超时与业务错误的来源、发布后等待超时及调用退出后的排空。[真实插件](../host/tests/commands/policy.rs)核对 5 秒上界和 5 毫秒服务预算。动态库退出与关闭仍需通过 [gate::permit](../native/dylib/src/gate.rs) 的源码级判定，并由[线程退出](../native/dylib/tests/failures.rs)和[系统卸载](../native/dylib/tests/late_close.rs)测试核对隔离阶段。现有 Verus 判定不覆盖系统时钟、调度延迟或操作系统卸载本身。
 
 ### 异步服务背压与自动并发调节
 

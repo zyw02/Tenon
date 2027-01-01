@@ -142,7 +142,7 @@ requirements = [1, 4, 5, 6, 9, 11]
 paths = ["src/scheduling*", "src/task.rs", "src/quota.rs", "src/channel.rs", "src/service*",
          "src/runtime.rs", "host/src/runtime.rs", "host/src/runtime/profile.rs",
          "host/src/runtime/timeouts.rs", "host/src/runtime/control.rs", "sdk/src/ctx.rs",
-         "host/tests/commands/timeouts.rs",
+         "host/tests/commands/policy.rs",
          "native/dylib/src/services/incremental.rs", "native/dylib/src/services/request.rs",
          "native/dylib/src/services.rs", "native/dylib/src/owner.rs",
          "native/dylib/tests/fixtures/blocked_owner.rs", "native/dylib/tests/services.rs",
