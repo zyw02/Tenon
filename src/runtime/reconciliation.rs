@@ -3,8 +3,8 @@
 use std::collections::BTreeSet;
 
 use super::{
-    Kernel, PrepareError, ReconcileError, ReconcileReport, ResolvedSelection, ScopeStatus,
-    poll_synchronous, unconfigured,
+    Kernel, PrepareError, ReconcileAvailability, ReconcileError, ReconcileReport,
+    ResolvedSelection, ScopeStatus, poll_synchronous, unconfigured,
 };
 
 use crate::availability::Availability;
@@ -31,14 +31,6 @@ impl ResolvedSelection {
             suspended,
         )
     }
-}
-
-enum ReconcileAvailability<'a> {
-    Report {
-        scope: &'a str,
-        available: &'a [&'a str],
-    },
-    Recorded(&'a RegistrySnapshot),
 }
 
 impl Kernel {

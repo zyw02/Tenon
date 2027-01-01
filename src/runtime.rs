@@ -555,6 +555,14 @@ pub enum RestartReason {
     DependencyRestarted(&'static str),
 }
 
+enum ReconcileAvailability<'a> {
+    Report {
+        scope: &'a str,
+        available: &'a [&'a str],
+    },
+    Recorded(&'a RegistrySnapshot),
+}
+
 struct Preparation {
     base_revision: u64,
     availability: AvailabilityBasis,
