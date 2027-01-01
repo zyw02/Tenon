@@ -200,7 +200,7 @@ SCHEDULING_CASES = [
     ("9. ignore the product limit on an explicitly scheduled provider", "scheduling.rs",
      "channel_bound(policy.max_in_flight, self.max_in_flight.get())", "policy.max_in_flight",
      "host_limits_compose_with_provider_limits_and_user_closures_are_values"),
-    ("4. merge callers sharing a blocking provider", "runtime.rs",
+    ("4. merge callers sharing a blocking provider", "runtime/tasks.rs",
      "request.scope.filter(|s| *s != self.scope).map(Arc::from)", "None",
      "shared_blocking_provider_rotates_by_caller_but_owns_every_task"),
     ("1. leak a cancelled byte reservation", "scheduling/service.rs",
