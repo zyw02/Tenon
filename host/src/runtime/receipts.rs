@@ -2,6 +2,7 @@
 //! Neither error messages nor the current scope revision prove publication.
 use super::{
     Host, ImageVersion,
+    timeouts::CallCleanupError,
     updates::{PublishedLoadError, RestartRequired, StalePlan},
 };
 use dylib_loader::Mapping;
@@ -11,6 +12,18 @@ use serde_json::{Value, json};
 use std::fmt;
 
 pub use super::rules::UpdateStage;
+
+/// Collection observed after a successful business call. This may include
+/// work retired by a peer. It does not describe the health of all images.
+#[derive(Debug)]
+pub struct CallReceipt {
+    /// `NotApplicable` when the host skipped collection, `Completed` when
+    /// collection succeeded, or `Pending`, `Failed` or `Unknown` on error.
+    pub retirement: UpdateStage,
+    /// First observed cleanup error, including a possible retirement timeout.
+    /// Do not replay the completed business call because of this error.
+    pub cleanup_error: Option<ComponentError>,
+}
 
 /// A primary failure or a later cleanup problem. Messages are for people.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -161,6 +174,32 @@ impl Failures {
             );
         }
         names
+    }
+
+    // Only a lifecycle operation checks all images. Historical quarantine
+    // stays visible through diagnostics and must not become a call failure.
+    pub(super) fn finish_call<T>(
+        self,
+        request: Result<T>,
+        collected: bool,
+    ) -> Result<(T, CallReceipt)> {
+        let (value, cleanup_error) = match super::rules::after_cleanup(request, self.cause) {
+            Ok(pair) => pair,
+            Err((call, None)) => return Err(call),
+            Err((call, Some(cleanup))) => return Err(CallCleanupError { call, cleanup }.into()),
+        };
+        let retirement = self.retirement.unwrap_or(if collected {
+            UpdateStage::Completed
+        } else {
+            UpdateStage::NotApplicable
+        });
+        Ok((
+            value,
+            CallReceipt {
+                retirement,
+                cleanup_error,
+            },
+        ))
     }
 
     pub(super) fn check(mut self, host: &Host) -> Result<()> {

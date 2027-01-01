@@ -86,14 +86,6 @@ impl Error for CallCleanupError {
     }
 }
 
-pub(super) fn after_cleanup<T>(request: Result<T>, cleanup: Result<()>) -> Result<T> {
-    match (request, cleanup) {
-        (Err(call), Err(cleanup)) => Err(CallCleanupError { call, cleanup }.into()),
-        (Ok(_), Err(cleanup)) => Err(cleanup),
-        (result, Ok(())) => result,
-    }
-}
-
 impl Timeouts {
     /// All host business entry points use a scheduled handle. Its clock
     /// already covers admission, queueing, execution and nested calls.
@@ -222,12 +214,51 @@ mod tests {
             .is::<std::io::Error>()
         );
         assert!(!late(Err("deadline_exceeded".into())).is::<HostTimeout>());
-        let combined = after_cleanup::<()>(Err(OutcomeUnknown.into()), Err(timeout))
+    }
+
+    #[test]
+    fn cleanup_evidence_cannot_change_a_call_or_replace_its_cause() -> Result<()> {
+        use crate::{UpdateStage, runtime::Failures};
+        for (collected, stage) in [
+            (false, UpdateStage::NotApplicable),
+            (true, UpdateStage::Completed),
+        ] {
+            let (value, receipt) = Failures::default().finish_call(Ok(42), collected)?;
+            assert_eq!(value, 42);
+            assert_eq!(receipt.retirement, stage);
+            assert!(receipt.cleanup_error.is_none());
+            let cause = Failures::default()
+                .finish_call::<()>(Err(OutcomeUnknown.into()), collected)
+                .unwrap_err();
+            assert!(cause.is::<OutcomeUnknown>());
+        }
+        let pending = || {
+            let mut failures = Failures::default();
+            let timeout = HostTimeout {
+                stage: TimeoutStage::Retirement,
+                budget: Timeouts::default().retirement,
+                cause: None,
+            };
+            failures.retirement(UpdateStage::Pending, timeout.into());
+            failures
+        };
+        let (value, receipt) = pending().finish_call(Ok(42), true)?;
+        assert_eq!(value, 42);
+        assert_eq!(receipt.retirement, UpdateStage::Pending);
+        let timeout = receipt
+            .cleanup_error
+            .unwrap()
+            .downcast::<HostTimeout>()
+            .unwrap();
+        assert_eq!(timeout.stage, TimeoutStage::Retirement);
+        let combined = pending()
+            .finish_call::<()>(Err(OutcomeUnknown.into()), true)
             .unwrap_err()
             .downcast::<CallCleanupError>()
             .unwrap();
         assert!(combined.source().unwrap().is::<OutcomeUnknown>());
         assert!(combined.cleanup.is::<HostTimeout>());
+        Ok(())
     }
 
     #[tokio::test]

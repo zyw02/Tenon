@@ -149,6 +149,10 @@ async unsafe fn open_host(directory: &Path) -> Result<Host> {
 | 动态库退出与卸载 | 关闭入口后起算，共用 5 秒，等待退出后仅用剩余时间确认关闭 | 无法确认就隔离，保留镜像及额度。迟到的成功回执不能重新授权 |
 | 宿主等待旧版本回收 | 每次进入收集器起 5 秒，等在途工作、逐轮取回回执和复查共用同一个截止时刻 | `TimeoutStage::Retirement` 表示未能在时限内确认回收。以发布回执和当前选择为准，不能据此推断旧版仍生效 |
 
+`Host::call` 在业务成功后保留原值。若要同时检查回收情况，可改用 `host.call_with_receipt(key, method, input).await?`，返回 `(Value, CallReceipt)`。两种入口采用相同的业务时限和回收流程。已选插件中存在带 `owner` 的子插件时，宿主在调用结束后执行回收。
+
+`CallReceipt.retirement` 取值为 `UpdateStage`。跳过回收时为 `NotApplicable`，本轮收集正常时为 `Completed`。出现 `Failed`、`Pending` 或 `Unknown` 时，`cleanup_error` 保留收集器观察到的第一个错误，可按类型检查 `HostTimeout`。并发回收时，错误可能来自其他操作。请用 `host.explain(Some(id))` 核对隔离记录。不要因为回收异常重放已经成功的调用。
+
 调用和回收同时出错时，`CallCleanupError` 的 `call` 和 `cleanup` 保留两份原因。热更新先检查外层 `PublishedLoadError`，再从错误链读取 `HostTimeout` 的 `stage` 和 `budget`。远端结果未知或传输断开时先核对业务结果。同步执行的原生代码无法被计时器强制中止，需等实际退出才能释放执行资源。
 
 ## 内置 Rust 插件

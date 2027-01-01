@@ -300,3 +300,89 @@ fn explain_tracks_quarantine_separately_from_a_healthy_successor_and_removal() {
         app.stop(host, false);
     }
 }
+
+#[test]
+#[ignore = "requires PLUGIN_SDK_HOME from kernel prepare and rustc on PATH"]
+fn historical_quarantine_must_not_erase_an_unrelated_call_result() {
+    let app = LocalPlugin::new("owner-quarantine");
+    app.install_pair(1);
+    let mut profile = pair(1);
+    profile[1]["owner"] = json!("provider");
+    profile
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"greeting","name":"old"}));
+    app.profile(profile);
+    app.install(
+        "old",
+        &GREETING.replace(
+            "ctx.provide(",
+            r#"ctx.defer(|_| Err("fixture cleanup failure".into())); ctx.provide("#,
+        ),
+    );
+    let host = app.serve();
+    app.run(&["load", "provider"], true);
+    app.run(&["load", "caller"], true);
+    let child = app.run(&["explain", "caller"], true);
+    assert_eq!(child["plugins"]["caller"]["state"], "not_mounted");
+    let unavailable = ["call", "missing", "test", "null"];
+    let error = app.run(&unavailable, false);
+    let removal = app.run(&["remove", "greeting"], false);
+    assert_eq!(removal["code"], "published_with_error");
+    assert_eq!(removal["details"]["restart_required"], true);
+    let health = app.run(&["explain", "provider"], true);
+    assert_eq!(health["plugins"]["provider"]["available"], true);
+    assert_eq!(health["plugins"]["provider"]["quarantined"], false);
+    let reply = app.run(&["call", "probe", "echo", "17"], true);
+    assert_eq!(reply, json!({"result":17}));
+    assert_eq!(app.run(&unavailable, false), error);
+    let done = app.run(&["call", "probe", "count", "null"], true);
+    assert_eq!(done["result"][0], 1);
+    let old = app.run(&["explain", "greeting"], true);
+    assert_eq!(old["plugins"]["greeting"]["quarantined"], true);
+    app.stop(host, false);
+}
+
+#[test]
+#[ignore = "requires PLUGIN_SDK_HOME from kernel prepare and rustc on PATH"]
+fn unmount_keeps_the_business_result_and_reports_new_cleanup_failure_once() {
+    let app = LocalPlugin::new("call-cleanup");
+    app.profile(json!([
+        {"id":"parent","name":"parent"},
+        {"id":"greeting","name":"leaf","owner":"parent"}
+    ]));
+    app.install(
+        "parent",
+        &include_str!("../../../sdk/interop/basic/children.rs")
+            .replace(r#""memory""#, r#""greeting""#),
+    );
+    app.install(
+        "leaf",
+        &GREETING.replace(
+            "ctx.provide(",
+            r#"ctx.defer(|_| Err("private cleanup text".into())); ctx.provide("#,
+        ),
+    );
+    let host = app.serve();
+    let switch = |enabled| app.run(&["call", "manager", "switch", enabled], true);
+    assert_eq!(switch("true"), json!({"result":true}));
+    assert_eq!(
+        app.run(&["call", "greeting", "greet", r#""Ada""#], true)["result"],
+        "Hello, Ada!"
+    );
+    // The parent's unmount succeeded. The child failed in its deferred
+    // cleanup. No guest text should leak into the successful call's reply.
+    assert_eq!(
+        switch("false"),
+        json!({"result":true,"cleanup":{"retirement":"failed"}})
+    );
+    assert_eq!(switch("false"), json!({"result":true}));
+    let health = app.run(&["explain", "greeting"], true);
+    assert_eq!(health["plugins"]["greeting"]["quarantined"], true);
+    assert_eq!(health["plugins"]["greeting"]["available"], false);
+    assert_eq!(
+        health["last_reclamation_failure"]["failures"][0]["component"],
+        "greeting"
+    );
+    app.stop(host, false);
+}

@@ -16,7 +16,7 @@ use plugin_sdk::{
     host::{self, Kernel, PluginBatch, Target},
 };
 use profile::{GroupBinding, PluginSource, Profile, approved};
-use receipts::{Failures, Publication, UpdateReceipt, UpdateStage};
+use receipts::{CallReceipt, Failures, Publication, UpdateReceipt, UpdateStage};
 use serde_json::Value;
 #[cfg(any(feature = "bridge", test))]
 use std::time::Duration;
@@ -489,9 +489,21 @@ impl Host {
         self.contracts.services(&self.kernel, self.scope())
     }
 
-    /// Invoke a service as the trusted host, with the same timeout and
-    /// retirement checks as the operator console. Plugin code uses its ctx.
+    /// Invoke a service as the trusted host. A completed call keeps its value
+    /// even if later collection fails. Use [`Self::call_with_receipt`] to
+    /// inspect cleanup separately. Plugin code uses its own context.
     pub async fn call(&self, key: &str, method: &str, input: Value) -> Result<Value> {
+        Ok(self.call_with_receipt(key, method, input).await?.0)
+    }
+
+    /// As [`Self::call`], with collection evidence separate from the value.
+    /// If both fail, [`crate::CallCleanupError`] preserves both causes.
+    pub async fn call_with_receipt(
+        &self,
+        key: &str,
+        method: &str,
+        input: Value,
+    ) -> Result<(Value, CallReceipt)> {
         let result = self
             .timeouts
             .call(|options| {
@@ -499,10 +511,12 @@ impl Host {
                     .call_with(&self.kernel, self.scope(), key, method, input, options)
             })
             .await;
-        if self.active.values().any(|v| v.owner.is_some()) {
-            return timeouts::after_cleanup(result, self.collect().await);
+        let collected = self.active.values().any(|v| v.owner.is_some());
+        let mut failures = Failures::default();
+        if collected {
+            self.collect_into(&mut failures).await;
         }
-        result
+        failures.finish_call(result, collected)
     }
 
     // Shutdown and removal also cross the public async boundary. As with
@@ -543,6 +557,8 @@ impl Host {
         }
     }
 
+    // Exercise the same strict lifecycle check without a new publication.
+    #[cfg(test)]
     async fn collect(&self) -> Result<()> {
         let mut failures = Failures::default();
         self.collect_into(&mut failures).await;

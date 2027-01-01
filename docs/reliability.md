@@ -170,6 +170,7 @@ FMEA 条目按功能记录失效、影响、处理与证据。严重程度取决
 | 共享文件改变，只重载部分依赖者 | 按入口计算完整导入集合，受影响的服务和 Hook 一次提交 | Verus `reachable`、TLA+ `WholeRelease`、共享依赖联合换版测试 |
 | 文件复制不完整、能力握手失败或装配修订过期 | 私有候选校验内容和声明，提交前检查基准修订。失败保持旧版及回退记录 | TLA+ `ApprovedOnly`、`NoAdvanceOnFailure`、实际启动失败和旧修订测试 |
 | 长业务调用阻塞管理查询，或写操作与停机交错导致提前确认 | 本机请求分帧，查询与调用共享不可变宿主，装配单写。停机先排空已接手的工作，清理结束才确认 | [管理通道模型](../verification/ManagedControl.tla)、[真实命令测试](../host/tests/commands/control.rs) |
+| 业务已成功，调用后的清理故障或旧镜像隔离却让调用方收到失败并重试 | 宿主保留原始业务结果，本轮回收情况单独返回，隔离记录由诊断和生命周期操作核对 | Verus `after_cleanup`、[真实父子插件和服务计数对照](../host/tests/commands/explain.rs) |
 | 旧调用尚未返回时删除代码 | 由实例清理回调持有代码副本。缓存额度不足时拒绝新候选 | TLA+ `ImagesHeld`、`DiscardedImagesDrain`、同一调用跨越两次换版的实测 |
 | 版本已通过启动检查，运行时发生故障 | 撤下故障服务，保留可恢复版本。操作方使用当前修订发起回退 | 历史回退测试 `agent/tests/hot_update.py` |
 | 旧调用尚需执行 Hook，或插件线程、后台任务还在运行 | 保留原调用绑定，待内核允许回收后关闭入口。SDK 等待任务退出，宿主等执行线程和线程局部变量析构结束 | [动态库测试](../native/tests/lifecycle.rs)、TLA+ `ReachableCode` 和 `SafeClose` |
@@ -297,6 +298,12 @@ Verus 对 [`compatible_profile`](../host/src/runtime/rules.rs) 检查三个布�
 [回执模块](../host/src/runtime/receipts.rs)独立核对旧实例回收和加载器登记。每轮等待只覆盖初次收集时已出现的修订区间，重新收集后仍有工作则报告待完成。等待预算结束不会释放旧调用的绑定，也不会撤销已经生效的选择。进度依赖旧调用和清理动作最终结束，隔离镜像必须通过进程重启清除。并行收集者的失败信息以底座保留的最后一次失败为限。只有获得的错误才会写入回执，回执不提供持久化审计记录。
 
 `contract.host_retirement` 中的 Verus 证明直接使用[生产判定](../host/src/runtime/rules.rs)。`selection_changed` 核对单服务编辑、制品输入及版本变化。`release_stage` 的前提是宿主能按操作前记录的序号在同一加载器读取真实存活和隔离状态。四个[反例](../verification/proof_mutations.py)分别制造无变化发布、版本变化保留旧计划、存活镜像提前释放、隔离误报释放。证明不涉及系统调用、序号采样与异步执行顺序。这些边界分别由[动态库测试](../native/dylib/tests/services.rs)、[宿主测试](../host/src/runtime/receipts/tests.rs)和[命令行回归](../host/tests/commands/receipts.rs)核对。
+
+### 业务调用与回收回执
+
+[标准宿主](../host/src/runtime.rs)先按调用时限确定业务结果。有子插件选择时，宿主仍等待同一轮回收。收集器只报告本轮观察到的问题，可能包含并行收集者留下的最近一次失败，不能据此断言因果关系。历史隔离继续由装卸、停机和只读诊断报告。常驻命令和控制台保留业务值，只在本轮回收异常时附加回收阶段。嵌入方通过 `call_with_receipt` 读取具体原因。两者同时出错时，`CallCleanupError` 的首要错误仍是业务错误。
+
+`contract.host_retirement` 中的 Verus 规则 [`after_cleanup`](../host/src/runtime/rules.rs)以业务调用和收集器都已给出结果为前提，证明原值或原错误与可选的清理原因同时保留。[反例](../verification/proof_mutations.py)分别把成功改为失败、丢弃清理告警、调换两种错误。[时限测试](../host/src/runtime/timeouts.rs)核对回收超时和结果未知的错误类型。[命令行测试](../host/tests/commands/explain.rs)核对提供方完成数、新发生的子插件清理故障、隔离状态和停机检查。证明不覆盖插件内的外部副作用和回执送达。客户端失联或业务超时仍须按操作标识查证。
 
 ### 只读装配与就绪诊断
 

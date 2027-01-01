@@ -135,6 +135,10 @@ kernel dev greeter --src sdk/interop/basic/dev.rs --config '{"prefix":"Hello"}'
 
 使用 `--json` 时，`error.code` 为 `control_busy` 表示宿主尚未执行这条命令。可稍后重试，带令牌的变更仍要检查 `stale_plan`。客户端断开不会取消已接手的变更。`stop` 通过停机检查后，宿主关闭准入，完成清理并释放监听地址后才回执。收到成功回执后，可立即用同一 Profile 重启。停机检查被拒绝时继续服务。SIGINT 或 SIGTERM 会等待已接手的业务调用和写操作结束，未接手的队列项收到忙回执。
 
+`kernel call` 返回成功时，请保存 `result` 中的业务值。宿主在调用后回收旧实例，若观察到异常，会在同一层附加 `cleanup`。例如，父插件成功卸载子插件，但子插件的清理回调报错，命令仍以零退出码返回 `{"result":true,"cleanup":{"retirement":"failed"}}`。使用 `--json` 时，读取 `ok: true`、`result.result` 和可选的 `result.cleanup.retirement`。正常回执省略 `cleanup`。
+
+`failed` 表示已观察到回收失败，`pending` 表示仍有待回收工作或等待到期，`unknown` 表示等待出错，无法确认回收状态。并发调用可能观察到其他操作的清理结果。用 `kernel explain ID` 和 `kernel status` 核对受影响的插件与隔离记录。请勿因回收告警重发已经成功的业务。历史隔离仍会影响装卸和停机检查。
+
 本机命令开始发送后，如果宿主退出、连接断开或没有返回完整的回执，CLI 会报告 `control command outcome unknown`。它表明操作结果尚未确认。命令行不会自动重发。对 `kernel call` 应按原业务操作 ID 查询结果，对 `kernel retire` 应核对原来的池和激活 ID，其他装卸命令先核对 `kernel status`。连接前就找不到运行中的宿主、宿主明确返回的错误，仍分别报告原来的原因。
 
 ### 准备构建环境

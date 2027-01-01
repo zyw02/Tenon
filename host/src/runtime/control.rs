@@ -325,6 +325,8 @@ impl Host {
 
     /// Queries and service calls can share a host until the next transaction.
     /// This uses the same live state, service budget and error path as `command`.
+    /// A successful `call` reports any subsequent retirement problem in
+    /// `cleanup` alongside `result`. No raw cleanup message is included.
     /// It cannot issue a plan, publish a selection, retire or stop the host.
     pub async fn shared_command(&self, cmd: &str) -> Result<Value> {
         if let Some(args) = cmd.trim().strip_prefix("call ") {
@@ -338,7 +340,13 @@ impl Host {
                 .split_once(char::is_whitespace)
                 .ok_or("use call SERVICE METHOD JSON")?;
             let payload = serde_json::from_str(input)?;
-            return Ok(json!({"result":self.call(key, method, payload).await?}));
+            let (value, receipt) = self.call_with_receipt(key, method, payload).await?;
+            let mut reply = json!({"result":value});
+            if receipt.cleanup_error.is_some() {
+                // Never copy plugin cleanup text into a successful reply.
+                reply["cleanup"] = json!({"retirement":receipt.retirement});
+            }
+            return Ok(reply);
         }
         match cmd.split_whitespace().take(3).collect::<Vec<_>>().as_slice() {
             ["services"] => Ok(json!({"services":self.services()})),
