@@ -170,7 +170,7 @@
     "lib.rs", "message.rs", "preparation_cancellation.rs", "quota.rs", "registry.rs", "resource.rs",
     "rules.rs", "runtime.rs", "scheduling.rs", "service.rs", "task.rs", "transport.rs"]
 "src/effect" = ["group.rs"]
-"src/runtime" = ["admission.rs", "builder.rs", "composition.rs", "diagnostics.rs",
+"src/runtime" = ["admission.rs", "builder.rs", "composition.rs", "diagnostics.rs", "events.rs",
     "preparation.rs", "publication.rs", "reaper.rs", "reconciliation.rs", "registration.rs",
     "retirement.rs", "startup.rs", "tasks.rs", "withdrawal.rs"]
 "src/runtime/composition" = ["children.rs"]
