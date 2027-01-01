@@ -87,6 +87,10 @@ pub const FS_METHODS: &[MethodDescriptor] = &[
         sync: true,
     },
     MethodDescriptor {
+        name: "listDir",
+        sync: false,
+    },
+    MethodDescriptor {
         name: "lstat",
         sync: false,
     },
@@ -136,10 +140,16 @@ pub const SYSTEM_PROMPT_METHODS: &[MethodDescriptor] = &[
     },
 ];
 
-pub const WORKING_DIRECTORY_METHODS: &[MethodDescriptor] = &[MethodDescriptor {
-    name: "ensure",
-    sync: false,
-}];
+pub const WORKING_DIRECTORY_METHODS: &[MethodDescriptor] = &[
+    MethodDescriptor {
+        name: "ensure",
+        sync: false,
+    },
+    MethodDescriptor {
+        name: "host",
+        sync: true,
+    },
+];
 
 pub const FS_CONTRACT: ContractDescriptor = ContractDescriptor {
     service: "dsh.fs",
@@ -150,6 +160,10 @@ pub const FS_CONTRACT: ContractDescriptor = ContractDescriptor {
 pub const FS_EVENTS_METHODS: &[MethodDescriptor] = &[
     MethodDescriptor {
         name: "observed",
+        sync: true,
+    },
+    MethodDescriptor {
+        name: "subscribeObserved",
         sync: true,
     },
     MethodDescriptor {
@@ -377,6 +391,48 @@ pub const WEB_CONTRACT: ContractDescriptor = ContractDescriptor {
 /// readiness events remain native in B.
 pub const WEB_FETCH_HTTP_CONTRACTS: &[ContractDescriptor] = &[WEB_CONTRACT];
 
+pub const SKILLS_PROVIDER_METHODS: &[MethodDescriptor] = &[MethodDescriptor {
+    name: "registerProvider",
+    sync: true,
+}];
+
+/// Synthetic alias for B's native SkillRegistry registration surface only.
+/// Its Cordis property is `skills`; B's real SkillRegistry remains native.
+pub const SKILLS_PROVIDER_CONTRACT: ContractDescriptor = ContractDescriptor {
+    service: "dsh.skills.provider",
+    version: CONTRACT_VERSION,
+    methods: SKILLS_PROVIDER_METHODS,
+};
+
+pub const SKILLS_METHODS: &[MethodDescriptor] = &[
+    MethodDescriptor {
+        name: "list",
+        sync: false,
+    },
+    MethodDescriptor {
+        name: "get",
+        sync: false,
+    },
+    MethodDescriptor {
+        name: "snapshot",
+        sync: false,
+    },
+];
+
+/// Read-only lookup surface on B's native SkillRegistry. Registration remains
+/// on the separate `dsh.skills.provider` contract and is never exposed here.
+pub const SKILLS_CONTRACT: ContractDescriptor = ContractDescriptor {
+    service: "dsh.skills",
+    version: CONTRACT_VERSION,
+    methods: SKILLS_METHODS,
+};
+
+/// Original filesystem skill provider in A uses B's skill provider registry,
+/// B's filesystem and B's native fs observations, never native fs-local or
+/// dsh-skill in A.
+pub const SKILL_FILESYSTEM_CONTRACTS: &[ContractDescriptor] =
+    &[FS_CONTRACT, SKILLS_PROVIDER_CONTRACT, FS_EVENTS_CONTRACT];
+
 pub const SESSION_PROJECTION_METHODS: &[MethodDescriptor] = &[
     MethodDescriptor {
         name: "register",
@@ -417,6 +473,27 @@ pub const TOOL_TODO_CONTRACTS: &[ContractDescriptor] = &[
     AGENT_PRE_STEP_CONTRACT,
 ];
 
+pub const AGENTS_METHODS: &[MethodDescriptor] = &[MethodDescriptor {
+    name: "turnBoundaryOf",
+    sync: true,
+}];
+
+pub const AGENTS_CONTRACT: ContractDescriptor = ContractDescriptor {
+    service: "dsh.agents",
+    version: CONTRACT_VERSION,
+    methods: AGENTS_METHODS,
+};
+
+/// Skill tools keep B's native SkillRegistry as the source of truth; the split
+/// surface is a read-only lookup plus ordinary tool registration.
+pub const TOOL_SKILL_CONTRACTS: &[ContractDescriptor] = &[
+    AGENTS_CONTRACT,
+    TOOLS_CONTRACT,
+    SKILLS_CONTRACT,
+    WORKING_DIRECTORY_CONTRACT,
+    AGENT_PRE_STEP_CONTRACT,
+];
+
 /// Reverse provider split: B calls only these methods on A's original fs-local.
 pub const FS_LOCAL_CONTRACTS: &[ContractDescriptor] = &[FS_CONTRACT];
 
@@ -435,6 +512,7 @@ pub trait DshFs {
     async fn stat(&self, target: Value, signal: Option<Value>) -> Result<Value>;
     async fn read_text(&self, target: Value, signal: Option<Value>) -> Result<String>;
     async fn process_path(&self, target: Value) -> Result<String>;
+    async fn list_dir(&self, target: Value, signal: Option<Value>) -> Result<Value>;
     async fn lstat(&self, path: String, options: Value, signal: Option<Value>) -> Result<Value>;
 }
 
@@ -501,6 +579,7 @@ pub trait DshFsEvents {
         observation: Value,
         actor: Option<Value>,
     ) -> Result<Value>;
+    async fn subscribe_observed(&self, listener: Value) -> Result<Value>;
     async fn write_intent(&self, target: Value, actor: Option<Value>, next: Value)
     -> Result<Value>;
     async fn edit_intent(&self, target: Value, actor: Option<Value>, next: Value) -> Result<Value>;
@@ -638,6 +717,42 @@ pub trait DshTerminals {
 )]
 pub trait DshWorkingDirectory {
     async fn ensure(&self, agent: Value, signal: Option<Value>) -> Result<String>;
+    async fn host(&self, session: Value) -> Result<Value>;
+}
+
+/// Synchronous provider registration on B's native SkillRegistry.
+#[service(
+    key = "dsh.skills.provider",
+    version = "1.0",
+    accessor = "dsh_skills_provider",
+    rename_all = "camelCase"
+)]
+pub trait DshSkillsProvider {
+    async fn register_provider(&self, factory: Value) -> Result<Value>;
+}
+
+/// Async skill discovery/lookup against B's native SkillRegistry.
+#[service(
+    key = "dsh.skills",
+    version = "1.0",
+    accessor = "dsh_skills",
+    rename_all = "camelCase"
+)]
+pub trait DshSkills {
+    async fn list(&self, options: Value) -> Result<Value>;
+    async fn get(&self, name: String, options: Value) -> Result<Value>;
+    async fn snapshot(&self, options: Value) -> Result<Value>;
+}
+
+/// Synchronous Agent identity resolution on B's native session registry.
+#[service(
+    key = "dsh.agents",
+    version = "1.0",
+    accessor = "dsh_agents",
+    rename_all = "camelCase"
+)]
+pub trait DshAgents {
+    async fn turn_boundary_of(&self, session: Value) -> Result<Value>;
 }
 
 /// Host-owned schedule operations used by the original schedule tools.
@@ -721,7 +836,7 @@ mod tests {
     #[test]
     fn mount_descriptors_are_specific_and_mark_only_native_sync_methods() {
         assert_eq!(TOOL_FS_CONTRACTS.len(), 10);
-        assert_eq!(FS_CONTRACT.methods.len(), 5);
+        assert_eq!(FS_CONTRACT.methods.len(), 6);
         assert_eq!(FS_MUTATIONS_CONTRACT.methods.len(), 5);
         assert_eq!(FS_STREAM_CONTRACT.methods.len(), 3);
         assert_eq!(FS_BYTES_CONTRACT.methods.len(), 1);
@@ -740,7 +855,7 @@ mod tests {
         );
         assert_eq!(FS_CONTRACT.methods[3].name, "processPath");
         assert!(FS_CONTRACT.methods[3].sync);
-        assert_eq!(FS_CONTRACT.methods[4].name, "lstat");
+        assert_eq!(FS_CONTRACT.methods[5].name, "lstat");
         assert!(!FS_CONTRACT.methods[4].sync);
         assert!(FS_CONTRACT.methods[..3].iter().all(|method| !method.sync));
         assert!(TOOLS_CONTRACT.methods.iter().all(|method| method.sync));
@@ -750,12 +865,8 @@ mod tests {
                 .iter()
                 .all(|method| method.sync)
         );
-        assert!(
-            WORKING_DIRECTORY_CONTRACT
-                .methods
-                .iter()
-                .all(|method| !method.sync)
-        );
+        assert!(!WORKING_DIRECTORY_CONTRACT.methods[0].sync);
+        assert!(WORKING_DIRECTORY_CONTRACT.methods[1].sync);
         assert!(TOOL_FS_CONTRACTS.iter().all(|contract| {
             !contract.methods.is_empty()
                 && contract.methods.iter().all(|method| method.name != "call")
@@ -767,7 +878,14 @@ mod tests {
     fn rust_contract_method_names_match_the_worker_descriptors() {
         assert_eq!(
             DshFsService::METHODS,
-            &["resolve", "stat", "readText", "processPath", "lstat"]
+            &[
+                "resolve",
+                "stat",
+                "readText",
+                "processPath",
+                "listDir",
+                "lstat"
+            ]
         );
         assert_eq!(
             DshFsMutationsService::METHODS,
@@ -781,7 +899,13 @@ mod tests {
         );
         assert_eq!(
             DshFsEventsService::METHODS,
-            &["observed", "writeIntent", "editIntent", "deleteIntent"]
+            &[
+                "observed",
+                "subscribeObserved",
+                "writeIntent",
+                "editIntent",
+                "deleteIntent"
+            ]
         );
         assert_eq!(
             DshFsStreamService::METHODS,
@@ -794,11 +918,26 @@ mod tests {
         );
         assert_eq!(DshLlmService::METHODS, &["resolveModelInfo"]);
         assert!(FS_EVENTS_CONTRACT.methods[0].sync);
+        assert!(FS_EVENTS_CONTRACT.methods[1].sync);
         assert!(
-            FS_EVENTS_CONTRACT.methods[1..]
+            FS_EVENTS_CONTRACT.methods[2..]
                 .iter()
                 .all(|method| !method.sync)
         );
+        assert_eq!(DshSkillsProviderService::METHODS, &["registerProvider"]);
+        assert!(SKILLS_PROVIDER_CONTRACT.methods[0].sync);
+        assert_eq!(SKILL_FILESYSTEM_CONTRACTS.len(), 3);
+        assert_eq!(SKILL_FILESYSTEM_CONTRACTS[2].service, "dsh.fs.events");
+        assert_eq!(DshSkillsService::METHODS, &["list", "get", "snapshot"]);
+        assert_eq!(SKILLS_CONTRACT.service, "dsh.skills");
+        assert!(
+            !SKILLS_CONTRACT
+                .methods
+                .iter()
+                .any(|method| method.name == "registerProvider" || method.sync)
+        );
+        assert_eq!(DshAgentsService::METHODS, &["turnBoundaryOf"]);
+        assert!(AGENTS_CONTRACT.methods.iter().all(|method| method.sync));
         assert_eq!(DshToolsService::METHODS, &["register"]);
         assert_eq!(DshToolsLookupService::METHODS, &["get"]);
         assert!(TOOLS_LOOKUP_CONTRACT.methods[0].sync);
@@ -816,7 +955,9 @@ mod tests {
             DshSystemPromptService::METHODS,
             &["section", "getSectionOrder"]
         );
-        assert_eq!(DshWorkingDirectoryService::METHODS, &["ensure"]);
+        assert_eq!(DshWorkingDirectoryService::METHODS, &["ensure", "host"]);
+        assert!(!WORKING_DIRECTORY_CONTRACT.methods[0].sync);
+        assert!(WORKING_DIRECTORY_CONTRACT.methods[1].sync);
         assert_eq!(
             DshTerminalsService::METHODS,
             &["spawn", "startSend", "read", "kill", "list"]
@@ -860,6 +1001,13 @@ mod tests {
         assert_eq!(DshAgentPreStepService::METHODS, &["subscribe"]);
         assert_eq!(AGENT_PRE_STEP_CONTRACT.service, "dsh.agent.preStep");
         assert!(AGENT_PRE_STEP_CONTRACT.methods[0].sync);
+        assert_eq!(TOOL_SKILL_CONTRACTS.len(), 5);
+        assert!(
+            !SKILLS_CONTRACT
+                .methods
+                .iter()
+                .any(|method| method.name == "registerProvider")
+        );
         assert!(!TERMINALS_CONTRACT.methods[0].sync);
         assert!(TERMINALS_CONTRACT.methods[1].sync);
         assert!(TERMINALS_CONTRACT.methods[2].sync);

@@ -20,7 +20,7 @@ const TEST_OPTIONS = { timeout: 25_000, concurrency: false };
 
 const FS_METHODS = [
   ['resolve', false], ['stat', false], ['readText', false], ['processPath', true],
-  ['lstat', false],
+  ['listDir', false], ['lstat', false],
 ];
 const descriptor = (service, pairs) => ({
   service, version: 1, methods: pairs.map(([name, sync]) => ({ name, sync })),

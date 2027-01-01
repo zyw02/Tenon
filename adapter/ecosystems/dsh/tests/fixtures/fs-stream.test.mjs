@@ -24,6 +24,7 @@ const FS_DESCRIPTOR = {
     { name: 'stat', sync: false },
     { name: 'readText', sync: false },
     { name: 'processPath', sync: true },
+    { name: 'listDir', sync: false },
       { name: 'lstat', sync: false },
   ],
 };

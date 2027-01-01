@@ -7,30 +7,36 @@ mod fs_local;
 mod host;
 mod invoker;
 pub mod mirror;
+mod skill_filesystem;
 mod specs;
 mod standin;
 mod tool_bash;
 mod tool_fs;
 mod tool_registry;
 mod tool_schedule;
+mod tool_skill;
 mod tool_todo;
 mod tool_web_fetch;
 
 pub use contracts::{
     DirectToolRegistration, DirectToolRegistrationService, DshAgentPreStep, DshAgentPreStepService,
-    DshAttachments, DshAttachmentsService, DshFs, DshFsBytes, DshFsBytesService, DshFsEvents,
-    DshFsEventsService, DshFsMutations, DshFsMutationsService, DshFsService, DshFsStream,
-    DshFsStreamService, DshLlm, DshLlmService, DshSchedule, DshScheduleService,
-    DshSessionProjections, DshSessionProjectionsService, DshSystemPrompt, DshSystemPromptService,
-    DshTerminals, DshTerminalsService, DshToolRoot, DshToolRootService, DshTools, DshToolsLookup,
-    DshToolsLookupService, DshToolsService, DshWeb, DshWebService, DshWorkingDirectory,
-    DshWorkingDirectoryService,
+    DshAgents, DshAgentsService, DshAttachments, DshAttachmentsService, DshFs, DshFsBytes,
+    DshFsBytesService, DshFsEvents, DshFsEventsService, DshFsMutations, DshFsMutationsService,
+    DshFsService, DshFsStream, DshFsStreamService, DshLlm, DshLlmService, DshSchedule,
+    DshScheduleService, DshSessionProjections, DshSessionProjectionsService, DshSkills,
+    DshSkillsProvider, DshSkillsProviderService, DshSkillsService, DshSystemPrompt,
+    DshSystemPromptService, DshTerminals, DshTerminalsService, DshToolRoot, DshToolRootService,
+    DshTools, DshToolsLookup, DshToolsLookupService, DshToolsService, DshWeb, DshWebService,
+    DshWorkingDirectory, DshWorkingDirectoryService,
 };
 pub use direct_tool::DirectToolHost;
 pub use fs_local::{FS_LOCAL_MOUNT_ID, fs_local_mount_payload};
 pub use host::{
     DEFAULT_SCOPE, DshHost, DshResult, SplitComponent, WEB_AGENT_TEST_CONTRACT, WorkerSnapshot,
     web_agent_test_contract,
+};
+pub use skill_filesystem::{
+    SKILL_FILESYSTEM_MOUNT_ID, default_skill_filesystem_config, skill_filesystem_mount_payload,
 };
 pub use specs::{
     DEFAULT_STARTUP_TIMEOUT, ProviderWorkerOptions, WebProviderWorkerOptions, default_dsh_root,
@@ -49,6 +55,7 @@ pub use tool_registry::{
     TOOL_REGISTRY_MOUNT_ID, tool_registry_mount_payload, tool_registry_web_mount_payload,
 };
 pub use tool_schedule::{TOOL_SCHEDULE_MOUNT_ID, tool_schedule_mount_payload};
+pub use tool_skill::{TOOL_SKILL_MOUNT_ID, default_tool_skill_config, tool_skill_mount_payload};
 pub use tool_todo::{
     DEFAULT_TOOL_TODO_MAX_REMINDER_CHARS, TOOL_TODO_MIN_REMINDER_CHARS, TOOL_TODO_MOUNT_ID,
     default_tool_todo_config, tool_todo_mount_payload, tool_todo_mount_payload_with_config,

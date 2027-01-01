@@ -179,6 +179,30 @@ parentPort.on('message', async message => {
       } finally {
         currentExec = undefined;
       }
+    } else if (message.op === 'emitNativeObserved') {
+      const controller = new AbortController();
+      const exec = {
+        token: Symbol('native-execution'),
+        callId: message.callId ?? `native-${Date.now()}`,
+        rootCallId: message.callId ?? 'native-root',
+        name: message.toolName ?? 'edit',
+        signal: controller.signal,
+        agent,
+        arguments: {},
+        deferContext() {},
+      };
+      currentExec = exec;
+      let returned;
+      let failure;
+      try {
+        returned = ctx.emit('fs/observed', message.target, message.observation, exec);
+      } catch (error) {
+        failure = error;
+      } finally {
+        currentExec = undefined;
+      }
+      if (failure) throw failure;
+      reply(message.id, { undefinedResult: returned === undefined });
     } else if (message.op === 'mountPolicy') {
       reply(message.id, await mountPolicy());
     } else if (message.op === 'disposePolicy') {

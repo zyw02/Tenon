@@ -209,8 +209,11 @@ export function endpointReferenceStats(endpoint) {
     remoteReferences: 0,
     localSignals: 0,
     remoteSignals: 0,
+    pinnedRemoteHandles: 0,
     pendingContinuationReleases: 0,
     failedContinuationReleases: 0,
+    pendingReleases: 0,
+    failedReleases: 0,
   };
   const registry = codecRegistries.get(endpoint);
   if (!registry) return total;
@@ -218,8 +221,11 @@ export function endpointReferenceStats(endpoint) {
     const stats = codec.referenceStats();
     total.localReferences += stats.localReferences;
     total.localSignals += stats.localSignals;
+    total.pinnedRemoteHandles += stats.pinnedRemoteHandles;
     total.pendingContinuationReleases += stats.pendingContinuationReleases;
     total.failedContinuationReleases += stats.failedContinuationReleases;
+    total.pendingReleases += stats.pendingReleases;
+    total.failedReleases += stats.failedReleases;
   }
   total.remoteReferences = registry.remotes.size;
   total.remoteSignals = registry.remoteSignals.size;
@@ -879,6 +885,11 @@ export function createValueCodec(endpoint, {
         if (resolved !== undefined) return resolved.value;
         return remoteHandle(tag, next);
       },
+      has(target, property) {
+        if (property in target) return true;
+        if (typeof property !== "string" || !tag.snapshot) return false;
+        return Object.hasOwn(tag.snapshot, [...path, property].join("."));
+      },
     };
     if (path.length > 0) {
       traps.apply = (_target, _this, args) => {
@@ -1314,13 +1325,22 @@ export function createValueCodec(endpoint, {
       if (record.inflight) pendingContinuationReleases += 1;
       else if (record.lastError) failedContinuationReleasesCount += 1;
     }
+    let pendingReleases = 0;
+    let failedReleases = 0;
+    for (const record of releaseRecords.values()) {
+      if (record.inflight) pendingReleases += 1;
+      else if (record.lastError) failedReleases += 1;
+    }
     return {
       localSignals,
       remoteSignals: remoteSignals.size,
       localReferences: locals.size,
       remoteReferences: remotes.size,
+      pinnedRemoteHandles: strongRemotes.size,
       pendingContinuationReleases,
       failedContinuationReleases: failedContinuationReleasesCount,
+      pendingReleases,
+      failedReleases,
     };
   }
 
@@ -1432,9 +1452,17 @@ export function createValueCodec(endpoint, {
       if (record.inflight) pendingContinuationReleases += 1;
       else if (record.lastError) failedContinuationReleasesCount += 1;
     }
+    let pinnedRemoteHandles = 0;
+    const sharedRegistry = codecRegistries.get(endpoint);
+    for (const codec of sharedRegistry?.codecs ?? []) {
+      pinnedRemoteHandles += codec.referenceStats().pinnedRemoteHandles;
+    }
     return {
       pendingContinuationReleases,
       failedContinuationReleases: failedContinuationReleasesCount,
+      pinnedRemoteHandles,
+      pendingReleases: pendingContinuationReleases,
+      failedReleases: failedContinuationReleasesCount,
     };
   }
 

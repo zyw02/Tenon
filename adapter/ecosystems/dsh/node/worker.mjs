@@ -12,6 +12,8 @@ const COMPONENT_MODULES = Object.freeze({
   'tool-schedule': '@deepseek-ai/dsh-tool-schedule',
   'web-fetch-http': '@deepseek-ai/dsh-web-fetch-http',
   'tool-todo': '@deepseek-ai/dsh-tool-todo',
+  'skill-filesystem': '@deepseek-ai/dsh-skill-filesystem',
+  'tool-skill': '@deepseek-ai/dsh-tool-skill',
 });
 const COMPONENT_SERVICES = Object.freeze({
   'tool-fs': ['dsh.fs', 'dsh.fs.mutations', 'dsh.tools', 'dsh.systemPrompt', 'dsh.workingDirectory', 'dsh.fs.events', 'dsh.fs.stream', 'dsh.fs.bytes', 'dsh.attachments', 'dsh.llm'],
@@ -21,6 +23,10 @@ const COMPONENT_SERVICES = Object.freeze({
   'tool-schedule': ['dsh.tools', 'dsh.systemPrompt', 'dsh.schedule'],
   'web-fetch-http': ['dsh.web'],
   'tool-todo': ['dsh.tools', 'dsh.tools.lookup', 'dsh.sessionProjections', 'dsh.agent.preStep'],
+  'skill-filesystem': ['dsh.fs', 'dsh.skills.provider', 'dsh.fs.events'],
+  'tool-skill': [
+    'dsh.agents', 'dsh.tools', 'dsh.skills', 'dsh.workingDirectory', 'dsh.agent.preStep',
+  ],
 });
 const COMPONENT_EXPORTS = Object.freeze({
   filesystem: [{
@@ -31,6 +37,7 @@ const COMPONENT_EXPORTS = Object.freeze({
       { name: 'stat', sync: false },
       { name: 'readText', sync: false },
       { name: 'processPath', sync: true },
+      { name: 'listDir', sync: false },
       { name: 'lstat', sync: false },
     ],
   }],
@@ -42,6 +49,104 @@ const TOOL_FS_DEFAULT_CONFIG = Object.freeze({
   edit: true,
   applyPatch: true,
 });
+
+const SKILL_FILESYSTEM_DEFAULTS = Object.freeze({
+  providerName: 'filesystem',
+  includeDefaultRoots: true,
+  customSkillDirs: Object.freeze([]),
+  watch: true,
+  watchUsePolling: false,
+  watchStabilityThresholdMs: 200,
+  watchPollIntervalMs: 100,
+  watchMaxProjects: 128,
+  watchFollowSymlinks: true,
+});
+
+function skillFilesystemConfig(supplied) {
+  if (!isPlainObject(supplied)) {
+    throw invalidRequest('skill-filesystem requires an explicit plain-object config');
+  }
+  const defaults = SKILL_FILESYSTEM_DEFAULTS;
+  const booleanFields = [
+    'includeDefaultRoots', 'watch', 'watchUsePolling', 'watchFollowSymlinks',
+  ];
+  const stringFields = ['dshHome', 'agentsHome', 'bundledSkillDir'];
+  const positiveIntegerFields = [
+    'watchStabilityThresholdMs', 'watchPollIntervalMs', 'watchMaxProjects',
+  ];
+  const allowed = new Set([
+    'providerName', ...booleanFields, ...stringFields, 'customSkillDirs', ...positiveIntegerFields,
+  ]);
+  for (const key of Object.keys(supplied)) {
+    if (!allowed.has(key)) throw invalidRequest(`unsupported skill-filesystem config field: ${key}`);
+  }
+  const pick = field => supplied[field] === undefined ? defaults[field] : supplied[field];
+  const result = {
+    providerName: pick('providerName'),
+    includeDefaultRoots: pick('includeDefaultRoots'),
+    customSkillDirs: supplied.customSkillDirs === undefined
+      ? [...defaults.customSkillDirs] : supplied.customSkillDirs,
+    watch: pick('watch'),
+    watchUsePolling: pick('watchUsePolling'),
+    watchStabilityThresholdMs: pick('watchStabilityThresholdMs'),
+    watchPollIntervalMs: pick('watchPollIntervalMs'),
+    watchMaxProjects: pick('watchMaxProjects'),
+    watchFollowSymlinks: pick('watchFollowSymlinks'),
+  };
+  for (const field of stringFields) {
+    if (Object.hasOwn(supplied, field)) result[field] = supplied[field];
+  }
+  if (typeof result.providerName !== 'string' || result.providerName.length === 0) {
+    throw invalidRequest('skill-filesystem providerName must be a nonempty string');
+  }
+  for (const field of booleanFields) {
+    if (typeof result[field] !== 'boolean') {
+      throw invalidRequest(`skill-filesystem ${field} must be a boolean`);
+    }
+  }
+  for (const field of stringFields) {
+    if (Object.hasOwn(result, field) && typeof result[field] !== 'string') {
+      throw invalidRequest(`skill-filesystem ${field} must be a string`);
+    }
+  }
+  if (!Array.isArray(result.customSkillDirs)
+    || !result.customSkillDirs.every(item => typeof item === 'string')) {
+    throw invalidRequest('skill-filesystem customSkillDirs must be an array of strings');
+  }
+  result.customSkillDirs = result.customSkillDirs.slice();
+  for (const field of positiveIntegerFields) {
+    if (!Number.isInteger(result[field]) || result[field] < 1) {
+      throw invalidRequest(`skill-filesystem ${field} must be a positive integer`);
+    }
+  }
+  return result;
+}
+
+const TOOL_SKILL_CONFIG = Object.freeze({ catalogDescriptionMaxLength: 500, excludedSkills: [] });
+const SKILL_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+
+function toolSkillConfig(supplied) {
+  if (supplied === undefined) {
+    return { catalogDescriptionMaxLength: TOOL_SKILL_CONFIG.catalogDescriptionMaxLength, excludedSkills: [] };
+  }
+  if (!isPlainObject(supplied)) throw invalidRequest('tool-skill config must be a plain object');
+  for (const key of Object.keys(supplied)) {
+    if (key !== 'catalogDescriptionMaxLength' && key !== 'excludedSkills') {
+      throw invalidRequest(`unsupported tool-skill config field: ${key}`);
+    }
+  }
+  const maxLength = supplied.catalogDescriptionMaxLength === undefined
+    ? TOOL_SKILL_CONFIG.catalogDescriptionMaxLength : supplied.catalogDescriptionMaxLength;
+  const excluded = supplied.excludedSkills === undefined
+    ? TOOL_SKILL_CONFIG.excludedSkills : supplied.excludedSkills;
+  if (!Number.isSafeInteger(maxLength) || maxLength < 3) {
+    throw invalidRequest('tool-skill catalogDescriptionMaxLength must be a safe integer >= 3');
+  }
+  if (!Array.isArray(excluded) || !excluded.every(name => typeof name === 'string' && SKILL_NAME.test(name))) {
+    throw invalidRequest('tool-skill excludedSkills must be an array of skill names');
+  }
+  return { catalogDescriptionMaxLength: maxLength, excludedSkills: excluded.slice() };
+}
 
 export function toolFsConfig(supplied) {
   if (supplied === undefined) return { ...TOOL_FS_DEFAULT_CONFIG };
@@ -238,6 +343,8 @@ function componentConfig(instance, supplied) {
   if (instance === 'web-fetch-http') return webFetchHttpConfig(supplied);
   if (instance === 'persistent-bash') return persistentBashConfig(supplied);
   if (instance === 'tool-todo') return toolTodoConfig(supplied);
+  if (instance === 'tool-skill') return toolSkillConfig(supplied);
+  if (instance === 'skill-filesystem') return skillFilesystemConfig(supplied);
   if (supplied !== undefined) {
     if (instance !== 'tool-registry-native') {
       throw invalidRequest(`config override is unsupported for DSH component: ${instance}`);

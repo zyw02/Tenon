@@ -299,8 +299,16 @@ requirements = [1, 4, 5, 9, 11]
 paths = ["host/*", "sdk/*", "examples/*", "docs/ctx-sdk/*", "tools/check_dylib.py",
          "verification/concurrency/manifest.test.mjs", "native/dylib/verification/late_listener.py"]
 
+# Skill-family splits add ToA-only component authorization (SkillFilesystem,
+# ToolSkill) plus the mirrored skills/agents/preStep contracts. The component
+# allowlist keeps the inherited-grant boundary (4) and refuses cross-owner
+# callers (7); the exec-snapshot release wrapper keeps withdrawn consumers (9)
+# and stale calls against the latest listeners (5). Callers: the web driver on
+# ToA with the mirror worker denied on ToB. Expected failure criteria: mounting
+# either skill component on ToB or routing an unauthorized service must fail
+# closed with `permission_denied` (web-skill-filesystem, web-tool-skill).
 [contract.adapter]
-requirements = [4, 5, 9]
+requirements = [4, 5, 7, 9]
 paths = ["adapter/*", "verification/adapter-env/*"]
 
 [contract.documentation]
