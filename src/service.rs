@@ -1803,9 +1803,13 @@ impl<S: Service> ServiceHandle<S> {
                             // A current quota owner may need this provider to
                             // complete. Hold neither credit while suspended.
                             drop(permit);
-                            Box::pin(
-                                pool.wait_shared(&self.state, &self.scope, e, || self.recheck()),
-                            )
+                            Box::pin(pool.wait_shared(
+                                &self.state,
+                                &self.scope,
+                                options.bytes,
+                                e,
+                                || self.recheck(),
+                            ))
                             .await?;
                         }
                         Err(e) => return Err(e),

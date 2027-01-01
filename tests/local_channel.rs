@@ -306,6 +306,27 @@ fn a_transfer_excludes_native_entry_until_the_worker_drains() {
     assert_eq!(counts.peak_queued_bytes, 80);
 }
 #[test]
+fn a_worker_grant_cannot_discard_sender_limits() {
+    let mut b = KernelBuilder::with_service_channels();
+    b.service_channel(
+        "store",
+        ChannelLimits::new(n(1), QueueLimits::NONE).with_sender_limits(Some(1), None),
+    );
+    b.register(Manifest::new("store").provide::<Store>(0), |ctx| {
+        ctx.provide::<Store>(Box::new(33))
+    })
+    .unwrap();
+    let k = b.build();
+    k.set_target("s", Target::from_ids(&["store"])).unwrap();
+    let store = k.service::<Store>("s").unwrap();
+    assert!(matches!(
+        store.delegate_local(),
+        Err(CallError::Scheduling(ScheduleError::Unsupported))
+    ));
+    assert_eq!(store.call(|v, _| *v), Ok(33));
+}
+
+#[test]
 fn no_transfer_while_a_native_permit_is_held() {
     let (_k, s) = host(|_| {});
     let mut held = Box::pin(s.call_async::<()>(|_, _| Box::pin(pending())));

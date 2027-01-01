@@ -4,6 +4,7 @@ use super::*;
 fn pair(delay: u64) -> Value {
     json!([{"id":"provider","name":"provider","disabled":true,"config":{"delay_ms":delay},
             "scheduling":{"maxInFlight":2,"queueCapacity":1,"queueBytes":2048,
+                          "senderCapacity":8,"senderBytes":65536,
                           "timeoutMs":30000,"replicas":{"min":1,"max":1},"scaling":"fixed"}},
            {"id":"caller","name":"caller","disabled":true}])
 }
@@ -12,14 +13,100 @@ impl LocalPlugin {
     fn install_pair(&self, delay: u64) {
         self.profile(pair(delay));
         for id in ["provider", "caller"] {
-            let source = Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../sdk/interop/tests")
-                .join(format!("pressure_{id}.rs"));
-            let built = self.run(&["build", id, "--src", source.to_str().unwrap()], true);
-            let hash = built["sha256"].as_str().unwrap();
-            self.run(&["install", id, "--sha256", hash, "--no-clobber"], true);
+            self.install_pressure(id, id);
         }
     }
+
+    fn install_pressure(&self, name: &str, fixture: &str) {
+        let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../sdk/interop/tests")
+            .join(format!("pressure_{fixture}.rs"));
+        let built = self.run(&["build", name, "--src", source.to_str().unwrap()], true);
+        let hash = built["sha256"].as_str().unwrap();
+        self.run(&["install", name, "--sha256", hash, "--no-clobber"], true);
+    }
+}
+
+#[test]
+#[ignore = "requires PLUGIN_SDK_HOME from kernel prepare and rustc on PATH"]
+fn sender_budget_changes_require_restart_and_explain_reports_rejections() {
+    let app = LocalPlugin::new("sender-limit");
+    app.install_pair(50);
+    app.install_pressure("next", "provider");
+    let start = || {
+        let host = app.serve();
+        app.run(&["load", "provider"], true);
+        app.run(&["load", "caller"], true);
+        host
+    };
+    let load = || app.run(&["explain", "provider"], true)["plugins"]["provider"]["load"].clone();
+    let run = ["call", "fanout", "run", "6"];
+    let host = start();
+    let mut rows = pair(50);
+    rows[0]["scheduling"]["senderCapacity"] = json!(0);
+    app.profile(rows);
+    for command in ["plan", "load"] {
+        let error = app.run(&[command, "provider"], false);
+        assert_eq!(error["code"], "restart_required");
+        assert_eq!(
+            error["details"]["changed"],
+            json!(["scheduling.senderCapacity"])
+        );
+    }
+    assert_eq!(app.run(&run, true)["result"][5], 5);
+    let before = load();
+    assert_eq!(before["sender_capacity"], 8);
+    assert_eq!(before["peak_backpressured"], 3);
+    assert!(before["peak_backpressured_bytes"].as_u64().unwrap() > 0);
+    assert_eq!(before["rejected_senders"], 0);
+    app.stop(host, true);
+
+    let host = start();
+    let error = app.run(&run, false);
+    assert!(
+        error["message"].as_str().unwrap().contains("queue_full"),
+        "{error}"
+    );
+    // A cancelled dynamic invocation can still hold a real execution slot.
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let mut after = load();
+    while after["running"] != 0 {
+        assert!(std::time::Instant::now() < end, "{after}");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        after = load();
+    }
+    assert_eq!(after["sender_capacity"], 0);
+    assert_eq!(after["rejected"], 1);
+    assert_eq!(after["rejected_senders"], 1);
+    assert_eq!(after["peak_queued"], 1);
+    for field in [
+        "running",
+        "queued",
+        "queued_bytes",
+        "backpressured",
+        "peak_backpressured",
+        "backpressured_bytes",
+        "peak_backpressured_bytes",
+        "waiting_for_quota",
+        "waiting_for_quota_bytes",
+    ] {
+        assert_eq!(after[field], 0, "{field}: {after}");
+    }
+    // Updating a single provision in place keeps the pool and its history.
+    // The new image has its own provider counters, even for the same service.
+    let plan = app.run(&["plan", "next"], true);
+    let change = app.run(
+        &["load", "next", "--if-plan", plan["token"].as_str().unwrap()],
+        true,
+    );
+    assert_eq!(change["replaced"], true);
+    assert_eq!(change["receipt"]["current"]["name"], "next");
+    assert_eq!(load(), after);
+    assert_eq!(
+        app.run(&["call", "probe", "count", "null"], true)["result"],
+        json!([0, 0, 0, 0])
+    );
+    app.stop(host, true);
 }
 
 #[test]
@@ -95,6 +182,12 @@ fn explain_tracks_missing_dependencies_owner_grants_and_active_limits() {
     assert_eq!(load["running"], 0);
     assert_eq!(load["queued"], 0);
     assert_eq!(load["backpressured"], 0);
+    assert_eq!(load["sender_capacity"], 8);
+    assert_eq!(load["sender_bytes"], 65536);
+    assert_eq!(load["backpressured_bytes"], 0);
+    assert_eq!(load["waiting_for_quota_bytes"], 0);
+    assert_eq!(load["peak_waiting_for_quota_bytes"], 0);
+    assert_eq!(load["rejected_senders"], 0);
     let rev = run(&["remove", "provider"])["revision"].clone();
     let end = run(&["explain"]);
     assert_eq!(end["revision"], rev);

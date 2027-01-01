@@ -38,6 +38,15 @@ pub struct ScopeSnapshot {
 pub struct ProviderSnapshot {
     pub schedule: crate::ServiceSchedule,
     pub load: crate::Load,
+    /// Declared payload of senders in the service line outside the buffer.
+    /// All byte gauges saturate at usize::MAX only on readout.
+    pub backpressured_bytes: usize,
+    pub peak_backpressured_bytes: usize,
+    /// Payload of calls subscribed to a shared quota with no service credit.
+    pub waiting_for_quota_bytes: usize,
+    pub peak_waiting_for_quota_bytes: usize,
+    /// Subset of load.rejected refused by the shared sender budget.
+    pub rejected_senders: u64,
 }
 
 impl Scope {
@@ -297,15 +306,7 @@ impl Kernel {
         #[cfg(feature = "scheduling")]
         let providers = pools
             .into_iter()
-            .map(|(id, pool)| {
-                (
-                    id,
-                    ProviderSnapshot {
-                        schedule: pool.policy,
-                        load: pool.load(),
-                    },
-                )
-            })
+            .map(|(id, pool)| (id, pool.snapshot()))
             .collect();
         Some(ScopeSnapshot {
             registry,

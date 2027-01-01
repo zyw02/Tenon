@@ -14,6 +14,7 @@ mod fair;
 mod local;
 mod memory;
 mod nodes;
+mod pressure;
 mod ready;
 mod shards;
 mod window;
@@ -42,6 +43,7 @@ struct State {
     #[cfg(feature = "joint-scheduling")]
     joint: Option<Box<super::joint::Joint>>,
     load: Load,
+    pressure: pressure::Pressure,
     #[cfg(feature = "queue-metrics")]
     queue_wait: super::QueueWait,
     window: usize,
@@ -199,16 +201,6 @@ impl Drop for Permit<'_> {
             return;
         }
         release.finish(self.pool);
-    }
-}
-
-impl Admission {
-    fn stop_waiting(&mut self, destination: &Option<Destination>) {
-        if let Self::Queued(wait) | Self::Sender(wait) = self
-            && let Some(ticket) = wait.take()
-        {
-            destination.as_ref().expect("nested channel").remove(ticket);
-        }
     }
 }
 
@@ -439,12 +431,7 @@ impl State {
 
     fn grant(&mut self, id: u64, slot: usize, wakes: &mut WakeBatch) {
         let node = self.nodes.get_mut(&id).expect("queued request");
-        if matches!(node.admission, Admission::Sender(_)) {
-            self.load.backpressured -= 1;
-        } else {
-            self.load.dequeue(node.bytes);
-        }
-        node.admission.stop_waiting(&self.destination);
+        node.stop_waiting(&mut self.load, &mut self.pressure, &self.destination);
         node.admission = Admission::Reserved(slot);
         #[cfg(feature = "queue-metrics")]
         self.queue_wait.observe(node.enqueued.elapsed());
@@ -483,6 +470,7 @@ impl ServicePool {
                 #[cfg(feature = "joint-scheduling")]
                 joint: None,
                 load: Load::default(),
+                pressure: pressure::Pressure::default(),
                 #[cfg(feature = "queue-metrics")]
                 queue_wait: super::QueueWait::default(),
                 window: policy.max_in_flight,
@@ -779,18 +767,7 @@ impl ServicePool {
                 let serial = state.next_id.checked_add(1).ok_or(ScheduleError::Busy)?;
                 // Account for an actual waiter only after both checks pass.
                 // Never register before acquiring the same lock as handoff.
-                let State {
-                    load, destination, ..
-                } = &mut *state;
-                let (wait, sender) = load.enqueue_with(
-                    self.policy.queue,
-                    options.bytes,
-                    self.policy.backpressure,
-                    || match (destination, callers) {
-                        (Some(dst), Some(caller)) => dst.register(caller),
-                        _ => Ok(None),
-                    },
-                )?;
+                let admission = state.enqueue(&self.policy, options.bytes, callers)?;
                 state.next_id = serial;
                 let id = state.nodes.next();
                 let group = options.group;
@@ -813,11 +790,7 @@ impl ServicePool {
                         links,
                         bytes: options.bytes,
                         waker: next,
-                        admission: if sender {
-                            Admission::Sender(wait)
-                        } else {
-                            Admission::Queued(wait)
-                        },
+                        admission,
                     },
                 );
                 if options.deadline.is_some() {
@@ -895,7 +868,13 @@ impl Drop for Waiting<'_> {
         let mut node = state.nodes.remove(&self.id).expect("dropped waiter");
         // Withdraw graph edges before admitting another caller. Waker drop
         // still occurs outside the provider lock.
-        node.admission.stop_waiting(&state.destination);
+        let State {
+            load,
+            pressure,
+            destination,
+            ..
+        } = &mut *state;
+        node.stop_waiting(load, pressure, destination);
         if let Admission::Reserved(slot) = node.admission {
             self.pool.release(&mut state, slot, self.key, &mut wakes);
         } else {
@@ -908,11 +887,6 @@ impl Drop for Waiting<'_> {
             } else {
                 let State { pending, nodes, .. } = &mut *state;
                 pending.unlink(self.line, node.links, false, nodes);
-            }
-            if matches!(node.admission, Admission::Sender(_)) {
-                state.load.backpressured -= 1;
-            } else {
-                state.load.dequeue(node.bytes);
             }
             #[cfg(feature = "joint-scheduling")]
             if state.joint.is_some() && state.load.pending() == 0 {

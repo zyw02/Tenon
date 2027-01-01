@@ -206,6 +206,10 @@ struct SchedulingBudget {
     max_in_flight: NonZeroU32,
     queue_capacity: u32,
     queue_bytes: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sender_capacity: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sender_bytes: Option<u32>,
     timeout_ms: NonZeroU32,
     replicas: ReplicaRange,
     scaling: Scaling,
@@ -249,6 +253,11 @@ impl Budget {
                     ),
                     (a.replicas != b.replicas, "scheduling.replicas"),
                     (a.scaling != b.scaling, "scheduling.scaling"),
+                    (a.sender_bytes != b.sender_bytes, "scheduling.senderBytes"),
+                    (
+                        a.sender_capacity != b.sender_capacity,
+                        "scheduling.senderCapacity",
+                    ),
                     (a.timeout_ms != b.timeout_ms, "scheduling.timeoutMs"),
                 ] {
                     if changed {
@@ -618,6 +627,8 @@ mod tests {
             ("maxInFlight", 7),
             ("queueCapacity", 1),
             ("queueBytes", 64),
+            ("senderBytes", 0),
+            ("senderCapacity", 8),
             ("timeoutMs", 1),
         ] {
             let mut input = row.clone();
@@ -654,6 +665,7 @@ mod tests {
             let input = json!({"id":"p","name":"a","disabled":true,
                 "config":{"hidden":true}, "adaptiveAdmission":adaptive,
                 "scheduling":{"maxInFlight":16, "queueCapacity":2, "queueBytes":64,
+                              "senderCapacity":3, "senderBytes":72,
                               "timeoutMs":5, "replicas":{"min":1,"max":1},"scaling":"fixed"}
             });
             let row = serde_json::from_value::<super::Row>(input.clone())?;
@@ -668,6 +680,7 @@ mod tests {
             let initial = policy.initial_concurrency().get();
             assert_eq!(initial, if adaptive { cpus.min(16) } else { 16 });
             assert_eq!(policy.queue_limits(), (2, 64));
+            assert_eq!(policy.sender_limits(), (Some(3), Some(72)));
             assert_eq!(policy.timeout(), Some(std::time::Duration::from_millis(5)));
             assert_eq!(policy.replicas(), 1);
             assert_eq!(

@@ -424,6 +424,12 @@ kernel explain --profile basic --json
 
 `running` 包括已交给等待方、尚未开始执行的名额。`queued` 和 `queued_bytes` 统计接收端队列，`backpressured` 统计仍在发送方等待的请求，`waiting_for_quota` 统计等待上层额度的顶层调用。
 
+在 `explain` 的 `load` 中，把 `backpressured` 与 `waiting_for_quota` 相加可以和 `sender_capacity` 比较。把 `backpressured_bytes` 与 `waiting_for_quota_bytes` 相加可以和 `sender_bytes` 比较。上限显示 `null` 表示该维度未配置。`backpressure` 表示是否启用发送端等待策略，`sender_capacity` 为 0 时没有可用的发送等待名额。`rejected_senders` 计入 `rejected`，只统计这两个上限引起的拒绝。`peak_backpressured_bytes`、`peak_waiting_for_quota_bytes` 分别记录峰值，不能相加推断历史最高总量。
+
+计数跟随服务池。原地更换单个服务实现时，宿主可保留同一个池，峰值和累计拒绝数会延续。重新装配并创建新池时，新池从零统计。检查是否排空时看当前占用和等待量，判断一次操作新增的拒绝数时比较同一池的前后快照。
+
+若队列较小、等待字节持续上升，先看入口同时创建的请求数和下游处理速度。仅缩小 `queueBytes` 可能使更多请求转到发送方等待。见[限制发送方积压](channels.md#限制发送方积压)。这些字节按请求载荷计量，进程内存请另查 RSS。
+
 **核对超时。** `timeout_ms` 是该服务池的配置值，上游调用可能更早到期。出现 `deadline_exceeded` 时，请同时核对调用方的时限、服务池的 `expired` 和 `cancelled` 增量以及当时的排队情况。`admitted` 统计名额分配，业务完成数以实际返回结果为准。计数范围见[查看运行状态](channels.md#5-查看运行状态)。
 
 **对照配置和实际运行。** `policy.active` 和 `policy.active_execution` 给出宿主启动预算，`policy.requested` 反映读取到的文件配置。`profile_unavailable` 为真时，检查安装目录锁和配置文件，再重试查询。无法比较预算时 `policy.restart_required` 为 `null`。此时仍可以查看运行版本、已生效预算和负载。
