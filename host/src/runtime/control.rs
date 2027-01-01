@@ -133,15 +133,33 @@ struct ProcessTasks {
 }
 
 fn process_tasks(procfs: &Path) -> io::Result<ProcessTasks> {
+    // A procfs group walk can skip a live task when earlier peers exit.
+    // Anchor the caller using the TID in this mount's PID namespace. Names
+    // are truncated, and a worker with the same name is a distinct thread.
+    let caller = procfs.join("thread-self");
+    let link = match fs::read_link(&caller) {
+        Ok(link) => Some(link),
+        // Older or partial procfs views may expose only the group.
+        Err(e) if task_gone(&e) => None,
+        Err(e) => return Err(e),
+    };
+    let tid = link.as_ref().and_then(|path| path.file_name());
+    let mut observed = false;
     let mut threads = Vec::new();
     for task in fs::read_dir(procfs.join("self/task"))? {
         let path = task?.path();
         // A transient dlclose supervisor can exit between readdir and read.
         match fs::read(path.join("comm")) {
-            Ok(name) => threads.push(task_name(&name)),
+            Ok(name) => {
+                observed |= path.file_name() == tid;
+                threads.push(task_name(&name));
+            }
             Err(e) if task_gone(&e) => continue,
             Err(e) => return Err(e),
         }
+    }
+    if !observed && tid.is_some() {
+        threads.push(task_name(&fs::read(caller.join("comm"))?));
     }
     Ok(ProcessTasks {
         threads,
@@ -187,7 +205,7 @@ impl Host {
             .iter()
             .map(|m| {
                 json!({"id":m.name,"inode":m.inode,"serial":m.serial,
-            "quarantine":m.quarantine,"outstanding":m.outstanding})
+            "quarantine":super::explain::quarantine(m),"outstanding":m.outstanding})
             })
             .collect::<Vec<_>>();
         let selected = self
@@ -208,8 +226,9 @@ impl Host {
             })
             .count();
         let workers = shared_workers + dedicated_workers;
+        let snapshot = self.kernel.scope_readiness(self.scope());
         let mut status = json!({"pid":std::process::id(),"children":children,"children_scan_ok":children.is_some(),
-            "threads":threads,"workers":workers,"selected":selected,
+            "threads":threads,"workers":workers,"selected":selected,"readiness":self.readiness(snapshot.as_ref()),
             "shared_workers":shared_workers,"dedicated_workers":dedicated_workers,
             "mapped":mapped,"proc_inodes":inodes,"unmapped":stats.unmapped,"bytes":stats.bytes});
         if let Some(resources) = self.kernel.execution_resources() {
@@ -224,12 +243,15 @@ impl Host {
         }
         #[cfg(feature = "examples")]
         {
-            status["catalog"] = json!(
-                self.kernel
-                    .service::<CatalogService>(self.scope())
-                    .is_some()
-            );
-            status["report"] = json!(self.kernel.service::<ReportService>(self.scope()).is_some());
+            use plugin_sdk::host::Service;
+            let available = |id| {
+                snapshot
+                    .iter()
+                    .flat_map(|s| &s.registry.services)
+                    .any(|s| s.available && s.binding.name.is_none() && s.binding.service == id)
+            };
+            status["catalog"] = json!(available(CatalogService::ID));
+            status["report"] = json!(available(ReportService::ID));
         }
         #[cfg(feature = "bridge")]
         if let super::Engine::Network(running) = &self.kernel {
@@ -268,6 +290,8 @@ impl Host {
         match cmd.split_whitespace().collect::<Vec<_>>().as_slice() {
             ["services"] => Ok(json!({"services":self.services()})),
             ["status"] => self.diagnostics(),
+            ["explain"] => self.explain(None),
+            ["explain", id] => self.explain(Some(id)),
             #[cfg(feature = "bridge")]
             ["retire", pool, instance] => match &self.kernel {
                 super::Engine::Network(running) => running.retire(pool, instance).await,
@@ -354,7 +378,7 @@ impl Host {
                 Ok(json!({"result":value}))
             }
             _ => Err(
-                "use status, services, call SERVICE METHOD JSON, manifest NAME, load NAME, remove PLUGIN, retire POOL INSTANCE or stop"
+                "use status, explain [ID], services, call SERVICE METHOD JSON, manifest NAME, load NAME, remove PLUGIN, retire POOL INSTANCE or stop"
                     .into(),
             ),
         }
@@ -515,6 +539,37 @@ mod tests {
             assert!(incomplete.children.is_none());
             assert_eq!(incomplete.threads, ["plugin-dylib-1"]);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn thread_scan_includes_a_skipped_caller_once_even_with_a_same_named_peer() -> io::Result<()> {
+        use std::os::unix::fs::symlink;
+        let root = std::env::temp_dir().join(format!("kernel-tids-{}", std::process::id()));
+        fs::create_dir(&root)?;
+        let result = (|| -> io::Result<_> {
+            let tasks = root.join("self/task");
+            let peer = tasks.join("17");
+            let caller = root.join("omitted/23");
+            for dir in [&peer, &caller] {
+                fs::create_dir_all(dir)?;
+                fs::write(dir.join("comm"), "same-name\n")?;
+            }
+            // The group enumeration may skip a still-live caller when
+            // earlier peers exit. thread-self still resolves in that case.
+            symlink(&caller, root.join("thread-self"))?;
+            let skipped = process_tasks(&root)?;
+            symlink(&caller, tasks.join("23"))?;
+            let listed = process_tasks(&root)?;
+            fs::remove_file(root.join("thread-self"))?;
+            Ok((skipped, listed, process_tasks(&root)?))
+        })();
+        fs::remove_dir_all(root)?;
+        let (skipped, listed, group_only) = result?;
+        assert_eq!(skipped.threads, ["same-name", "same-name"]);
+        assert_eq!(listed.threads, skipped.threads);
+        assert_eq!(group_only.threads, listed.threads);
+        assert!(group_only.children.is_none());
         Ok(())
     }
 

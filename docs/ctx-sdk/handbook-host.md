@@ -62,11 +62,12 @@ kernel stop
 | 显示配置 | `kernel profile app` |
 | 前台常驻 | `kernel serve --profile app` |
 | 查询运行状态 | `kernel status --profile app` |
+| 查看插件状态和阻塞原因 | `kernel explain [ID] --profile app` |
 | 在线加载或替换 | `kernel load NAME --profile app` |
 | 撤下指定插件 | `kernel remove ID --profile app` |
 | 退出并等待回收 | `kernel stop --profile app` |
 
-`kernel status` 中的 `workers` 是动态库插件的工作线程数，等于共享线程数 `shared_workers` 与专用线程数 `dedicated_workers` 之和。
+`kernel status` 中的 `workers` 是动态库插件的工作线程数，等于共享线程数 `shared_workers` 与专用线程数 `dedicated_workers` 之和。线程列表按任务 ID 取样，同名线程各计一次。宿主用 `/proc/thread-self` 补上扫描时可能漏掉的查询线程。其他线程可能在扫描期间启动或退出，线程数只反映采样时的观察结果。
 
 宿主通过 Linux 的 `/proc` 逐个读取进程记录。扫描成功时，`children_scan_ok` 为 `true`，`children` 列出观察到的直接子进程 PID。空数组 `[]` 只表示本次未观察到子进程，子进程可能在两次采样之间启动并退出。若 `/proc` 限制进程可见范围或扫描失败，`children_scan_ok` 为 `false`，`children` 为 `null`，宿主仍会报告线程数。
 
@@ -113,6 +114,8 @@ async unsafe fn open_host(directory: &Path) -> Result<Host> {
 | `host.status()` | 查看已选插件 ID、当前映射数和累计解除映射数。已选插件可能仍在等待依赖。 |
 | `host.inspect_with_policy(id)?` | 同一次读取返回 `(Inspection, policy)`。`policy` 是与 [CLI 预算诊断](handbook-runtime.md#确认运行中的预算)一致的 JSON 对象。仅需版本时可继续调用 `host.inspect(id)?`。 |
 | `host.services()` | 查询已就绪的增量服务及其方法签名。 |
+| `host.diagnostics()?` | 与 `kernel status` 相同，含简要就绪状态和进程采样。会读取 `/proc`，不读取 Profile 或逐池负载。 |
+| `host.explain(Some(id))?` | 与 `kernel explain ID` 相同。传 `None` 查询全部插件。详见[就绪状态和阻塞原因](handbook-runtime.md#定位插件为何没有运行)。 |
 | `host.call(key, method, input).await` | 从受信任的宿主入口调用增量服务。插件间调用仍使用各自的 ctx。 |
 | `host.load(name).await` | 按制品名称装入或替换已批准的插件。重复装入相同制品和配置不会重复启动。 |
 | `host.remove(id).await` | 按插件 ID 撤下插件，重新计算依赖关系。 |
@@ -129,6 +132,8 @@ async unsafe fn open_host(directory: &Path) -> Result<Host> {
 需要跟踪回收和释放时使用 `host.load_with_receipt(name)`、`host.load_if_with_receipt(name, token)` 或 `host.remove_with_receipt(id)`。等待完成后，成功值为 `(LoadResult, UpdateReceipt)` 或 `(u64, UpdateReceipt)`。按 `UpdateStage` 分别检查 `publication`、`retirement` 和 `release`。原来的三个方法仍返回原类型。
 
 失败时用 `downcast_ref::<plugin_host::PublishedLoadError>()` 判断是否已发布。`RejectedUpdate` 表示本次请求未发布。两者的 `details` 都可按[热更新回执和重试](handbook-runtime.md#热更新回执和重试)读取，`source()` 保留最初的错误。过期计划和需要重启的配置仍分别返回 `StalePlan` 和 `RestartRequired`。只有拿到宿主回执才能确认提交结果，取消等待后用 `host.inspect(id)?` 和 `host.observed_revision()` 分别核对选择和当前作用域修订号。
+
+**并发查询。** `Host::diagnostics` 和 `Host::explain` 都借用 `&self`，同步返回。`explain` 尝试共享安装锁，锁忙时跳过文件比较。文件 I/O、加载器和队列锁仍可能耗时。异步宿主应给这些同步查询安排有界执行资源，避免持有装配写锁等待读取。一次查询使用同一份宿主选择和内核快照。不要按装配版本号长期缓存，原地换版、回收结果、队列负载和磁盘配置都可能独立变化。
 
 **换版要求。** 逐次等待装载、移除和停机操作完成。新版本初始化失败时，原版本继续提供服务。若新版本已经发布，旧版本清理报错，先通过 `host.diagnostics()` 核对当前选择和隔离记录，再决定如何恢复。不要强制卸载仍有调用或任务的动态库。
 

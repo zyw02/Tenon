@@ -575,6 +575,32 @@ impl ServiceSchedule {
         self.timeout
     }
 
+    /// Whether the admission window may grow and contract within its ceiling.
+    pub fn adaptive_admission(&self) -> bool {
+        self.automatic()
+    }
+
+    /// Policy ceiling after both host and provider constraints, including
+    /// authorized replica growth. Returns `usize::MAX` for an unbounded policy.
+    /// Memory pressure and probe limits can keep the live window below this.
+    pub fn concurrency_ceiling(&self) -> usize {
+        // Dynamic windows are async singletons. resolve() folds the approved
+        // limit into per_replica and seeds max_in_flight with the CPU width.
+        if self.automatic() {
+            self.per_replica
+        } else {
+            self.per_replica
+                .saturating_mul(self.max)
+                .min(self.max_in_flight)
+        }
+    }
+
+    /// An automatic singleton without either a host or provider cap. An
+    /// explicitly approved limit of `usize::MAX` is still a configured limit.
+    pub fn unbounded_admission(&self) -> bool {
+        self.window == WindowPolicy::Automatic && self.per_replica == usize::MAX
+    }
+
     /// Maximum number of simultaneous handlers at initial activation.
     /// The current count can change when a host adjusts a replica pool.
     pub fn initial_concurrency(&self) -> NonZeroUsize {

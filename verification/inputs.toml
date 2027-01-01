@@ -66,11 +66,12 @@
 "host/src/cli" = ["cargo.rs", "compiler.rs", "dev.rs", "files.rs", "manifest.rs", "mod.rs", "package.rs",
   "scaffold.rs"]
 "host/src/cli/scaffold" = ["build.rs", "greeting.rs"]
-"host/src/runtime" = ["control.rs", "network.rs", "profile.rs", "receipts.rs", "rules.rs", "updates.rs"]
+"host/src/runtime" = ["control.rs", "explain.rs", "network.rs", "profile.rs", "receipts.rs", "rules.rs", "updates.rs"]
+"host/src/runtime/explain" = ["tests.rs"]
 "host/src/runtime/network" = ["config.rs", "grants.rs"]
 "host/src/runtime/receipts" = ["tests.rs"]
 "host/tests" = ["commands.rs", "embedding.rs"]
-"host/tests/commands" = ["policy.rs", "receipts.rs", "updates.rs"]
+"host/tests/commands" = ["explain.rs", "policy.rs", "receipts.rs", "updates.rs"]
 "native" = ["Cargo.lock", "Cargo.toml"]
 "native/dylib" = [".gitignore", "Cargo.lock", "Cargo.toml"]
 "native/dylib/.cargo" = ["config.toml"]
@@ -168,7 +169,7 @@
     "lib.rs", "message.rs", "preparation_cancellation.rs", "quota.rs", "registry.rs", "resource.rs",
     "rules.rs", "runtime.rs", "scheduling.rs", "service.rs", "task.rs", "transport.rs"]
 "src/effect" = ["group.rs"]
-"src/runtime" = ["composition.rs", "reaper.rs"]
+"src/runtime" = ["composition.rs", "diagnostics.rs", "reaper.rs"]
 "src/runtime/composition" = ["children.rs"]
 "src/scheduling" = ["blocking.rs", "joint.rs", "levels.rs", "loan.rs", "receipt.rs", "routing.rs",
     "scope.rs", "service.rs", "timer.rs", "waits.rs"]
@@ -181,7 +182,7 @@
 "src/transport" = ["dispatch.rs"]
 "src/transport/dispatch" = ["balance.rs", "fifo.rs"]
 "tests" = ["assembly.rs", "assembly_exhaustive.rs", "behavior_compare.rs", "composability.rs",
-    "ctx.rs", "dispatch.rs", "dispatch_refill.rs", "events.rs", "extension_contract.rs",
+    "ctx.rs", "diagnostics.rs", "dispatch.rs", "dispatch_refill.rs", "events.rs", "extension_contract.rs",
     "inline_events.rs", "joint_scheduling.rs", "local_channel.rs", "replica_routing.rs", "runtime.rs",
     "scheduling.rs", "target_overlay.rs", "task_scope.rs", "transport.rs"]
 "tests/behavior_compare" = ["cordis.test.mjs"]

@@ -1,4 +1,5 @@
 mod control;
+mod explain;
 #[cfg(feature = "bridge")]
 mod network;
 pub(crate) mod profile;

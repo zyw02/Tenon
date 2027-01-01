@@ -47,7 +47,7 @@ kernel call reader run '"project"' --dev
 kernel stop --dev
 ```
 
-**选择开发会话。** `status`、`services`、`manifest`、`load`、`remove`、`call` 和 `stop` 都支持 `--dev`。它只选择使用同一份 SDK、在当前目录启动的唯一开发会话。找不到会话或有多个会话时，命令报错，不会连接正式宿主。多个会话并存时，取目标终端首行 JSON 的 `plugins` 路径作为 `DIR`，改用 `kernel status --plugins "$DIR"` 等命令。`--dev` 不能与 `--plugins` 或 `--profile` 同用。
+**选择开发会话。** `status`、`explain`、`services`、`manifest`、`load`、`remove`、`call` 和 `stop` 都支持 `--dev`。它只选择使用同一份 SDK、在当前目录启动的唯一开发会话。找不到会话或有多个会话时，命令报错，不会连接正式宿主。多个会话并存时，取目标终端首行 JSON 的 `plugins` 路径作为 `DIR`，改用 `kernel status --plugins "$DIR"` 等命令。`--dev` 不能与 `--plugins` 或 `--profile` 同用。
 
 每个会话使用独立的临时 profile 和批准目录，正常退出时自动清理。开发期间的装卸与热替换不会修改正式安装记录。
 
@@ -109,6 +109,7 @@ kernel dev greeter --src sdk/interop/basic/dev.rs --config '{"prefix":"Hello"}'
 | 安装 | `kernel install NAME --sha256 HASH` | 校验通过后写入本机插件目录，不改变运行中的实例 |
 | 启动 | `kernel serve` 或 `kernel console` | 前台常驻或进入交互控制台 |
 | 查询 | `kernel status`、`kernel services`、`kernel manifest NAME` | 查看运行状态、可用服务和已安装的插件声明 |
+| 诊断 | `kernel explain [ID]` | 查看插件为何没有运行、服务能否使用、当前负载与回收问题 |
 | 预检 | `kernel inspect ID`、`kernel plan NAME` | 查询版本并取得条件换版凭据 |
 | 退役 | `kernel retire POOL INSTANCE` | 在提供端停止给指定激活分配新归属，并查询仍需处理的绑定数量 |
 | 装卸 | `kernel load NAME [--if-plan TOKEN]`、`kernel remove ID` | 在常驻进程中加载、替换或撤下插件 |
@@ -355,6 +356,64 @@ kernel console --profile basic
 宿主按服务依赖关系安排启动顺序，不要求开发者按顺序排列配置项。示例中，`caller` 声明了 `inject(EchoService)`，因此宿主会等到 `echo` 注册服务后再调用 `caller` 的 `apply`。
 
 `status` 返回的 `selected` 列出宿主当前选择的插件和构建版本，其中可能包含仍在等待依赖的插件。确认服务是否可用，还需实际调用服务并检查结果。
+
+### 定位插件为何没有运行
+
+先看 `status` 的 `readiness.active` 和 `readiness.inactive`。在控制台输入 `explain caller` 可以查看单个插件，省略 ID 列出全部。使用 `serve` 启动的宿主也能在另一个终端查询。
+
+```sh
+kernel status --profile basic
+kernel explain caller --profile basic --json
+kernel explain --profile basic --json
+```
+
+`--json` 把诊断结果放在 `result` 中。`result.plugins.caller` 只描述 `caller`，顶层 `active`、`inactive`、`resources` 和最近回收失败仍覆盖整个作用域。未知 ID 会报错。查询不会装入插件、调用服务、重新执行就绪检查或改变 `plan` 的令牌。
+
+| 插件字段 | 为真时的含义 |
+|---|---|
+| `selected` | 宿主已选定制品，`current` 记录选中时的版本 |
+| `registered` | 宿主已登记该插件的工厂 |
+| `loaded` | 加载器观察到同 ID 下已映射且尚未进入回收或隔离的镜像 |
+| `active` | 本次装配中有仍生效的实例，`activation_revision` 标明它最初激活的版本 |
+| `available` | 至少一个服务地址可供宿主查找。只监听事件的插件可以已激活且没有服务。逐项查看 `services[].ready_for_injection` 可判断该地址是否满足依赖注入条件 |
+
+举一个独立的双插件例子。假设 `caller` 依赖服务 `probe`，该服务由插件 `provider` 提供。如果只加载了 `caller`，选中和登记都可能成功。下面摘录 `explain caller` 返回的插件字段。
+
+```json
+{
+  "selected": true, "registered": true, "loaded": false,
+  "active": false, "available": false, "state": "suspended",
+  "reason": {
+    "kind": "missing_service", "service": "probe",
+    "address": "aios.native.incremental@1[probe]",
+    "id": null, "action": "select_provider"
+  }
+}
+```
+
+先根据 `reason.service` 和 `reason.address` 查找对应的已批准提供方。能定位到唯一提供方时，`reason.id` 给出插件 ID。`null` 表示无法确定，不能用服务名代替插件 ID。若示例中已安装的构建名为 `provider`，加载它后再次查询，`caller` 应恢复到 `active`。移除该提供方后，`caller` 仍保留选择并再次等待服务。
+
+| 观察结果 | 下一步 |
+|---|---|
+| `waiting_for_owner`、`not_mounted` | 根据 `reason.id` 检查上级是否已选中、已激活，或是否发起了挂载请求 |
+| `suspended` 且 `reason.kind` 为 `waiting_for_component` | 用 `explain` 继续查看 `reason.id` 指向的上游 |
+| `standby`、`unregistered` | 查看当前生效的优先项，或核对工厂登记。没有已生效优先项时 ID 为空 |
+| `waiting_for_capacity` | 查看 `capacity_blocker` 和 `resources`，检查当前作用域或整个内核的准备名额、实例额度和回收积压。独立分支仍可能运行 |
+| `startup_failed`、`failed`、`revoked` | 分别检查启动条件、关键任务和授权状态。恢复授权需要重新履行批准流程 |
+| `stale_parent`、`withdrawn` | 检查上级作用域更新和当前可用性，等装配刷新后重新查询 |
+| `quarantined: true` | 按 `images[].serial` 区分旧镜像与新镜像。先确认当前版本是否已经发布，安排重启以释放隔离镜像。不要自动重放变更 |
+
+`last_reclamation_failure` 记录最近一次失败的旧装配版本、组件和任务 ID。清理失败与任务失败各最多列出 32 项，超出部分计入 `omitted_failures` 和 `omitted_task_failures`。诊断只输出分类和标识，省略插件私有配置、任务名称和插件原始报错。历史失败可能和健康的新实例同时出现。
+
+**读懂负载。** `load.initial_concurrency` 是激活时的起步值，`concurrency_limit` 是当前窗口，`concurrency_ceiling` 是提供方声明和宿主预算共同允许的上限，`peak_running` 是该池记录的历史峰值。四核进程的自适应上限设为 16 时，空闲窗口可以回到 4，峰值仍可为 16。自动模式没有固定上限时，`concurrency_ceiling` 为 `null`。内存余量和试探结果仍约束实际扩容。`load` 为 `null` 表示没有可采样的服务池。
+
+`running` 包括已交给等待方、尚未开始执行的名额。`queued` 和 `queued_bytes` 统计接收端队列，`backpressured` 统计仍在发送方等待的请求，`waiting_for_quota` 统计等待上层额度的顶层调用。
+
+**核对超时。** `timeout_ms` 是该服务池的配置值，上游调用可能更早到期。出现 `deadline_exceeded` 时，请同时核对调用方的时限、服务池的 `expired` 和 `cancelled` 增量以及当时的排队情况。`admitted` 统计名额分配，业务完成数以实际返回结果为准。计数范围见[查看运行状态](channels.md#5-查看运行状态)。
+
+**对照配置和实际运行。** `policy.active` 和 `policy.active_execution` 给出宿主启动预算，`policy.requested` 反映读取到的文件配置。`profile_unavailable` 为真时，检查安装目录锁和配置文件，再重试查询。无法比较预算时 `policy.restart_required` 为 `null`。此时仍可以查看运行版本、已生效预算和负载。
+
+`revision` 对应同一份注册表、装配目标和资源用量。调用数和任务数会随运行变化。`sampling` 标明服务池负载在释放注册表锁后逐池读取，镜像和文件分别采样。原地更新可以保留装配版本号，应同时核对 `current` 和 `images`。这些读数不能充当下一次发布的条件令牌。
 
 ### 检查服务和监听器
 

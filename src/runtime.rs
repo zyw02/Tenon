@@ -10,6 +10,10 @@ use std::time::{Duration, Instant};
 
 use crate::availability::{Availability, AvailabilityBasis};
 mod composition;
+mod diagnostics;
+#[cfg(feature = "scheduling")]
+pub use diagnostics::ProviderSnapshot;
+pub use diagnostics::ScopeSnapshot;
 mod reaper;
 use crate::component_batch::{Factory, FactoryRegistration, FactoryStart};
 use crate::configuration::{Configuration, Configurations};
@@ -970,111 +974,6 @@ impl Scope {
 
     pub(crate) fn revision(&self) -> u64 {
         self.events.back().map_or(0, |event| event.revision)
-    }
-
-    fn status(&self) -> ScopeStatus {
-        let components = self.active.as_ref().map_or_else(Vec::new, |generation| {
-            if !generation.parents_current() {
-                return Vec::new();
-            }
-            let activity = generation.gate.state.lock().expect("call gate");
-            generation
-                .plan
-                .startup_order()
-                .iter()
-                .copied()
-                .filter(|component| !activity.withdrawn.contains(component))
-                .collect()
-        });
-        ScopeStatus {
-            revision: self.revision(),
-            components,
-        }
-    }
-
-    fn usage(&self) -> ScopeUsage {
-        let (managed_tasks, _queued_tasks) = self.task_pool.counts();
-        let in_flight_calls = self
-            .active
-            .iter()
-            .chain(self.retired.iter().map(|retirement| &retirement.generation))
-            .map(|generation| generation.gate.state.lock().expect("call gate").count.calls)
-            .fold(0usize, usize::saturating_add);
-        ScopeUsage {
-            phase: self.phase,
-            revision: self.revision(),
-            preparations: self.preparing,
-            retirements: self.retired.len(),
-            in_flight_calls,
-            managed_tasks,
-            #[cfg(feature = "scheduling")]
-            queued_tasks: _queued_tasks,
-            component_instances: self.instance_quota.in_use(),
-            lifecycle_events: self.events.len(),
-            topic_messages: self.messages.retained_messages(),
-            accounted_payload_bytes: self.messages.accounted_payload_bytes(),
-            async_event_waits: self.event_waits.len(),
-        }
-    }
-
-    fn registry(&self, name: &str) -> Option<RegistrySnapshot> {
-        let revision = self.revision();
-        if revision == 0 && !self.explicitly_opened {
-            return None;
-        }
-        let (components, services) = self.active.as_ref().map_or_else(
-            || (Vec::new(), Vec::new()),
-            |generation| {
-                let activity = generation.gate.state.lock().expect("call gate");
-                let components = generation
-                    .plan
-                    .startup_order()
-                    .iter()
-                    .map(|&component| {
-                        let state = if !generation.parents_current()
-                            || activity.withdrawn.contains(component)
-                        {
-                            ComponentState::Withdrawn
-                        } else {
-                            ComponentState::Active
-                        };
-                        ComponentInstance {
-                            component,
-                            owner: generation.plan.owner(component),
-                            activation_revision: generation.owners[component].id.revision,
-                            state,
-                        }
-                    })
-                    .collect();
-                let services = generation
-                    .plan
-                    .bindings()
-                    .map(|binding| RegisteredService {
-                        origin: generation
-                            .plan
-                            .inherited_from(binding.key())
-                            .unwrap_or_else(|| &generation.owners[binding.provider].context)
-                            .clone(),
-                        binding: binding.clone(),
-                        available: generation.parents_current()
-                            && !activity.withdrawn.contains(binding.provider),
-                    })
-                    .collect();
-                (components, services)
-            },
-        );
-        Some(RegistrySnapshot {
-            scope: name.to_owned(),
-            revision,
-            incarnation: Arc::downgrade(&self.identity),
-            routes: self
-                .active
-                .as_ref()
-                .map_or_else(Arc::default, |active| active.plan.routes.clone()),
-            phase: self.phase,
-            components,
-            services,
-        })
     }
 
     fn record(&mut self, event: CommitEvent, wakes: &mut WakeBatch) {
@@ -2576,28 +2475,6 @@ impl Kernel {
         Ok(revision)
     }
 
-    pub fn status(&self, scope: &str) -> ScopeStatus {
-        self.core
-            .state
-            .lock()
-            .expect("kernel state")
-            .scopes
-            .get(scope)
-            .map_or_else(ScopeStatus::default, Scope::status)
-    }
-
-    /// Inspect a committed scope or an explicitly opened scope. An explicitly
-    /// opened scope without a commit has revision zero and an empty registry.
-    pub fn registry(&self, scope: &str) -> Option<RegistrySnapshot> {
-        self.core
-            .state
-            .lock()
-            .expect("kernel state")
-            .scopes
-            .get(scope)?
-            .registry(scope)
-    }
-
     /// Active subscriber owners at one checked revision. Reporting a name
     /// conveys no callback, service handle, or authority to run the listener.
     #[cfg(all(feature = "contract-metadata", feature = "ctx", feature = "scheduling"))]
@@ -2681,19 +2558,6 @@ impl Kernel {
                 .get(name)?
                 .limits,
         )
-    }
-
-    /// Observe the scope's current resource use without running cleanup or
-    /// calling any component. Calls and tasks can finish during the read.
-    /// Returns `None` if the name does not currently have a scope.
-    pub fn scope_usage(&self, name: &str) -> Option<ScopeUsage> {
-        self.core
-            .state
-            .lock()
-            .expect("kernel state")
-            .scopes
-            .get(name)
-            .map(Scope::usage)
     }
 
     /// Revoke the current scope and begin draining its work. Use
