@@ -17,7 +17,7 @@
 # mutation's source or named test also select the corresponding cases.
 [contract.activation]
 requirements = [3, 6, 7, 8, 11]
-paths = ["src/assembly.rs", "src/availability.rs", "src/runtime.rs", "src/runtime/composition*",
+paths = ["src/assembly.rs", "src/availability.rs", "src/runtime*",
          "src/preparation_cancellation.rs", "src/component_batch.rs", "src/registry.rs",
          "tests/assembly*.rs", "tests/extension_contract.rs", "tests/target_overlay.rs",
          "tests/runtime.rs", "tests/behavior_compare.rs", "verification/extensions.rs"]
@@ -140,7 +140,7 @@ suites = ["ctx", "inline_events", "extension_contract"]
 # final admission check must still reject withdrawal during a queued call.
 requirements = [1, 4, 5, 6, 9, 11]
 paths = ["src/scheduling*", "src/task.rs", "src/quota.rs", "src/channel.rs", "src/service*",
-         "src/runtime.rs", "host/src/runtime.rs", "host/src/runtime/profile.rs",
+         "src/runtime*", "host/src/runtime.rs", "host/src/runtime/profile.rs",
          "host/src/runtime/timeouts.rs", "host/src/runtime/control.rs", "sdk/src/ctx.rs",
          "host/tests/commands/policy.rs",
          "native/dylib/src/services/incremental.rs", "native/dylib/src/services/request.rs",
@@ -320,7 +320,7 @@ paths = ["host/src/runtime.rs", "host/src/runtime/receipts*", "host/src/runtime/
          "host/src/runtime/updates.rs", "host/src/runtime/control.rs", "host/src/control.rs",
          "host/tests/commands/receipts.rs", "host/tests/commands/updates.rs", "host/tests/embedding.rs",
          "native/dylib/src/host.rs", "native/dylib/src/services.rs", "native/dylib/tests/services.rs",
-         "src/runtime/reaper.rs", "src/runtime.rs",
+         "src/runtime*",
          "bridge/src/routing/handoff.rs", "bridge/cordis/index.mjs", "bridge/verification/cordis-unload.test.mjs"]
 models = ["RetirementReceipts", "RetirementWake", "CollectorHandoff", "EffectCleanup"]
 proofs = ["receipt: publish an unchanged request",
