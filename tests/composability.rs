@@ -1090,6 +1090,96 @@ fn critical_failure_activates_the_standby_and_rejects_a_stale_health_check() {
 }
 
 #[test]
+fn returning_calls_defer_only_their_own_cleanup_and_never_lose_the_last_wake() {
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    use std::task::{Context, Waker};
+
+    fn fixture() -> (Kernel, Arc<AtomicUsize>) {
+        let mut builder = KernelBuilder::new();
+        let finished = Arc::new(AtomicUsize::new(0));
+        let count = finished.clone();
+        builder
+            .register(Manifest::new("entry").provides::<Entry>(0), move |ctx| {
+                let count = count.clone();
+                ctx.defer(move |_| {
+                    count.fetch_add(1, SeqCst);
+                    Ok(())
+                });
+                ctx.publish::<Entry>(Box::new(()))
+            })
+            .unwrap();
+        (builder.build(), finished)
+    }
+    fn retire(k: &Kernel) -> u32 {
+        k.set_target("app", Target::from_ids(&["entry"])).unwrap();
+        k.service::<Entry>("app")
+            .unwrap()
+            .call(|_, _| {
+                k.set_target("app", Target::default()).unwrap();
+                42
+            })
+            .unwrap()
+    }
+    fn poll<T>(work: impl Future<Output = T>) -> Poll<T> {
+        std::pin::pin!(work).poll(&mut Context::from_waker(Waker::noop()))
+    }
+
+    let (k, done) = fixture();
+    let (other, foreign) = fixture();
+    let request = k.defer_return_cleanup(async {
+        // Nested polls have their own batches. Dropping an unused return
+        // callback must drive cleanup, even inside another host poll.
+        let Poll::Ready((42, inner)) = poll(k.defer_return_cleanup(async { retire(&k) })) else {
+            panic!("nested request did not finish");
+        };
+        assert_eq!(done.load(SeqCst), 0);
+        drop(inner);
+        assert_eq!(done.load(SeqCst), 1);
+        retire(&other);
+        assert_eq!(foreign.load(SeqCst), 1);
+        retire(&k)
+    });
+    let Poll::Ready((42, collect)) = poll(request) else {
+        panic!("request did not finish");
+    };
+    assert_eq!(done.load(SeqCst), 1);
+    assert_eq!(k.scope_usage("app").unwrap().in_flight_calls, 0);
+    assert_eq!(k.scope_usage("app").unwrap().retirements, 1);
+    std::thread::scope(|threads| threads.spawn(collect).join().unwrap());
+    assert_eq!(done.load(SeqCst), 2);
+
+    let mut waiting = Box::pin(k.defer_return_cleanup(async {
+        retire(&k);
+        std::future::pending::<()>().await
+    }));
+    assert!(poll(waiting.as_mut()).is_pending());
+    assert_eq!(done.load(SeqCst), 3);
+    drop(waiting);
+    assert_eq!(done.load(SeqCst), 3);
+
+    let interrupted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _ = poll(k.defer_return_cleanup(async {
+            retire(&k);
+            panic!("stop this poll");
+        }));
+    }));
+    assert!(interrupted.is_err());
+    assert_eq!(done.load(SeqCst), 4);
+    retire(&k);
+    assert_eq!(done.load(SeqCst), 5);
+
+    // A peer may already have reclaimed the revision when the host drains.
+    let Poll::Ready((42, delayed)) = poll(k.defer_return_cleanup(async { retire(&k) })) else {
+        panic!("request did not finish");
+    };
+    assert_eq!(k.collect_retired(Duration::ZERO).cleaned.len(), 1);
+    assert_eq!(done.load(SeqCst), 6);
+    delayed();
+    assert_eq!(done.load(SeqCst), 6);
+    assert_eq!(k.scope_usage("app").unwrap().retirements, 0);
+}
+
+#[test]
 fn last_admission_drives_async_reclamation_and_keeps_failures_observable() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::task::Waker;

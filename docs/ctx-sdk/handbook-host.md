@@ -151,6 +151,8 @@ async unsafe fn open_host(directory: &Path) -> Result<Host> {
 
 `Host::call` 在业务成功后保留原值。若要同时检查回收情况，可改用 `host.call_with_receipt(key, method, input).await?`，返回 `(Value, CallReceipt)`。两种入口采用相同的业务时限和回收流程。已选插件中存在带 `owner` 的子插件时，宿主在调用结束后执行回收。
 
+若最后一个在途调用释放名额并触发旧实例的自动清理，宿主在业务返回的那次轮询中先核对业务时限，再用回收预算执行清理。同步清理超过 5 秒，可能让调用方等待更久并收到 `Pending`。业务本身逾期仍返回 `TimeoutStage::Call`。
+
 `CallReceipt.retirement` 取值为 `UpdateStage`。跳过回收时为 `NotApplicable`，本轮收集正常时为 `Completed`。出现 `Failed`、`Pending` 或 `Unknown` 时，`cleanup_error` 保留收集器观察到的第一个错误，可按类型检查 `HostTimeout`。并发回收时，错误可能来自其他操作。`failed_revision` 记录本轮观察到的宿主作用域内首个回收失败的旧修订号，未取得修订号时为 `None`。可与 `host.explain(None)` 的 `last_reclamation_failure.revision` 对照，再核对隔离记录。不要因为回收异常重放已经成功的调用。
 
 调用和回收同时出错时，`CallCleanupError` 的 `call` 和 `cleanup` 保留两份原因。热更新先检查外层 `PublishedLoadError`，再从错误链读取 `HostTimeout` 的 `stage` 和 `budget`。远端结果未知或传输断开时先核对业务结果。同步执行的原生代码无法被计时器强制中止，需等实际退出才能释放执行资源。

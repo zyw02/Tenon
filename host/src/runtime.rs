@@ -504,19 +504,17 @@ impl Host {
         method: &str,
         input: Value,
     ) -> Result<(Value, CallReceipt)> {
-        let result = self
-            .timeouts
-            .call(|options| {
-                self.contracts
-                    .call_with(&self.kernel, self.scope(), key, method, input, options)
-            })
-            .await;
-        let collected = self.active.values().any(|v| v.owner.is_some());
+        let request = self.timeouts.call(|options| {
+            self.contracts
+                .call_with(&self.kernel, self.scope(), key, method, input, options)
+        });
         let mut failures = Failures::default();
-        if collected {
-            self.collect_into(&mut failures).await;
+        if !self.active.values().any(|v| v.owner.is_some()) {
+            return failures.finish_call(request.await, false);
         }
-        failures.finish_call(result, collected)
+        let (result, ready) = self.kernel.defer_return_cleanup(request).await;
+        self.collect_releasing(&mut failures, ready).await;
+        failures.finish_call(result, true)
     }
 
     // Shutdown and removal also cross the public async boundary. As with
@@ -566,9 +564,16 @@ impl Host {
     }
 
     async fn collect_into(&self, failures: &mut Failures) {
+        self.collect_releasing(failures, || ()).await;
+    }
+
+    async fn collect_releasing(&self, failures: &mut Failures, release: impl FnOnce()) {
         // A cancelled timer may still own the old image until the executor
         // polls it. Wait on the kernel notification, never spin or sleep.
         let work = async {
+            // A synchronous finalizer belongs to this budget, even when
+            // it became ready as the business future returned.
+            release();
             let snapshot = self.kernel.registry(self.scope());
             if let Some(view) = &snapshot {
                 self.kernel.wait_retired_work(view).await?;

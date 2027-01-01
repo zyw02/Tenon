@@ -139,6 +139,8 @@ kernel dev greeter --src sdk/interop/basic/dev.rs --config '{"prefix":"Hello"}'
 
 `host_cleanup.retirement` 的 `failed` 表示已观察到回收失败，`pending` 表示仍有待回收工作或等待到期，`unknown` 表示等待出错，无法确认回收状态。并发调用可能观察到其他操作的清理结果。`failed_revision` 是本轮观察到的宿主作用域内首个回收失败的旧修订号，无法确认时为 `null`。可与 `kernel explain` 的 `last_reclamation_failure.revision` 对照。仅在修订号一致时用这条记录定位插件，再用 `kernel status` 核对隔离状态。请勿因回收告警重发已经成功的业务。历史隔离仍会影响装卸和停机检查。
 
+回收阶段超过等待时限时，即便同步清理在回执发出前刚好结束，也可能收到 `pending`。这时请用 `kernel explain` 查看当前状态。业务本身超时或回执丢失时，先按业务标识核对结果，再决定是否重试。
+
 本机命令开始发送后，如果宿主退出、连接断开或没有返回完整的回执，CLI 会报告 `control command outcome unknown`。它表明操作结果尚未确认。命令行不会自动重发。对 `kernel call` 应按原业务操作 ID 查询结果，对 `kernel retire` 应核对原来的池和激活 ID，其他装卸命令先核对 `kernel status`。连接前就找不到运行中的宿主、宿主明确返回的错误，仍分别报告原来的原因。
 
 ### 准备构建环境

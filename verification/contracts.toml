@@ -318,6 +318,14 @@ models = ["ReferenceGrants", "ReferenceReservations", "RelayReferenceGrants"]
 # historical_quarantine_must_not_erase_an_unrelated_call_result and
 # unmount_keeps_the_business_result_and_reports_new_cleanup_failure_once
 # check actual execution, new cleanup failures and continued isolation.
+# Kernel::defer_return_cleanup queues new automatic sweeps for the same
+# kernel in one poll. A pending or unwinding poll releases its wakes, a
+# settled call releases them under the retirement budget. Assume polls
+# return or unwind, the host collects or drops the callback, and synchronous
+# cleanup terminates. CollectorHandoff checks this edge with one explicit
+# peer. Reject early delivery, lost wakeups and cross-kernel deferral.
+# See unmount_charges_slow_synchronous_cleanup_to_retirement_only and
+# returning_calls_defer_only_their_own_cleanup_and_never_lose_the_last_wake.
 # See collector_reports_later_retirement_pending_at_the_last_receipt,
 # descendant_retirement_and_unregister_errors_survive_one_publication and
 # failed_child_refresh_cannot_revert_an_already_published_service_on_reactivation.
@@ -326,10 +334,12 @@ paths = ["host/src/lib.rs", "host/src/runtime.rs", "host/src/runtime/receipts*",
          "host/src/runtime/updates.rs", "host/src/runtime/control.rs", "host/src/control.rs",
          "host/tests/commands/receipts.rs", "host/tests/commands/updates.rs", "host/tests/embedding.rs",
          "host/tests/commands/explain.rs", "sdk/interop/basic/children.rs",
+         "src/message.rs", "tests/composability.rs",
          "native/dylib/src/host.rs", "native/dylib/src/services.rs", "native/dylib/tests/services.rs",
          "src/runtime/reaper.rs", "src/runtime.rs",
          "bridge/src/routing/handoff.rs", "bridge/cordis/index.mjs", "bridge/verification/cordis-unload.test.mjs"]
 models = ["RetirementReceipts", "RetirementWake", "CollectorHandoff", "EffectCleanup"]
+suites = ["composability"]
 proofs = ["call: reject a completed request after cleanup",
           "call: discard a cleanup error after success",
           "call: replace the original error with a cleanup error",

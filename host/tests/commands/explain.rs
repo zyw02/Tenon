@@ -343,10 +343,8 @@ fn historical_quarantine_must_not_erase_an_unrelated_call_result() {
     app.stop(host, false);
 }
 
-#[test]
-#[ignore = "requires PLUGIN_SDK_HOME from kernel prepare and rustc on PATH"]
-fn unmount_keeps_the_business_result_and_reports_new_cleanup_failure_once() {
-    let app = LocalPlugin::new("call-cleanup");
+fn child_with_cleanup(label: &str, cleanup: &str) -> LocalPlugin {
+    let app = LocalPlugin::new(label);
     app.profile(json!([
         {"id":"parent","name":"parent"},
         {"id":"greeting","name":"leaf","owner":"parent"}
@@ -360,9 +358,16 @@ fn unmount_keeps_the_business_result_and_reports_new_cleanup_failure_once() {
         "leaf",
         &GREETING.replace(
             "ctx.provide(",
-            r#"ctx.defer(|_| Err("private cleanup text".into())); ctx.provide("#,
+            &format!("ctx.defer(|_| {{ {cleanup} }}); ctx.provide("),
         ),
     );
+    app
+}
+
+#[test]
+#[ignore = "requires PLUGIN_SDK_HOME from kernel prepare and rustc on PATH"]
+fn unmount_keeps_the_business_result_and_reports_new_cleanup_failure_once() {
+    let app = child_with_cleanup("call-cleanup", r#"Err("private cleanup text".into())"#);
     let host = app.serve();
     let switch = |enabled| app.run(&["call", "manager", "switch", enabled], true);
     assert_eq!(switch("true"), json!({"result":true}));
@@ -388,4 +393,29 @@ fn unmount_keeps_the_business_result_and_reports_new_cleanup_failure_once() {
         "greeting"
     );
     app.stop(host, false);
+}
+
+#[test]
+#[ignore = "requires PLUGIN_SDK_HOME from kernel prepare and rustc on PATH"]
+fn unmount_charges_slow_synchronous_cleanup_to_retirement_only() {
+    let app = child_with_cleanup(
+        "slow-child-cleanup",
+        "std::thread::sleep(std::time::Duration::from_millis(5250)); Ok(())",
+    );
+    let host = app.serve();
+    let switch = |enabled| app.run(&["call", "manager", "switch", enabled], true);
+    assert_eq!(switch("true"), json!({"result":true}));
+    // The final admission is released in the poll returning the answer.
+    // Its cleanup exceeds the five-second retirement observation budget.
+    assert_eq!(
+        switch("false"),
+        json!({"result":true,"host_cleanup":{"retirement":"pending","failed_revision":null}})
+    );
+    let state = app.run(&["explain", "greeting"], true);
+    assert_eq!(state["plugins"]["greeting"]["state"], "not_mounted");
+    assert_eq!(state["plugins"]["greeting"]["quarantined"], false);
+    assert_eq!(state["resources"]["retirements"], 0);
+    assert_eq!(state["last_reclamation_failure"], Value::Null);
+    assert_eq!(switch("false"), json!({"result":true}));
+    app.stop(host, true);
 }
