@@ -432,6 +432,7 @@ Verus 检查 `join_search` 只允许同一组授权下的重叠冷查共享一�
 | 多个服务共享执行额度 | [JointAdmission](../verification/JointAdmission.tla) 在四个提供方分别有一个队首、两个下游各有一个名额的条件下检查互斥、等待登记、交接计费和顺序。假定持续可用的名额最终交付，获准的调用最终归还名额，检查等待能结束。共 4,637 个状态，检出 5 个违规变体。[公开接口测试](../tests/joint_scheduling.rs)另核对实际唤醒、并发归还、嵌套调用、换版与撤销。模型未覆盖任意规模的锁实现、跨进程联合提交或耗时预测准确率 |
 | 撤回与实例隔离 | 等待记录同时核对队列身份、票号和目标链表。旧连接或已回收的记录不能取消新请求。历史适配层测试 `agent/tests/replica_channel.rs` 通过原版 DSH 工具验证不同挂载共享一个进程，两个保序标识可以同时获得名额，回收时分别卸载 |
 | 多路请求与应答 | [RequestChannel](../verification/RequestChannel.tla) 用两个串行目标、三个独立请求和两个连接名额检查乱序应答、单请求取消、停止前计量和断连。共检查 229 个不同状态，检出 4 个违规变体。模型假定已受理的处理最终结束或连接关闭，不覆盖任意插件代码和传输实现 |
+| 跨进程取消通知 | [Node 代理](../adapter/interop/node/proxy.mjs)发送 `signalAbort` 时使用独立的 10 秒时限。只要工作进程、授权和连接仍有效，触发取消的请求先结束也不会使通知因父请求失效而被拒绝。[端点测试](../adapter/interop/node/test/interop.test.mjs)与 [DSH HTTP 联调](../adapter/ecosystems/dsh/tests/web-fetch-http.rs)提供运行时证据。该范围不保证断连后送达。 |
 | 跨生态并发 | [有界队列](../tests/transport.rs)检查字节和条数上限、撤回与轮转。历史测试分别检查准入（`agent/src/adapter/channel_tests.rs`）、取消后名额回收和断连（`agent/src/adapter/process_tests.rs`），以及并发时的跨生态回调归属（`agent/tests/channel_composition.rs`） |
 | 清理交接 | [CollectorHandoff](../verification/CollectorHandoff.tla) 检查一个自动清理方与一个显式回收方。完成登记移除后再通知等待方。清理中断时归还原任务。共检查 27 个不同状态，检出 3 个违规变体 |
 | 运行时接线 | [公开接口测试](../tests/scheduling.rs)覆盖后注册插件自动受限、同一作用域按调用插件轮转、预算合并、别名和继承授权、一次性监听、被取消的 Future、扩缩回滚、阻塞任务、回执和热替换。[回收竞争测试](../tests/composability.rs)检查等待预算与唯一清理权。另用反例分别移除来源区分、跳过激活时绑定、忽略产品上限，要求对应测试失败 |

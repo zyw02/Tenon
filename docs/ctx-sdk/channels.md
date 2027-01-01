@@ -82,7 +82,7 @@ pub fn apply(ctx: &mut Ctx<'_, Setup>) -> StartResult {
 
 `adaptiveAdmission` 是宿主选项，与 `scheduling` 同级。默认值为 `false`。启用时必须提供预算并使用单副本范围。可重入的异步单实例从 CPU 并行度起步，始终遵守插件声明和 `maxInFlight` 中较低的上限。串行声明仍只给一个名额。内置宿主可对 `ChannelLimits` 调用 `with_adaptive_admission()?`，再通过 `service_channel` 设置预算。更改预算后重启宿主。
 
-用 `kernel inspect ID --json` 查看[当前预算和待应用的差异](handbook-runtime.md#确认运行中的预算)。`maxInFlight` 是显式上限。自适应启动窗口取决于可见 CPU、插件声明和预算，首个响应之前已有可能扩容。
+用 `kernel inspect ID --json` 查看[当前预算和待应用的差异](developer.html#handbook-runtime--确认运行中的预算)。`maxInFlight` 是显式上限。自适应启动窗口取决于可见 CPU、插件声明和预算，首个响应之前已有可能扩容。
 
 旧版宿主会拒绝包含 `adaptiveAdmission` 的配置，即使值为 `false`。升级时先更新宿主，再添加该字段。回滚到旧版前删除该字段，保留 `scheduling` 会恢复固定额度。
 
