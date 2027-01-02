@@ -1,7 +1,7 @@
 //! Shared two-process host for directly registered external tools.
 //!
-//! A owns the original plugin and its execute callbacks. B keeps the complete
-//! native sdk-minimal application. The Kernel owns registration and withdrawal
+//! A owns the original plugin and its execute callbacks. B keeps the selected
+//! official DSH application. The Kernel owns registration and withdrawal
 //! of the translated tool in B; no direct A-to-B socket or model loop exists.
 
 use std::{
@@ -29,7 +29,10 @@ use crate::{
         ContractDescriptor, DirectToolRegistration, DirectToolRegistrationService,
         STANDIN_COMPONENT, WORKER_MOUNT_CONTRACT,
     },
-    host::{DEFAULT_CALL_TIMEOUT, DEFAULT_SCOPE, DshResult, WorkerSnapshot, ensure_mounted},
+    host::{
+        DEFAULT_CALL_TIMEOUT, DEFAULT_SCOPE, DshResult, WorkerSnapshot, ensure_mounted,
+        web_agent_test_contract,
+    },
     tool_fs::{
         WORKER_DESCRIBE_METHOD, WORKER_MOUNT_METHOD, WORKER_UNMOUNT_METHOD,
         worker_lifecycle_contract,
@@ -78,15 +81,6 @@ impl DirectToolStandin {
             })
             .await
     }
-
-    async fn restore(&self, description: Value) -> Result<Value> {
-        Ok(self
-            .call(
-                "register",
-                json!({ "description": description, "restore": true }),
-            )
-            .await?)
-    }
 }
 
 impl DirectToolRegistration for DirectToolStandin {
@@ -96,9 +90,22 @@ impl DirectToolRegistration for DirectToolStandin {
             .await?)
     }
 
+    async fn unconfigure(&self) -> Result<Value> {
+        Ok(self.call("unconfigure", json!({})).await?)
+    }
+
     async fn register(&self, description: Value) -> Result<Value> {
         Ok(self
             .call("register", json!({ "description": description }))
+            .await?)
+    }
+
+    async fn restore(&self, description: Value) -> Result<Value> {
+        Ok(self
+            .call(
+                "register",
+                json!({ "description": description, "restore": true }),
+            )
             .await?)
     }
 
@@ -113,14 +120,18 @@ impl DirectToolRegistration for DirectToolStandin {
     }
 }
 
-struct DirectToolInvoker {
+/// Backend-independent control plane for direct external registrations.
+///
+/// Callers see only the Kernel service. The current provider translates the
+/// descriptors into Node DSH registrations; a future Rust provider can occupy
+/// the same seam without changing the plugin worker or this catalog logic.
+#[derive(Clone)]
+struct DirectToolControl {
     kernel: Arc<Kernel>,
     scope: String,
-    descriptor: &'static ContractDescriptor,
-    catalog: RegistrationCatalog,
 }
 
-impl DirectToolInvoker {
+impl DirectToolControl {
     fn service(
         &self,
     ) -> unified_adapter_interop::Result<kernel::ServiceHandle<DirectToolRegistrationService>> {
@@ -133,6 +144,63 @@ impl DirectToolInvoker {
                 )
             })
     }
+
+    async fn configure(&self, description: Value) -> unified_adapter_interop::Result<Value> {
+        let service = self.service()?;
+        DirectToolRegistrationService::bind(&service)
+            .configure(description)
+            .await
+            .map_err(registration_error)
+    }
+
+    async fn unconfigure(&self) -> unified_adapter_interop::Result<Value> {
+        let service = self.service()?;
+        DirectToolRegistrationService::bind(&service)
+            .unconfigure()
+            .await
+            .map_err(registration_error)
+    }
+
+    async fn register(&self, description: Value) -> unified_adapter_interop::Result<Value> {
+        let service = self.service()?;
+        DirectToolRegistrationService::bind(&service)
+            .register(description)
+            .await
+            .map_err(registration_error)
+    }
+
+    async fn unregister(&self, name: String) -> unified_adapter_interop::Result<Value> {
+        let service = self.service()?;
+        DirectToolRegistrationService::bind(&service)
+            .unregister(name)
+            .await
+            .map_err(registration_error)
+    }
+
+    async fn continue_hook(
+        &self,
+        token: String,
+        event: Value,
+    ) -> unified_adapter_interop::Result<Value> {
+        let service = self.service()?;
+        DirectToolRegistrationService::bind(&service)
+            .continue_hook(token, event)
+            .await
+            .map_err(registration_error)
+    }
+}
+
+fn registration_error(error: ComponentError) -> InteropError {
+    match error.downcast::<InteropError>() {
+        Ok(error) => *error,
+        Err(error) => InteropError::new("internal", error.to_string()),
+    }
+}
+
+struct DirectToolInvoker {
+    control: DirectToolControl,
+    descriptor: &'static ContractDescriptor,
+    catalog: RegistrationCatalog,
 }
 
 impl ContractInvoker for DirectToolInvoker {
@@ -152,34 +220,22 @@ impl ContractInvoker for DirectToolInvoker {
                 ));
             }
             Ok((
-                self.kernel.clone(),
-                self.scope.clone(),
+                self.control.clone(),
                 self.catalog.clone(),
                 call.method,
                 call.payload,
             ))
         })();
         Box::pin(async move {
-            let (kernel, scope, catalog, method, payload) = result?;
-            let invoker = DirectToolInvoker {
-                kernel,
-                scope,
-                descriptor,
-                catalog,
-            };
-            let service = invoker.service()?;
-            let bind = DirectToolRegistrationService::bind(&service);
-            let map_error = |error: ComponentError| match error.downcast::<InteropError>() {
-                Ok(error) => *error,
-                Err(error) => InteropError::new("internal", error.to_string()),
-            };
+            let (control, catalog, method, payload) = result?;
             match method.as_str() {
                 "configure" => {
                     let description = payload.get("description").cloned().ok_or_else(|| {
                         InteropError::new("invalid_request", "configure requires a description")
                     })?;
-                    bind.configure(description).await.map_err(map_error)
+                    control.configure(description).await
                 }
+                "unconfigure" => control.unconfigure().await,
                 "register" => {
                     let description = payload.get("description").cloned().ok_or_else(|| {
                         InteropError::new("invalid_request", "register requires a description")
@@ -194,12 +250,11 @@ impl ContractInvoker for DirectToolInvoker {
                             )
                         })?
                         .to_owned();
-                    let mut catalog = invoker.catalog.lock().await;
+                    let mut catalog = catalog.lock().await;
                     let previous = catalog.insert(name.clone(), description.clone());
-                    match bind.register(description.clone()).await {
+                    match control.register(description.clone()).await {
                         Ok(value) => Ok(value),
                         Err(error) => {
-                            let error = map_error(error);
                             if !error.started() {
                                 if let Some(previous) = previous {
                                     catalog.insert(name, previous);
@@ -215,8 +270,8 @@ impl ContractInvoker for DirectToolInvoker {
                     let name = payload.get("name").and_then(Value::as_str).ok_or_else(|| {
                         InteropError::new("invalid_request", "unregister requires a name")
                     })?;
-                    let mut catalog = invoker.catalog.lock().await;
-                    let value = bind.unregister(name.into()).await.map_err(map_error)?;
+                    let mut catalog = catalog.lock().await;
+                    let value = control.unregister(name.into()).await?;
                     catalog.remove(name);
                     Ok(value)
                 }
@@ -230,9 +285,7 @@ impl ContractInvoker for DirectToolInvoker {
                     let event = payload.get("event").cloned().ok_or_else(|| {
                         InteropError::new("invalid_request", "continue requires an event")
                     })?;
-                    bind.continue_hook(token.into(), event)
-                        .await
-                        .map_err(map_error)
+                    control.continue_hook(token.into(), event).await
                 }
                 _ => Err(InteropError::new(
                     "unsupported",
@@ -297,10 +350,13 @@ fn register_binding(
                 // Arm idempotent rollback before the external side effect. If
                 // restoration fails, already-restored tools are withdrawn.
                 let cleanup = standin.clone();
-                ctx.defer_async(move |_| {
+                ctx.defer_async(move |ctx| {
                     let standin = cleanup.clone();
                     Box::pin(async move {
-                        if let Err(error) = standin.unregister(name).await {
+                        let service = ctx
+                            .get(DirectToolRegistrationService)?
+                            .ok_or("direct tool registration is not assembled")?;
+                        if let Err(error) = service.unregister(name).await {
                             match error.downcast::<InteropError>() {
                                 Ok(error) => {
                                     if !revoked(&error) || !standin.provider_stopped().await {
@@ -313,7 +369,10 @@ fn register_binding(
                         Ok(())
                     })
                 });
-                let _ = standin.restore(description).await?;
+                let service = ctx
+                    .get(DirectToolRegistrationService)?
+                    .ok_or("direct tool registration is not assembled")?;
+                let _ = service.restore(description).await?;
             }
             Ok(())
         })
@@ -381,13 +440,16 @@ impl WorkerRevocationListener for DirectToolRevocationListener {
     }
 }
 
-/// Owns one direct-tool plugin process, one full sdk-minimal process, and the
-/// Kernel registration that joins them.
+/// Owns one direct-tool plugin process, one official DSH provider process, and
+/// the Kernel registration that joins them.
 pub struct DirectToolHost {
     interop: Arc<Interop>,
     kernel: Arc<Kernel>,
     scope: String,
     plugin: WorkerHandle,
+    // Node deployment bootstrap and post-Kernel-withdrawal native draining.
+    // Plugin-facing registration and Kernel-managed restoration use the
+    // backend-independent DirectToolControl service seam instead.
     standin: DirectToolStandin,
     provider: Arc<ProviderShared>,
     registration: &'static ContractDescriptor,
@@ -454,6 +516,11 @@ impl DirectToolHost {
                 vec![Method::new("describe", false)],
             ),
         )?;
+        interop.bind_remote(
+            provider_id.clone(),
+            provider_id.clone(),
+            web_agent_test_contract(),
+        )?;
         let catalog = RegistrationCatalog::default();
         let standin = DirectToolStandin {
             interop: interop.clone(),
@@ -465,13 +532,16 @@ impl DirectToolHost {
         register_standin(&mut builder, standin.clone())?;
         register_binding(&mut builder, standin.clone(), catalog.clone())?;
         let kernel = Arc::new(builder.build());
+        let control = DirectToolControl {
+            kernel: kernel.clone(),
+            scope: scope.clone(),
+        };
         interop.bind(
             plugin_id,
             provider_id,
             crate::standin::interop_contract(registration),
             Arc::new(DirectToolInvoker {
-                kernel: kernel.clone(),
-                scope: scope.clone(),
+                control: control.clone(),
                 descriptor: registration,
                 catalog: catalog.clone(),
             }),
@@ -499,7 +569,7 @@ impl DirectToolHost {
             )
             .await?;
         if has_hook_description(&registration_payload) {
-            standin.configure(registration_payload.clone()).await?;
+            control.configure(registration_payload.clone()).await?;
         }
         let provider_id = provider.id().to_owned();
         let provider_shared = Arc::new(ProviderShared {
@@ -655,7 +725,30 @@ impl DirectToolHost {
         Ok(())
     }
 
-    /// Withdraw the native B registration first, then dispose A's plugin.
+    async fn unconfigure_hooks(&self) -> DshResult<()> {
+        if !has_hook_description(&self.registration_payload)
+            || !self
+                .registration
+                .methods
+                .iter()
+                .any(|method| method.name == "unconfigure")
+        {
+            return Ok(());
+        }
+        if let Err(error) = self.standin.unconfigure().await {
+            match error.downcast::<InteropError>() {
+                Ok(error) => {
+                    if !revoked(&error) || !self.standin.provider_stopped().await {
+                        return Err(Box::new(error));
+                    }
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(())
+    }
+
+    /// Withdraw native B hooks/registrations first, then dispose A's plugin.
     pub async fn unmount_plugin(&mut self) -> DshResult<()> {
         if !self.plugin_mounted {
             return Ok(());
@@ -666,6 +759,7 @@ impl DirectToolHost {
             .await?;
         ensure_mounted(&report)?;
         self.withdraw_catalog().await?;
+        self.unconfigure_hooks().await?;
         self.plugin
             .call(
                 WORKER_MOUNT_CONTRACT,
@@ -738,7 +832,14 @@ impl DirectToolHost {
         let next = self.interop.restart(provider.handle.id()).await?;
         let snapshot = WorkerSnapshot::from(&next);
         provider.handle = next;
+        // Once spawn succeeds, the new process must remain stoppable even if
+        // hook configuration or target assembly fails below. `mounted` tracks
+        // that live provider responsibility, not merely completed activation.
+        provider.mounted = true;
         if has_hook_description(&self.registration_payload) {
+            // Bootstrap the newly spawned Node backend before its Kernel
+            // provider is mounted. This is deployment setup, not the
+            // plugin-facing registration control path.
             self.standin
                 .configure(self.registration_payload.clone())
                 .await?;
@@ -751,7 +852,6 @@ impl DirectToolHost {
             )
             .await?;
         ensure_mounted(&report)?;
-        provider.mounted = true;
         Ok(snapshot)
     }
 
@@ -779,6 +879,11 @@ impl DirectToolHost {
             Err(error) => Some(Box::new(error) as ComponentError),
         };
         if let Err(error) = self.withdraw_catalog().await
+            && failure.is_none()
+        {
+            failure = Some(error);
+        }
+        if let Err(error) = self.unconfigure_hooks().await
             && failure.is_none()
         {
             failure = Some(error);
@@ -820,6 +925,72 @@ impl DirectToolHost {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::contracts::MethodDescriptor;
+
+    const TEST_BACKEND_COMPONENT: &str = "adapter.dsh.direct-tool.test-backend";
+    const TEST_REGISTRATION_METHODS: &[MethodDescriptor] = &[
+        MethodDescriptor {
+            name: "register",
+            sync: false,
+        },
+        MethodDescriptor {
+            name: "unregister",
+            sync: false,
+        },
+    ];
+    const TEST_REGISTRATION: ContractDescriptor = ContractDescriptor {
+        service: "test.directTool",
+        version: 1,
+        methods: TEST_REGISTRATION_METHODS,
+    };
+
+    #[derive(Clone, Default)]
+    struct MemoryRegistrationBackend {
+        tools: Arc<Mutex<BTreeMap<String, Value>>>,
+        restored: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl MemoryRegistrationBackend {
+        async fn install(&self, description: Value, restore: bool) -> Result<Value> {
+            let name = description
+                .pointer("/tools/0/name")
+                .and_then(Value::as_str)
+                .ok_or("missing test tool name")?
+                .to_owned();
+            self.tools.lock().await.insert(name.clone(), description);
+            if restore {
+                self.restored.lock().await.push(name.clone());
+            }
+            Ok(json!({ "name": name }))
+        }
+    }
+
+    impl DirectToolRegistration for MemoryRegistrationBackend {
+        async fn configure(&self, _description: Value) -> Result<Value> {
+            Ok(Value::Null)
+        }
+
+        async fn unconfigure(&self) -> Result<Value> {
+            Ok(Value::Null)
+        }
+
+        async fn register(&self, description: Value) -> Result<Value> {
+            self.install(description, false).await
+        }
+
+        async fn restore(&self, description: Value) -> Result<Value> {
+            self.install(description, true).await
+        }
+
+        async fn unregister(&self, name: String) -> Result<Value> {
+            self.tools.lock().await.remove(&name);
+            Ok(json!({ "name": name, "registered": false }))
+        }
+
+        async fn continue_hook(&self, _token: String, event: Value) -> Result<Value> {
+            Ok(event)
+        }
+    }
 
     #[test]
     fn revoked_cleanup_is_limited_to_dead_provider_outcomes() {
@@ -830,5 +1001,77 @@ mod tests {
         assert!(revoked(&InteropError::new("binding_retired", "old")));
         assert!(revoked(&InteropError::new("outcome_unknown", "unknown")));
         assert!(!revoked(&InteropError::new("internal", "cleanup failed")));
+    }
+
+    #[tokio::test]
+    async fn control_plane_accepts_a_non_node_registration_backend() -> DshResult<()> {
+        let backend = MemoryRegistrationBackend::default();
+        let mut builder = host::builder();
+        let manifest =
+            Manifest::new(TEST_BACKEND_COMPONENT).provide::<DirectToolRegistrationService>(0);
+        host::register(&mut builder, manifest, {
+            let backend = backend.clone();
+            move |ctx| ctx.provide::<DirectToolRegistrationService>(backend.clone())
+        })?;
+        let kernel = Arc::new(builder.build());
+        let scope = "direct-tool-control-test".to_owned();
+        let report = kernel
+            .set_target_async(&scope, Target::from_ids(&[TEST_BACKEND_COMPONENT]))
+            .await?;
+        ensure_mounted(&report)?;
+
+        let control = DirectToolControl {
+            kernel: kernel.clone(),
+            scope: scope.clone(),
+        };
+        let catalog = RegistrationCatalog::default();
+        let invoker = DirectToolInvoker {
+            control: control.clone(),
+            descriptor: &TEST_REGISTRATION,
+            catalog: catalog.clone(),
+        };
+        let description = json!({
+            "tools": [{
+                "name": "memory_tool",
+                "description": "proves the backend seam without implementing Rust DSH",
+                "parameters": { "type": "object" }
+            }]
+        });
+        let call = |method: &str, payload: Value| RoutedCall {
+            consumer: "original-plugin".into(),
+            provider: "memory-backend".into(),
+            contract: crate::standin::interop_contract(&TEST_REGISTRATION),
+            method: method.into(),
+            payload,
+            parent: None,
+            deadline: None,
+        };
+
+        invoker
+            .call(call(
+                "register",
+                json!({ "description": description.clone() }),
+            ))
+            .await?;
+        assert!(catalog.lock().await.contains_key("memory_tool"));
+        assert!(backend.tools.lock().await.contains_key("memory_tool"));
+
+        let service = control.service()?;
+        DirectToolRegistrationService::bind(&service)
+            .restore(description)
+            .await
+            .map_err(registration_error)?;
+        assert_eq!(backend.restored.lock().await.as_slice(), &["memory_tool"]);
+
+        invoker
+            .call(call("unregister", json!({ "name": "memory_tool" })))
+            .await?;
+        assert!(catalog.lock().await.is_empty());
+        assert!(backend.tools.lock().await.is_empty());
+
+        let report = kernel.set_target_async(&scope, Target::default()).await?;
+        ensure_mounted(&report)?;
+        kernel.collect_retired_async().await;
+        Ok(())
     }
 }

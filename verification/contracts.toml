@@ -487,6 +487,19 @@ paths = ["host/*", "sdk/*", "examples/*", "docs/ctx-sdk/*", "tools/check_dylib.p
 # cancellation RPC. The Node "owner abort notifications" test rejects an
 # inherited parent or deadline. The DSH web-fetch-http cancellation test
 # requires WEB_ABORTED and a real disconnect for native and split providers.
+# External OpenClaw hook lifecycle (hooks.mjs configure/rollback/close):
+# hook admission rejects reconfiguration while configured, failed hook
+# registrations roll back earlier listeners, rollback retains disposers whose
+# removal failed so close() retries them, and reconfiguration stays blocked
+# until rollback converges. Requirements: side-effect withdrawal and
+# repeated-assembly behavior (9), inherited-grant boundary (4), listener
+# ordering by activation history (6). Callers: the OpenClaw worker (A) with
+# external plugin trees via AIOS_OPENCLAW_PLUGIN_ROOT. Environment assumptions:
+# the external plugin tree must be present for the external-tree suites
+# (plugin-admission, second-pass-admission, sessionKey-dispatch,
+# web-correlation, otaf-skills-auth); expected failure criteria: duplicate
+# configure rejection, rollback AggregateError with retained disposers, close
+# retry removing every remaining listener (model-fault-guard, otaf-channel).
 [contract.adapter]
 requirements = [1, 2, 4, 5, 7, 9]
 paths = ["adapter/*", "verification/adapter-env/*"]

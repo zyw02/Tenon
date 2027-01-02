@@ -1,6 +1,7 @@
 import { existsSync, unlinkSync } from 'node:fs';
 import { connectEndpoint } from '../../../interop/node/endpoint.mjs';
 import { createValueCodec } from '../../../interop/node/proxy.mjs';
+import { createOpenClawHookBridge } from './hooks.mjs';
 
 export const name = 'unified-adapter-openclaw-direct-tool';
 export const inject = ['tools'];
@@ -8,6 +9,14 @@ export const inject = ['tools'];
 function invalidRequest(message) {
   return Object.assign(new Error(message), {
     code: 'invalid_request',
+    stage: 'admission',
+    started: false,
+  });
+}
+
+function unavailable(message) {
+  return Object.assign(new Error(message), {
+    code: 'dependency_unavailable',
     stage: 'admission',
     started: false,
   });
@@ -27,49 +36,90 @@ function connectionConfig(config) {
   };
 }
 
-/** Translate one concrete OpenClaw SDK registration into a native DSH tool. */
-export async function apply(ctx, config = {}) {
-  const connection = connectionConfig(config);
+const NATIVE_DEPENDENCIES = Object.freeze(['tools']);
+
+/**
+ * Build the OpenClaw direct-tool handlers without creating a transport.
+ * Callers attach the one endpoint that serves these handlers; every handler
+ * rejects calls until that endpoint is ready.
+ */
+export function createOpenClawDirectTool(ctx) {
   let endpoint;
   let codec;
   let closed = false;
   const registered = new Map();
   const calls = new Map();
+  const hooks = createOpenClawHookBridge(ctx);
+
+  function requireEndpoint() {
+    if (endpoint === undefined) {
+      throw unavailable('openclaw direct-tool endpoint is not ready');
+    }
+    return endpoint;
+  }
 
   function valueCodec() {
-    return codec ??= createValueCodec(endpoint, { cleanupSignals: true });
+    requireEndpoint();
+    return codec;
   }
 
   async function disposeAll() {
     closed = true;
-    let failure;
+    const failures = [];
+    try {
+      await hooks.close();
+    } catch (error) {
+      failures.push(error);
+    }
     for (const [name, entry] of [...registered].reverse()) {
       try {
         entry.disposer();
         registered.delete(name);
       } catch (error) {
-        failure ??= error;
+        failures.push(error);
       }
     }
-    if (failure) throw failure;
+    if (failures.length > 0) {
+      throw new AggregateError(failures, 'OpenClaw direct-tool cleanup failed');
+    }
   }
 
-  ctx.effect(() => () => disposeAll(), 'unified-adapter-openclaw-direct-tool.cleanup');
-
-  const handlers = {
-    'adapter.dsh.standin.describe': () => ({
-      pid: process.pid,
-      nativeDependencies: inject.slice(),
-      references: codec?.referenceStats() ?? { localSignals: 0, remoteSignals: 0 },
-      tools: [...registered.values()].map(entry => ({
-        name: entry.definition.name,
-        description: entry.definition.description,
-        parameters: entry.definition.parameters,
-        registrationOrigin: entry.registrationOrigin,
-      })),
-      calls: Object.fromEntries(calls),
-    }),
-    'openclaw.directTool.register': payload => {
+  const handlers = new Map([
+    ['adapter.dsh.standin.describe', () => {
+      requireEndpoint();
+      return {
+        pid: process.pid,
+        nativeDependencies: [...NATIVE_DEPENDENCIES],
+        references: codec.referenceStats(),
+        tools: [...registered.values()].map(entry => ({
+          name: entry.definition.name,
+          description: entry.definition.description,
+          parameters: entry.definition.parameters,
+          registrationOrigin: entry.registrationOrigin,
+        })),
+        calls: Object.fromEntries(calls),
+        hooks: hooks.describe(),
+      };
+    }],
+    ['openclaw.directTool.configure', payload => {
+      if (closed) throw invalidRequest('standin is shutting down');
+      const failureFile = process.env.AIOS_OPENCLAW_TEST_CONFIGURE_FAIL_ONCE;
+      if (failureFile && existsSync(failureFile)) {
+        unlinkSync(failureFile);
+        throw Object.assign(new Error('injected OpenClaw configure failure'), {
+          code: 'dependency_unavailable',
+          stage: 'admission',
+          started: false,
+        });
+      }
+      hooks.configure(valueCodec().decode(payload?.description));
+      return { configured: true };
+    }],
+    ['openclaw.directTool.unconfigure', async () => {
+      await hooks.close();
+      return { configured: false };
+    }],
+    ['openclaw.directTool.register', payload => {
       if (closed) throw invalidRequest('standin is shutting down');
       const description = valueCodec().decode(payload?.description);
       if (!description || !Array.isArray(description.tools) || description.tools.length !== 1) {
@@ -90,12 +140,19 @@ export async function apply(ctx, config = {}) {
             type: 'object',
             properties: {
               text: { type: 'string' },
-              details: { type: 'object', additionalProperties: true },
+              details: {
+                oneOf: [
+                  { type: 'object', additionalProperties: true },
+                  { type: 'null' },
+                ],
+              },
             },
             required: ['text', 'details'],
             additionalProperties: false,
           },
           render: (_args, value) => [{ type: 'text', text: value.text }],
+          // Null means the original OpenClaw result omitted details; no
+          // synthetic empty detail object is attributed to the plugin.
           presentationMeta: (_args, value) => ({ openclaw: { details: value.details } }),
         },
         execute: async (args, exec) => {
@@ -105,11 +162,12 @@ export async function apply(ctx, config = {}) {
             ?.filter(block => block?.type === 'text')
             .map(block => block.text)
             .join('\n');
-          if (typeof text !== 'string' || !result.details
-            || typeof result.details !== 'object' || Array.isArray(result.details)) {
+          const details = result?.details === undefined ? null : result.details;
+          if (typeof text !== 'string' || (details !== null
+            && (typeof details !== 'object' || Array.isArray(details)))) {
             throw new TypeError('OpenClaw returned an invalid content/details result');
           }
-          return { text, details: result.details };
+          return { text, details };
         },
       };
       const disposer = ctx.tools.register(definition);
@@ -128,8 +186,9 @@ export async function apply(ctx, config = {}) {
         });
       }
       return { name: tool.name };
-    },
-    'openclaw.directTool.unregister': async payload => {
+    }],
+    ['openclaw.directTool.unregister', async payload => {
+      requireEndpoint();
       const name = payload?.name;
       if (typeof name !== 'string' || name.length === 0) {
         throw invalidRequest('OpenClaw unregister requires a tool name');
@@ -139,19 +198,40 @@ export async function apply(ctx, config = {}) {
       const dropFile = process.env.AIOS_DIRECT_TOOL_TEST_DROP_BEFORE_UNREGISTER;
       if (dropFile && existsSync(dropFile)) {
         unlinkSync(dropFile);
-        await endpoint.close();
+        await requireEndpoint().close();
         return { name, registered: true };
       }
       entry.disposer();
       registered.delete(name);
       return { name, registered: false };
-    },
-  };
+    }],
+  ]);
 
-  endpoint = await connectEndpoint({
-    ...connection,
+  return {
     handlers,
+    attachEndpoint(nextEndpoint) {
+      if (nextEndpoint === undefined || nextEndpoint === null) {
+        throw new TypeError('openclaw direct-tool endpoint is required');
+      }
+      if (endpoint !== undefined) {
+        throw new Error('openclaw direct-tool endpoint is already attached');
+      }
+      endpoint = nextEndpoint;
+      codec = createValueCodec(endpoint, { cleanupSignals: true });
+    },
+    disposeAll,
+  };
+}
+
+/** Translate one concrete OpenClaw SDK registration into a native DSH tool. */
+export async function apply(ctx, config = {}) {
+  const connection = connectionConfig(config);
+  const directTool = createOpenClawDirectTool(ctx);
+  ctx.effect(() => () => directTool.disposeAll(), 'unified-adapter-openclaw-direct-tool.cleanup');
+  const endpoint = await connectEndpoint({
+    ...connection,
+    handlers: directTool.handlers,
     onClose: config.onClose,
   });
-  codec = createValueCodec(endpoint, { cleanupSignals: true });
+  directTool.attachEndpoint(endpoint);
 }

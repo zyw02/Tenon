@@ -85,8 +85,13 @@ not present in the consumer's binding is rejected before execution.
 
 Direct external-tool pilots use separate `openclaw.directTool` and
 `claudeCode.mod.directTool` contracts. OpenClaw exposes synchronous `register`
-plus asynchronous internal `unregister`; Claude exposes asynchronous
-`configure`, `register`, `unregister`, and `continue`. A owns the original
+plus asynchronous `configure`, `unconfigure`, and `unregister`; Claude exposes
+asynchronous `configure`, `register`, `unregister`, and `continue`. OpenClaw
+`configure` installs only the declared Hook mappings (message/prompt/tool,
+subagent, Session/turn observers); `unconfigure` removes those native listeners
+and drains pending observers before A releases their callback references. A
+configuration failure rolls back any listeners installed by that attempt. A
+owns the original
 execute/Hook callbacks and is the registration consumer, so only its
 current-epoch tags can be granted to B. B translates registrations into its own
 DSH `ToolDefinition` and native event listeners; Rust never invokes the plugin
