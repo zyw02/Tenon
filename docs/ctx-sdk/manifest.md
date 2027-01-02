@@ -199,6 +199,7 @@ Rust 插件源码可以省略 `scheduling`。当 SDK 能识别全部接收契约
 |---|---|
 | maxInFlight | 整个实例池同时处理的请求上限。排空中的调用继续占用额度 |
 | queueCapacity、queueBytes | 接收端等待缓冲区的条数和载荷字节上限。两者同时为零时由调用方等待发送，否则必须同时为正 |
+| senderCapacity、senderBytes | 独立可选的非负整数。缓冲区外等待发送和等待共享配额的合计条数、载荷字节上限。省略表示该维度没有额外限制，超限返回 queue_full |
 | timeoutMs | 等待和执行共用的时限，单位为毫秒，不能延长上游时限 |
 | replicas.min、replicas.max | 最少和最多处理副本数，均为正整数，min 不超过 max。singleton 要求两者均为 1 |
 | scaling、policy | fixed 使用固定数量，min 与 max 相等。adaptive 采用宿主策略。custom 要求 policy 指定授权的策略插件，其他方式禁止填写 policy |

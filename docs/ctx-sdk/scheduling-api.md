@@ -99,17 +99,19 @@ Rust 插件需要将多项工作一并取消或等待时，可以调用 `ctx.tas
 
 ### 4.1 服务并发与扩缩
 
-产品在目标 provider 的 `scheduling` 配置中指定预算。提供该对象时，前七项必填，最后一项由扩缩策略决定。
+产品在目标 provider 的 `scheduling` 配置中指定预算。提供该对象时，前七项必填。发送等待预算按需设置，`policy` 由扩缩策略决定。
 
 | 字段路径 | 类型或取值 | 含义与约束 |
 |---|---|---|
 | `scheduling.maxInFlight` | 正整数 | 同一实例池全部副本的总并发上限，包括正在排空的调用 |
-| `scheduling.queueCapacity` | 非负整数 | 最多允许多少个请求等待，不包含已取得执行名额的请求 |
-| `scheduling.queueBytes` | 非负整数，字节 | 等待请求的载荷字节总上限。与 queueCapacity 同时为零表示禁止排队，否则两者均须为正 |
+| `scheduling.queueCapacity` | 非负整数 | 接收端可缓冲的请求数上限 |
+| `scheduling.queueBytes` | 非负整数，字节 | 接收端已缓冲请求的计费载荷字节上限。与 queueCapacity 同时为零表示不缓冲，否则两者均须为正 |
 | `scheduling.timeoutMs` | 正整数，毫秒 | 从提交开始计算，包含排队和执行。与上游截止时间取较早者 |
 | `scheduling.replicas.min` | 正整数 | 允许保留的最少处理副本数 |
 | `scheduling.replicas.max` | 正整数 | 允许创建的最多处理副本数，不得小于 min |
 | `scheduling.scaling` | `"fixed"`、`"adaptive"`、`"custom"` | 固定数量、使用宿主策略或使用经授权的策略插件。fixed 要求 min 与 max 相等 |
+| `scheduling.senderCapacity` | 可选非负整数 | 同一个池中等待发送和等待共享配额的合计数量上限，零表示禁止缓冲区外等待 |
+| `scheduling.senderBytes` | 可选非负整数，字节 | 上述等待的计费载荷合计上限，零只允许零字节等待。省略的维度不施加额外限制 |
 | `scheduling.policy` | 策略插件标识 | 仅 custom 时必须填写，其他方式禁止填写 |
 
 `singleton` 要求 `min = max = 1`。`keyed` 要求宿主能校验保序标识。S3 配置中的整数最大值为 4,294,967,295。`policy` 长度为 1 至 128，以英文字母或数字开头，其余字符可使用英文字母、数字、点、下划线和连字符。
@@ -207,6 +209,7 @@ Rust 服务可按需实现 `AsyncTool`。自定义异步 Hook 通过 `HookProvid
 | 宿主接口 | 返回值 | 作用 |
 |---|---|---|
 | `ChannelLimits::new(max_in_flight, queue)` | `Self` | 创建产品给单个 provider 的执行上限和等待预算 |
+| `ChannelLimits::with_sender_limits(capacity, bytes)` | `Self` | 两个参数均为 `Option<usize>`。设置缓冲区外等待的数量、字节上限 |
 | `ChannelLimits::with_timeout(duration)` | `Self` | 收紧通道的等待和执行时限 |
 | `KernelBuilder::default_service_channel(limits)` | `&mut Self` | 为没有专用规则的 provider 设置默认通道，覆盖后续动态登记 |
 | `KernelBuilder::service_channel(provider, limits)` | `&mut Self` | 为指定 provider 单独配置通道。不同插件可有不同额度 |
@@ -224,10 +227,11 @@ Rust 服务可按需实现 `AsyncTool`。自定义异步 Hook 通过 `HookProvid
 | `ServiceSchedule::new(concurrency, replication, replicas, max_in_flight, queue)` | `Result<Self, ScheduleError>` | 设置单副本并发、复制方式、初始副本数、总并发上限和队列预算 |
 | `ServiceSchedule::with_timeout(duration)` | `Self` | 设置服务调用时限 |
 | `ServiceSchedule::with_replica_range(min, max)` | `Result<Self, ScheduleError>` | 指定可调整的副本范围，初始副本数须落在范围内 |
+| `ServiceSchedule::sender_limits()` | `(Option<usize>, Option<usize>)` | 读取生效的发送等待数量、字节上限 |
 | `ServiceSchedule::replicas()` | `usize` | 读取初始副本数。运行时数量通过 load 查询 |
 | `CallOptions::with_flow(group)` | `Self` | 宿主在请求进入服务前指定调度分组，默认组号为 0 |
 | `CallOptions::with_route(&grant)` | `Self` | 宿主传递一次保序授权。复制请求参数不会延长授权寿命 |
-| `CallOptions::with_payload_bytes(bytes)` | `Self` | 声明本次排队需要计量的字节数 |
+| `CallOptions::with_payload_bytes(bytes)` | `Self` | 声明缓冲和发送等待需要计量的载荷字节数 |
 | `CallOptions::with_deadline(deadline)` | `Self` | 指定绝对截止时间，重复指定时取最早值 |
 
 `Concurrency` 包含 `Single`、`Limited(N)`、`Unlimited`。`Replication` 区分 `Singleton`、`Stateless` 和 `Keyed`，分别对应插件声明的三种复制方式。执行资源由宿主根据 `execution` 选择。
@@ -305,8 +309,10 @@ Agent 的 `inspect_scheduling` 保留 `blocking_pool` 汇总字段，新增 `exe
 | `ready_replicas` | `usize` | 已就绪的处理副本数，包含当前正在处理请求的副本 |
 | `draining_replicas` | `usize` | 已停止接收新工作、等待已有调用结束的副本数 |
 | `running` | `usize` | 已分配且尚未归还的执行名额数 |
-| `queued` | `usize` | 正在等待名额的请求或任务数 |
-| `queued_bytes` | `usize` | 所有等待项的计量载荷字节数之和 |
+| `queued` | `usize` | 接收端缓冲区内的请求或任务数 |
+| `queued_bytes` | `usize` | 缓冲区内各项的计费载荷字节数之和 |
+| `backpressured`、`peak_backpressured` | `usize` | 缓冲区外等待发送的数量与峰值 |
+| `waiting_for_quota` | `usize` | 等待共享配额的数量，未占用服务名额 |
 | `peak_running` | `usize` | 同时占用执行名额的峰值 |
 | `peak_queued` | `usize` | 等待项数量峰值 |
 | `peak_queued_bytes` | `usize` | 排队载荷字节数峰值 |
@@ -315,7 +321,7 @@ Agent 的 `inspect_scheduling` 保留 `blocking_pool` 汇总字段，新增 `exe
 | `cancelled` | `u64` | 调度器记录的累计取消次数 |
 | `expired` | `u64` | 调度器记录的累计超时次数。异步服务的等待、配额重试和执行按同一次操作计量 |
 
-`ServiceHandle::load()` 返回服务负载。`Kernel::blocking_load()` 和宿主查询操作 `inspect_scheduling` 用于查看线程池负载，线程池只使用表中后十项。作用域另增 `ScopeUsage.queued_tasks`，与记录已占用任务名额的 `managed_tasks` 分开统计。
+`ServiceHandle::load()` 返回服务负载。`Kernel::blocking_load()` 和宿主查询操作 `inspect_scheduling` 用于查看线程池负载。`Kernel::scope_snapshot(scope)` 中的 `ProviderSnapshot` 另外提供 `backpressured_bytes`、`waiting_for_quota_bytes`、这两项的 `peak_` 峰值以及 `rejected_senders`。作用域另增 `ScopeUsage.queued_tasks`，与记录已占用任务名额的 `managed_tasks` 分开统计。
 
 ### 6.3 错误处理
 
@@ -328,7 +334,7 @@ Agent 的 `inspect_scheduling` 保留 `blocking_pool` 汇总字段，新增 `exe
 | `InvalidConfiguration` | `invalid_configuration` | 配置值或组合违反声明约束 |
 | `Unsupported` | `unsupported` | 宿主不能满足必需的调度能力 |
 | `Busy` | `busy` | 暂无可用名额且不允许排队、扩缩正在进行，或计划移除的副本仍持有状态归属 |
-| `QueueFull` | `queue_full` | 显式快速失败通道、有限任务池或适配器的排队预算已耗尽 |
+| `QueueFull` | `queue_full` | 发送等待预算已耗尽，或显式快速失败通道、有限任务池、适配器的排队预算已耗尽 |
 | `DeadlineExceeded` | `deadline_exceeded` | 已到截止时间。运行中的同步代码仍需响应停止信号 |
 | `Cancelled` | `cancelled` | 已确认任务未执行或已结束 |
 | `ExecutorUnavailable` | `executor_unavailable` | 无法取得所需的工作线程或计时服务 |

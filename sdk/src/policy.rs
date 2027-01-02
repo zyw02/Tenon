@@ -121,6 +121,8 @@ struct Product {
     max_in_flight: NonZeroU32,
     queue_capacity: u32,
     queue_bytes: u32,
+    sender_capacity: Option<u32>,
+    sender_bytes: Option<u32>,
     timeout_ms: NonZeroU32,
     replicas: Range,
     scaling: String,
@@ -133,6 +135,8 @@ pub fn product(v: &Value) -> Result<ChannelLimits, ScheduleError> {
     if !v.is_object()
         || !v.get("replicas").is_some_and(Value::is_object)
         || v.get("policy").is_some_and(|p| !p.is_string())
+        || v.get("senderCapacity").is_some_and(Value::is_null)
+        || v.get("senderBytes").is_some_and(Value::is_null)
     {
         return Err(bad);
     }
@@ -148,6 +152,10 @@ pub fn product(v: &Value) -> Result<ChannelLimits, ScheduleError> {
     }
     let q = QueueLimits::new(p.queue_capacity as usize, p.queue_bytes as usize)?;
     ChannelLimits::new(positive(p.max_in_flight), q)
+        .with_sender_limits(
+            p.sender_capacity.map(|n| n as usize),
+            p.sender_bytes.map(|n| n as usize),
+        )
         .with_timeout(Duration::from_millis(u64::from(p.timeout_ms.get())))
         .with_replicas(positive(p.replicas.min), positive(p.replicas.max))
 }

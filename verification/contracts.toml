@@ -138,11 +138,17 @@ suites = ["ctx", "inline_events", "extension_contract"]
 # withdraw while it is parked. Require zero live waits on Ready before Drop.
 # Named delivery reuses the selected binding only within one request. The
 # final admission check must still reject withdrawal during a queued call.
+# State::enqueue and wait_shared share one optional count and byte budget.
+# Queue admission has priority. Observe both wait classes under the same
+# pool lock. Assuming callers repoll/drop and downstream work finishes,
+# require exact withdrawal, saturation only on display and no quota bypass.
 requirements = [1, 4, 5, 6, 9, 11]
 paths = ["src/scheduling*", "src/task.rs", "src/quota.rs", "src/channel.rs", "src/service*",
          "src/runtime*", "host/src/runtime.rs", "host/src/runtime/profile.rs",
          "host/src/runtime/timeouts.rs", "host/src/runtime/control.rs", "sdk/src/ctx.rs",
-         "host/tests/commands/policy.rs",
+         "host/tests/commands/policy.rs", "host/src/runtime/explain.rs", "host/tests/commands/explain.rs",
+         "src/runtime/diagnostics.rs", "sdk/src/policy.rs", "sdk/tests/envelope.rs",
+         "docs/ctx-sdk/scheduling.schema.json", "verification/concurrency/manifest.test.mjs",
          "native/dylib/src/services/incremental.rs", "native/dylib/src/services/request.rs",
          "native/dylib/src/services.rs", "native/dylib/src/owner.rs",
          "native/dylib/tests/fixtures/blocked_owner.rs", "native/dylib/tests/services.rs",
@@ -153,7 +159,8 @@ paths = ["src/scheduling*", "src/task.rs", "src/quota.rs", "src/channel.rs", "sr
 models = ["AsyncAdmission", "CallDeadline", "Scheduling", "TaskScope", "ReplicaRouting", "JointAdmission",
           "Continuation", "LocalChannel", "CapacityWaits", "SerialWaits", "CreditHandoff",
           "RequestChannel", "SenderBackpressure", "AsyncCallback", "CallbackQueue"]
-proofs = ["renew a cold trial without a product ceiling",
+proofs = ["overbook the sender count", "ignore suspended sender bytes",
+          "renew a cold trial without a product ceiling",
           "exceed one feedback round", "misread a binding provider quota as spare capacity",
           "ignore the host channel ceiling", "ignore unclassified handlers",
           "route to draining replica", "widen a plugin with no async work",
@@ -312,18 +319,38 @@ models = ["ReferenceGrants", "ReferenceReservations", "RelayReferenceGrants"]
 # the final collection must not yield a successful lifecycle receipt.
 # Publication follows the kernel result even if a descendant or cleanup
 # fails. A loader serial must disappear before release is acknowledged.
+# Given a settled business result, the host and console must keep the
+# original value/error and report subsequent collection separately. Never
+# attribute persistent loader quarantine to a later call. The CLI tests
+# historical_quarantine_must_not_erase_an_unrelated_call_result and
+# unmount_keeps_the_business_result_and_reports_new_cleanup_failure_once
+# check actual execution, new cleanup failures and continued isolation.
+# Kernel::defer_return_cleanup queues new automatic sweeps for the same
+# kernel in one poll. A pending or unwinding poll releases its wakes, a
+# settled call releases them under the retirement budget. Assume polls
+# return or unwind, the host collects or drops the callback, and synchronous
+# cleanup terminates. CollectorHandoff checks this edge with one explicit
+# peer. Reject early delivery, lost wakeups and cross-kernel deferral.
+# See unmount_charges_slow_synchronous_cleanup_to_retirement_only and
+# returning_calls_defer_only_their_own_cleanup_and_never_lose_the_last_wake.
 # See collector_reports_later_retirement_pending_at_the_last_receipt,
 # descendant_retirement_and_unregister_errors_survive_one_publication and
 # failed_child_refresh_cannot_revert_an_already_published_service_on_reactivation.
 requirements = [1, 2, 4, 5, 7, 8, 11]
-paths = ["host/src/runtime.rs", "host/src/runtime/receipts*", "host/src/runtime/timeouts.rs", "host/src/runtime/rules.rs",
+paths = ["host/src/lib.rs", "host/src/runtime.rs", "host/src/runtime/receipts*", "host/src/runtime/timeouts.rs", "host/src/runtime/rules.rs",
          "host/src/runtime/updates.rs", "host/src/runtime/control.rs", "host/src/control.rs",
          "host/tests/commands/receipts.rs", "host/tests/commands/updates.rs", "host/tests/embedding.rs",
+         "host/tests/commands/explain.rs", "sdk/interop/basic/children.rs",
+         "src/message.rs", "tests/composability.rs",
          "native/dylib/src/host.rs", "native/dylib/src/services.rs", "native/dylib/tests/services.rs",
          "src/runtime*",
          "bridge/src/routing/handoff.rs", "bridge/cordis/index.mjs", "bridge/verification/cordis-unload.test.mjs"]
 models = ["RetirementReceipts", "RetirementWake", "CollectorHandoff", "EffectCleanup"]
-proofs = ["receipt: publish an unchanged request",
+suites = ["composability"]
+proofs = ["call: reject a completed request after cleanup",
+          "call: discard a cleanup error after success",
+          "call: replace the original error with a cleanup error",
+          "receipt: publish an unchanged request",
           "receipt: keep a plan across a version change",
           "receipt: acknowledge a live image",
           "receipt: treat quarantine as a completed release",

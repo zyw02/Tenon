@@ -29,6 +29,8 @@ async fn legacy_and_current_profiles_share_the_same_validated_budget() -> plugin
 
     row["scheduling"]["queueCapacity"] = json!(5);
     row["scheduling"]["queueBytes"] = json!(512);
+    row["scheduling"]["senderCapacity"] = json!(16);
+    row["scheduling"]["senderBytes"] = json!(2048);
     row["scheduling"]["replicas"]["max"] = json!(3);
     fs::write(
         dir.join("profile.json"),
@@ -43,7 +45,9 @@ async fn legacy_and_current_profiles_share_the_same_validated_budget() -> plugin
             "scheduling.queueBytes",
             "scheduling.queueCapacity",
             "scheduling.replicas",
-            "scheduling.scaling"
+            "scheduling.scaling",
+            "scheduling.senderBytes",
+            "scheduling.senderCapacity"
         ])
     );
     assert_eq!(changed["restart_required"], true);

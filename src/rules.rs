@@ -469,6 +469,23 @@ pub(crate) fn enqueue(
     Some((count + 1, reserve(used, bytes, budget)?))
 }
 
+/// Both kinds of unbuffered caller draw from one sender budget. A missing
+/// byte bound uses u128::MAX so even a full usize payload can wait behind
+/// another. Subtract only after checking the current charge.
+#[cfg(any(feature = "scheduling", verus_keep_ghost))]
+#[cfg_attr(verus_keep_ghost, verus_spec(ok =>
+    ensures ok <==> waiting < capacity && used as int + bytes as int <= budget as int,
+))]
+pub(crate) fn sender_room(
+    waiting: usize,
+    capacity: usize,
+    used: u128,
+    bytes: usize,
+    budget: u128,
+) -> bool {
+    waiting < capacity && used <= budget && bytes as u128 <= budget - used
+}
+
 /// A synchronous continuation may use only its own provider's active
 /// reservation, issued in this consumer's view of the same request.
 #[cfg(any(feature = "scheduling", verus_keep_ghost))]
