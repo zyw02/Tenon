@@ -10,9 +10,14 @@ use std::time::{Duration, Instant};
 
 type Key = (Instant, u64);
 
-// A call can arm both a short sleep and its own longer deadline. Keep
-// those two increasing sequences separate so the long tail cannot force
-// every following sleep into the tree. Merge by the full key to break ties.
+// Workers can register a long budget out of order. Keep it from
+// taking over the run used for short waits, even across bursts.
+// Expiry still compares the full (deadline, ticket) across both.
+enum Kind {
+    Alarm,
+    Budget,
+}
+
 #[derive(Default)]
 struct Queue {
     runs: [Run; 2],
@@ -38,23 +43,21 @@ impl Queue {
             .min()
     }
 
-    // Prefer the latest compatible tail. This leaves the other run free
-    // for short waits even across bursts or several consecutive long calls.
-    fn insert(&mut self, key: Key, waker: Waker) -> bool {
-        let run = self
-            .runs
-            .iter_mut()
-            .filter(|run| run.tail().is_none_or(|last| last < key))
-            .max_by_key(|run| run.tail());
-        if let Some(run) = run {
-            run.ordered.push_back((key, Some(waker)));
-            if run.ordered.len() > 1 {
-                return false; // The previous tail is already earlier.
+    fn insert(&mut self, key: Key, waker: Waker, kind: Kind) -> bool {
+        // Fix only small inversions under the shared lock. Stop before
+        // moving more than eight entries, regardless of queue depth.
+        const MAX_SHIFT: usize = 8;
+        let run = &mut self.runs[kind as usize];
+        let mut pos = run.ordered.len();
+        while pos != 0 && key < run.ordered[pos - 1].0 {
+            if run.ordered.len() - pos == MAX_SHIFT {
+                self.other.insert(key, waker);
+                return self.first() == Some(key);
             }
-        } else {
-            self.other.insert(key, waker);
+            pos -= 1;
         }
-        self.first() == Some(key)
+        run.ordered.insert(pos, (key, Some(waker)));
+        pos == 0 && self.first() == Some(key)
     }
 
     fn remove(&mut self, key: &Key) -> Option<Waker> {
@@ -105,6 +108,9 @@ impl Run {
             let (_, waker) = self.ordered.pop_front()?;
             self.trim();
             return waker;
+        }
+        if self.tail()? < *key {
+            return None;
         }
         if let Ok(index) = self.ordered.binary_search_by_key(key, |entry| entry.0) {
             let waker = self.ordered[index].1.take()?;
@@ -176,17 +182,24 @@ struct Budget<'a, 'c> {
     alarm: Option<(u64, Waker)>,
 }
 
+// A borrowed waker may use a different vtable from its clone. Check
+// the cheap borrowed identity first, then compare owned identities
+// before moving a live registration. A mismatch still requires rearming.
+pub(super) fn replacement_waker(old: Option<&Waker>, current: &Waker) -> Option<Waker> {
+    if old.is_some_and(|w| w.will_wake(current)) {
+        return None;
+    }
+    let owned = current.clone();
+    (!old.is_some_and(|w| w.will_wake(&owned))).then_some(owned)
+}
+
 impl Budget<'_, '_> {
     fn watch(&mut self, at: Instant, waker: &Waker) -> Result<(), ScheduleError> {
-        if self
-            .alarm
-            .as_ref()
-            .is_some_and(|(_, old)| old.will_wake(waker))
-        {
+        let old = self.alarm.as_ref().map(|(_, task)| task);
+        let Some(task) = replacement_waker(old, waker) else {
             return Ok(());
-        }
-        let task = waker.clone();
-        let ticket = self.clock.register(at, waker.clone())?;
+        };
+        let ticket = self.clock.register(at, waker.clone(), Kind::Budget)?;
         if let Some((old, _task)) = self.alarm.replace((ticket, task)) {
             self.clock.0.cancel(&(at, old));
         }
@@ -269,14 +282,14 @@ impl Clock {
     }
 
     pub(super) fn arm(&self, deadline: Instant, waker: Waker) -> Result<Alarm, ScheduleError> {
-        let ticket = self.register(deadline, waker)?;
+        let ticket = self.register(deadline, waker, Kind::Alarm)?;
         Ok(Alarm {
             clock: self.clone(),
             key: (deadline, ticket),
         })
     }
 
-    fn register(&self, deadline: Instant, waker: Waker) -> Result<u64, ScheduleError> {
+    fn register(&self, deadline: Instant, waker: Waker, kind: Kind) -> Result<u64, ScheduleError> {
         let mut s = self.0.state.lock().expect("deadline clock");
         s.next = s
             .next
@@ -298,7 +311,7 @@ impl Clock {
         if tick < self.0.drained_before.load(Relaxed) {
             self.0.drained_before.store(tick, Relaxed);
         }
-        if s.timers.insert(key, waker) {
+        if s.timers.insert(key, waker, kind) {
             self.0.changed.notify_one();
         }
         Ok(key.1)
@@ -430,14 +443,18 @@ fn mixed_deadlines_follow_exact_ticket_order_after_cancellation() {
     let mut queue = Queue::default();
     let mut live = std::collections::BTreeSet::new();
     let now = Instant::now();
-    // Clearing a run lets another ticket with the same deadline as a
-    // surviving tree entry land on the other side of the merge.
+    // Put equal deadlines on opposite sides of the merge.
     let key = |ns, id| (now + Duration::from_nanos(ns), id);
     for (id, ns) in [2, 8, 5, 1, 1, 1, 5, 9, 8, 3].into_iter().enumerate() {
         let ticket = key(ns, id as u64);
         live.insert(ticket);
+        let kind = if id % 2 == 0 {
+            Kind::Budget
+        } else {
+            Kind::Alarm
+        };
         assert_eq!(
-            queue.insert(ticket, Waker::noop().clone()),
+            queue.insert(ticket, Waker::noop().clone(), kind),
             live.first() == Some(&ticket)
         );
         if id == 4 {
@@ -457,12 +474,57 @@ fn mixed_deadlines_follow_exact_ticket_order_after_cancellation() {
 
 #[cfg(test)]
 #[test]
+fn reversed_budgets_leave_the_sleep_run_free_and_overflow_in_order() {
+    let now = Instant::now();
+    let mut queue = Queue::default();
+    let mut live = std::collections::BTreeSet::new();
+    let mut add = |queue: &mut Queue, kind, ns, id| {
+        let key = (now + Duration::from_nanos(ns), id);
+        live.insert(key);
+        assert_eq!(
+            queue.insert(key, Waker::noop().clone(), kind),
+            live.first() == Some(&key)
+        );
+        key
+    };
+    for n in 0..32 {
+        add(&mut queue, Kind::Alarm, n + 1, n * 2);
+        // Four workers may finish successive registrations in reverse order.
+        let reversed = n / 4 * 4 + (3 - n % 4);
+        add(&mut queue, Kind::Budget, 100 + reversed, n * 2 + 1);
+    }
+    assert!(queue.other.is_empty());
+    // A new minimum in the tree must also notify a sleeping driver.
+    add(&mut queue, Kind::Budget, 0, 64);
+    // Tie the last alarm across the tree and the run. Cancelling one
+    // of three equal-time tickets must leave the other two in order.
+    let early = add(&mut queue, Kind::Budget, 32, 65);
+    let other = add(&mut queue, Kind::Alarm, 32, 66);
+    assert!(queue.other.contains_key(&early));
+    assert!(queue.remove(&other).is_some());
+    assert!(live.remove(&other));
+    for ticket in live {
+        assert_eq!(queue.first(), Some(ticket));
+        assert!(queue.remove(&ticket).is_some());
+    }
+    assert!(queue.is_empty());
+}
+
+#[cfg(test)]
+#[test]
 fn long_deadlines_leave_room_for_ordered_sleeps_across_bursts() {
     let mut queue = Queue::default();
     let now = Instant::now();
     let long = |id| (now + Duration::from_secs(60), id);
     let short = |id| (now + Duration::from_micros(id), id);
-    let arm = |queue: &mut Queue, key| queue.insert(key, Waker::noop().clone());
+    let arm = |queue: &mut Queue, key: Key| {
+        let kind = if key.0 == long(1).0 {
+            Kind::Budget
+        } else {
+            Kind::Alarm
+        };
+        queue.insert(key, Waker::noop().clone(), kind)
+    };
     assert!(arm(&mut queue, long(1)));
     assert!(!arm(&mut queue, long(2)));
     assert!(!arm(&mut queue, long(3)));
@@ -507,7 +569,10 @@ fn cancellations_between_live_timers_release_wakers_and_bound_storage() {
     let now = Instant::now();
     let key = |id| (now, id);
     for id in 0..4096 {
-        assert_eq!(queue.insert(key(id), Waker::from(note.clone())), id == 0);
+        assert_eq!(
+            queue.insert(key(id), Waker::from(note.clone()), Kind::Budget),
+            id == 0
+        );
     }
     for id in 1..4095 {
         drop(queue.remove(&key(id)).unwrap());
@@ -546,14 +611,10 @@ fn an_alarm_armed_after_its_deadline_can_still_be_cancelled() {
         let state = clock.0.state.lock().unwrap();
         assert_eq!(state.timers.first(), Some(second.key));
         assert!(state.timers.other.is_empty());
-        assert!(state.timers.runs.iter().all(|run| run.ordered.len() == 1));
-        assert!(
-            state
-                .timers
-                .runs
-                .iter()
-                .any(|run| run.tail() == Some(future.key))
-        );
+        let alarms = &state.timers.runs[Kind::Alarm as usize];
+        assert_eq!(alarms.ordered.len(), 2);
+        assert_eq!(alarms.tail(), Some(future.key));
+        assert!(state.timers.runs[Kind::Budget as usize].ordered.is_empty());
     }
     drop((second, future));
     assert!(clock.0.state.lock().unwrap().timers.is_empty());
@@ -700,6 +761,13 @@ fn timer_registration_failure_never_turns_into_an_expiry_after_ready() {
     );
     // Both first registration and migration fail while the driver stays live.
     clock.0.state.lock().unwrap().next = u64::MAX;
+    // Re-polling the same task must not require a spare ticket.
+    assert!(
+        armed
+            .as_mut()
+            .poll(&mut Context::from_waker(&old.clone()))
+            .is_pending()
+    );
     let mut cx = Context::from_waker(Waker::noop());
     for request in [&mut new, &mut armed] {
         assert_eq!(
