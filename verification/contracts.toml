@@ -116,6 +116,11 @@ suites = ["ctx", "inline_events", "extension_contract"]
 # is capped by peak / 32 and every call still obeys the active time limit.
 # A completed isolated clock wait can also establish the kind of suspension
 # when reply latency is noisy. The next burst still starts in the cold state.
+# Under 1, 4 and 9 a retained clock history past MAX_IDLE without a veto
+# maps to zero history in AsyncAdmission. Permit::run -> stage -> try_cold
+# must count the first new same-service wait once. Window tests/idle reject
+# using old width, restarting a live replay and losing a veto or cancellation.
+# The model abstracts age. Rust exercises the inclusive age boundary.
 # Direct call waits share the task owner's withdrawal registry. Scope tests
 # cover wake order, waker migration, deadlines and private parents.
 # Host clock tests compare mixed deadlines and equal-time tickets with a sorted
