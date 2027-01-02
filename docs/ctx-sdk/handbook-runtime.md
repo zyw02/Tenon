@@ -135,6 +135,12 @@ kernel dev greeter --src sdk/interop/basic/dev.rs --config '{"prefix":"Hello"}'
 
 使用 `--json` 时，`error.code` 为 `control_busy` 表示宿主尚未执行这条命令。可稍后重试，带令牌的变更仍要检查 `stale_plan`。客户端断开不会取消已接手的变更。`stop` 通过停机检查后，宿主关闭准入，完成清理并释放监听地址后才回执。收到成功回执后，可立即用同一 Profile 重启。停机检查被拒绝时继续服务。SIGINT 或 SIGTERM 会等待已接手的业务调用和写操作结束，未接手的队列项收到忙回执。
 
+`kernel call` 返回成功时，请保存 `result` 中的业务值。宿主在调用后回收旧实例，若观察到异常，会在同一层附加 `host_cleanup`。例如，父插件成功卸载子插件，但子插件的清理回调报错，命令仍以零退出码返回 `{"result":true,"host_cleanup":{"retirement":"failed","failed_revision":2}}`。使用 `--json` 时，读取 `ok: true`、`result.result` 和可选的 `result.host_cleanup`。正常回执省略 `host_cleanup`。
+
+`host_cleanup.retirement` 的 `failed` 表示已观察到回收失败，`pending` 表示仍有待回收工作或等待到期，`unknown` 表示等待出错，无法确认回收状态。并发调用可能观察到其他操作的清理结果。`failed_revision` 是本轮观察到的宿主作用域内首个回收失败的旧修订号，无法确认时为 `null`。可与 `kernel explain` 的 `last_reclamation_failure.revision` 对照。仅在修订号一致时用这条记录定位插件，再用 `kernel status` 核对隔离状态。请勿因回收告警重发已经成功的业务。历史隔离仍会影响装卸和停机检查。
+
+回收阶段超过等待时限时，即便同步清理在回执发出前刚好结束，也可能收到 `pending`。这时请用 `kernel explain` 查看当前状态。业务本身超时或回执丢失时，先按业务标识核对结果，再决定是否重试。
+
 本机命令开始发送后，如果宿主退出、连接断开或没有返回完整的回执，CLI 会报告 `control command outcome unknown`。它表明操作结果尚未确认。命令行不会自动重发。对 `kernel call` 应按原业务操作 ID 查询结果，对 `kernel retire` 应核对原来的池和激活 ID，其他装卸命令先核对 `kernel status`。连接前就找不到运行中的宿主、宿主明确返回的错误，仍分别报告原来的原因。
 
 ### 准备构建环境
@@ -423,6 +429,12 @@ kernel explain --profile basic --json
 **读懂负载。** `load.initial_concurrency` 是激活时的起步值，`concurrency_limit` 是当前窗口，`concurrency_ceiling` 是提供方声明和宿主预算共同允许的上限，`peak_running` 是该池记录的历史峰值。四核进程的自适应上限设为 16 时，空闲窗口可以回到 4，峰值仍可为 16。自动模式没有固定上限时，`concurrency_ceiling` 为 `null`。内存余量和试探结果仍约束实际扩容。`load` 为 `null` 表示没有可采样的服务池。
 
 `running` 包括已交给等待方、尚未开始执行的名额。`queued` 和 `queued_bytes` 统计接收端队列，`backpressured` 统计仍在发送方等待的请求，`waiting_for_quota` 统计等待上层额度的顶层调用。
+
+在 `explain` 的 `load` 中，把 `backpressured` 与 `waiting_for_quota` 相加可以和 `sender_capacity` 比较。把 `backpressured_bytes` 与 `waiting_for_quota_bytes` 相加可以和 `sender_bytes` 比较。上限显示 `null` 表示该维度未配置。`backpressure` 表示是否启用发送端等待策略，`sender_capacity` 为 0 时没有可用的发送等待名额。`rejected_senders` 计入 `rejected`，只统计这两个上限引起的拒绝。`peak_backpressured_bytes`、`peak_waiting_for_quota_bytes` 分别记录峰值，不能相加推断历史最高总量。
+
+计数跟随服务池。原地更换单个服务实现时，宿主可保留同一个池，峰值和累计拒绝数会延续。重新装配并创建新池时，新池从零统计。检查是否排空时看当前占用和等待量，判断一次操作新增的拒绝数时比较同一池的前后快照。
+
+若队列较小、等待字节持续上升，先看入口同时创建的请求数和下游处理速度。仅缩小 `queueBytes` 可能使更多请求转到发送方等待。见[限制发送方积压](channels.md#限制发送方积压)。这些字节按请求载荷计量，进程内存请另查 RSS。
 
 **核对超时。** `timeout_ms` 是该服务池的配置值，上游调用可能更早到期。出现 `deadline_exceeded` 时，请同时核对调用方的时限、服务池的 `expired` 和 `cancelled` 增量以及当时的排队情况。`admitted` 统计名额分配，业务完成数以实际返回结果为准。计数范围见[查看运行状态](channels.md#5-查看运行状态)。
 

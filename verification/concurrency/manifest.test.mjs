@@ -95,6 +95,15 @@ test("queue fields and optional policy name belong to the product", () => {
   const valid = ajv.getSchema(policy.$id + "#/$defs/product");
   const product = load("examples/product-scheduling.json");
   assert.ok(valid(product));
+  assert.ok(valid({...product, senderCapacity:0}));
+  assert.ok(valid({...product, senderBytes:0}));
+  assert.ok(valid({...product, senderCapacity:8, senderBytes:4294967295}));
+  for (const key of ["senderCapacity", "senderBytes"]) {
+    for (const bad of [null, -1, 1.5, 4294967296]) {
+      assert.ok(!valid({...product, [key]:bad}));
+    }
+    assert.throws(() => read({...plain,scheduling:{[key]:1}}), /invalid_configuration/);
+  }
   assert.ok(valid({...product, scaling:"custom", policy:"autoscale"}));
   assert.ok(!valid({...product, queueCapacity:0}));
   assert.ok(!valid({...product, scaling:"custom"}));

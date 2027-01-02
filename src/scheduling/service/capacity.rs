@@ -30,6 +30,7 @@ struct Subscription<'a> {
     pool: &'a ServicePool,
     quota: Arc<Quota>,
     key: Option<Key>,
+    bytes: usize,
 }
 
 impl Drop for Subscription<'_> {
@@ -39,6 +40,7 @@ impl Drop for Subscription<'_> {
             {
                 let mut state = self.pool.state.lock().expect("service queue");
                 state.shared.0.remove(&key);
+                state.pressure.unsubscribe(self.bytes);
             }
             drop(self.quota.unwatch(key.1));
             // A cancelled or revoked caller must not consume the only
@@ -53,6 +55,7 @@ impl ServicePool {
         &self,
         state: &Weak<Mutex<State>>,
         scope: &str,
+        bytes: usize,
         error: CallError,
         check: impl Fn() -> Result<(), CallError>,
     ) -> Result<(), CallError> {
@@ -72,6 +75,7 @@ impl ServicePool {
             pool: self,
             quota,
             key: None,
+            bytes,
         };
         std::future::poll_fn(move |cx| {
             let waker = cx.waker().clone();
@@ -80,12 +84,22 @@ impl ServicePool {
             // or clone/drop a foreign waker under either lock.
             let (ready, old) = {
                 let mut state = self.state.lock().expect("service queue");
+                if watch.key.is_none() && !state.quota_room(&self.policy, bytes) {
+                    // Capacity may have opened since the failed admission.
+                    // Retry without subscribing if we need no wait at all.
+                    if watch.quota.in_use() < watch.quota.limit() {
+                        drop(state);
+                        return Poll::Ready(check());
+                    }
+                    return Poll::Ready(Err(state.reject_subscription().into()));
+                }
                 let (ticket, old) = watch.quota.watch(watch.key.map(|key| key.1), waker);
                 if watch.key.is_none()
                     && let Some(id) = ticket
                 {
                     let key = (Arc::as_ptr(&watch.quota).addr(), id);
                     state.shared.0.insert(key, watch.quota.clone());
+                    state.pressure.subscribe(bytes);
                     watch.key = Some(key);
                 }
                 (ticket.is_none(), old)

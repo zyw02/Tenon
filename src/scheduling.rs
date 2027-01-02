@@ -222,12 +222,33 @@ impl QueueLimits {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+struct SenderLimits {
+    capacity: Option<usize>,
+    bytes: Option<usize>,
+}
+
+impl SenderLimits {
+    // A native declaration may itself carry an already resolved schedule.
+    fn tighten(self, host: Self) -> Self {
+        let bound = |a, b| match (a, b) {
+            (Some(a), Some(b)) => Some(crate::rules::channel_bound(a, b)),
+            (a, b) => a.or(b),
+        };
+        Self {
+            capacity: bound(self.capacity, host.capacity),
+            bytes: bound(self.bytes, host.bytes),
+        }
+    }
+}
+
 /// Host budget for a provider's request channel. A channel has no worker thread.
 /// Typed async entries can share available slots without a plugin override.
 #[derive(Clone, Copy, Debug)]
 pub struct ChannelLimits {
     max_in_flight: NonZeroUsize,
     queue: QueueLimits,
+    senders: SenderLimits,
     replicas: Option<(NonZeroUsize, NonZeroUsize)>,
     timeout: Option<Duration>,
     adaptive: bool,
@@ -239,9 +260,19 @@ impl ChannelLimits {
             max_in_flight,
             queue,
             replicas: None,
+            senders: SenderLimits::default(),
             timeout: None,
             adaptive: false,
         }
+    }
+
+    /// Limit simultaneous callers suspended outside the receiver buffer
+    /// for this provider, including callers parked on a scope or kernel
+    /// quota. Each bound is optional. A zero count disables these waits.
+    /// Bytes charge the declared payload only. Excess calls get QueueFull.
+    pub fn with_sender_limits(mut self, capacity: Option<usize>, bytes: Option<usize>) -> Self {
+        self.senders = SenderLimits { capacity, bytes };
+        self
     }
 
     /// Let a reentrant async singleton grow from CPU width up to the
@@ -282,6 +313,7 @@ impl ChannelLimits {
             return ServiceSchedule {
                 queue: self.queue,
                 timeout: self.timeout,
+                senders: self.senders,
                 ..ServiceSchedule::default()
             };
         };
@@ -289,6 +321,7 @@ impl ChannelLimits {
         policy.max_in_flight = channel_bound(policy.max_in_flight, self.max_in_flight.get());
         policy.queue.capacity = channel_bound(policy.queue.capacity, self.queue.capacity);
         policy.queue.bytes = channel_bound(policy.queue.bytes, self.queue.bytes);
+        policy.senders = policy.senders.tighten(self.senders);
         if let Some(limit) = self.timeout {
             policy.timeout = Some(policy.timeout.map_or(limit, |t| t.min(limit)));
         }
@@ -469,6 +502,7 @@ impl Scheduling {
             limits.queue,
         )?;
         policy.timeout = limits.timeout;
+        policy.senders = limits.senders;
         if self.replication == Replication::Singleton && self.execution == Execution::Async {
             if limits.adaptive {
                 policy.per_replica =
@@ -512,6 +546,7 @@ pub struct ServiceSchedule {
     max: usize,
     max_in_flight: usize,
     queue: QueueLimits,
+    senders: SenderLimits,
     pub(crate) timeout: Option<Duration>,
     backpressure: bool,
     window: WindowPolicy,
@@ -549,6 +584,7 @@ impl ServiceSchedule {
             max: replicas.get(),
             max_in_flight: max_in_flight.get(),
             queue,
+            senders: SenderLimits::default(),
             timeout: None,
             backpressure: false,
             window: WindowPolicy::Fixed,
@@ -564,8 +600,8 @@ impl ServiceSchedule {
         self.replicas
     }
 
-    /// Whether an asynchronous caller can suspend outside the receiver
-    /// buffer. A delegated worker must honor the same admission contract.
+    /// Whether sender backpressure is enabled. Each suspension still needs
+    /// room under `sender_limits`. A zero count allows no such suspension.
     pub fn waits_on_full(&self) -> bool {
         self.backpressure
     }
@@ -573,6 +609,12 @@ impl ServiceSchedule {
     /// Queue capacity and charged bytes after the product budget is applied.
     pub fn queue_limits(&self) -> (usize, usize) {
         (self.queue.capacity, self.queue.bytes)
+    }
+
+    /// Optional count and payload limits shared by backpressured senders
+    /// and callers waiting for a shared quota. Never enables backpressure.
+    pub fn sender_limits(&self) -> (Option<usize>, Option<usize>) {
+        (self.senders.capacity, self.senders.bytes)
     }
 
     /// Maximum duration including time spent waiting for a permit.
@@ -648,6 +690,7 @@ impl Default for ServiceSchedule {
             replication: Replication::Singleton,
             max_in_flight: 1,
             queue: QueueLimits::NONE,
+            senders: SenderLimits::default(),
             timeout: None,
             backpressure: false,
             window: WindowPolicy::Fixed,
@@ -880,8 +923,8 @@ pub struct Load {
 }
 
 impl Load {
-    /// All pending reservations in the same fair order. Only queued
-    /// messages consume the configured count and byte budget.
+    /// All pending reservations in the same fair order. Excludes shared
+    /// quota subscriptions. Only queued messages consume the buffer budget.
     pub fn pending(&self) -> usize {
         self.queued + self.backpressured
     }
@@ -893,7 +936,7 @@ impl Load {
     }
 
     fn enqueue(&mut self, limits: QueueLimits, bytes: usize) -> Result<(), ScheduleError> {
-        self.enqueue_with(limits, bytes, false, || Ok(()))
+        self.enqueue_with(limits, bytes, false, |_| Ok(()))
             .map(|_| ())
     }
 
@@ -904,7 +947,7 @@ impl Load {
         limits: QueueLimits,
         bytes: usize,
         backpressure: bool,
-        register: impl FnOnce() -> Result<T, ScheduleError>,
+        register: impl FnOnce(bool) -> Result<T, ScheduleError>,
     ) -> Result<(T, bool), ScheduleError> {
         let reservation = crate::rules::enqueue(
             self.queued,
@@ -921,7 +964,7 @@ impl Load {
                 ScheduleError::QueueFull
             });
         };
-        let ticket = register().inspect_err(|_| {
+        let ticket = register(reservation.is_none()).inspect_err(|_| {
             self.rejected = self.rejected.saturating_add(1);
         })?;
         let Some((count, charged)) = reservation else {

@@ -170,13 +170,15 @@
     "lib.rs", "message.rs", "preparation_cancellation.rs", "quota.rs", "registry.rs", "resource.rs",
     "rules.rs", "runtime.rs", "scheduling.rs", "service.rs", "task.rs", "transport.rs"]
 "src/effect" = ["group.rs"]
-"src/runtime" = ["composition.rs", "diagnostics.rs", "reaper.rs"]
+"src/runtime" = ["admission.rs", "builder.rs", "composition.rs", "diagnostics.rs", "events.rs",
+    "preparation.rs", "publication.rs", "reaper.rs", "reconciliation.rs", "registration.rs",
+    "retirement.rs", "startup.rs", "tasks.rs", "withdrawal.rs"]
 "src/runtime/composition" = ["children.rs"]
 "src/scheduling" = ["blocking.rs", "joint.rs", "levels.rs", "loan.rs", "receipt.rs", "routing.rs",
     "scope.rs", "service.rs", "timer.rs", "waits.rs"]
 "src/scheduling/blocking" = ["pending.rs"]
-"src/scheduling/service" = ["capacity.rs", "fair.rs", "local.rs", "memory.rs", "nodes.rs", "ready.rs",
-    "shards.rs", "window.rs"]
+"src/scheduling/service" = ["capacity.rs", "fair.rs", "local.rs", "memory.rs", "nodes.rs", "pressure.rs",
+    "ready.rs", "shards.rs", "window.rs"]
 "src/service" = ["certified.rs", "client.rs", "continuation.rs", "dispatch.rs", "imports.rs",
     "local.rs", "replicas.rs", "scoped.rs"]
 "src/service/scoped" = ["control.rs", "edits.rs", "provision.rs"]

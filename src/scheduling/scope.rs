@@ -977,9 +977,13 @@ impl<'a> TaskScope<'a> {
                         if loan.is_none() =>
                     {
                         drop(permit);
-                        Box::pin(channel.wait_shared(&owner.state, &owner.scope, error, || {
-                            self.owner().map(|_| ())
-                        }))
+                        Box::pin(channel.wait_shared(
+                            &owner.state,
+                            &owner.scope,
+                            options.bytes,
+                            error,
+                            || self.owner().map(|_| ()),
+                        ))
                         .await?;
                     }
                     Err(error) => return Err(error),
