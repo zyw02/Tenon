@@ -1,3 +1,5 @@
+mod idle;
+
 use super::super::Permit;
 use super::growth::affordable;
 use super::*;

@@ -40,7 +40,7 @@ impl ServicePool {
             return;
         };
         let Some(key) = key else {
-            self.stop_cold();
+            self.stop_cold(&mut state);
             return;
         };
         let cold = control.cold.get_or_insert(Cold {
@@ -56,7 +56,7 @@ impl ServicePool {
             ),
         });
         if !cold.record(key, delay, active, end, base) {
-            self.stop_cold();
+            self.stop_cold(&mut state);
             return;
         }
         if !full || cold.seen < width {
@@ -93,7 +93,7 @@ impl ServicePool {
                     control.ramp = None;
                     control.trial = None;
                 }
-                self.stop_cold();
+                self.stop_cold(&mut state);
                 return;
             }
             if let Some(ramp) = &mut control.ramp {
@@ -115,38 +115,49 @@ impl ServicePool {
 
     // A qualifying suspension can release one more waiter within an approved
     // probe. A single future that repeatedly yields cannot fill the window.
+    // Return true when this wait must be evaluated under the cold rules.
     pub(super) fn stage(
         &self,
         stage: Stage,
         spent: Duration,
         end: Instant,
         key: Option<ServiceKey>,
-    ) {
+    ) -> bool {
         let mut wakes = WakeBatch::default();
         let mut state = self.state.lock().expect("service queue");
-        // The first completion can close the ramp while we wait for the lock.
-        if self.ramping.load(Relaxed) != stage as u8 {
-            return;
+        // Another timer can expire the history while we wait for the lock.
+        // All calls which read the old hint still owe their own fresh vote.
+        let current = self.ramping.load(Relaxed);
+        if current != stage as u8 {
+            return stage == Stage::Clock && current == Stage::Cold as u8;
         }
         let base = self.policy.max_in_flight;
         let width = state.window;
         let full = state.load.running == width;
         let Some(control) = &mut state.feedback else {
-            return;
+            return false;
         };
+        if let Some(history) = &control.history {
+            let eligible = std::mem::take(&mut control.cold_on_expiry);
+            let same = Some(history.key) == key;
+            if !same || end.saturating_duration_since(history.end) > MAX_IDLE {
+                let cold = eligible && same && spent <= stage.poll_limit();
+                control.history = None;
+                self.ramping.store(
+                    if cold { Stage::Cold } else { Stage::Stopped } as u8,
+                    Relaxed,
+                );
+                return cold;
+            }
+        }
         if control
-            .history
+            .ramp
             .as_ref()
-            .is_some_and(|h| Some(h.key) != key || end.saturating_duration_since(h.end) > MAX_IDLE)
-            || control
-                .ramp
-                .as_ref()
-                .is_some_and(|r| r.key != key || end.saturating_duration_since(r.end) > MAX_IDLE)
+            .is_some_and(|r| r.key != key || end.saturating_duration_since(r.end) > MAX_IDLE)
         {
-            control.history = None;
             control.ramp = None;
             self.ramping.store(Stage::Stopped as u8, Relaxed);
-            return;
+            return false;
         }
         if spent > stage.poll_limit()
             && !(stage == Stage::Clock
@@ -159,10 +170,10 @@ impl ServicePool {
         {
             control.history = None;
             self.ramping.store(Stage::Stopped as u8, Relaxed);
-            return;
+            return false;
         }
         if !full || control.checking_memory {
-            return;
+            return false;
         }
         if control.history.is_some() {
             control.checking_memory = true;
@@ -171,20 +182,20 @@ impl ServicePool {
             state = self.state.lock().expect("service queue");
             let full = state.load.running == width;
             let Some(control) = &mut state.feedback else {
-                return;
+                return false;
             };
             control.checking_memory = false;
             control.memory_limited = room == 0;
             // A concurrent completion or slow poll invalidates the hint.
             let Some(history) = control.history.take() else {
-                return;
+                return false;
             };
             let target =
                 crate::rules::probe_width(base, history.width, usize::MAX, self.policy.per_replica);
             let target = target.min(affordable(base, room));
             if !full || target <= width {
                 self.ramping.store(Stage::Stopped as u8, Relaxed);
-                return;
+                return false;
             }
             control.trial = Some(Trial::Growth(Probe {
                 width: base,
@@ -196,6 +207,7 @@ impl ServicePool {
             control.ramp = Some(Ramp::new(target, history.mean, end, key, history.stage));
         }
         self.advance(&mut state, &mut wakes, stage);
+        false
     }
 
     fn advance(&self, state: &mut State, wakes: &mut WakeBatch, stage: Stage) {
@@ -232,10 +244,10 @@ impl ServicePool {
         let width = state.window;
         let running = state.load.running;
         let busy = running == width && state.load.pending() != 0;
+        self.stop_cold(&mut state);
         let Some(control) = &mut state.feedback else {
             return;
         };
-        self.stop_cold();
         if control.history.take().is_some() {
             self.ramping.store(Stage::Stopped as u8, Relaxed);
         }
