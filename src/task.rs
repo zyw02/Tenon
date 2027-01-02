@@ -516,6 +516,12 @@ pub(crate) struct TaskTicket {
 }
 
 impl TaskTicket {
+    /// The provider owns execution even when fairness follows a caller.
+    #[cfg(feature = "scheduling")]
+    pub(crate) fn provider(&self) -> (Arc<str>, &'static str) {
+        (self.owner.scope.clone(), self.owner.id.component)
+    }
+
     #[cfg(feature = "scheduling")]
     pub(crate) fn track(&mut self) -> crate::TaskReceipt {
         let (receipt, signal) = crate::TaskReceipt::new(&self.pool, self.options.deadline, self.id);

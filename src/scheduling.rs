@@ -390,6 +390,7 @@ impl Channels {
 #[derive(Clone, Copy, Debug)]
 pub struct BlockingLimits {
     workers: NonZeroUsize,
+    workers_per_provider: Option<NonZeroUsize>,
     async_limit: Option<NonZeroUsize>,
     queue: QueueLimits,
     timeout: Option<Duration>,
@@ -399,10 +400,22 @@ impl BlockingLimits {
     pub fn new(workers: NonZeroUsize, queue: QueueLimits) -> Self {
         Self {
             workers,
+            workers_per_provider: None,
             async_limit: None,
             queue,
             timeout: None,
         }
+    }
+
+    /// Limit blocking jobs per (provider scope, component), across caller
+    /// scopes, flow groups and overlapping revisions. By default one provider
+    /// may use the whole pool. This cap never reserves or lends idle slots.
+    pub fn with_workers_per_provider(mut self, limit: NonZeroUsize) -> Result<Self, ScheduleError> {
+        if limit > self.workers {
+            return Err(ScheduleError::InvalidConfiguration);
+        }
+        self.workers_per_provider = Some(limit);
+        Ok(self)
     }
 
     /// Allow finite futures on the host executor. This limits active jobs,
@@ -870,6 +883,8 @@ pub struct ExecutionResources {
     pub queued_blocking_bytes: usize,
     pub async_limit: usize,
     pub blocking_limit: usize,
+    /// Optional tighter bound within the shared blocking pool.
+    pub blocking_workers_per_provider: Option<NonZeroUsize>,
     pub queue_capacity: usize,
     pub queue_bytes: usize,
 }

@@ -142,6 +142,8 @@ struct Document {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub(super) struct Execution {
     blocking_workers: NonZeroUsize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    blocking_workers_per_provider: Option<NonZeroUsize>,
     queue_capacity: usize,
     queue_bytes: usize,
     timeout_ms: Option<u64>,
@@ -151,6 +153,9 @@ impl Execution {
     pub(super) fn limits(self) -> Result<host::BlockingLimits> {
         let queue = host::QueueLimits::new(self.queue_capacity, self.queue_bytes)?;
         let mut limits = host::BlockingLimits::new(self.blocking_workers, queue);
+        if let Some(limit) = self.blocking_workers_per_provider {
+            limits = limits.with_workers_per_provider(limit)?;
+        }
         if let Some(ms) = self.timeout_ms {
             if !(1..=86_400_000).contains(&ms) {
                 return Err("invalid execution timeout".into());

@@ -142,11 +142,15 @@ suites = ["ctx", "inline_events", "extension_contract"]
 # Queue admission has priority. Observe both wait classes under the same
 # pool lock. Assuming callers repoll/drop and downstream work finishes,
 # require exact withdrawal, saturation only on display and no quota bypass.
+# finite_slot bounds both classes. For an optional blocking cap, reserve
+# one unit per (provider scope, component) before dispatch or promotion.
+# A caller or revision change cannot widen it. Count through actual exit.
+# With returning workers and available task quotas, skip capped flow heads.
 requirements = [1, 4, 5, 6, 9, 11]
 paths = ["src/scheduling*", "src/task.rs", "src/quota.rs", "src/channel.rs", "src/service*",
          "src/runtime*", "host/src/runtime.rs", "host/src/runtime/profile.rs",
          "host/src/runtime/timeouts.rs", "host/src/runtime/control.rs", "sdk/src/ctx.rs",
-         "host/tests/commands/policy.rs", "host/src/runtime/explain.rs", "host/tests/commands/explain.rs",
+         "host/tests/embedding.rs", "host/tests/commands/policy.rs", "host/src/runtime/explain.rs", "host/tests/commands/explain.rs",
          "src/runtime/diagnostics.rs", "sdk/src/policy.rs", "sdk/tests/envelope.rs",
          "docs/ctx-sdk/scheduling.schema.json", "verification/concurrency/manifest.test.mjs",
          "native/dylib/src/services/incremental.rs", "native/dylib/src/services/request.rs",
