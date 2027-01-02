@@ -234,9 +234,58 @@ pub(super) struct Sweep {
     polling: Mutex<crate::rules::PollState>,
 }
 
+// Bind a queue only for one synchronous poll. The next poll may run
+// elsewhere. Each nested host restores its caller before any wake runs.
+type ReturnWakes = (Weak<Runtime>, super::WakeBatch);
+thread_local! {
+    static ON_RETURN: std::cell::RefCell<Option<ReturnWakes>> = const { std::cell::RefCell::new(None) };
+}
+
+impl Kernel {
+    /// The final admission can retire a generation inside the call's last
+    /// poll. Let a trusted host settle its business deadline before driving
+    /// automatic cleanup. A pending or unwinding poll drains its own wakes.
+    /// Invoke or drop the returned function at the start of collection.
+    /// Explicit collectors and existing cleanup owners remain independent.
+    #[doc(hidden)]
+    pub async fn defer_return_cleanup<F: Future>(
+        &self,
+        call: F,
+    ) -> (F::Output, impl FnOnce() + Send + use<F>) {
+        struct Restore(Option<ReturnWakes>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                drop(ON_RETURN.replace(self.0.take()));
+            }
+        }
+        let mut call = std::pin::pin!(call);
+        std::future::poll_fn(|cx| {
+            let slot = (Arc::downgrade(&self.core), super::WakeBatch::default());
+            let _restore = Restore(ON_RETURN.replace(Some(slot)));
+            let value = std::task::ready!(call.as_mut().poll(cx));
+            let (_, wakes) = ON_RETURN.take().expect("current poll");
+            Poll::Ready((value, move || drop(wakes)))
+        })
+        .await
+    }
+}
+
 impl Sweep {
     pub(super) fn start(self: Arc<Self>) {
-        self.wake();
+        // Only new automatic sweeps join the current poll. A foreign
+        // kernel or a thread already running TLS destructors wakes inline.
+        let deferred = ON_RETURN.try_with(|local| {
+            if let Some((kernel, wakes)) = local.borrow_mut().as_mut()
+                && Weak::ptr_eq(kernel, &self.runtime)
+            {
+                wakes.push(Waker::from(self.clone()));
+                return true;
+            }
+            false
+        });
+        if !deferred.unwrap_or(false) {
+            self.wake();
+        }
     }
 
     fn poll_ready(self: &Arc<Self>) {
