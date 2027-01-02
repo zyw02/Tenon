@@ -17,6 +17,15 @@ from evidence import Report, slug
 ROOT = Path(__file__).resolve().parents[1]
 EFFECTS = "effects_are_private_until_commit_and_withdraw_only_their_own_contribution"
 BASE_CASES = [
+    ("1. run synchronous cleanup inside a returning poll", "runtime/reaper.rs",
+     "wakes.push(Waker::from(self.clone()));", "let _ = wakes; self.clone().wake();",
+     "returning_calls_defer_only_their_own_cleanup_and_never_lose_the_last_wake"),
+    ("1. discard the automatic wake after return", "runtime/reaper.rs",
+     "move || drop(wakes)", "move || std::mem::forget(wakes)",
+     "returning_calls_defer_only_their_own_cleanup_and_never_lose_the_last_wake"),
+    ("1. defer an unrelated kernel's sweep", "runtime/reaper.rs",
+     "Weak::ptr_eq(kernel, &self.runtime)", "Weak::ptr_eq(kernel, kernel)",
+     "returning_calls_defer_only_their_own_cleanup_and_never_lose_the_last_wake"),
     ("1. finish cleanup without waking the waiting host", "runtime/reaper.rs",
      "scope.event_waits.wake_retirement(&mut wakes);", "let _ = &mut wakes;",
      "an_explicit_collector_waits_for_another_cleanup_owner_only_within_budget"),

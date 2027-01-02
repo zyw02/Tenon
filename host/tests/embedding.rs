@@ -153,10 +153,12 @@ async fn embedded_hot_swap() -> Result<()> {
     assert_eq!(first.selected, "site-provider");
     assert!(!first.replaced);
     assert_eq!(host.services()[0].key, "site.labels");
-    assert_eq!(
-        host.call("site.labels", "lookup", json!(42)).await?,
-        "site-42"
-    );
+    let (label, call) = host
+        .call_with_receipt("site.labels", "lookup", json!(42))
+        .await?;
+    assert_eq!(label, "site-42");
+    assert_eq!(call.retirement, NotApplicable);
+    assert!(call.cleanup_error.is_none());
     let active = host.status();
     assert_eq!(active.loaded, 1);
     assert!(!host.load("provider-v1").await?.replaced);
