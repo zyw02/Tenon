@@ -631,7 +631,7 @@ impl ServicePool {
         wakes: &mut WakeBatch,
     ) {
         // A cancelled reservation supplies no sample to observe().
-        self.stop_cold();
+        self.stop_cold(state);
         state.release(&self.policy, slot, key, wakes);
         // A handoff is still busy. Only a full drain resets admission.
         if state.load.running == 0

@@ -119,6 +119,9 @@ pub(super) struct Feedback {
     faster_veto: bool,
     refused_at: Option<usize>,
     history: Option<History>,
+    // Only the first clock wait after a clean drain may change a replay
+    // into a fresh clock probe. A reservation ending disarms it too.
+    cold_on_expiry: bool,
     cold: Option<Cold>,
     ramp: Option<Ramp>,
     trial: Option<Trial>,
@@ -141,9 +144,8 @@ impl State {
 
 impl ServicePool {
     pub(super) fn reset_feedback(&self, control: &mut Feedback) {
-        let blocked = control.memory_limited
-            || control.faster_veto
-            || control.backoff != 0
+        let veto = control.memory_limited || control.faster_veto || control.backoff != 0;
+        let blocked = veto
             || control
                 .ramp
                 .as_ref()
@@ -152,24 +154,28 @@ impl ServicePool {
             .ramp
             .take()
             .and_then(|r| r.history(self.policy.max_in_flight));
-        self.ramping.store(
-            history
-                .as_ref()
-                .map_or(if blocked { Stage::Stopped } else { Stage::Cold }, |h| {
-                    h.stage
-                }) as u8,
-            Relaxed,
-        );
+        let fallback = if blocked { Stage::Stopped } else { Stage::Cold };
+        let stage = history.as_ref().map_or(fallback, |h| h.stage);
+        self.ramping.store(stage as u8, Relaxed);
         *control = Feedback {
+            // A retained wave already passed its complete-wave check.
+            // can_retry_cold is for waves that could not retain a width.
+            cold_on_expiry: !veto && stage == Stage::Clock,
             history,
             ..Feedback::default()
         };
     }
 
-    // Called under the provider lock, including for cancelled reservations.
-    pub(super) fn stop_cold(&self) {
-        if self.ramping.load(Relaxed) == Stage::Cold as u8 {
+    // Called under the provider lock. A cancellation can precede the
+    // first poll and hand off its slot before we notice an expired hint.
+    pub(super) fn stop_cold(&self, state: &mut State) {
+        let stage = self.ramping.load(Relaxed);
+        if stage == Stage::Cold as u8 {
             self.ramping.store(Stage::Stopped as u8, Relaxed);
+        } else if stage == Stage::Clock as u8
+            && let Some(control) = &mut state.feedback
+        {
+            control.cold_on_expiry = false;
         }
     }
 
