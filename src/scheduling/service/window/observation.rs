@@ -53,24 +53,24 @@ impl Permit<'_> {
                 if cold && micros >= DispatchSlot::CLOCK_FINISHED {
                     // A losing timer branch must not fund another admission.
                     if permit.pool.ramping.load(Relaxed) == Stage::Cold as u8 {
-                        let _guard = permit.pool.state.lock().expect("service queue");
-                        permit.pool.stop_cold();
+                        let mut state = permit.pool.state.lock().expect("service queue");
+                        permit.pool.stop_cold(&mut state);
                     }
                     cold = false;
                 }
                 if !staged && (!suspended || clock) {
                     let hint = permit.pool.ramping.load(Relaxed);
-                    if clock && hint == Stage::Cold as u8 {
-                        cold = true;
-                        permit.pool.cold_wait(
-                            key,
-                            Duration::from_micros(micros.into()),
-                            active,
-                            end,
-                        );
-                        staged = true;
-                    } else if clock && hint == Stage::Clock as u8 {
-                        permit.pool.stage(Stage::Clock, longest_poll, end, key);
+                    if clock && (hint == Stage::Cold as u8 || hint == Stage::Clock as u8) {
+                        cold = hint == Stage::Cold as u8
+                            || permit.pool.stage(Stage::Clock, longest_poll, end, key);
+                        if cold {
+                            permit.pool.cold_wait(
+                                key,
+                                Duration::from_micros(micros.into()),
+                                active,
+                                end,
+                            );
+                        }
                         staged = true;
                     } else if !suspended && hint == Stage::FirstPoll as u8 {
                         permit.pool.stage(Stage::FirstPoll, spent, end, key);
