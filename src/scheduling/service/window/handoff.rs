@@ -303,6 +303,9 @@ impl ServicePool {
             return;
         }
         if pending {
+            // Extra clock credits must honor the same refusal boundary as
+            // the ordinary doubling, even after the preceding queue drained.
+            let widened = control.retry_target(width, widened);
             if widened > next
                 && let Some(Trial::Growth(probe)) = &mut control.trial
             {

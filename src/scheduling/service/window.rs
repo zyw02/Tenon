@@ -162,6 +162,13 @@ impl ServicePool {
             // can_retry_cold is for waves that could not retain a width.
             cold_on_expiry: !veto && stage == Stage::Clock,
             history,
+            // A fast refusal can end a cold probe before the next burst.
+            // Keep the suspected boundary for that burst, not the veto.
+            // A clean drain or successful confirmation clears the hint.
+            refused_at: control.refused_at.filter(|_| {
+                control.faster_veto
+                    && self.policy.window == crate::scheduling::WindowPolicy::Automatic
+            }),
             ..Feedback::default()
         };
     }

@@ -110,6 +110,9 @@ suites = ["ctx", "inline_events", "extension_contract"]
 # Reject renewal without a vote, above twice the width or above any prior
 # memory ceiling. Rust tests interrupt the unlocked check with cancellation,
 # a normal reply and a fast refusal. Only the last must retract staged slots.
+# Window tests/backoff.rs checks reset_feedback -> retry_target under 1, 4
+# and 9. Reject forgetting a fast refusal on the first automatic drain,
+# exceeding that hint with extra clock credits or keeping it after a clean drain.
 # Waiting::poll owns cancellation and deadline precedence for either driver.
 # The host factory must wake the latest task and release on drop. Scope tests
 # reject early completion, stale wakers, re-polling a completed timer, feedback
