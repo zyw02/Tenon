@@ -182,6 +182,23 @@ fn plugin_declarations_and_product_budgets_remain_separate() {
     assert_eq!(plugin_sdk::plugin_json(&m, m.id, "1.0.0").unwrap(), p);
     let limits = policy::product(&product).unwrap();
     assert_eq!(declaration.resolve(Some(limits)).unwrap().replicas(), 1);
+    assert_eq!(
+        declaration.resolve(Some(limits)).unwrap().sender_limits(),
+        (None, None)
+    );
+    let mut bounded = product.clone();
+    bounded["senderCapacity"] = json!(0);
+    let resolve = |v: &Value| {
+        declaration
+            .resolve(Some(policy::product(v).unwrap()))
+            .unwrap()
+            .sender_limits()
+    };
+    assert_eq!(resolve(&bounded), (Some(0), None));
+    bounded["senderBytes"] = json!(u32::MAX);
+    assert_eq!(resolve(&bounded), (Some(0), Some(u32::MAX as usize)));
+    bounded.as_object_mut().unwrap().remove("senderCapacity");
+    assert_eq!(resolve(&bounded), (None, Some(u32::MAX as usize)));
     assert_eq!(policy::plugin(None).unwrap(), Scheduling::default());
     assert!(Scheduling::default().resolve(Some(limits)).is_err());
     let c = policy::plugin(Some(
@@ -194,6 +211,8 @@ fn plugin_declarations_and_product_budgets_remain_separate() {
     );
     for value in [
         json!({"queueCapacity":100}),
+        json!({"senderCapacity":1}),
+        json!({"senderBytes":4096}),
         json!({"concurrency":"unlimited"}),
         json!({"execution":"async","concurrency":{"limited":0}}),
         json!({"execution":"async","concurrency":{"limited":2,"unknown":42}}),
@@ -204,6 +223,10 @@ fn plugin_declarations_and_product_budgets_remain_separate() {
     }
     for (key, value) in [
         ("queueCapacity", json!(0)),
+        ("senderCapacity", Value::Null),
+        ("senderBytes", Value::Null),
+        ("senderBytes", json!(-1)),
+        ("senderCapacity", json!(4294967296_u64)),
         ("replicas", json!({"min":2,"max":1})),
         ("scaling", json!("fixed")),
         ("policy", Value::Null),

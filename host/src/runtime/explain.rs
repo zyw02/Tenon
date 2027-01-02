@@ -16,6 +16,7 @@ fn provider(info: &ProviderSnapshot) -> Value {
     let load = info.load;
     let schedule = info.schedule;
     let (capacity, bytes) = schedule.queue_limits();
+    let (sender_capacity, sender_bytes) = schedule.sender_limits();
     json!({
         "initial_concurrency":schedule.initial_concurrency(),
         "concurrency_limit":load.concurrency_limit,
@@ -23,9 +24,15 @@ fn provider(info: &ProviderSnapshot) -> Value {
         "adaptive_admission":schedule.adaptive_admission(),
         "timeout_ms":schedule.timeout().map(|d| d.as_millis()),
         "queue_capacity":capacity,"queue_bytes":bytes,"backpressure":schedule.waits_on_full(),
+        "sender_capacity":sender_capacity,"sender_bytes":sender_bytes,
         "ready_replicas":load.ready_replicas,"draining_replicas":load.draining_replicas,
         "running":load.running,"queued":load.queued,"queued_bytes":load.queued_bytes,
         "backpressured":load.backpressured,"waiting_for_quota":load.waiting_for_quota,
+        "backpressured_bytes":info.backpressured_bytes,
+        "waiting_for_quota_bytes":info.waiting_for_quota_bytes,
+        "peak_backpressured_bytes":info.peak_backpressured_bytes,
+        "peak_waiting_for_quota_bytes":info.peak_waiting_for_quota_bytes,
+        "rejected_senders":info.rejected_senders,
         "peak_running":load.peak_running,"peak_queued":load.peak_queued,
         "peak_queued_bytes":load.peak_queued_bytes,"peak_backpressured":load.peak_backpressured,
         "admitted":load.admitted,"rejected":load.rejected,"cancelled":load.cancelled,

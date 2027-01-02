@@ -1540,11 +1540,19 @@ fn host_limits_compose_with_provider_limits_and_user_closures_are_values() {
 
 #[test]
 fn two_plugins_share_a_channel_fairly_without_request_metadata() {
+    check_plugin_rotation(false);
+    check_plugin_rotation(true);
+}
+
+fn check_plugin_rotation(limit_senders: bool) {
     let mut b = KernelBuilder::new();
-    b.service_channel(
-        "p",
-        kernel::ChannelLimits::new(n(2), QueueLimits::new(3, 1024).unwrap()),
-    );
+    let capacity = if limit_senders { 1 } else { 3 };
+    let mut limits = kernel::ChannelLimits::new(n(2), QueueLimits::new(capacity, 1024).unwrap());
+    if limit_senders {
+        b.service_backpressure(true);
+        limits = limits.with_sender_limits(Some(2), Some(8));
+    }
+    b.service_channel("p", limits);
     b.register(Manifest::new("p").provide::<Port>(0), |ctx| {
         ctx.provide::<Port>(Box::new(55))
     })
@@ -1570,7 +1578,8 @@ fn two_plugins_share_a_channel_fairly_without_request_metadata() {
     ) -> Pin<Box<impl Future<Output = Result<usize, CallError>> + '_>> {
         Box::pin(h.call_async(|_, ctx| {
             Box::pin(async move {
-                ctx.with_dependency_async::<Port, _>(|v, _| Box::pin(async move { *v }))
+                ctx.with_payload_bytes(4)
+                    .with_dependency_async::<Port, _>(|v, _| Box::pin(async move { *v }))
                     .await
                     .unwrap()
             })
@@ -1582,12 +1591,23 @@ fn two_plugins_share_a_channel_fairly_without_request_metadata() {
     for item in [&mut a1, &mut a2, &mut b1] {
         assert!(step(item).is_pending());
     }
+    if limit_senders {
+        let s = k.scope_snapshot("app").unwrap().providers["p"];
+        assert_eq!(
+            (s.load.queued, s.load.backpressured, s.backpressured_bytes),
+            (1, 2, 8)
+        );
+    }
     drop(held);
     assert_eq!(step(&mut a1), Poll::Ready(Ok(55)));
     assert!(step(&mut a2).is_pending());
     assert_eq!(step(&mut b1), Poll::Ready(Ok(55)));
     assert_eq!(step(&mut a2), Poll::Ready(Ok(55)));
-    assert_eq!(p.load().unwrap().unwrap().queued, 0);
+    let s = k.scope_snapshot("app").unwrap().providers["p"];
+    assert_eq!(
+        (s.load.pending(), s.load.queued_bytes, s.backpressured_bytes),
+        (0, 0, 0)
+    );
 }
 
 type FiniteFuture = kernel::ServiceFuture<'static, ()>;
@@ -2149,6 +2169,221 @@ fn returning_on_another_thread_during_the_first_enqueue_never_strands_work() {
 }
 
 #[test]
+fn sender_limits_preserve_queue_credit_and_release_charges_before_repoll() {
+    let mut b = KernelBuilder::with_service_channels();
+    let channel = kernel::ChannelLimits::new(n(1), QueueLimits::new(1, 4).unwrap())
+        .with_sender_limits(Some(2), Some(9));
+    b.service_channel("p", channel);
+    provider(&mut b, "p", policy(1, 4), 42);
+    let k = b.build();
+    k.set_target("app", Target::from_ids(&["p"])).unwrap();
+    let port = k.service::<Port>("app").unwrap();
+    let snapshot = || k.scope_snapshot("app").unwrap().providers["p"];
+    let full = Poll::Ready(Err(CallError::Scheduling(ScheduleError::QueueFull)));
+    let held = hold(&port);
+    let mut buffered = request(&port, 1, 4);
+    let mut first = request(&port, 1, 6);
+    let mut peer = request(&port, 2, 3);
+    assert!(step(&mut buffered).is_pending());
+    assert!(step(&mut first).is_pending());
+    assert_eq!(step(&mut request(&port, 1, 4)), full); // bytes
+    assert!(step(&mut peer).is_pending());
+    assert_eq!(step(&mut request(&port, 2, 0)), full); // count
+    let s = snapshot();
+    assert_eq!(s.schedule.sender_limits(), (Some(2), Some(9)));
+    assert_eq!(
+        (s.load.running, s.load.queued, s.load.queued_bytes),
+        (1, 1, 4)
+    );
+    assert_eq!((s.load.backpressured, s.backpressured_bytes), (2, 9));
+    assert_eq!((s.load.rejected, s.rejected_senders), (2, 2));
+    drop(held);
+    assert_eq!(snapshot().load.queued_bytes, 0);
+    // An available buffer is independent of the exhausted sender budget.
+    let mut late = request(&port, 1, 4);
+    assert!(step(&mut late).is_pending());
+    drop(buffered); // reserved cancellation passes the turn to flow 2
+    assert_eq!(snapshot().backpressured_bytes, 6);
+    assert_eq!(step(&mut peer), Poll::Ready(Ok(42)));
+    assert_eq!(snapshot().backpressured_bytes, 0);
+    drop(first);
+    assert_eq!(step(&mut late), Poll::Ready(Ok(42)));
+    let s = snapshot();
+    assert_eq!(
+        (s.load.running, s.load.pending(), s.load.queued_bytes),
+        (0, 0, 0)
+    );
+    assert_eq!((s.backpressured_bytes, s.peak_backpressured_bytes), (0, 9));
+    assert_eq!((s.load.cancelled, s.rejected_senders), (2, 2));
+}
+
+#[test]
+fn a_host_can_only_tighten_a_resolved_sender_budget() {
+    let limits = |count, bytes| {
+        kernel::ChannelLimits::new(n(1), QueueLimits::NONE).with_sender_limits(count, bytes)
+    };
+    let declared = kernel::Scheduling::SINGLE
+        .resolve(Some(limits(Some(3), Some(12))))
+        .unwrap();
+    for (host, expected) in [
+        (limits(None, None), (Some(3), Some(12))),
+        (limits(Some(4), Some(6)), (Some(3), Some(6))),
+        (limits(Some(0), None), (Some(0), Some(12))),
+    ] {
+        let mut b = KernelBuilder::with_service_channels();
+        b.service_channel("p", host);
+        provider(&mut b, "p", declared, 42);
+        let k = b.build();
+        k.set_target("app", Target::from_ids(&["p"])).unwrap();
+        assert_eq!(
+            k.scope_snapshot("app").unwrap().providers["p"]
+                .schedule
+                .sender_limits(),
+            expected
+        );
+    }
+}
+
+#[test]
+fn zero_sender_budgets_do_not_change_immediate_or_strict_admission() {
+    for (wait, count, bytes, expected) in [
+        (true, Some(0), None, ScheduleError::QueueFull),
+        (true, None, Some(0), ScheduleError::QueueFull),
+        (false, Some(1), Some(10), ScheduleError::Busy),
+    ] {
+        let mut b = KernelBuilder::with_service_channels();
+        b.service_backpressure(wait);
+        b.service_channel(
+            "p",
+            kernel::ChannelLimits::new(n(1), QueueLimits::NONE).with_sender_limits(count, bytes),
+        );
+        provider(&mut b, "p", policy(0, 0), 42);
+        let k = b.build();
+        k.set_target("app", Target::from_ids(&["p"])).unwrap();
+        let port = k.service::<Port>("app").unwrap();
+        assert_eq!(
+            step(&mut request(&port, 0, usize::MAX)),
+            Poll::Ready(Ok(42))
+        );
+        let held = hold(&port);
+        assert_eq!(
+            step(&mut request(&port, 0, 1)),
+            Poll::Ready(Err(CallError::Scheduling(expected)))
+        );
+        let s = k.scope_snapshot("app").unwrap().providers["p"];
+        assert_eq!(
+            (s.load.pending(), s.load.rejected, s.rejected_senders),
+            (0, 1, u64::from(wait))
+        );
+        if bytes == Some(0) {
+            let mut empty = request(&port, 0, 0);
+            assert!(step(&mut empty).is_pending());
+            drop(held);
+            assert_eq!(step(&mut empty), Poll::Ready(Ok(42)));
+        }
+    }
+}
+
+#[test]
+fn sender_charges_survive_overflow_and_return_on_withdrawal() {
+    for limit in [None, Some(usize::MAX)] {
+        let mut b = KernelBuilder::with_service_channels();
+        b.default_service_channel(
+            kernel::ChannelLimits::new(n(1), QueueLimits::NONE).with_sender_limits(None, limit),
+        );
+        provider(&mut b, "p", policy(0, 0), 42);
+        let k = b.build();
+        k.set_target("app", Target::from_ids(&["p"])).unwrap();
+        let port = k.service::<Port>("app").unwrap();
+        let snapshot = || k.scope_snapshot("app").unwrap().providers["p"];
+        let held = hold(&port);
+        let mut huge = request(&port, 1, usize::MAX);
+        let mut small = request(&port, 2, 27);
+        assert!(step(&mut huge).is_pending());
+        if limit.is_some() {
+            assert_eq!(
+                step(&mut small),
+                Poll::Ready(Err(CallError::Scheduling(ScheduleError::QueueFull)))
+            );
+        } else {
+            assert!(step(&mut small).is_pending());
+        }
+        assert_eq!(snapshot().backpressured_bytes, usize::MAX);
+        drop(huge);
+        if limit.is_some() {
+            small = request(&port, 2, 27);
+            assert!(step(&mut small).is_pending());
+        }
+        assert_eq!(snapshot().backpressured_bytes, 27);
+        drop(small);
+        drop(held);
+        let s = snapshot();
+        assert_eq!(
+            (s.backpressured_bytes, s.peak_backpressured_bytes),
+            (0, usize::MAX)
+        );
+        assert_eq!(
+            (s.load.pending(), s.load.running, s.load.cancelled),
+            (0, 0, 2)
+        );
+        assert_eq!(s.rejected_senders, u64::from(limit.is_some()));
+    }
+}
+
+#[test]
+fn quota_subscriptions_share_sender_limits_without_holding_execution_credit() {
+    for (capacity, bytes) in [(Some(1), None), (None, Some(7))] {
+        let mut b = KernelBuilder::with_service_channels();
+        b.kernel_call_limit(n(1)).service_channel(
+            "p",
+            kernel::ChannelLimits::new(n(1), QueueLimits::NONE).with_sender_limits(capacity, bytes),
+        );
+        provider(&mut b, "p", policy(0, 0), 42);
+        let k = b.build();
+        for name in ["a", "b"] {
+            k.set_target(name, Target::from_ids(&["p"])).unwrap();
+        }
+        let a = k.service::<Port>("a").unwrap();
+        let b = k.service::<Port>("b").unwrap();
+        let snapshot = || k.scope_snapshot("b").unwrap().providers["p"];
+        let full = Poll::Ready(Err(CallError::Scheduling(ScheduleError::QueueFull)));
+        let held = hold(&a);
+        let mut parked = request(&b, 2, 7);
+        assert!(step(&mut parked).is_pending());
+        assert!(step(&mut parked).is_pending()); // same subscription, no second charge
+        assert_eq!(step(&mut request(&b, 1, 1)), full);
+        let s = snapshot();
+        assert_eq!(
+            (s.load.running, s.load.pending(), s.load.waiting_for_quota),
+            (0, 0, 1)
+        );
+        assert_eq!((s.backpressured_bytes, s.waiting_for_quota_bytes), (0, 7));
+        assert_eq!((s.load.rejected, s.rejected_senders), (1, 1));
+        drop(held);
+        // Notification alone does not remove the subscription. A new service
+        // waiter competes for the same budget until the subscriber repolls.
+        let held = hold(&b);
+        assert_eq!(step(&mut request(&b, 3, 1)), full);
+        assert!(step(&mut parked).is_pending());
+        let s = snapshot();
+        assert_eq!((s.backpressured_bytes, s.waiting_for_quota_bytes), (7, 0));
+        drop(held);
+        assert_eq!(step(&mut parked), Poll::Ready(Ok(42)));
+        let s = snapshot();
+        assert_eq!(
+            (s.load.running, s.load.pending(), s.load.waiting_for_quota),
+            (0, 0, 0)
+        );
+        assert_eq!((s.backpressured_bytes, s.waiting_for_quota_bytes), (0, 0));
+        assert_eq!(
+            (s.peak_waiting_for_quota_bytes, s.peak_backpressured_bytes),
+            (7, 7)
+        );
+        assert_eq!((s.load.rejected, s.rejected_senders), (2, 2));
+    }
+}
+
+#[test]
 fn managed_senders_share_one_rotation_and_never_spend_a_second_queue_budget() {
     for (capacity, bytes) in [(0, 0), (1, 3), (2, 5)] {
         let mut b = KernelBuilder::with_service_channels();
@@ -2205,16 +2440,23 @@ fn unbuffered_sender_drop_timeout_and_revocation_do_not_lose_a_handoff() {
     let (tx, rx) = mpsc::channel();
     let w = Waker::from(Arc::new(Notify(tx)));
     let mut cx = Context::from_waker(&w);
-    let mut expired = Box::pin(port.call_async_with::<()>(
-        CallOptions::default().with_deadline(Instant::now() + Duration::from_millis(100)),
-        |_, _| panic!("expired sender entered"),
-    ));
+    let mut expired = Box::pin(
+        port.call_async_with::<()>(
+            CallOptions::default()
+                .with_payload_bytes(17)
+                .with_deadline(Instant::now() + Duration::from_millis(100)),
+            |_, _| panic!("expired sender entered"),
+        ),
+    );
     assert!(expired.as_mut().poll(&mut cx).is_pending());
+    let snapshot = || k.scope_snapshot("app").unwrap().providers["p"];
+    assert_eq!(snapshot().backpressured_bytes, 17);
     rx.recv_timeout(WAIT).unwrap();
     assert_eq!(
         step(&mut expired),
         Poll::Ready(Err(CallError::Scheduling(ScheduleError::DeadlineExceeded)))
     );
+    assert_eq!(snapshot().backpressured_bytes, 0);
     let mut first = request(&port, 1, 12);
     let mut second = request(&port, 1, 14);
     let mut last = request(&port, 1, 21);
@@ -2224,6 +2466,7 @@ fn unbuffered_sender_drop_timeout_and_revocation_do_not_lose_a_handoff() {
     drop(second);
     drop(held);
     drop(first); // cancel a selected sender before the next poll
+    assert_eq!(snapshot().backpressured_bytes, 0);
     rx.recv_timeout(WAIT).unwrap();
     assert_eq!(step(&mut last), Poll::Ready(Ok(42)));
     let load = port.load().unwrap().unwrap();
@@ -2304,6 +2547,10 @@ fn saturated_shared_quota_returns_the_service_to_the_caller_that_can_release_it(
         assert_eq!(step(&mut held), Poll::Ready(Ok(Ok(42))));
         a_rx.recv_timeout(WAIT).unwrap();
         drop(abandoned); // pass a notification to the next sender
+        assert_eq!(
+            k.scope_snapshot("app").unwrap().providers["p"].waiting_for_quota_bytes,
+            2
+        );
         b_rx.recv_timeout(WAIT).unwrap();
         assert_eq!(step(&mut waiting), Poll::Ready(Ok(42)));
         let l = p.load().unwrap().unwrap();
@@ -2685,9 +2932,12 @@ mod deadlines {
         let (tx, rx) = mpsc::channel();
         let waker = Waker::from(Arc::new(Notify(tx)));
         let mut wait = Box::pin(
-            port.call_async_with::<()>(CallOptions::default().with_deadline(end), |_, _| {
-                panic!("quota wait expired")
-            }),
+            port.call_async_with::<()>(
+                CallOptions::default()
+                    .with_payload_bytes(9)
+                    .with_deadline(end),
+                |_, _| panic!("quota wait expired"),
+            ),
         );
         assert!(
             wait.as_mut()
@@ -2695,6 +2945,8 @@ mod deadlines {
                 .is_pending()
         );
         assert_eq!((load().running, load().waiting_for_quota), (0, 1));
+        let snapshot = || k.scope_snapshot("app").unwrap().providers["p"];
+        assert_eq!(snapshot().waiting_for_quota_bytes, 9);
         rx.recv_timeout(WAIT).unwrap();
         assert!(Instant::now() >= end);
         assert_eq!(
@@ -2705,6 +2957,8 @@ mod deadlines {
             (load().running, load().waiting_for_quota, load().expired),
             (0, 0, 1)
         );
+        assert_eq!(snapshot().waiting_for_quota_bytes, 0);
+        assert_eq!(snapshot().peak_waiting_for_quota_bytes, 9);
         drop(held);
         assert_eq!(k.scope_usage("app").unwrap().in_flight_calls, 0);
     }
