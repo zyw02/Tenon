@@ -95,6 +95,7 @@ pub struct KernelBuilder {
     kernel_task_limit: Option<NonZeroUsize>,
     kernel_instance_limit: Option<NonZeroUsize>,
     async_task_executor: Option<Arc<AsyncTaskExecutor>>,
+    reaper_executor: Option<Arc<reaper::ReaperExecutor>>,
     scope_limit: Option<NonZeroUsize>,
     preparation_limit: Option<NonZeroUsize>,
 }
@@ -128,6 +129,7 @@ pub(crate) struct State {
     default_scope_limits: ScopeLimits,
     task_quota: Option<Arc<Quota>>,
     async_task_executor: Option<Arc<AsyncTaskExecutor>>,
+    reaper_executor: Option<Arc<reaper::ReaperExecutor>>,
     call_quota: Option<Arc<Quota>>,
     preparing: usize,
     pub(crate) events_changed: Arc<Condvar>,
@@ -628,6 +630,7 @@ struct StartupWaiter {
 
 #[derive(Clone)]
 struct Retirement {
+    observer: Option<Arc<reaper::CallObserver>>,
     cleanup: Arc<reaper::CleanupSlot>,
     generation: Arc<Generation>,
     owners: BTreeSet<InstanceId>,

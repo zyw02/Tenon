@@ -20,7 +20,15 @@ impl Kernel {
     /// kernel.commit(candidate).unwrap();
     /// kernel.commit(candidate).unwrap();
     /// ```
-    pub fn commit(&self, mut prepared: Prepared) -> Result<u64, CommitError> {
+    pub fn commit(&self, prepared: Prepared) -> Result<u64, CommitError> {
+        self.publish(prepared, false)
+    }
+
+    pub(super) fn publish(
+        &self,
+        mut prepared: Prepared,
+        child_edit: bool,
+    ) -> Result<u64, CommitError> {
         let generation = &prepared.generation;
         if !prepared
             .owner
@@ -112,9 +120,11 @@ impl Kernel {
             resources.fibers.publish()
         };
         if let Some(previous) = scope_state.active.replace(generation.clone()) {
-            scope_state
-                .retired
-                .push(Retirement::new(previous, Some(generation), &mut wakes));
+            let mut retired = Retirement::new(previous, Some(generation), &mut wakes);
+            if child_edit {
+                self.observe_child_retirement(&mut retired, &scope_state.identity);
+            }
+            scope_state.retired.push(retired);
         }
         scope_state.record(
             CommitEvent {

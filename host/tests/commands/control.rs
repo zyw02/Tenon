@@ -426,3 +426,212 @@ fn stop_waits_for_cleanup_and_term_drains_calls_with_an_unfinished_frame() {
     assert_eq!(run(dir, &["stop"])["pid"], again.0.id());
     assert!(again.0.wait().unwrap().success());
 }
+
+enum CleanupProgress {
+    Direct,
+    LastOldCall,
+    ResumedByWorker,
+}
+
+// The operator call must still receive its own cleanup failure. Keep the
+// retirement blocked until an independent call and query have both returned.
+fn child_cleanup_does_not_hold_peers(label: &str, undo: &str, progress: CleanupProgress) {
+    let work = workspace(
+        label,
+        r#"{"plugins":[
+            {"id":"parent","name":"parent"},
+            {"id":"child","name":"leaf","owner":"parent"},
+            {"id":"gate","name":"gate"}
+        ],"execution":{"blockingWorkers":1,"queueCapacity":2,"queueBytes":8192,"timeoutMs":15000}}"#,
+    );
+    let dir = &work.0;
+    let parent =
+        include_str!("../../../sdk/interop/basic/children.rs").replace(r#""memory""#, r#""child""#);
+    // An undo call cannot start background work. Only the live provider
+    // owns the task scope, as it would for a blocking database operation.
+    let api = r#"
+        use plugin_sdk::prelude::*;
+        use std::{fs, path::Path, time::{Duration, Instant}};
+        #[service(key = "gate", version = "1.0", accessor = "gate", wire)]
+        pub trait Gate {
+            async fn wait(&self) -> Result<()>;
+            async fn ping(&self) -> Result<bool>;
+            async fn job(&self) -> Result<bool>;
+            async fn old(&self, ctx: &Ctx<'_, Call>) -> Result<bool>;
+        }
+        fn hold() -> Result<()> {
+            fs::write("entered-42", "").map_err(|e| e.to_string())?;
+            let end = Instant::now() + Duration::from_secs(8);
+            while !Path::new("release-42").exists() {
+                if Instant::now() >= end {
+                    fs::write("watchdog", "").map_err(|e| e.to_string())?;
+                    return Err("cleanup watchdog".into());
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            fs::write("returned-42", "").map_err(|e| e.to_string())?;
+            Ok(())
+        }
+    "#;
+    let gate = format!(
+        r#"{api}
+        struct Hold(TaskScope<'static>);
+        impl Gate for Hold {{
+            async fn wait(&self) -> Result<()> {{
+                let jobs = self.0.child()?;
+                jobs.spawn_blocking("cleanup-io", 1, |_| hold())
+                    .map_err(|e| e.to_string())?;
+                jobs.join().await;
+                Ok(())
+            }}
+            async fn ping(&self) -> Result<bool> {{ Ok(true) }}
+            async fn job(&self) -> Result<bool> {{
+                let jobs = self.0.child()?;
+                jobs.spawn_blocking("one-job", 1, |_| {{
+                    // Let the cleanup park before the first job wakes it.
+                    std::thread::sleep(Duration::from_millis(40));
+                    Ok(())
+                }}).map_err(|e| e.to_string())?;
+                jobs.join().await;
+                Ok(true)
+            }}
+            async fn old(&self, ctx: &Ctx<'_, Call>) -> Result<bool> {{
+                fs::write("admitted", "").map_err(|e| e.to_string())?;
+                while !Path::new("return").exists() {{
+                    ctx.sleep(Duration::from_millis(2)).await?;
+                }}
+                Ok(true)
+            }}
+        }}
+        #[plugin(name = "gate", provide(GateService))]
+        pub fn apply(ctx: &mut Ctx<'_, Setup>) -> StartResult {{
+            let jobs = ctx.task_scope()?;
+            ctx.provide::<GateService>(Hold(jobs))
+        }}"#
+    );
+    let leaf = format!(
+        r#"{api}
+        #[plugin(name = "child", inject(GateService))]
+        pub fn apply(ctx: &mut Ctx<'_, Setup>) -> StartResult {{
+            {undo}
+            Ok(())
+        }}"#
+    );
+    for (name, source) in [("gate", &gate), ("leaf", &leaf), ("parent", &parent)] {
+        let file = dir.join(format!("{name}.rs"));
+        fs::write(&file, source).unwrap();
+        install_source(dir, "default", name, &file);
+    }
+    let mut host = start_with(prepared_kernel(), dir, "default");
+    let change = |enable| launch(dir, &["call", "manager", "switch", enable]);
+    assert_eq!(
+        receive(change("true"), true),
+        serde_json::json!({"result":true})
+    );
+    let revision = run(dir, &["explain"])["revision"].clone();
+    let old = matches!(progress, CleanupProgress::LastOldCall).then(|| {
+        let old = launch(dir, &["call", "gate", "old", "null"]);
+        await_marker(dir, "admitted");
+        old
+    });
+    let mut owner = change("false");
+    if let Some(old) = old {
+        let until = Instant::now() + Duration::from_secs(5);
+        while run(dir, &["status"])["readiness"]["resources"]["retirements"] == 0 {
+            assert!(Instant::now() < until, "no retirement");
+            thread::sleep(Duration::from_millis(2));
+        }
+        assert!(!dir.join("entered-42").exists());
+        assert!(owner.0.try_wait().unwrap().is_none());
+        fs::write(dir.join("return"), "").unwrap();
+        assert_eq!(receive(old, true), serde_json::json!({"result":true}));
+    }
+    await_marker(dir, "entered-42");
+    let ping = ["call", "gate", "ping", "null"];
+    let peer = receive(launch(dir, &ping), true);
+    if matches!(progress, CleanupProgress::ResumedByWorker) {
+        assert!(dir.join("resumed").exists());
+        // The previous job has completed. Its only worker must be free
+        // while the next synchronous cleanup is still waiting for us.
+        assert_eq!(
+            receive(launch(dir, &["call", "gate", "job", "null"]), true),
+            serde_json::json!({"result":true})
+        );
+    }
+    // Repeating an already-published edit must not take over the parked
+    // stack or turn another call's failure into this one's business error.
+    assert_eq!(
+        receive(change("false"), true),
+        serde_json::json!({"result":true})
+    );
+    let status = run(dir, &["status"]);
+    assert!(
+        !dir.join("watchdog").exists(),
+        "cleanup had to release itself"
+    );
+    assert!(owner.0.try_wait().unwrap().is_none());
+    assert_eq!(peer, serde_json::json!({"result":true}));
+    assert_eq!(status["readiness"]["resources"]["retirements"], 1);
+    fs::write(dir.join("release-42"), "").unwrap();
+    assert_eq!(
+        receive(owner, true),
+        serde_json::json!({"result":true,"host_cleanup":{
+            "retirement":"failed","failed_revision":revision
+        }})
+    );
+    assert!(dir.join("returned-42").exists());
+    assert_eq!(
+        receive(launch(dir, &ping), true),
+        serde_json::json!({"result":true})
+    );
+    let why = run(dir, &["explain"]);
+    assert_eq!(why["last_reclamation_failure"]["revision"], revision);
+    assert_eq!(why["resources"]["retirements"], 0);
+    assert_eq!(why["plugins"]["child"]["quarantined"], true);
+    let _ = receive(launch(dir, &["stop"]), false);
+    assert!(!host.0.wait().unwrap().success());
+}
+
+#[test]
+#[ignore = "requires PLUGIN_SDK_HOME from kernel prepare and rustc on PATH"]
+fn an_independent_call_returns_during_async_child_cleanup() {
+    child_cleanup_does_not_hold_peers(
+        "async-child",
+        r#"ctx.defer_async(|cleanup| Box::pin(async move {
+            cleanup.gate().wait().await?;
+            Err("child cleanup failed".into())
+        }));"#,
+        CleanupProgress::Direct,
+    );
+}
+
+const SYNC_UNDO: &str = r#"ctx.defer(|_| {
+    hold()?;
+    Err("child cleanup failed".into())
+});"#;
+
+#[test]
+#[ignore = "requires PLUGIN_SDK_HOME from kernel prepare and rustc on PATH"]
+fn an_independent_call_returns_during_sync_child_cleanup() {
+    child_cleanup_does_not_hold_peers("sync-child", SYNC_UNDO, CleanupProgress::Direct);
+}
+
+#[test]
+#[ignore = "requires PLUGIN_SDK_HOME from kernel prepare and rustc on PATH"]
+fn the_last_old_call_does_not_inherit_the_publishers_cleanup() {
+    child_cleanup_does_not_hold_peers("last-child", SYNC_UNDO, CleanupProgress::LastOldCall);
+}
+
+#[test]
+#[ignore = "requires PLUGIN_SDK_HOME from kernel prepare and rustc on PATH"]
+fn a_resumed_child_cleanup_releases_the_waking_blocking_worker() {
+    let undo = format!(
+        r#"{SYNC_UNDO}
+            ctx.defer_async(|cleanup| Box::pin(async move {{
+                cleanup.gate().job().await?;
+                fs::write("resumed", "").map_err(|e| e.to_string())?;
+                Ok(())
+            }}));"#
+    );
+    child_cleanup_does_not_hold_peers("resume-child", &undo, CleanupProgress::ResumedByWorker);
+}

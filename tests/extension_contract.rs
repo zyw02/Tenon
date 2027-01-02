@@ -1287,3 +1287,249 @@ fn a_withdrawn_host_edit_cannot_publish_a_private_activation_or_change_a_later_e
     assert!(matches!(fresh.as_mut().poll(&mut cx), Poll::Ready(Ok(_))));
     assert!(revision(&kernel, "extra").is_some());
 }
+
+#[test]
+fn only_the_publisher_observes_a_child_retirement_even_when_a_peer_releases_it() {
+    use std::task::{Context, Poll, Waker};
+    fn poll<T>(work: impl Future<Output = T>) -> Poll<T> {
+        std::pin::pin!(work).poll(&mut Context::from_waker(Waker::noop()))
+    }
+
+    let mut b = KernelBuilder::new();
+    b.register(
+        Manifest::new("owner").provides_named::<Port>("owner", 0),
+        |ctx| ctx.publish_named::<Port>("owner", Box::new(ctx.control())),
+    )
+    .unwrap();
+    let mut target = Target::from_ids(&["owner"]);
+    for id in ["first", "second"] {
+        b.register(Manifest::new(id), move |ctx| {
+            ctx.defer(move |_| Err(id.into()));
+            Ok(())
+        })
+        .unwrap();
+        target = target.allow_child("owner", ComponentSelection::new(id));
+    }
+    let k = b.build();
+    k.set_target("app", target).unwrap();
+    set(&k, "owner", "first", true).unwrap();
+    let initial = set(&k, "owner", "second", true).unwrap();
+
+    // Two old callers remain live across different publications. Neither
+    // of them is the editor, even though they generate the final wake.
+    let before = k.service_named::<Port>("app", "owner").unwrap();
+    let mut a = Box::pin(before.call_async(|_, _| Box::pin(std::future::pending::<()>())));
+    assert!(poll(a.as_mut()).is_pending());
+    let mut change = Box::pin(k.track_call_retirements(async {
+        let revision = set(&k, "owner", "first", false).unwrap();
+        let mut pause = true;
+        std::future::poll_fn(|_| {
+            if std::mem::take(&mut pause) {
+                Poll::Pending
+            } else {
+                Poll::Ready(revision)
+            }
+        })
+        .await
+    }));
+    assert!(poll(change.as_mut()).is_pending());
+    let Poll::Ready((next, first)) =
+        std::thread::scope(|s| s.spawn(|| poll(change.as_mut())).join().unwrap())
+    else {
+        panic!("edit did not resume");
+    };
+    assert!(first.published());
+    assert!(poll(first.wait()).is_pending());
+    let after = k.service_named::<Port>("app", "owner").unwrap();
+    let mut b = Box::pin(after.call_async(|_, _| Box::pin(std::future::pending::<()>())));
+    assert!(poll(b.as_mut()).is_pending());
+    let Poll::Ready((_, second)) =
+        poll(k.track_call_retirements(async { set(&k, "owner", "second", false).unwrap() }))
+    else {
+        panic!("second publication")
+    };
+    assert!(second.published());
+    assert!(poll(second.wait()).is_pending());
+    let Poll::Ready(((), mut peer)) = std::thread::scope(|s| {
+        s.spawn(|| poll(k.track_call_retirements(async { drop(a) })))
+            .join()
+            .unwrap()
+    }) else {
+        panic!("final peer")
+    };
+    assert!(!peer.published());
+    assert!(matches!(poll(peer.wait()), Poll::Ready(Ok(()))));
+    assert!(poll(first.wait()).is_pending());
+    peer.take_release().unwrap()();
+    assert!(peer.take_release().is_none());
+    assert!(peer.failure().is_none());
+    assert!(matches!(poll(first.wait()), Poll::Ready(Ok(()))));
+    assert!(poll(second.wait()).is_pending());
+    assert!(second.failure().is_none());
+    drop(b);
+    assert!(matches!(poll(second.wait()), Poll::Ready(Ok(()))));
+    // The global failure coalesces. Each call retains its own evidence.
+    assert_eq!(
+        k.target_report("app")
+            .unwrap()
+            .last_reclamation_failure
+            .unwrap()
+            .revision,
+        next
+    );
+    assert_eq!(second.failure().unwrap().revision, next);
+    assert_eq!(first.failure().unwrap().revision, initial);
+    assert_eq!(k.scope_usage("app").unwrap().retirements, 0);
+    let Poll::Ready((_, no_op)) = poll(k.track_call_retirements(async {
+        assert!(set(&k, "owner", "missing", false).is_err());
+        set(&k, "owner", "second", false).unwrap()
+    })) else {
+        panic!("unchanged selection")
+    };
+    assert!(!no_op.published());
+    assert!(no_op.failure().is_none());
+}
+
+#[test]
+fn a_repeated_child_edit_does_not_adopt_parked_cleanup_after_cancellation() {
+    use std::task::{Context, Poll, Waker};
+    fn poll<T>(work: impl Future<Output = T>) -> Poll<T> {
+        std::pin::pin!(work).poll(&mut Context::from_waker(Waker::noop()))
+    }
+    let mut b = KernelBuilder::new();
+    b.register(
+        Manifest::new("owner").provides_named::<Port>("owner", 0),
+        |ctx| ctx.publish_named::<Port>("owner", Box::new(ctx.control())),
+    )
+    .unwrap();
+    let parked = Arc::new(Mutex::new(None));
+    let resume = parked.clone();
+    b.register(Manifest::new("child"), move |ctx| {
+        let resume = resume.clone();
+        ctx.defer_async(move |_| {
+            let mut first = true;
+            Box::pin(std::future::poll_fn(move |cx| {
+                if std::mem::take(&mut first) {
+                    *resume.lock().unwrap() = Some(cx.waker().clone());
+                    return Poll::Pending;
+                }
+                Poll::Ready(Err("late failure".into()))
+            }))
+        });
+        Ok(())
+    })
+    .unwrap();
+    let k = b.build();
+    k.set_target(
+        "app",
+        Target::from_ids(&["owner"]).allow_child("owner", ComponentSelection::new("child")),
+    )
+    .unwrap();
+    let old = set(&k, "owner", "child", true).unwrap();
+    let Poll::Ready((next, mut call)) =
+        poll(k.track_call_retirements(async { set(&k, "owner", "child", false).unwrap() }))
+    else {
+        panic!("publication blocked")
+    };
+    call.take_release().unwrap()();
+    assert!(poll(call.wait()).is_pending());
+    drop(call);
+    let owner = k.service_named::<Port>("app", "owner").unwrap();
+    let again = owner.call_async(|control, c| {
+        Box::pin(async move { c.set_child_async(control, "child", false).await })
+    });
+    let Poll::Ready((Ok(Ok(report)), noop)) = poll(k.track_call_retirements(again)) else {
+        panic!("no-op edit took over a parked cleanup");
+    };
+    assert_eq!(report.revision, next);
+    assert!(!noop.published());
+    assert_eq!(k.scope_usage("app").unwrap().retirements, 1);
+    let waker = parked.lock().unwrap().take().unwrap();
+    waker.wake();
+    assert_eq!(k.scope_usage("app").unwrap().retirements, 0);
+    assert_eq!(
+        k.target_report("app")
+            .unwrap()
+            .last_reclamation_failure
+            .unwrap()
+            .revision,
+        old
+    );
+}
+
+#[test]
+fn automatic_reaping_coalesces_queued_wakes_and_runs_a_dropped_submission() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::task::{Context, Poll, Waker};
+    fn poll<T>(work: impl Future<Output = T>) -> Poll<T> {
+        std::pin::pin!(work).poll(&mut Context::from_waker(Waker::noop()))
+    }
+
+    let mut b = KernelBuilder::new();
+    let submitted = Arc::new(Mutex::new(Vec::new()));
+    let queue = submitted.clone();
+    b.reaper_executor(move |job| queue.lock().unwrap().push(job));
+    let take_jobs = || std::mem::take(&mut *submitted.lock().unwrap());
+    b.register(
+        Manifest::new("owner").provides_named::<Port>("owner", 0),
+        |ctx| ctx.publish_named::<Port>("owner", Box::new(ctx.control())),
+    )
+    .unwrap();
+    let parked = Arc::new(Mutex::new(None));
+    let finish = Arc::new(AtomicBool::new(false));
+    let (notifier, ready) = (parked.clone(), finish.clone());
+    b.register(Manifest::new("child"), move |ctx| {
+        let (notifier, ready) = (notifier.clone(), ready.clone());
+        ctx.defer_async(move |_| {
+            Box::pin(std::future::poll_fn(move |cx| {
+                if ready.load(Ordering::Acquire) {
+                    return Poll::Ready(Err("resumed cleanup".into()));
+                }
+                *notifier.lock().unwrap() = Some(cx.waker().clone());
+                Poll::Pending
+            }))
+        });
+        Ok(())
+    })
+    .unwrap();
+    let k = b.build();
+    k.set_target(
+        "app",
+        Target::from_ids(&["owner"]).allow_child("owner", ComponentSelection::new("child")),
+    )
+    .unwrap();
+    let revision = set(&k, "owner", "child", true).unwrap();
+    drop(take_jobs());
+    let Poll::Ready((_, mut call)) =
+        poll(k.track_call_retirements(async { set(&k, "owner", "child", false).unwrap() }))
+    else {
+        panic!("publication blocked")
+    };
+    call.take_release().unwrap()();
+    // Record the order now, but leave the cleanup runnable before any
+    // assertion can unwind through a deliberately broken dispatcher.
+    let ran_inline = parked.lock().unwrap().is_some();
+    let first = take_jobs();
+    let submitted = !first.is_empty();
+    for job in first {
+        job();
+    }
+    finish.store(true, Ordering::Release);
+    let resume = parked.lock().unwrap().take().expect("scheduled first poll");
+    for _ in 0..32 {
+        resume.wake_by_ref();
+    }
+    let waiting = poll(call.wait()).is_pending();
+    let jobs = take_jobs();
+    let queued = jobs.len();
+    // A runtime may drop a pending submission during shutdown. It still
+    // owns the handoff and must drive the same cleanup exactly once.
+    drop(jobs);
+    assert!(!ran_inline && submitted);
+    assert!(waiting);
+    assert_eq!(queued, 1);
+    assert!(matches!(poll(call.wait()), Poll::Ready(Ok(()))));
+    assert_eq!(call.failure().unwrap().revision, revision);
+    assert_eq!(k.scope_usage("app").unwrap().retirements, 0);
+    assert!(take_jobs().is_empty());
+}

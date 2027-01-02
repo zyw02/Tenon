@@ -149,11 +149,11 @@ async unsafe fn open_host(directory: &Path) -> Result<Host> {
 | 动态库退出与卸载 | 关闭入口后起算，共用 5 秒，等待退出后仅用剩余时间确认关闭 | 无法确认就隔离，保留镜像及额度。迟到的成功回执不能重新授权 |
 | 宿主等待旧版本回收 | 每次进入收集器起 5 秒，等在途工作、逐轮取回回执和复查共用同一个截止时刻 | `TimeoutStage::Retirement` 表示未能在时限内确认回收。以发布回执和当前选择为准，不能据此推断旧版仍生效 |
 
-`Host::call` 在业务成功后保留原值。若要同时检查回收情况，可改用 `host.call_with_receipt(key, method, input).await?`，返回 `(Value, CallReceipt)`。两种入口采用相同的业务时限和回收流程。已选插件中存在带 `owner` 的子插件时，宿主在调用结束后执行回收。
+`Host::call` 在业务成功后保留原值。若要同时检查回收情况，可用 `host.call_with_receipt(key, method, input).await?`，返回 `(Value, CallReceipt)`。两种入口采用相同的业务时限和回收流程。父插件在本次调用中发布子插件变更后，宿主只等待由本次发布替换的旧装配。查询和未改变装配的重复请求无需等其他调用的回收。
 
-若最后一个在途调用释放名额并触发旧实例的自动清理，宿主在业务返回的那次轮询中先核对业务时限，再用回收预算执行清理。同步清理超过 5 秒，可能让调用方等待更久并收到 `Pending`。业务本身逾期仍返回 `TimeoutStage::Call`。
+即使由另一个调用释放最后一个旧名额，回收回执也归发布变更的调用。业务返回的那次轮询中，宿主先核对业务时限，再交接新的自动回收通知。首次轮询和后续唤醒都由 Tokio 阻塞线程池执行，避免清理独占负责唤醒它的插件工作线程。宿主关闭时丢弃的提交会在释放处接手执行。回收确认有独立的 5 秒预算，逾期可先返回 `Pending`。清理继续进行，镜像在旧工作和清理结束前仍受保护。业务本身逾期仍返回 `TimeoutStage::Call`。
 
-`CallReceipt.retirement` 取值为 `UpdateStage`。跳过回收时为 `NotApplicable`，本轮收集正常时为 `Completed`。出现 `Failed`、`Pending` 或 `Unknown` 时，`cleanup_error` 保留收集器观察到的第一个错误，可按类型检查 `HostTimeout`。并发回收时，错误可能来自其他操作。`failed_revision` 记录本轮观察到的宿主作用域内首个回收失败的旧修订号，未取得修订号时为 `None`。可与 `host.explain(None)` 的 `last_reclamation_failure.revision` 对照，再核对隔离记录。不要因为回收异常重放已经成功的调用。
+`CallReceipt.retirement` 取值为 `UpdateStage`。没有相关发布时为 `NotApplicable`，确认相关回收完成时为 `Completed`。出现 `Failed`、`Pending` 或 `Unknown` 时，`cleanup_error` 保留首先观察到的错误，可按类型检查 `HostTimeout`。`failed_revision` 记录本次发布所替换的旧装配中首先观察到的失败修订号，未确认时为 `None`。`host.explain(None)` 中的 `last_reclamation_failure` 只保留作用域内最近的失败。请先核对修订号，再查插件隔离状态。不要因为回收异常重放已经成功的调用。
 
 调用和回收同时出错时，`CallCleanupError` 的 `call` 和 `cleanup` 保留两份原因。热更新先检查外层 `PublishedLoadError`，再从错误链读取 `HostTimeout` 的 `stage` 和 `budget`。远端结果未知或传输断开时先核对业务结果。同步执行的原生代码无法被计时器强制中止，需等实际退出才能释放执行资源。
 
