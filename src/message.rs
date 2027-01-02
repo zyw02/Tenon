@@ -586,6 +586,10 @@ pub(crate) struct WakeBatch {
 }
 
 impl WakeBatch {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.first.is_none()
+    }
+
     fn extend(&mut self, mut more: impl Iterator<Item = Waker>) {
         if self.first.is_none() {
             self.first = more.next();

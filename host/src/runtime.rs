@@ -378,6 +378,12 @@ impl Host {
         builder.async_task_executor(|job| {
             tokio::spawn(job);
         });
+        // A later wake may come from the only plugin blocking worker or
+        // the clock thread. Neither should run the next synchronous undo.
+        let reaper = tokio::runtime::Handle::current();
+        builder.reaper_executor(move |job| {
+            reaper.spawn_blocking(job);
+        });
         if startup.tokio_wait_timer {
             let handle = tokio::runtime::Handle::current();
             builder.wait_timer(move |at| {
@@ -496,7 +502,8 @@ impl Host {
         Ok(self.call_with_receipt(key, method, input).await?.0)
     }
 
-    /// As [`Self::call`], with collection evidence separate from the value.
+    /// As [`Self::call`], with evidence for this call's child publications.
+    /// A read or a no-op does not join other calls' retirement waits.
     /// If both fail, [`crate::CallCleanupError`] preserves both causes.
     pub async fn call_with_receipt(
         &self,
@@ -512,8 +519,42 @@ impl Host {
         if !self.active.values().any(|v| v.owner.is_some()) {
             return failures.finish_call(request.await, false);
         }
-        let (result, ready) = self.kernel.defer_return_cleanup(request).await;
-        self.collect_releasing(&mut failures, ready).await;
+        let (result, mut retired) = self.kernel.track_call_retirements(request).await;
+        if let Some(release) = retired.take_release() {
+            // The last holder may be a peer. Notify the managed reaper
+            // even when this call has no retirement of its own.
+            release();
+        }
+        if !retired.published() {
+            return failures.finish_call(result, false);
+        }
+        // Only observe our retirements. Waiting for the worker itself can
+        // exceed the budget or include unrelated work in the same sweep.
+        let work = async {
+            retired.wait().await?;
+            Ok(())
+        };
+        match self.timeouts.collect(work).await {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => failures.retirement(UpdateStage::Unknown, error),
+            Err(expired) => failures.retirement(UpdateStage::Pending, expired.into()),
+        }
+        if let Some(issue) = retired.failure() {
+            // Observers may resume in a different order than the failures.
+            // Never replace a peer's acknowledgement with an older one.
+            let _ = self.observed_cleanup_failure.try_update(
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+                |_| {
+                    self.kernel
+                        .target_report(self.scope())?
+                        .last_reclamation_failure
+                        .filter(|latest| latest.revision == issue.revision)
+                        .map(|latest| latest.revision)
+                },
+            );
+            failures.reclamation(Some(issue.revision), issue);
+        }
         failures.finish_call(result, true)
     }
 
@@ -564,16 +605,9 @@ impl Host {
     }
 
     async fn collect_into(&self, failures: &mut Failures) {
-        self.collect_releasing(failures, || ()).await;
-    }
-
-    async fn collect_releasing(&self, failures: &mut Failures, release: impl FnOnce()) {
         // A cancelled timer may still own the old image until the executor
         // polls it. Wait on the kernel notification, never spin or sleep.
         let work = async {
-            // A synchronous finalizer belongs to this budget, even when
-            // it became ready as the business future returned.
-            release();
             let snapshot = self.kernel.registry(self.scope());
             if let Some(view) = &snapshot {
                 self.kernel.wait_retired_work(view).await?;

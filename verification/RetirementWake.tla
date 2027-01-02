@@ -20,9 +20,15 @@ Release ==
     /\ driver' = IF held' = {} THEN "enter" ELSE driver
     /\ UNCHANGED <<job,ready,notified,remaining>>
 
+\* A notified driver already owns the polling bit while its submission
+\* is queued. A discarded submission also enters through the drop guard.
+Dispatch ==
+    /\ driver = "enter" /\ driver' \in {"run","drop"}
+    /\ UNCHANGED <<held,job,ready,notified,remaining,cancellations>>
+
 Enter ==
     /\ UNCHANGED cancellations
-    /\ driver = "enter" /\ job \in {"new","parked"}
+    /\ driver \in {"run","drop"} /\ job \in {"new","parked"}
     /\ driver' = "poll" /\ job' = "claimed"
     /\ UNCHANGED <<held,ready,notified,remaining>>
 
@@ -67,15 +73,15 @@ Cancel ==
 
 Next ==
     \/ Cancel
-    \/ Release \/ Enter \/ Notify \/ Park \/ Advance \/ Handoff
+    \/ Release \/ Dispatch \/ Enter \/ Notify \/ Park \/ Advance \/ Handoff
     \/ UNCHANGED v
 Spec == Init /\ [][Next]_v
-    /\ WF_v(Release) /\ WF_v(Enter) /\ WF_v(Notify) /\ WF_v(Park)
+    /\ WF_v(Release) /\ WF_v(Dispatch) /\ WF_v(Enter) /\ WF_v(Notify) /\ WF_v(Park)
     /\ WF_v(Advance) /\ WF_v(Handoff)
 
 TypeOK ==
     /\ cancellations \in 0..MaxCancellations
-    /\ held \subseteq Holders /\ driver \in {"idle","enter","poll","handoff"}
+    /\ held \subseteq Holders /\ driver \in {"idle","enter","run","drop","poll","handoff"}
     /\ job \in {"new","claimed","parked","complete"}
     /\ remaining \in 0..Depth /\ ready \in BOOLEAN /\ notified \in BOOLEAN
 
@@ -86,7 +92,7 @@ Ownership ==
     /\ (notified => driver # "idle")
 
 NoLostNotification ==
-    job = "parked" /\ ready => driver = "enter" \/ (driver = "handoff" /\ notified)
+    job = "parked" /\ ready => driver \in {"enter","run","drop"} \/ (driver = "handoff" /\ notified)
 
 Ordered == [][remaining' # remaining =>
     remaining' + 1 = remaining /\ job = "claimed" /\ held = {} /\ ready]_v

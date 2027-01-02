@@ -49,14 +49,15 @@ impl Kernel {
     /// The budget covers calls, tasks and other collectors. Instances still held
     /// by another view remain pending. Synchronous cleanup runs to completion.
     pub fn collect_retired(&self, budget: Duration) -> ReapReport {
-        crate::context::wait_cleanup(self.collect_retirements(budget, |_, _| true))
+        crate::context::wait_cleanup(self.collect_retirements(budget, |_, _| true, |_| true))
     }
 
     /// Poll ready retirements on the calling executor. If the caller stops
     /// waiting, automatic scopes resume the same cleanup. For manual, reviewed
     /// or closing scopes the next explicit collector resumes it.
     pub async fn collect_retired_async(&self) -> ReapReport {
-        self.collect_retirements(Duration::ZERO, |_, _| true).await
+        self.collect_retirements(Duration::ZERO, |_, _| true, |_| true)
+            .await
     }
 
     /// Reclaim retired assemblies and a pending closure in one scope.
@@ -131,27 +132,32 @@ impl Kernel {
             return Ok(());
         };
         let through_revision = through_revision.min(reclaim_through.unwrap_or(u64::MAX));
+        // Only wait for the initial prefix. A racing publication cannot
+        // extend the wait or move it into a new incarnation.
+        self.wait_for_retired(name, &snapshot.incarnation, |r| {
+            r.generation.revision <= through_revision
+                && (reclaim_through.is_some() || !r.work_is_idle())
+        })
+        .await
+    }
+
+    pub(super) async fn wait_for_retired(
+        &self,
+        name: &str,
+        incarnation: &Weak<()>,
+        pending: impl Fn(&Retirement) -> bool,
+    ) -> Result<(), RetirementWaitError> {
         let mut registration = WaitRegistration::new(Arc::downgrade(&self.core.state), name);
         poll_fn(|cx| {
             let mut waker = Some(cx.waker().clone());
             let mut state = self.core.state.lock().expect("kernel state");
             let scope = state.scopes.get_mut(name);
-            let Some(scope) =
-                scope.filter(|scope| scope.matches_incarnation(&snapshot.incarnation))
-            else {
+            let Some(scope) = scope.filter(|scope| scope.matches_incarnation(incarnation)) else {
                 // The scope observed at entry was reclaimed elsewhere.
                 return Poll::Ready(Ok(()));
             };
-            // Retirements are appended in revision order and removed after
-            // cleanup. A revision bound observes the original work without
-            // holding generations alive while an executor parks this future.
-            // A racing completion acquires the same lock before notifying.
-            if scope
-                .retired
-                .iter()
-                .take_while(|retired| retired.generation.revision <= through_revision)
-                .all(|retired| reclaim_through.is_none() && retired.work_is_idle())
-            {
+            // Checking and registering share the lock used for removal.
+            if !scope.retired.iter().any(&pending) {
                 return Poll::Ready(Ok(()));
             }
             registration
@@ -180,17 +186,18 @@ impl Kernel {
             }
             Arc::downgrade(&scope.identity)
         };
-        Some(crate::context::wait_cleanup(
-            self.collect_retirements(budget, |candidate, scope| {
-                candidate == name && scope.matches_incarnation(&identity)
-            }),
-        ))
+        Some(crate::context::wait_cleanup(self.collect_retirements(
+            budget,
+            |candidate, scope| candidate == name && scope.matches_incarnation(&identity),
+            |_| true,
+        )))
     }
 
     pub(super) async fn collect_retirements(
         &self,
         budget: Duration,
         includes: impl Fn(&str, &Scope) -> bool,
+        eligible: impl Fn(&Retirement) -> bool,
     ) -> ReapReport {
         let mut retired: Vec<_> = self
             .core
@@ -200,7 +207,9 @@ impl Kernel {
             .scopes
             .iter()
             .filter(|(name, scope)| includes(name, scope))
-            .flat_map(|(_, scope)| scope.retired.iter().cloned())
+            .flat_map(|(_, scope)| &scope.retired)
+            .filter(|retired| eligible(retired))
+            .cloned()
             .collect();
         let start = Instant::now();
         let mut cleaned = Vec::new();
@@ -239,6 +248,7 @@ impl Kernel {
             .iter()
             .filter(|(name, scope)| includes(name, scope))
             .flat_map(|(_, scope)| &scope.retired)
+            .filter(|retired| eligible(retired))
             .map(|retired| {
                 let generation = &retired.generation;
                 let activity = generation.gate.state.lock().expect("call gate");
@@ -358,6 +368,7 @@ impl Retirement {
             generation,
             owners,
             cleanup: Arc::default(),
+            observer: None,
         }
     }
 

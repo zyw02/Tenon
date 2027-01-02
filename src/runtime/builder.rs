@@ -246,6 +246,18 @@ impl KernelBuilder {
         self
     }
 
+    /// Run automatic cleanup polls outside the thread which notified them.
+    /// The host must run or drop each job, including during shutdown. Dropping a
+    /// queued job runs it inline. Explicit collection stays on the caller.
+    #[doc(hidden)]
+    pub fn reaper_executor(
+        &mut self,
+        dispatch: impl Fn(Box<dyn FnOnce() + Send>) + Send + Sync + 'static,
+    ) -> &mut Self {
+        self.reaper_executor = Some(Arc::new(dispatch));
+        self
+    }
+
     /// Use the host's timer for finite context sleeps. Deadlines and
     /// cancellation remain kernel decisions. The default is the shared clock.
     ///
@@ -330,6 +342,7 @@ impl KernelBuilder {
                     default_scope_limits: self.default_scope_limits,
                     task_quota,
                     async_task_executor: self.async_task_executor,
+                    reaper_executor: self.reaper_executor,
                     call_quota: self.kernel_call_limit.map(Quota::new),
                     scopes: BTreeMap::new(),
                     preparing: 0,

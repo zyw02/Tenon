@@ -1422,7 +1422,9 @@ impl Kernel {
                 report.suspended.clone_from(&managed.report.suspended);
             }
             request.admit(&report)?;
-            report.revision = self.commit(prepared).map_err(ReconcileError::Commit)?;
+            report.revision = self
+                .publish(prepared, request.edit.is_some())
+                .map_err(ReconcileError::Commit)?;
         } else {
             request.admit(&report)?;
         }
@@ -1433,15 +1435,23 @@ impl Kernel {
         &self,
         identities: &BTreeMap<String, Weak<()>>,
         allow_async: bool,
+        child_edit: bool,
     ) -> Vec<RetiredAssembly> {
         if identities.is_empty() {
             return Vec::new();
         }
-        let op = self.collect_retirements(Duration::ZERO, |name, scope| {
-            identities
-                .get(name)
-                .is_some_and(|id| scope.matches_incarnation(id))
-        });
+        // A child edit must not adopt a parked cleanup owned by another
+        // call, even when the edit is a no-op. Its managed sweep is already
+        // responsible for progress. Lifecycle collectors still drain all.
+        let op = self.collect_retirements(
+            Duration::ZERO,
+            |name, scope| {
+                identities
+                    .get(name)
+                    .is_some_and(|id| scope.matches_incarnation(id))
+            },
+            |retired| !child_edit || retired.observer.is_none(),
+        );
         let report = if allow_async {
             op.await
         } else {
@@ -1530,6 +1540,7 @@ impl Kernel {
         let poll_cleanup = allow_async || root.fiber.is_some();
         #[cfg(not(feature = "ctx"))]
         let poll_cleanup = allow_async;
+        let child_edit = root.edit.is_some();
         let collect = !root.target.reviewed;
         let mut reclaim = BTreeMap::new();
         if collect && let Some(base) = &root.base {
@@ -1547,7 +1558,7 @@ impl Kernel {
                 }
             }
         }
-        let mut issues = self.reap_targets(&reclaim, poll_cleanup).await;
+        let mut issues = self.reap_targets(&reclaim, poll_cleanup, child_edit).await;
         reclaim.clear();
         let mut pending = VecDeque::from([root]);
         let mut result = None;
@@ -1643,7 +1654,7 @@ impl Kernel {
         if let Some(started) = continuation {
             started.store(false, Ordering::Release);
         }
-        issues.extend(self.reap_targets(&reclaim, poll_cleanup).await);
+        issues.extend(self.reap_targets(&reclaim, poll_cleanup, child_edit).await);
         if !issues.is_empty() {
             return Err(ReconcileError::Reclamation {
                 published: true,
