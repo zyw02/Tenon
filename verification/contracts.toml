@@ -82,6 +82,9 @@ suites = ["ctx", "inline_events", "extension_contract"]
 # image adapter must transfer the Instant exactly. No network clock model.
 # a_borrowed_deadline_keeps_one_ticket_until_migration_or_drop checks
 # same-task reuse, replacement and cancellation with no service pool.
+# A positive will_wake result on either the borrowed or owned waker
+# keeps both timer and cancellation registrations. With no free tickets
+# the same task must stay pending but moving tasks must return an error.
 # timer_registration_failure_never_turns_into_an_expiry_after_ready holds
 # Ready across the deadline after exhausting ticket IDs. Reject counting
 # ExecutorUnavailable as a later timeout or leaking a previous ticket.
@@ -95,6 +98,9 @@ suites = ["ctx", "inline_events", "extension_contract"]
 # check live finite waits, cold saturation, cancellation during memory checks,
 # waker migration and limited retries after an apparent refusal. The dynamic
 # backpressure fixture checks short waits, eligible waits and explicit budgets.
+# growth::tests checks the cost of each cold vote below 32 clock-poll
+# budgets and the minimum wait of 32 light-poll budgets. These numeric
+# limits refine the timer eligibility predicate outside AsyncAdmission.
 # Row::channel -> ChannelLimits::with_adaptive_admission -> Scheduling::resolve
 # caps a singleton at both declarations and starts it at most at CPU width.
 # Reject missing budgets, replica ranges or spending the ceiling on startup.
@@ -110,6 +116,9 @@ suites = ["ctx", "inline_events", "extension_contract"]
 # on fixed credits or losing the single adaptive vote on task migration.
 # The synchronous-wake test must see Busy on both release and cancellation
 # while the next fixed credit is reserved, even when its waker re-enters.
+# growth::tests allows late replies up to half of peak, but preserves
+# only matched width with a complete wave of verified single timers. Early,
+# very late, oversized or unverified polls invalidate this exception.
 # An unusable clock history can re-enter the existing cold state after drain.
 # Window tests require a complete wave, bounded timer delays and no veto.
 # Delayed polls can count only toward a fresh cold start. Their frequency
@@ -128,6 +137,9 @@ suites = ["ctx", "inline_events", "extension_contract"]
 # Sparse owner tickets must preserve withdrawal order and free empty blocks.
 # Long call deadlines interleaved with finite waits must retain exact ordering
 # and allow both increasing sequences to append without tree insertions.
+# reversed_budgets_leave_the_sleep_run_free_and_overflow_in_order checks
+# four reversed registrations cannot displace the sleep stream. Larger
+# inversions must merge by full key even after an equal-time cancellation.
 # The matched immutable export supplies the service ID. Routed calls must
 # preserve the original import name and caller policies across parent scopes.
 # An independently polled image owns an exit hold until its future is
@@ -147,11 +159,18 @@ suites = ["ctx", "inline_events", "extension_contract"]
 # Queue admission has priority. Observe both wait classes under the same
 # pool lock. Assuming callers repoll/drop and downstream work finishes,
 # require exact withdrawal, saturation only on display and no quota bypass.
+# finite_slot bounds both classes. For an optional blocking cap, reserve
+# one unit per (provider scope, component) before dispatch or promotion.
+# A caller or revision change cannot widen it. Count through actual exit.
+# ProviderBlocking checks cap ownership across caller flows and revisions,
+# dropping before release, and pending promotion after invalidating all_capped.
+# After task quota becomes continuously available, eligible promotion and
+# worker exit receive fair scheduling. Pending jobs then drain.
 requirements = [1, 4, 5, 6, 9, 11]
 paths = ["src/scheduling*", "src/task.rs", "src/quota.rs", "src/channel.rs", "src/service*",
          "src/runtime*", "host/src/runtime.rs", "host/src/runtime/profile.rs",
          "host/src/runtime/timeouts.rs", "host/src/runtime/control.rs", "sdk/src/ctx.rs",
-         "host/tests/commands/policy.rs", "host/src/runtime/explain.rs", "host/tests/commands/explain.rs",
+         "host/tests/embedding.rs", "host/tests/commands/policy.rs", "host/src/runtime/explain.rs", "host/tests/commands/explain.rs",
          "src/runtime/diagnostics.rs", "sdk/src/policy.rs", "sdk/tests/envelope.rs",
          "docs/ctx-sdk/scheduling.schema.json", "verification/concurrency/manifest.test.mjs",
          "native/dylib/src/services/incremental.rs", "native/dylib/src/services/request.rs",
@@ -163,7 +182,7 @@ paths = ["src/scheduling*", "src/task.rs", "src/quota.rs", "src/channel.rs", "sr
          "tests/local_channel.rs", "tests/joint_scheduling.rs", "verification/concurrency/theory/*.smt2"]
 models = ["AsyncAdmission", "CallDeadline", "Scheduling", "TaskScope", "ReplicaRouting", "JointAdmission",
           "Continuation", "LocalChannel", "CapacityWaits", "SerialWaits", "CreditHandoff",
-          "RequestChannel", "SenderBackpressure", "AsyncCallback", "CallbackQueue"]
+          "RequestChannel", "SenderBackpressure", "AsyncCallback", "CallbackQueue", "ProviderBlocking"]
 proofs = ["overbook the sender count", "ignore suspended sender bytes",
           "renew a cold trial without a product ceiling",
           "exceed one feedback round", "misread a binding provider quota as spare capacity",

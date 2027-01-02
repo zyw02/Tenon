@@ -240,6 +240,9 @@ impl Host {
                 "active": load.active_blocking, "queued": load.queued_blocking,
                 "queuedBytes": resources.queued_blocking_bytes, "rejected": load.total.rejected,
             });
+            if let Some(limit) = resources.blocking_workers_per_provider {
+                status["execution"]["blockingWorkersPerProvider"] = json!(limit);
+            }
         }
         #[cfg(feature = "examples")]
         {

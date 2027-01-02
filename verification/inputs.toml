@@ -219,6 +219,7 @@
     "ManagedAssembly.tla", "ManagedControl.cfg", "ManagedControl.tla", "MemberLink.cfg", "MemberLink.tla", "MeshLinks.cfg", "MeshLinks.tla", "MessageRetention.cfg",
     "MessageRetention.tla", "MixedPool.cfg", "MixedPool.tla", "NamedPeerAssembly.cfg", "NamedPeerAssembly.tla",
     "NativeAdmission.cfg", "NativeAdmission.tla", "NativeUnload.cfg",
+    "ProviderBlocking.cfg", "ProviderBlocking.tla",
     "NativeUnload.tla", "NodeLink.cfg", "NodeLink.tla", "NodeSource.cfg", "NodeSource.tla",
     "Notifications.cfg", "Notifications.tla", "OfferLifecycle.cfg", "OfferLifecycle.tla",
     "OwnedPlugins.cfg", "OwnedPlugins.tla", "ProfileEventSlots.cfg", "ProfileEventSlots.tla",

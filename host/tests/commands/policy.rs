@@ -124,6 +124,7 @@ fn global_budgets_apply_to_each_slot_without_disclosing_the_profile() {
     changed["plugins"][0]["config"] = json!({"prefix":"private-marker"});
     for (field, value) in [
         ("blockingWorkers", 2),
+        ("blockingWorkersPerProvider", 1),
         ("queueCapacity", 3),
         ("queueBytes", 1024),
         ("timeoutMs", 5),

@@ -48,14 +48,23 @@ async fn configured_hosts_validate_admission_and_stop_independently() -> Result<
         r#"{"plugins":[],"execution":{"blockingWorkers":2,"queueCapacity":0,"queueBytes":12}}"#,
     )?;
     assert!(PluginSource::check_profile(&dir.0, "test").is_err());
+    for invalid in [0, 3] {
+        let profile = serde_json::json!({"plugins": [], "execution": {
+            "blockingWorkers": 2, "blockingWorkersPerProvider": invalid,
+            "queueCapacity": 3, "queueBytes": 4096
+        }});
+        fs::write(&path, profile.to_string())?;
+        assert!(PluginSource::check_profile(&dir.0, "test").is_err());
+    }
     fs::write(
         &path,
         r#"{"plugins":[{"id":"a","name":"missing","disabled":true}],
-        "execution":{"blockingWorkers":2,"queueCapacity":3,"queueBytes":4096}}"#,
+        "execution":{"blockingWorkers":2,"blockingWorkersPerProvider":1,"queueCapacity":3,"queueBytes":4096}}"#,
     )?;
     let mut b = Host::start(Some(open("test")?)).await?;
     let budget = &b.diagnostics()?["execution"];
     assert_eq!(budget["blockingWorkers"], 2);
+    assert_eq!(budget["blockingWorkersPerProvider"], 1);
     assert_eq!(budget["queueCapacity"], 3);
     assert_eq!(budget["queueBytes"], 4096);
     assert_eq!(budget["threads"], 0);

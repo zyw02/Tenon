@@ -336,6 +336,10 @@ kernel plan echo --profile basic --json
 
 `blockingWorkers` 为正整数，`queueCapacity` 和 `queueBytes` 同为零时不设等待队列。可选的 `timeoutMs` 包括排队时间，范围为 1 到 86400000 毫秒。运行中的阻塞代码要主动响应取消，并为自己的系统调用设置时限。工作线程按需创建。用 `kernel status` 下的 `execution` 查看实际线程数、在途数、峰值、排队量与拒绝量。未配置时 `spawn_blocking` 返回 `unsupported`。普通异步调用、定时器和服务并发继续使用原有调度。变更宿主预算后重启进程。
 
+若一个插件的慢 I/O 会占满全池，可在 `execution` 中加 `"blockingWorkersPerProvider":1`。在上面的双线程池中，同一提供方最多占一个线程，另一提供方仍可使用剩下的线程。该值为正整数，不能超过 `blockingWorkers`。省略时单个提供方仍可使用全池。启用后，`kernel status` 在 `execution` 中显示此上限。
+
+上限按提供方所在作用域和组件 ID 计算。多个服务、调用方和热替换时重叠的新旧版本共用这份额度。达到上限的阻塞任务进入原有队列，队列已满或禁用时按原规则拒绝。运行中取消要等任务退出才归还名额。此设置不会降低服务的异步并发上限，也不为各插件预留队列、线程或下游连接。请按实际下游容量和可接受的单插件吞吐选择上限。
+
 同一对象还可选配 `bridge`，按本地授权接入远端服务。见[标准宿主配置](distributed-routing.md#用标准宿主按-profile-启动)。切换到此版本时先比较两端的 `kernel sdk-id`，使用新的工具包重编并重新批准动态库。旧运行目录中的批准摘要不能替代重新校验。
 
 Bridge 内置节点发现。固定部署在 `bridge.discovery` 中配置 `kind: "static"` 和节点清单。Kubernetes 部署配置 `kind: "kubernetes"`，另需上述共享阻塞任务池和指定命名空间的 EndpointSlice 读取授权。两种方式都无需额外安装动态库。参见[两份底座的 Profile 示例](distributed-routing.md#在-bridge-中配置节点发现)。
