@@ -8,6 +8,9 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::task::{Poll, Waker};
 use std::time::{Duration, Instant};
 
+#[cfg(test)]
+mod claim;
+
 type Key = (Instant, u64);
 
 // Workers can register a long budget out of order. Keep it from
@@ -58,6 +61,34 @@ impl Queue {
         }
         run.ordered.insert(pos, (key, Some(waker)));
         pos == 0 && self.first() == Some(key)
+    }
+
+    // Both runs have live ends. If only ordinary waits are due, their
+    // prefix is already in global order, including equal-time tickets.
+    // Leave the actual wakeups to the driver after it releases the lock.
+    fn claim(&mut self, now: Instant, wakes: &mut WakeBatch) {
+        let [waits, budgets] = &mut self.runs;
+        if budgets.ordered.front().is_none_or(|(key, _)| key.0 > now)
+            && self
+                .other
+                .first_key_value()
+                .is_none_or(|(key, _)| key.0 > now)
+        {
+            while let Some((_, waker)) = waits.ordered.pop_front_if(|(key, _)| key.0 <= now) {
+                match waker {
+                    Some(waker) => wakes.push(waker),
+                    None => waits.holes -= 1,
+                }
+            }
+            waits.trim();
+            return;
+        }
+        while let Some(key) = self.first() {
+            if key.0 > now {
+                break;
+            }
+            wakes.push(self.remove(&key).expect("live deadline"));
+        }
     }
 
     fn remove(&mut self, key: &Key) -> Option<Waker> {
@@ -402,12 +433,7 @@ impl Timers {
             match state.timers.first() {
                 Some((due, _)) if due <= now => {
                     let mut wakes = WakeBatch::default();
-                    while let Some(key) = state.timers.first() {
-                        if key.0 > now {
-                            break;
-                        }
-                        wakes.push(state.timers.remove(&key).expect("live deadline"));
-                    }
+                    state.timers.claim(now, &mut wakes);
                     self.drained_before.store(self.tick(now), Relaxed);
                     drop(state);
                     drop(wakes);

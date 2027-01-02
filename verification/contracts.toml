@@ -137,6 +137,9 @@ suites = ["ctx", "inline_events", "extension_contract"]
 # cover wake order, waker migration, deadlines and private parents.
 # Host clock tests compare mixed deadlines and equal-time tickets with a sorted
 # reference. Removing a middle ticket must release its waker immediately.
+# due_prefix_skips_cancelled_slots_and_merges_ties_in_ticket_order compares
+# each wake batch to a sorted reference at an inclusive cutoff. An earlier
+# wake, a missing tie, a wake under lock or an uncounted hole must fail.
 # Sparse owner tickets must preserve withdrawal order and free empty blocks.
 # Long call deadlines interleaved with finite waits must retain exact ordering
 # and allow both increasing sequences to append without tree insertions.
