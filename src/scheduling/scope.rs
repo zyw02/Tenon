@@ -1200,12 +1200,15 @@ impl<'a> Waiting<'a> {
         // just registered this exact task, even if cloning the borrowed
         // waker produced a different vtable. Untimed waits have no alarm
         // on any poll, so they must always check for a change of task.
-        let moved =
-            (self.alarm.is_some() || self.deadline.is_none()) && !self.waker.will_wake(waker);
-        if moved {
+        let moved = if (self.alarm.is_some() || self.deadline.is_none())
+            && let Some(owned) = super::timer::replacement_waker(Some(&self.waker), waker)
+        {
             watch(waker)?;
-            self.waker.clone_from(waker);
-        }
+            self.waker = owned;
+            true
+        } else {
+            false
+        };
         if let Some(at) = self.deadline
             && owner
                 .clock

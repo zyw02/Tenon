@@ -82,6 +82,9 @@ suites = ["ctx", "inline_events", "extension_contract"]
 # image adapter must transfer the Instant exactly. No network clock model.
 # a_borrowed_deadline_keeps_one_ticket_until_migration_or_drop checks
 # same-task reuse, replacement and cancellation with no service pool.
+# A positive will_wake result on either the borrowed or owned waker
+# keeps both timer and cancellation registrations. With no free tickets
+# the same task must stay pending but moving tasks must return an error.
 # timer_registration_failure_never_turns_into_an_expiry_after_ready holds
 # Ready across the deadline after exhausting ticket IDs. Reject counting
 # ExecutorUnavailable as a later timeout or leaking a previous ticket.
@@ -128,6 +131,9 @@ suites = ["ctx", "inline_events", "extension_contract"]
 # Sparse owner tickets must preserve withdrawal order and free empty blocks.
 # Long call deadlines interleaved with finite waits must retain exact ordering
 # and allow both increasing sequences to append without tree insertions.
+# reversed_budgets_leave_the_sleep_run_free_and_overflow_in_order checks
+# four reversed registrations cannot displace the sleep stream. Larger
+# inversions must merge by full key even after an equal-time cancellation.
 # The matched immutable export supplies the service ID. Routed calls must
 # preserve the original import name and caller policies across parent scopes.
 # An independently polled image owns an exit hold until its future is
