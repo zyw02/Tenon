@@ -9,6 +9,9 @@ use super::{
 };
 use crate::ServiceKey;
 
+#[cfg(test)]
+mod tests;
+
 // Sampling the same number of recent groups at every retry prevents a
 // longer backoff from biasing the reference toward rare fast responses.
 const MIN_COOLDOWN: u8 = 4;
@@ -44,8 +47,12 @@ impl Cold {
     ) -> bool {
         self.active = self.active.saturating_add(spent);
         self.seen += 1;
+        // Below 32 clock-poll budgets, require the observed poll to fit
+        // the same 1/32 ratio as a completed clock sample. Keep a floor
+        // of one light-poll budget even for an almost free suspension.
+        let cost = spent.clamp(MAX_LIGHT_POLL, MAX_CLOCK_POLL);
         self.key == key
-            && (MAX_CLOCK_POLL * 32..=MAX_IDLE).contains(&delay)
+            && (cost * 32..=MAX_IDLE).contains(&delay)
             && delay.abs_diff(self.delay) <= self.delay / 4
             // A single thread start or preemption can cost more than
             // 128 us. Keep a cumulative CPU budget even on noisy hosts.
@@ -154,9 +161,16 @@ impl Ramp {
         // A delayed wake need not discard hundreds of good observations.
         // Count only matching calls, and require a complete wave of replies.
         let width = self.peak.min(self.matched);
-        (width > base
-            && self.missed <= self.peak / 8
-            && self.matched.saturating_add(self.missed) >= self.peak)
+        let replies = self.matched.saturating_add(self.missed);
+        // Allow more late replies only if every call finished a single
+        // matching wait within budget. An early reply, a poll over the
+        // clock limit or a delay of 2x or more vetoes this exception.
+        // Late calls still count as misses and never fund a wider replay.
+        let verified = self.stage == Stage::Clock
+            && !self.unsuitable_reply
+            && self.completed_clocks == replies
+            && self.missed <= self.peak / 2;
+        (width > base && (self.missed <= self.peak / 8 || verified) && replies >= self.peak)
             .then_some(History {
                 key: self.key?,
                 stage: self.stage,

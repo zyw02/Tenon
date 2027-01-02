@@ -98,6 +98,9 @@ suites = ["ctx", "inline_events", "extension_contract"]
 # check live finite waits, cold saturation, cancellation during memory checks,
 # waker migration and limited retries after an apparent refusal. The dynamic
 # backpressure fixture checks short waits, eligible waits and explicit budgets.
+# growth::tests checks the cost of each cold vote below 32 clock-poll
+# budgets and the minimum wait of 32 light-poll budgets. These numeric
+# limits refine the timer eligibility predicate outside AsyncAdmission.
 # Row::channel -> ChannelLimits::with_adaptive_admission -> Scheduling::resolve
 # caps a singleton at both declarations and starts it at most at CPU width.
 # Reject missing budgets, replica ranges or spending the ceiling on startup.
@@ -113,6 +116,9 @@ suites = ["ctx", "inline_events", "extension_contract"]
 # on fixed credits or losing the single adaptive vote on task migration.
 # The synchronous-wake test must see Busy on both release and cancellation
 # while the next fixed credit is reserved, even when its waker re-enters.
+# growth::tests allows late replies up to half of peak, but preserves
+# only matched width with a complete wave of verified single timers. Early,
+# very late, oversized or unverified polls invalidate this exception.
 # An unusable clock history can re-enter the existing cold state after drain.
 # Window tests require a complete wave, bounded timer delays and no veto.
 # Delayed polls can count only toward a fresh cold start. Their frequency
