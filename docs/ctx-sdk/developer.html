@@ -799,6 +799,9 @@ mod greeter {
 </tbody>
 </table></div>
 <p>使用 <code>--json</code> 时，<code>error.code</code> 为 <code>control_busy</code> 表示宿主尚未执行这条命令。可稍后重试，带令牌的变更仍要检查 <code>stale_plan</code>。客户端断开不会取消已接手的变更。<code>stop</code> 通过停机检查后，宿主关闭准入，完成清理并释放监听地址后才回执。收到成功回执后，可立即用同一 Profile 重启。停机检查被拒绝时继续服务。SIGINT 或 SIGTERM 会等待已接手的业务调用和写操作结束，未接手的队列项收到忙回执。</p>
+<p><code>kernel call</code> 返回成功时，请保存 <code>result</code> 中的业务值。宿主在调用后回收旧实例，若观察到异常，会在同一层附加 <code>host_cleanup</code>。例如，父插件成功卸载子插件，但子插件的清理回调报错，命令仍以零退出码返回 <code>{"result":true,"host_cleanup":{"retirement":"failed","failed_revision":2}}</code>。使用 <code>--json</code> 时，读取 <code>ok: true</code>、<code>result.result</code> 和可选的 <code>result.host_cleanup</code>。正常回执省略 <code>host_cleanup</code>。</p>
+<p><code>host_cleanup.retirement</code> 的 <code>failed</code> 表示已观察到回收失败，<code>pending</code> 表示仍有待回收工作或等待到期，<code>unknown</code> 表示等待出错，无法确认回收状态。并发调用可能观察到其他操作的清理结果。<code>failed_revision</code> 是本轮观察到的宿主作用域内首个回收失败的旧修订号，无法确认时为 <code>null</code>。可与 <code>kernel explain</code> 的 <code>last_reclamation_failure.revision</code> 对照。仅在修订号一致时用这条记录定位插件，再用 <code>kernel status</code> 核对隔离状态。请勿因回收告警重发已经成功的业务。历史隔离仍会影响装卸和停机检查。</p>
+<p>回收阶段超过等待时限时，即便同步清理在回执发出前刚好结束，也可能收到 <code>pending</code>。这时请用 <code>kernel explain</code> 查看当前状态。业务本身超时或回执丢失时，先按业务标识核对结果，再决定是否重试。</p>
 <p>本机命令开始发送后，如果宿主退出、连接断开或没有返回完整的回执，CLI 会报告 <code>control command outcome unknown</code>。它表明操作结果尚未确认。命令行不会自动重发。对 <code>kernel call</code> 应按原业务操作 ID 查询结果，对 <code>kernel retire</code> 应核对原来的池和激活 ID，其他装卸命令先核对 <code>kernel status</code>。连接前就找不到运行中的宿主、宿主明确返回的错误，仍分别报告原来的原因。</p>
 <h4 id="handbook-runtime--准备构建环境">准备构建环境</h4>
 <p>插件和底座可以在不同机器上从源码独立构建。双方使用同一版 SDK 源码、依赖锁文件、Rust 1.97.1 和相同的目标平台，系统链接器及运行库须兼容。各自选择源码目录、Cargo 缓存和输出目录，无需容器或共享文件系统。</p>
@@ -1953,6 +1956,9 @@ async unsafe fn open_host(directory: &amp;Path) -&gt; Result&lt;Host&gt; {
 </tr>
 </tbody>
 </table></div>
+<p><code>Host::call</code> 在业务成功后保留原值。若要同时检查回收情况，可改用 <code>host.call_with_receipt(key, method, input).await?</code>，返回 <code>(Value, CallReceipt)</code>。两种入口采用相同的业务时限和回收流程。已选插件中存在带 <code>owner</code> 的子插件时，宿主在调用结束后执行回收。</p>
+<p>若最后一个在途调用释放名额并触发旧实例的自动清理，宿主在业务返回的那次轮询中先核对业务时限，再用回收预算执行清理。同步清理超过 5 秒，可能让调用方等待更久并收到 <code>Pending</code>。业务本身逾期仍返回 <code>TimeoutStage::Call</code>。</p>
+<p><code>CallReceipt.retirement</code> 取值为 <code>UpdateStage</code>。跳过回收时为 <code>NotApplicable</code>，本轮收集正常时为 <code>Completed</code>。出现 <code>Failed</code>、<code>Pending</code> 或 <code>Unknown</code> 时，<code>cleanup_error</code> 保留收集器观察到的第一个错误，可按类型检查 <code>HostTimeout</code>。并发回收时，错误可能来自其他操作。<code>failed_revision</code> 记录本轮观察到的宿主作用域内首个回收失败的旧修订号，未取得修订号时为 <code>None</code>。可与 <code>host.explain(None)</code> 的 <code>last_reclamation_failure.revision</code> 对照，再核对隔离记录。不要因为回收异常重放已经成功的调用。</p>
 <p>调用和回收同时出错时，<code>CallCleanupError</code> 的 <code>call</code> 和 <code>cleanup</code> 保留两份原因。热更新先检查外层 <code>PublishedLoadError</code>，再从错误链读取 <code>HostTimeout</code> 的 <code>stage</code> 和 <code>budget</code>。远端结果未知或传输断开时先核对业务结果。同步执行的原生代码无法被计时器强制中止，需等实际退出才能释放执行资源。</p>
 <h3 id="handbook-host--内置-rust-插件">内置 Rust 插件</h3>
 <p>内置插件的注册与启动分为两个阶段。构建内核前，宿主通过 <code>register</code> 注册每个插件的声明 <code>Manifest</code> 和入口函数 <code>apply</code>。构建内核后，宿主通过 <code>prepare</code> 指定作用域和要启用的插件 ID，再调用 <code>commit</code> 使配置生效。未选用的插件不会随宿主启动。</p>

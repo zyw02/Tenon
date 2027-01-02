@@ -170,6 +170,7 @@ FMEA 条目按功能记录失效、影响、处理与证据。严重程度取决
 | 共享文件改变，只重载部分依赖者 | 按入口计算完整导入集合，受影响的服务和 Hook 一次提交 | Verus `reachable`、TLA+ `WholeRelease`、共享依赖联合换版测试 |
 | 文件复制不完整、能力握手失败或装配修订过期 | 私有候选校验内容和声明，提交前检查基准修订。失败保持旧版及回退记录 | TLA+ `ApprovedOnly`、`NoAdvanceOnFailure`、实际启动失败和旧修订测试 |
 | 长业务调用阻塞管理查询，或写操作与停机交错导致提前确认 | 本机请求分帧，查询与调用共享不可变宿主，装配单写。停机先排空已接手的工作，清理结束才确认 | [管理通道模型](../verification/ManagedControl.tla)、[真实命令测试](../host/tests/commands/control.rs) |
+| 业务已成功，调用后的清理故障或旧镜像隔离却让调用方收到失败并重试 | 宿主保留原始业务结果，本轮回收情况单独返回，隔离记录由诊断和生命周期操作核对 | Verus `after_cleanup`、[真实父子插件和服务计数对照](../host/tests/commands/explain.rs) |
 | 旧调用尚未返回时删除代码 | 由实例清理回调持有代码副本。缓存额度不足时拒绝新候选 | TLA+ `ImagesHeld`、`DiscardedImagesDrain`、同一调用跨越两次换版的实测 |
 | 版本已通过启动检查，运行时发生故障 | 撤下故障服务，保留可恢复版本。操作方使用当前修订发起回退 | 历史回退测试 `agent/tests/hot_update.py` |
 | 旧调用尚需执行 Hook，或插件线程、后台任务还在运行 | 保留原调用绑定，待内核允许回收后关闭入口。SDK 等待任务退出，宿主等执行线程和线程局部变量析构结束 | [动态库测试](../native/tests/lifecycle.rs)、TLA+ `ReachableCode` 和 `SafeClose` |
@@ -297,6 +298,16 @@ Verus 对 [`compatible_profile`](../host/src/runtime/rules.rs) 检查三个布�
 [回执模块](../host/src/runtime/receipts.rs)独立核对旧实例回收和加载器登记。每轮等待只覆盖初次收集时已出现的修订区间，重新收集后仍有工作则报告待完成。等待预算结束不会释放旧调用的绑定，也不会撤销已经生效的选择。进度依赖旧调用和清理动作最终结束，隔离镜像必须通过进程重启清除。并行收集者的失败信息以底座保留的最后一次失败为限。只有获得的错误才会写入回执，回执不提供持久化审计记录。
 
 `contract.host_retirement` 中的 Verus 证明直接使用[生产判定](../host/src/runtime/rules.rs)。`selection_changed` 核对单服务编辑、制品输入及版本变化。`release_stage` 的前提是宿主能按操作前记录的序号在同一加载器读取真实存活和隔离状态。四个[反例](../verification/proof_mutations.py)分别制造无变化发布、版本变化保留旧计划、存活镜像提前释放、隔离误报释放。证明不涉及系统调用、序号采样与异步执行顺序。这些边界分别由[动态库测试](../native/dylib/tests/services.rs)、[宿主测试](../host/src/runtime/receipts/tests.rs)和[命令行回归](../host/tests/commands/receipts.rs)核对。
+
+### 业务调用与回收回执
+
+[标准宿主](../host/src/runtime.rs)先按调用时限确定业务结果。有子插件选择时，宿主仍等待同一轮回收。收集器只报告本轮观察到的问题，可能包含并行收集者留下的最近一次失败，不能据此断言因果关系。历史隔离继续由装卸、停机和只读诊断报告。常驻命令和控制台保留业务值，只在本轮回收异常时附加 `host_cleanup`，包含回收阶段与可确认的首个本作用域回收失败修订号。该修订号用于核对诊断记录。嵌入方通过 `call_with_receipt` 读取具体原因。两者同时出错时，`CallCleanupError` 的首要错误仍是业务错误。
+
+最后一个在途调用返回时，释放名额可能恰好使旧实例具备清理条件。对已选子插件的调用路径，宿主用 [`defer_return_cleanup`](../src/runtime/reaper.rs) 在一次轮询内暂存同一内核新发起的自动回收通知。业务返回时先核对业务时限，再在回收预算内发出通知。若轮询挂起或因异常展开，则立即发出通知。嵌套轮询先恢复上一层，再唤醒本层清理。已有清理任务的唤醒、其他内核和独立收集器照常工作。同步清理仍可能拖延回执送达。
+
+[清理交接模型](../verification/CollectorHandoff.tla)假定一次轮询终会返回或展开、宿主执行或释放交接回调、已接手的清理可继续推进。[Rust 测试](../tests/composability.rs)核对嵌套、跨线程交接、另一内核、取消、异常展开和提前完成的并行收集。对应的[行为反例](../verification/runtime_mutations.py)覆盖提前运行、遗失通知和误收其他内核的通知。
+
+`contract.host_retirement` 中的 Verus 规则 [`after_cleanup`](../host/src/runtime/rules.rs)以业务调用和收集器都已给出结果为前提，证明原值或原错误与可选的清理原因同时保留。[反例](../verification/proof_mutations.py)分别把成功改为失败、丢弃清理告警、调换两种错误。[时限测试](../host/src/runtime/timeouts.rs)核对回收超时和结果未知的错误类型。[命令行测试](../host/tests/commands/explain.rs)核对提供方完成数、新发生的子插件清理故障、隔离状态和停机检查。证明不覆盖插件内的外部副作用和回执送达。客户端失联或业务超时仍须按操作标识查证。
 
 ### 只读装配与就绪诊断
 
@@ -457,7 +468,7 @@ Verus 检查 `join_search` 只允许同一组授权下的重叠冷查共享一�
 | 多路请求与应答 | [RequestChannel](../verification/RequestChannel.tla) 用两个串行目标、三个独立请求和两个连接名额检查乱序应答、单请求取消、停止前计量和断连。共检查 229 个不同状态，检出 4 个违规变体。模型假定已受理的处理最终结束或连接关闭，不覆盖任意插件代码和传输实现 |
 | 跨进程取消通知 | [Node 代理](../adapter/interop/node/proxy.mjs)发送 `signalAbort` 时使用独立的 10 秒时限。只要工作进程、授权和连接仍有效，触发取消的请求先结束也不会使通知因父请求失效而被拒绝。[端点测试](../adapter/interop/node/test/interop.test.mjs)与 [DSH HTTP 联调](../adapter/ecosystems/dsh/tests/web-fetch-http.rs)提供运行时证据。该范围不保证断连后送达。 |
 | 跨生态并发 | [有界队列](../tests/transport.rs)检查字节和条数上限、撤回与轮转。历史测试分别检查准入（`agent/src/adapter/channel_tests.rs`）、取消后名额回收和断连（`agent/src/adapter/process_tests.rs`），以及并发时的跨生态回调归属（`agent/tests/channel_composition.rs`） |
-| 清理交接 | [CollectorHandoff](../verification/CollectorHandoff.tla) 检查一个自动清理方与一个显式回收方。完成登记移除后再通知等待方。清理中断时归还原任务。共检查 27 个不同状态，检出 3 个违规变体 |
+| 清理交接 | [CollectorHandoff](../verification/CollectorHandoff.tla) 检查一个自动清理方与一个显式回收方。业务轮询返回、挂起或展开后交还自动回收通知。移除登记后通知等待方，清理中断时归还原任务。共检查 51 个不同状态，检出 5 个违规变体 |
 | 运行时接线 | [公开接口测试](../tests/scheduling.rs)覆盖后注册插件自动受限、同一作用域按调用插件轮转、预算合并、别名和继承授权、一次性监听、被取消的 Future、扩缩回滚、阻塞任务、回执和热替换。[回收竞争测试](../tests/composability.rs)检查等待预算与唯一清理权。另用反例分别移除来源区分、跳过激活时绑定、忽略产品上限，要求对应测试失败 |
 
 调度模型假定可执行的动作最终得到调度，运行中的工作最终返回，执行器会继续轮询被唤醒的 Future 或将其释放。轮转约束适用于已排队且可执行的组，不承诺各组相同的 CPU 时间或响应时延。挂起且永不再被轮询的 Future、拒绝停止的原生代码仍会占用名额。模型不涵盖锁实现、插件全部代码或操作系统调度，也不能推出千级部署的时延上限。
