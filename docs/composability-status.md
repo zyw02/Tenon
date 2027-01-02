@@ -62,7 +62,7 @@
 
 [宿主回执](../host/src/runtime/receipts.rs)覆盖准则 1、2、4、5、7、8、11。父目标发布以后，即使子装配、旧实例清理或注销失败，选择、计划代次和再次激活使用的镜像都应与已发布版本一致。[回执测试](../host/src/runtime/receipts/tests.rs)同时制造三处故障，并让在途调用超过回收等待预算后再释放。[真实命令测试](../host/tests/commands/receipts.rs)核对快速替换、整批装配、候选撤销、安装读锁、控制台与常驻宿主的实际返回值。[加载器回归](../native/dylib/tests/services.rs)要求子装配失败后重新激活仍使用新镜像。任何一次误报发布、丢失原始拒绝或提前确认卸载都判失败。
 
-[业务调用回执](../host/src/runtime/receipts.rs)沿用宿主回执的准则。业务和回收均已返回时，[生产规则](../host/src/runtime/rules.rs)要求保留原值或原始错误及本轮回收原因。[命令行测试](../host/tests/commands/explain.rs)在旧镜像隔离且存在未挂载子插件时核对健康服务的回执和完成次数，并让父插件卸载一个清理失败的子插件，核对回收告警与诊断记录的修订号。[交接模型](../verification/CollectorHandoff.tla)和[行为测试](../tests/composability.rs)要求最后一个调用释放名额时触发的自动清理遵守业务和回收的时限边界。若历史隔离覆盖调用结果、同步清理占用已返回业务的时限、清理告警消失或停机误报成功，均判失败。
+[业务调用回执](../host/src/runtime/receipts.rs)要求保留原值或原始错误及本次回收原因。[交接模型](../verification/CollectorHandoff.tla)和[行为测试](../tests/composability.rs)核对业务与回收的时限边界。[回收归属模型](../verification/CallReclamation.tla)假定旧调用最终退出、执行器持续推进、同步清理最终返回。[联合测试](../tests/extension_contract.rs)只让发布子插件变更的调用观察相关修订。[并行命令](../host/tests/commands/control.rs)和[真实镜像测试](../host/tests/commands/explain.rs)核对独立回执、超时后排空与隔离状态。若无关调用等待旧修订、失败告警错发、清理中提前释放镜像、历史隔离覆盖业务结果或停机误报成功，均判失败。
 
 [常驻管理通道](../host/tests/commands/control.rs)在真实插件等待放行时读取实时负载，验证调用饱和、排队换版、回执阻塞、断连、信号排空与停机后重启。[写入与停机模型](../verification/ManagedControl.tla)在调用和清理会结束的假设下检查准入、单写和回执顺序，覆盖准则 1、2、5、6、11。两名客户端争用同一计划令牌时，仍由[条件发布测试](../host/tests/commands/updates.rs)核对只有一次发布。
 
@@ -198,6 +198,7 @@ Agent 动态库联调在进程外核对宿主映射、文件描述符、线程�
 
 ### 2026-12-24　纯异步服务的默认策略（前一轮）
 
+- [快速拒绝后的退避](../src/scheduling/service/window/tests/backoff.rs)检查默认调节在排空后仍限制下一批的额外放量，确认成功或下一次正常排空会清除边界。
 - [计时器波次恢复](../src/scheduling/service/window/tests.rs)通过单测检查延迟回复使历史宽度失效后能重新收集冷启动证据。覆盖提前回复、过长回复、未收齐、非计时器回复和快速拒绝信号仍停用重新试探。
 - [SDK 入口与具名服务](../sdk/tests/auto_admission.rs)检查自动判断、显式串行、产品预算、别名共享、等待取消与运行时装载。[动态库测试](../sdk/interop/tests/default_admission.py)在空宿主中核对实际同时进入同一实例的请求数、连续调用、制品身份和卸载。
 - [AsyncAdmission](../verification/AsyncAdmission.tla)检查八类处理器的安全上限、资源预算、分段扩容、回退和排空。[内核用例](../tests/scheduling.rs)覆盖同步与异步接口混用、手动策略优先、事件收发方向及 CPU 起始值。[调节器用例](../src/scheduling/service/window/tests.rs)检查冷启动的等待依据、首条回复和取消时停止放量、服务历史的作用域、快速拒绝后重试和排队后缩减名额。[任务组用例](../src/scheduling/scope.rs)检查同一调用内多个计时器的登记与撤销、唤醒器更换后的取消通知以及并行等待的唤醒顺序。仅使用普通挂起信号的处理器不能借用计时器历史放量。动态库和内置模式沿用同一服务通道。

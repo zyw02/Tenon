@@ -13,14 +13,14 @@ use std::fmt;
 
 pub use super::rules::UpdateStage;
 
-/// Collection observed after a successful business call. This may include
-/// work retired by a peer. It does not describe the health of all images.
+/// Retirement of generations replaced by this successful call's child
+/// changes. The final holder and the cleanup worker can be other tasks.
 #[derive(Debug)]
 pub struct CallReceipt {
     /// `NotApplicable` when the host skipped collection, `Completed` when
     /// collection succeeded, or `Pending`, `Failed` or `Unknown` on error.
     pub retirement: UpdateStage,
-    /// First failed retirement observed in the host's scope, if known.
+    /// First failure observed for these retirements, if known.
     /// Compare with `last_reclamation_failure.revision` in [`Host::explain`].
     /// This is not the revision of the business call.
     pub failed_revision: Option<u64>,

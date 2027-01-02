@@ -493,7 +493,15 @@ fn unmount_keeps_the_business_result_and_reports_new_cleanup_failure_once() {
 fn unmount_charges_slow_synchronous_cleanup_to_retirement_only() {
     let app = child_with_cleanup(
         "slow-child-cleanup",
-        "std::thread::sleep(std::time::Duration::from_millis(5250)); Ok(())",
+        r#"
+        std::fs::write("cleaning", "").map_err(|e| e.to_string())?;
+        let watchdog = std::time::Instant::now() + std::time::Duration::from_secs(12);
+        while !std::path::Path::new("release").exists() {
+            if std::time::Instant::now() >= watchdog { return Err("cleanup stalled".into()); }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        std::fs::write("cleaned", "").map_err(|e| e.to_string())?;
+        Ok(())"#,
     );
     let host = app.serve();
     let switch = |enabled| app.run(&["call", "manager", "switch", enabled], true);
@@ -504,7 +512,21 @@ fn unmount_charges_slow_synchronous_cleanup_to_retirement_only() {
         switch("false"),
         json!({"result":true,"host_cleanup":{"retirement":"pending","failed_revision":null}})
     );
-    let state = app.run(&["explain", "greeting"], true);
+    // The timer bounds observation. It cannot interrupt native code or
+    // release the image. The same worker must finish exactly this stack.
+    assert!(app.path().join("cleaning").exists());
+    assert!(!app.path().join("cleaned").exists());
+    let check = || app.run(&["explain", "greeting"], true);
+    assert_eq!(check()["resources"]["retirements"], 1);
+    fs::write(app.path().join("release"), "").unwrap();
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let mut state = check();
+    while state["resources"]["retirements"] != 0 {
+        assert!(std::time::Instant::now() < end, "{state}");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        state = check();
+    }
+    assert!(app.path().join("cleaned").exists());
     assert_eq!(state["plugins"]["greeting"]["state"], "not_mounted");
     assert_eq!(state["plugins"]["greeting"]["quarantined"], false);
     assert_eq!(state["resources"]["retirements"], 0);

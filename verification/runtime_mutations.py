@@ -57,7 +57,28 @@ BASE_CASES = [
      "cancelling_the_waiter_preserves_only_work_due_to_an_already_published_change"),
 ]
 
+CALL_EDITOR = "only_the_publisher_observes_a_child_retirement_even_when_a_peer_releases_it"
+DISPATCH = "automatic_reaping_coalesces_queued_wakes_and_runs_a_dropped_submission"
 EXTENSION_CASES = [
+    ("1. lose the automatic cleanup on executor shutdown", "runtime/reaper.rs",
+     "self.0.drive();", "let notified = self.0.polling.lock().unwrap().notified; "
+     "if !notified { self.0.drive(); }", DISPATCH),
+    ("1. enqueue every notification while a cleanup is queued", "runtime/reaper.rs",
+     "if !crate::rules::request_poll(&mut state) {",
+     "let _ = crate::rules::request_poll(&mut state); if false {", DISPATCH),
+    ("5. poll the cleanup directly in the waking worker", "runtime/reaper.rs",
+     "dispatch(Box::new(move || drop(job)));", "let _ = dispatch; drop(job);", DISPATCH),
+    ("1. adopt an earlier editor's parked cleanup", "runtime/composition.rs",
+     "!child_edit || retired.observer.is_none()", "!child_edit || retired.observer.is_none() || true",
+     "a_repeated_child_edit_does_not_adopt_parked_cleanup_after_cancellation"),
+    ("7. forget the publisher when committing a child change", "runtime/composition.rs",
+     ".publish(prepared, request.edit.is_some())", ".publish(prepared, false)", CALL_EDITOR),
+    ("5. let a completed call wait on another editor", "runtime/reaper.rs",
+     "Arc::ptr_eq(owner, observer)", "Arc::ptr_eq(owner, observer) || true", CALL_EDITOR),
+    ("1. acknowledge a child before its old calls drain", "runtime/reaper.rs",
+     "Arc::ptr_eq(owner, observer)", "Arc::ptr_eq(owner, observer) && false", CALL_EDITOR),
+    ("1. forget a failed child after concurrent reclamation", "runtime/reaper.rs",
+     "let _ = observer.failure.set(failure.clone());", "let _ = observer;", CALL_EDITOR),
     ("7. publish a private activation after host permission is withdrawn", "runtime/composition.rs",
      "request.admit(&report)?;\n            report.revision =", "report.revision =",
      "a_withdrawn_host_edit_cannot_publish_a_private_activation_or_change_a_later_edit"),

@@ -174,7 +174,12 @@ impl Kernel {
                 || !outcome.task_failures.is_empty()
                 || outcome.omitted_task_failures > 0)
         {
-            scope.last_reclamation_failure = Some(Arc::new(outcome.clone()));
+            let failure = Arc::new(outcome.clone());
+            if let Some(observer) = &retired.observer {
+                // The global last failure may change before this caller runs.
+                let _ = observer.failure.set(failure.clone());
+            }
+            scope.last_reclamation_failure = Some(failure);
         }
         scope
             .retired
@@ -221,22 +226,84 @@ impl State {
             runtime: self.runtime.clone(),
             targets,
             polling: Mutex::default(),
+            executor: self.reaper_executor.clone(),
         }))
     }
 }
 
-/// One nonblocking poll when the last holder leaves. A pending cleanup keeps
+pub(super) type ReaperExecutor = dyn Fn(Box<dyn FnOnce() + Send>) + Send + Sync;
+
+// A dropped submission must not strand the polling bit or a ready stack.
+// The same handoff covers the initial poll and every later notification.
+struct ScheduledSweep(Arc<Sweep>);
+
+impl Drop for ScheduledSweep {
+    fn drop(&mut self) {
+        self.0.drive();
+    }
+}
+
+/// Poll on the last release or its host executor. A pending cleanup keeps
 /// its original future in CleanupSlot and may request a later poll via Wake.
 /// One driver never waits for another or holds a lock during user code.
 pub(super) struct Sweep {
     runtime: Weak<Runtime>,
     targets: BTreeMap<String, Weak<()>>,
     polling: Mutex<crate::rules::PollState>,
+    executor: Option<Arc<ReaperExecutor>>,
 }
 
 // Bind a queue only for one synchronous poll. The next poll may run
 // elsewhere. Each nested host restores its caller before any wake runs.
-type ReturnWakes = (Weak<Runtime>, super::WakeBatch);
+type ReturnWakes = (Weak<Runtime>, super::WakeBatch, Option<Arc<CallObserver>>);
+
+pub(super) struct CallObserver {
+    scope: String,
+    incarnation: Weak<()>,
+    failure: std::sync::OnceLock<Arc<RetiredAssembly>>,
+}
+
+/// A host call's own published child changes, independent of which task
+/// finally releases the old generation. Never retain the generation itself.
+#[doc(hidden)]
+pub struct CallRetirements<'a> {
+    kernel: &'a Kernel,
+    wakes: super::WakeBatch,
+    observer: Option<Arc<CallObserver>>,
+}
+
+impl CallRetirements<'_> {
+    pub fn take_release(&mut self) -> Option<impl FnOnce() + Send + use<>> {
+        if self.wakes.is_empty() {
+            return None;
+        }
+        let batch = std::mem::take(&mut self.wakes);
+        Some(move || drop(batch))
+    }
+
+    pub fn published(&self) -> bool {
+        self.observer.is_some()
+    }
+
+    pub fn failure(&self) -> Option<&RetiredAssembly> {
+        self.observer.as_ref()?.failure.get().map(AsRef::as_ref)
+    }
+
+    pub async fn wait(&self) -> Result<(), super::RetirementWaitError> {
+        if let Some(observer) = &self.observer {
+            self.kernel
+                .wait_for_retired(&observer.scope, &observer.incarnation, |retired| {
+                    retired
+                        .observer
+                        .as_ref()
+                        .is_some_and(|owner| Arc::ptr_eq(owner, observer))
+                })
+                .await?;
+        }
+        Ok(())
+    }
+}
+
 thread_local! {
     static ON_RETURN: std::cell::RefCell<Option<ReturnWakes>> = const { std::cell::RefCell::new(None) };
 }
@@ -252,6 +319,43 @@ impl Kernel {
         &self,
         call: F,
     ) -> (F::Output, impl FnOnce() + Send + use<F>) {
+        let (value, batch) = self.track_call_retirements(call).await;
+        let wakes = batch.wakes;
+        (value, move || drop(wakes))
+    }
+
+    // Called only inside the successful child publication, before any
+    // other collector can claim or remove this retirement.
+    pub(super) fn observe_child_retirement(&self, retired: &mut Retirement, identity: &Arc<()>) {
+        let _ = ON_RETURN.try_with(|local| {
+            let mut current = local.borrow_mut();
+            let Some((kernel, _, observer)) = current.as_mut() else {
+                return;
+            };
+            if !kernel.ptr_eq(&Arc::downgrade(&self.core)) {
+                return;
+            }
+            let observer = observer.get_or_insert_with(|| {
+                Arc::new(CallObserver {
+                    scope: retired.generation.scope.clone(),
+                    incarnation: Arc::downgrade(identity),
+                    failure: Default::default(),
+                })
+            });
+            if observer.incarnation.ptr_eq(&Arc::downgrade(identity)) {
+                retired.observer = Some(observer.clone());
+            }
+        });
+    }
+
+    /// Track publications across polls of a trusted, single-scope host call.
+    /// The caller releases automatic wakes before waiting. A call that
+    /// merely drops the last admission for someone else owes no such wait.
+    #[doc(hidden)]
+    pub async fn track_call_retirements<F: Future>(
+        &self,
+        call: F,
+    ) -> (F::Output, CallRetirements<'_>) {
         struct Restore(Option<ReturnWakes>);
         impl Drop for Restore {
             fn drop(&mut self) {
@@ -259,12 +363,27 @@ impl Kernel {
             }
         }
         let mut call = std::pin::pin!(call);
+        let mut observer = None;
         std::future::poll_fn(|cx| {
-            let slot = (Arc::downgrade(&self.core), super::WakeBatch::default());
-            let _restore = Restore(ON_RETURN.replace(Some(slot)));
-            let value = std::task::ready!(call.as_mut().poll(cx));
-            let (_, wakes) = ON_RETURN.take().expect("current poll");
-            Poll::Ready((value, move || drop(wakes)))
+            let slot = (
+                Arc::downgrade(&self.core),
+                super::WakeBatch::default(),
+                observer.take(),
+            );
+            let restore = Restore(ON_RETURN.replace(Some(slot)));
+            let result = call.as_mut().poll(cx);
+            let (_, wakes, current) = ON_RETURN.take().expect("current poll");
+            drop(restore);
+            observer = current;
+            let value = std::task::ready!(result);
+            Poll::Ready((
+                value,
+                CallRetirements {
+                    kernel: self,
+                    wakes,
+                    observer: observer.take(),
+                },
+            ))
         })
         .await
     }
@@ -275,7 +394,7 @@ impl Sweep {
         // Only new automatic sweeps join the current poll. A foreign
         // kernel or a thread already running TLS destructors wakes inline.
         let deferred = ON_RETURN.try_with(|local| {
-            if let Some((kernel, wakes)) = local.borrow_mut().as_mut()
+            if let Some((kernel, wakes, _)) = local.borrow_mut().as_mut()
                 && Weak::ptr_eq(kernel, &self.runtime)
             {
                 wakes.push(Waker::from(self.clone()));
@@ -285,6 +404,16 @@ impl Sweep {
         });
         if !deferred.unwrap_or(false) {
             self.wake();
+        }
+    }
+
+    fn drive(self: &Arc<Self>) {
+        loop {
+            self.poll_ready();
+            let mut state = self.polling.lock().expect("cleanup notification");
+            if !crate::rules::finish_poll(&mut state) {
+                return;
+            }
         }
     }
 
@@ -330,13 +459,13 @@ impl Wake for Sweep {
         if !crate::rules::request_poll(&mut state) {
             return;
         }
-        loop {
-            drop(state);
-            self.poll_ready();
-            state = self.polling.lock().expect("cleanup notification");
-            if !crate::rules::finish_poll(&mut state) {
-                return;
-            }
+        drop(state);
+        if let Some(dispatch) = &self.executor {
+            // Coalesce wakeups before dispatch, even if the job is queued.
+            let job = ScheduledSweep(self.clone());
+            dispatch(Box::new(move || drop(job)));
+        } else {
+            self.drive();
         }
     }
 }

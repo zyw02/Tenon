@@ -251,7 +251,8 @@ impl RetrySample {
 impl Feedback {
     pub(super) fn suspicious_reply(&self, elapsed: u128) -> bool {
         matches!(&self.trial, Some(Trial::Growth(p))
-            if (p.accelerated || self.faster_veto) && elapsed < p.mean / 8)
+            if (p.accelerated || self.faster_veto || self.refused_at.is_some())
+                && elapsed < p.mean / 8)
     }
 
     fn back_off(&mut self, probe: &Probe) {
