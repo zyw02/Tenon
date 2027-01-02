@@ -34,6 +34,7 @@
 - [副本路由与保序](../tests/replica_routing.rs)覆盖准则 2、4、5、9、10。检查总额度较小、局部交接、撤销未领取的预留、位置复用、新授权与缩容。归属不能因路径变化或复用队列位置而转移。
 - [请求截止时间](../verification/CallDeadline.tla)覆盖准则 1、4、5、6、9、11。[调度测试](../tests/scheduling.rs)检查跨队列、配额重试和执行的一次性预算、延后清理时的取消计数和退出前保留名额。[执行凭证](../tests/local_channel.rs)和[动态库测试](../native/dylib/tests/services.rs)检查独立线程仍在执行时不得把服务名额转交给下一项。[宿主测试](../host/src/runtime/timeouts.rs)检查回收等待超时不会抹去发布状态。[镜像转交](../native/dylib/src/services/request.rs)检查父子时限的精确传递。
 - [分类调度与回执](../tests/scheduling.rs)覆盖准则 1、2、5、6、9。异步和阻塞任务按来源保序并共用等待预算。检查队首撤销、旧回执与新任务、执行器退出、满载恢复及字节归还。[单来源队列测试](../src/scheduling/blocking/pending.rs)核对作用域、提供方和分组均相同时才复用队列，[任务记录测试](../src/task.rs)核对短名称和长名称均完整保留 UTF-8 内容。[SDK 测试](../sdk/tests/channels.rs)在同一客户端并行调用两次，核对各次计量与宿主分类快照。
+- [阻塞执行的提供方限额](../verification/ProviderBlocking.tla)覆盖准则 1、4、5、6、9、11。模型检查跨来源与重叠修订的名额所有权、取消后保留执行名额、队首变化后的重新交接及最终排空。活性假定任务配额最终持续可用，获准的工作和可推进的队首最终获得调度。
 - [必需依赖的预解析](../src/service/imports.rs)覆盖准则 3、4、5、9、10。按装配版本建立索引，先检查局部覆盖。调试构建逐次核对索引命中与原查找结果。[作用域测试](../tests/ctx.rs)覆盖调用方、类型、别名、隔离和换版。[调度测试](../tests/scheduling.rs)检查获得名额后被撤销的请求不会进入服务。[原版对照](../verification/concurrency/cordis-sdk/compare.test.mjs)比较直接访问、ctx.get 和 ctx.set 的可观察结果。
 - [十一项联合验收](../tests/extension_contract.rs)在同一测试中挂载三层插件，解除单项隔离，制造局部启动失败，在旧调用内换绑服务配置，再撤回子树。对照另一作用域直接装配的归属、服务及调用结果，最后检查全部资源归零。
 - [四组件归属枚举](../tests/extension_contract.rs)独立沿父链判定 625 种归属关系。500 种含环的关系全部被拒绝。125 种合法关系在全部 11,664 组默认挂载与健康状态下，逐一核对可运行集合、归属和资源占用。

@@ -145,7 +145,10 @@ suites = ["ctx", "inline_events", "extension_contract"]
 # finite_slot bounds both classes. For an optional blocking cap, reserve
 # one unit per (provider scope, component) before dispatch or promotion.
 # A caller or revision change cannot widen it. Count through actual exit.
-# With returning workers and available task quotas, skip capped flow heads.
+# ProviderBlocking checks cap ownership across caller flows and revisions,
+# dropping before release, and pending promotion after invalidating all_capped.
+# After task quota becomes continuously available, eligible promotion and
+# worker exit receive fair scheduling. Pending jobs then drain.
 requirements = [1, 4, 5, 6, 9, 11]
 paths = ["src/scheduling*", "src/task.rs", "src/quota.rs", "src/channel.rs", "src/service*",
          "src/runtime*", "host/src/runtime.rs", "host/src/runtime/profile.rs",
@@ -162,7 +165,7 @@ paths = ["src/scheduling*", "src/task.rs", "src/quota.rs", "src/channel.rs", "sr
          "tests/local_channel.rs", "tests/joint_scheduling.rs", "verification/concurrency/theory/*.smt2"]
 models = ["AsyncAdmission", "CallDeadline", "Scheduling", "TaskScope", "ReplicaRouting", "JointAdmission",
           "Continuation", "LocalChannel", "CapacityWaits", "SerialWaits", "CreditHandoff",
-          "RequestChannel", "SenderBackpressure", "AsyncCallback", "CallbackQueue"]
+          "RequestChannel", "SenderBackpressure", "AsyncCallback", "CallbackQueue", "ProviderBlocking"]
 proofs = ["overbook the sender count", "ignore suspended sender bytes",
           "renew a cold trial without a product ceiling",
           "exceed one feedback round", "misread a binding provider quota as spare capacity",
