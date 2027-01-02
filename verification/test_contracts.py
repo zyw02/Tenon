@@ -59,6 +59,17 @@ class Routing(unittest.TestCase):
                         "dylib.runtime.trust-dlclose-alone.baseline.build"):
                 self.assertIn(key, work["required"])
 
+    def test_window_extractions_keep_feedback_and_handoff_checks(self):
+        expected = {"model.AsyncAdmission", "model.CreditHandoff",
+                    "proof.exceed-one-feedback-round",
+                    "runtime.9-charge-a-successful-timed-handoff-as-cancellation"}
+        root = HERE.parent / "src/scheduling/service"
+        for path in [root / "window.rs", *sorted((root / "window").glob("*.rs"))]:
+            with self.subTest(module=path.name):
+                work = make("affected", path.relative_to(HERE.parent).as_posix())
+                self.assertFalse(work["fallback"])
+                self.assertTrue(expected <= set(work["required"]))
+
     def test_all_matching_contracts_are_combined(self):
         work = make("affected", "src/runtime.rs", "sdk/interop/tests/scoped_memory.py")
         self.assertTrue({"activation", "binding", "cleanup", "delivery"} <= work["contracts"].keys())

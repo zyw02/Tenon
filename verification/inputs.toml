@@ -179,6 +179,7 @@
 "src/scheduling/blocking" = ["pending.rs"]
 "src/scheduling/service" = ["capacity.rs", "fair.rs", "local.rs", "memory.rs", "nodes.rs", "pressure.rs",
     "ready.rs", "shards.rs", "window.rs"]
+"src/scheduling/service/window" = ["growth.rs", "handoff.rs", "observation.rs", "tests.rs"]
 "src/service" = ["certified.rs", "client.rs", "continuation.rs", "dispatch.rs", "imports.rs",
     "local.rs", "replicas.rs", "scoped.rs"]
 "src/service/scoped" = ["control.rs", "edits.rs", "provision.rs"]
