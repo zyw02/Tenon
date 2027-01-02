@@ -835,6 +835,198 @@ fn occupy(client: &ServiceHandle<Client>) -> mpsc::Sender<()> {
 }
 
 #[test]
+fn blocking_provider_limit_covers_all_callers_and_skips_capped_heads() {
+    let mut b = KernelBuilder::new();
+    b.kernel_task_limit(n(2));
+    b.blocking_pool(
+        BlockingLimits::new(n(2), QueueLimits::new(3, 12).unwrap())
+            .with_workers_per_provider(n(1))
+            .unwrap(),
+    );
+    b.register(Manifest::new("client").provides::<Client>(0), |c| {
+        c.publish::<Client>(Box::new(()))
+    })
+    .unwrap();
+    provider(&mut b, "peer", policy(1, 4), 1);
+    let k = b.build();
+    k.set_target("app", Target::from_ids(&["client", "peer"]))
+        .unwrap();
+    k.set_target(
+        "child",
+        Target::from_ids(&[]).inherit(&k.registry("app").unwrap()),
+    )
+    .unwrap();
+    k.set_target("other", Target::from_ids(&["client"]))
+        .unwrap();
+
+    let resume = occupy(&k.service::<Client>("app").unwrap());
+    let (done, order) = mpsc::channel();
+    for (i, scope) in ["child", "app"].into_iter().enumerate() {
+        let done = done.clone();
+        k.service::<Client>(scope)
+            .unwrap()
+            .call_with(CallOptions::default().with_flow(i as u64 + 1), |_, ctx| {
+                ctx.spawn_blocking("same provider", 4, move |_| {
+                    done.send(i)?;
+                    Ok(())
+                })
+            })
+            .unwrap()
+            .unwrap();
+    }
+    let load = k.execution_load().unwrap();
+    assert_eq!((load.active_blocking, load.queued_blocking), (1, 2));
+
+    // A second component in the same scope can take the idle worker.
+    let (go, wait) = mpsc::channel();
+    k.service::<Port>("app")
+        .unwrap()
+        .call(|_, ctx| {
+            let done = done.clone();
+            ctx.spawn_blocking("peer", 1, move |_| {
+                done.send(2)?;
+                wait.recv_timeout(WAIT)?;
+                Ok(())
+            })
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(order.recv_timeout(WAIT).unwrap(), 2);
+    // This independent instance must wait for global capacity, then run
+    // past both capped heads without waiting for the first job to return.
+    k.service::<Client>("other")
+        .unwrap()
+        .call(|_, ctx| {
+            ctx.spawn_blocking("other", 4, move |_| {
+                done.send(3)?;
+                Ok(())
+            })
+        })
+        .unwrap()
+        .unwrap();
+    let load = k.execution_load().unwrap();
+    assert_eq!((load.active_blocking, load.total.queued_bytes), (2, 12));
+    go.send(()).unwrap();
+    assert_eq!(order.recv_timeout(WAIT).unwrap(), 3);
+    eventually(|| k.blocking_load().unwrap().running == 1);
+
+    // All remaining heads are capped. A new flow waiting only on task
+    // quota must still wake on a non-pooled release, without a worker exit.
+    let (release, gate) = mpsc::channel();
+    let (tx, rx) = mpsc::channel();
+    k.service::<Client>("other")
+        .unwrap()
+        .call(|_, c| {
+            c.spawn_task("dedicated", move |_| {
+                gate.recv_timeout(WAIT)?;
+                Ok(())
+            })
+            .unwrap();
+            c.spawn_blocking("quota", 4, move |_| {
+                tx.send(())?;
+                Ok(())
+            })
+            .unwrap();
+        })
+        .unwrap();
+    assert_eq!(k.blocking_load().unwrap().queued, 3);
+    release.send(()).unwrap();
+    rx.recv_timeout(WAIT).unwrap();
+    resume.send(()).unwrap();
+    for i in 0..2 {
+        assert_eq!(order.recv_timeout(WAIT).unwrap(), i);
+    }
+    eventually(|| k.blocking_load().unwrap().running == 0);
+    let load = k.execution_load().unwrap();
+    assert_eq!((load.peak_blocking, load.total.queued_bytes), (2, 0));
+}
+
+#[test]
+fn blocking_provider_limit_lasts_until_exit_and_does_not_charge_futures() {
+    let (dispatch, work) = mpsc::channel();
+    let mut b = KernelBuilder::new();
+    let limits = BlockingLimits::new(n(2), QueueLimits::new(2, 8).unwrap());
+    assert!(matches!(
+        limits.with_workers_per_provider(n(3)),
+        Err(ScheduleError::InvalidConfiguration)
+    ));
+    b.blocking_pool(
+        limits
+            .with_workers_per_provider(n(1))
+            .unwrap()
+            .with_async_concurrency(n(1)),
+    )
+    .async_task_executor(move |job| {
+        let _ = dispatch.send(job);
+    });
+    b.register(Manifest::new("client").provides::<Client>(0), |c| {
+        c.publish::<Client>(Box::new(()))
+    })
+    .unwrap();
+    let k = b.build();
+    k.commit(k.prepare("app", &["client"]).unwrap()).unwrap();
+    let h = k.service::<Client>("app").unwrap();
+    let (started, ready) = mpsc::channel();
+    let (go, resume) = mpsc::channel();
+    let held = h
+        .call(|_, c| {
+            c.spawn_blocking_tracked("held", 1, move |_| {
+                started.send(())?;
+                resume.recv_timeout(WAIT)?;
+                panic!("after cancellation")
+            })
+        })
+        .unwrap()
+        .unwrap();
+    ready.recv_timeout(WAIT).unwrap();
+    held.cancel();
+    let first = h
+        .call(|_, c| c.spawn_blocking_tracked("withdraw", 3, |_| panic!("withdrawn")))
+        .unwrap()
+        .unwrap();
+    let next = h
+        .call(|_, c| c.spawn_async_tracked("next", 5, |_| Box::pin(async { Ok(()) })))
+        .unwrap()
+        .unwrap();
+    assert!(work.try_recv().is_err());
+    let r = k.execution_resources().unwrap();
+    assert_eq!(r.blocking_workers_per_provider, Some(n(1)));
+    assert_eq!((r.queued_blocking_bytes, r.queued_async_bytes), (3, 5));
+    first.cancel();
+    assert!(step(&mut work.recv_timeout(WAIT).unwrap()).is_ready());
+    assert!(step(&mut Box::pin(next)).is_ready());
+    // A new revision cannot get a second slot while the cancelled job
+    // from the previous revision is still inside the callback.
+    k.commit(k.prepare("app", &[]).unwrap()).unwrap();
+    k.commit(k.prepare("app", &["client"]).unwrap()).unwrap();
+    let h = k.service::<Client>("app").unwrap();
+    let (tx, rx) = mpsc::channel();
+    h.call(|_, c| {
+        c.spawn_blocking("after panic", 8, move |_| {
+            tx.send(())?;
+            Ok(())
+        })
+    })
+    .unwrap()
+    .unwrap();
+    let r = k.execution_resources().unwrap();
+    assert_eq!((r.load.active_blocking, r.queued_blocking_bytes), (1, 8));
+    go.send(()).unwrap();
+    rx.recv_timeout(WAIT).unwrap();
+    eventually(|| k.blocking_load().unwrap().running == 0);
+    assert_eq!(k.collect_scope_retired("app", WAIT).unwrap().pending, 0);
+    let load = k.execution_load().unwrap();
+    assert_eq!(
+        (
+            load.peak_blocking,
+            load.total.queued_bytes,
+            load.total.cancelled
+        ),
+        (1, 0, 1)
+    );
+}
+
+#[test]
 fn shared_blocking_provider_rotates_by_caller_but_owns_every_task() {
     let mut b = KernelBuilder::new();
     b.blocking_pool(BlockingLimits::new(n(1), QueueLimits::new(3, 12).unwrap()));

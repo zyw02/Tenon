@@ -159,11 +159,18 @@ suites = ["ctx", "inline_events", "extension_contract"]
 # Queue admission has priority. Observe both wait classes under the same
 # pool lock. Assuming callers repoll/drop and downstream work finishes,
 # require exact withdrawal, saturation only on display and no quota bypass.
+# finite_slot bounds both classes. For an optional blocking cap, reserve
+# one unit per (provider scope, component) before dispatch or promotion.
+# A caller or revision change cannot widen it. Count through actual exit.
+# ProviderBlocking checks cap ownership across caller flows and revisions,
+# dropping before release, and pending promotion after invalidating all_capped.
+# After task quota becomes continuously available, eligible promotion and
+# worker exit receive fair scheduling. Pending jobs then drain.
 requirements = [1, 4, 5, 6, 9, 11]
 paths = ["src/scheduling*", "src/task.rs", "src/quota.rs", "src/channel.rs", "src/service*",
          "src/runtime*", "host/src/runtime.rs", "host/src/runtime/profile.rs",
          "host/src/runtime/timeouts.rs", "host/src/runtime/control.rs", "sdk/src/ctx.rs",
-         "host/tests/commands/policy.rs", "host/src/runtime/explain.rs", "host/tests/commands/explain.rs",
+         "host/tests/embedding.rs", "host/tests/commands/policy.rs", "host/src/runtime/explain.rs", "host/tests/commands/explain.rs",
          "src/runtime/diagnostics.rs", "sdk/src/policy.rs", "sdk/tests/envelope.rs",
          "docs/ctx-sdk/scheduling.schema.json", "verification/concurrency/manifest.test.mjs",
          "native/dylib/src/services/incremental.rs", "native/dylib/src/services/request.rs",
@@ -175,7 +182,7 @@ paths = ["src/scheduling*", "src/task.rs", "src/quota.rs", "src/channel.rs", "sr
          "tests/local_channel.rs", "tests/joint_scheduling.rs", "verification/concurrency/theory/*.smt2"]
 models = ["AsyncAdmission", "CallDeadline", "Scheduling", "TaskScope", "ReplicaRouting", "JointAdmission",
           "Continuation", "LocalChannel", "CapacityWaits", "SerialWaits", "CreditHandoff",
-          "RequestChannel", "SenderBackpressure", "AsyncCallback", "CallbackQueue"]
+          "RequestChannel", "SenderBackpressure", "AsyncCallback", "CallbackQueue", "ProviderBlocking"]
 proofs = ["overbook the sender count", "ignore suspended sender bytes",
           "renew a cold trial without a product ceiling",
           "exceed one feedback round", "misread a binding provider quota as spare capacity",

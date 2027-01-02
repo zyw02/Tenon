@@ -3,7 +3,7 @@
 //! after the runtime has released its locks.
 mod pending;
 use pending::Classified;
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::task::{Wake, Waker};
@@ -27,6 +27,11 @@ pub(crate) struct BlockingPool {
 #[derive(Default)]
 struct State {
     workers: usize,
+    // Granted jobs, including those still in ready. No generation pins.
+    providers: HashMap<Provider, usize>,
+    // All current heads failed only the provider check. More submissions
+    // from capped flows must not rescan a growing ring on every arrival.
+    all_capped: bool,
     load: Load,
     waiting: pending::Pending<Job>,
     ready: VecDeque<Job>,
@@ -39,8 +44,11 @@ struct State {
     dispatching: bool,
 }
 
+type Provider = (Arc<str>, &'static str);
+
 impl State {
     fn unqueue(&mut self, job: &Job) {
+        self.all_capped = false; // A different provider or class may now be at the front.
         self.load.dequeue(job.ticket.options.bytes);
         if job.asynchronous() {
             self.async_queued -= 1;
@@ -141,6 +149,7 @@ impl BlockingPool {
             queued_blocking_bytes: state.load.queued_bytes - state.async_bytes,
             async_limit: self.policy.async_limit.map_or(0, |n| n.get()),
             blocking_limit: self.policy.workers.get(),
+            blocking_workers_per_provider: self.policy.workers_per_provider,
             queue_capacity: self.policy.queue.capacity,
             queue_bytes: self.policy.queue.bytes,
             load: super::ExecutionLoad {
@@ -201,7 +210,7 @@ impl BlockingPool {
         self.promote(&mut state);
         let result = (|| {
             let blocking = matches!(&job.task, FiniteTask::Blocking(_));
-            let free = self.free(&state, blocking);
+            let free = self.free(&state, blocking) && self.provider_free(&state.providers, &job);
             // The front of each flow keeps its FIFO position even when the
             // two job kinds have different execution limits.
             if free && !state.waiting.contains(&flow) && job.ticket.try_activate() {
@@ -231,6 +240,9 @@ impl BlockingPool {
                     state.async_queued += 1;
                     state.async_bytes += options.bytes;
                 }
+                if state.all_capped && self.provider_free(&state.providers, &job) {
+                    state.all_capped = false;
+                }
                 let index = state.waiting.push(flow, job);
                 if let Some(receipt) = &receipt {
                     receipt.index_job(index);
@@ -259,10 +271,25 @@ impl BlockingPool {
         )
     }
 
+    // Check before activating the ticket. A capped head must neither
+    // spend a task permit nor prevent another flow from using a worker.
+    fn provider_free(&self, providers: &HashMap<Provider, usize>, job: &Job) -> bool {
+        let Some(limit) = self.policy.workers_per_provider else {
+            return true;
+        };
+        job.asynchronous()
+            || providers
+                .get(&job.ticket.provider())
+                .is_none_or(|&used| crate::rules::reserve(used, 1, limit.get()).is_some())
+    }
+
     fn grant(&self, state: &mut State, job: Job) {
         state.load.acquire();
         match &job.task {
             FiniteTask::Blocking(_) => {
+                if self.policy.workers_per_provider.is_some() {
+                    *state.providers.entry(job.ticket.provider()).or_default() += 1;
+                }
                 state.peak_blocking = state
                     .peak_blocking
                     .max(state.load.running - state.async_running);
@@ -320,7 +347,7 @@ impl BlockingPool {
     }
 
     fn promote(self: &Arc<Self>, state: &mut State) {
-        while state.load.queued != 0 {
+        while state.load.queued != 0 && !state.all_capped {
             // Do not scan every waiting flow on each arrival when the only
             // spare capacity belongs to a class with no queued jobs.
             let sync_free = state.load.queued > state.async_queued && self.free(state, true);
@@ -338,10 +365,15 @@ impl BlockingPool {
             {
                 break;
             }
-            let Some(job) = state
-                .waiting
-                .pop_if([sync_free, async_free], |job| job.ticket.try_activate())
-            else {
+            let mut all_capped = sync_free && state.async_queued == 0;
+            let Some(job) = state.waiting.pop_if([sync_free, async_free], |job| {
+                if !self.provider_free(&state.providers, job) {
+                    return false;
+                }
+                all_capped = false; // Scope or task quota may change independently.
+                job.ticket.try_activate()
+            }) else {
+                state.all_capped = all_capped;
                 break;
             };
             state.unqueue(&job);
@@ -391,6 +423,10 @@ impl BlockingPool {
                 let expired = job.ticket.options.expired();
                 let cancelled = job.ticket.cancelled();
                 drop(state);
+                let provider = self
+                    .policy
+                    .workers_per_provider
+                    .map(|_| job.ticket.provider());
                 let completion = job.completion;
                 // The closure or its destructor can panic, call back into
                 // the kernel or block. No dispatch lock covers this code.
@@ -415,6 +451,17 @@ impl BlockingPool {
                     state.load.cancelled = state.load.cancelled.saturating_add(1);
                 }
                 state.load.running -= 1;
+                if let Some(provider) = provider {
+                    state.all_capped = false;
+                    let used = state
+                        .providers
+                        .get_mut(&provider)
+                        .expect("granted provider");
+                    *used -= 1;
+                    if *used == 0 {
+                        state.providers.remove(&provider);
+                    }
+                }
                 self.promote(&mut state);
                 state = self.flush(state);
                 if !matches!(completion, Completion::Detached) {
