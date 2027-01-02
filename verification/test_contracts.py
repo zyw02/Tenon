@@ -66,6 +66,15 @@ class Routing(unittest.TestCase):
                          "runtime.11-poll-a-child-after-the-parent-changed"}
                         <= set(work["required"]))
 
+    def test_runtime_extractions_preserve_lifecycle_coverage(self):
+        expected = {"activation", "binding", "cleanup", "scheduling", "host_retirement"}
+        root = HERE.parent / "src"
+        for path in [root / "runtime.rs", *sorted((root / "runtime").rglob("*.rs"))]:
+            with self.subTest(module=path.name):
+                work = make("affected", path.relative_to(root.parent).as_posix())
+                self.assertFalse(work["fallback"])
+                self.assertLessEqual(expected, work["contracts"].keys())
+
     def test_no_path_can_orphan_a_declared_case(self):
         policy = contracts.load_policy(contracts.inventory(), contracts.POLICY.read_bytes())
         # Exercise every domain together, without invoking the unknown-path fallback.
