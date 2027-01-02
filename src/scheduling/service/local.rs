@@ -11,7 +11,11 @@ pub(super) struct Owner {
 impl ServicePool {
     pub(crate) fn delegate(&self) -> Result<(), ScheduleError> {
         let mut state = self.state.lock().expect("service queue");
-        if self.policy.replication != Replication::Singleton || state.resize.is_some() {
+        // Existing worker grants carry no independent sender limits.
+        if self.policy.replication != Replication::Singleton
+            || state.resize.is_some()
+            || (self.policy.waits_on_full() && self.policy.sender_limits() != (None, None))
+        {
             return Err(ScheduleError::Unsupported);
         }
         #[cfg(feature = "joint-scheduling")]

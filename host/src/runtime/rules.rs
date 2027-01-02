@@ -65,6 +65,27 @@ pub(crate) fn selection_changed(edited: bool, same_image: bool, same_version: bo
     edited || !same_image || !same_version
 }
 
+type WithCleanup<T, E> = (T, Option<E>);
+
+/// A collector can report a problem alongside either outcome. Only the
+/// business call determines which branch the caller receives.
+#[cfg_attr(verus_keep_ghost, verus_spec(out =>
+    ensures
+        match request {
+            Ok(value) => out == Ok((value, cleanup)),
+            Err(error) => out == Err((error, cleanup)),
+        },
+))]
+pub(crate) fn after_cleanup<T, E>(
+    request: Result<T, E>,
+    cleanup: Option<E>,
+) -> Result<WithCleanup<T, E>, WithCleanup<E, E>> {
+    match request {
+        Ok(value) => Ok((value, cleanup)),
+        Err(error) => Err((error, cleanup)),
+    }
+}
+
 /// Evidence for one step at the time the host returned the receipt.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(

@@ -799,6 +799,9 @@ mod greeter {
 </tbody>
 </table></div>
 <p>使用 <code>--json</code> 时，<code>error.code</code> 为 <code>control_busy</code> 表示宿主尚未执行这条命令。可稍后重试，带令牌的变更仍要检查 <code>stale_plan</code>。客户端断开不会取消已接手的变更。<code>stop</code> 通过停机检查后，宿主关闭准入，完成清理并释放监听地址后才回执。收到成功回执后，可立即用同一 Profile 重启。停机检查被拒绝时继续服务。SIGINT 或 SIGTERM 会等待已接手的业务调用和写操作结束，未接手的队列项收到忙回执。</p>
+<p><code>kernel call</code> 返回成功时，请保存 <code>result</code> 中的业务值。宿主在调用后回收旧实例，若观察到异常，会在同一层附加 <code>host_cleanup</code>。例如，父插件成功卸载子插件，但子插件的清理回调报错，命令仍以零退出码返回 <code>{"result":true,"host_cleanup":{"retirement":"failed","failed_revision":2}}</code>。使用 <code>--json</code> 时，读取 <code>ok: true</code>、<code>result.result</code> 和可选的 <code>result.host_cleanup</code>。正常回执省略 <code>host_cleanup</code>。</p>
+<p><code>host_cleanup.retirement</code> 的 <code>failed</code> 表示已观察到回收失败，<code>pending</code> 表示仍有待回收工作或等待到期，<code>unknown</code> 表示等待出错，无法确认回收状态。并发调用可能观察到其他操作的清理结果。<code>failed_revision</code> 是本轮观察到的宿主作用域内首个回收失败的旧修订号，无法确认时为 <code>null</code>。可与 <code>kernel explain</code> 的 <code>last_reclamation_failure.revision</code> 对照。仅在修订号一致时用这条记录定位插件，再用 <code>kernel status</code> 核对隔离状态。请勿因回收告警重发已经成功的业务。历史隔离仍会影响装卸和停机检查。</p>
+<p>回收阶段超过等待时限时，即便同步清理在回执发出前刚好结束，也可能收到 <code>pending</code>。这时请用 <code>kernel explain</code> 查看当前状态。业务本身超时或回执丢失时，先按业务标识核对结果，再决定是否重试。</p>
 <p>本机命令开始发送后，如果宿主退出、连接断开或没有返回完整的回执，CLI 会报告 <code>control command outcome unknown</code>。它表明操作结果尚未确认。命令行不会自动重发。对 <code>kernel call</code> 应按原业务操作 ID 查询结果，对 <code>kernel retire</code> 应核对原来的池和激活 ID，其他装卸命令先核对 <code>kernel status</code>。连接前就找不到运行中的宿主、宿主明确返回的错误，仍分别报告原来的原因。</p>
 <h4 id="handbook-runtime--准备构建环境">准备构建环境</h4>
 <p>插件和底座可以在不同机器上从源码独立构建。双方使用同一版 SDK 源码、依赖锁文件、Rust 1.97.1 和相同的目标平台，系统链接器及运行库须兼容。各自选择源码目录、Cargo 缓存和输出目录，无需容器或共享文件系统。</p>
@@ -1149,6 +1152,9 @@ kernel explain --profile basic --json
 <p><code>last_reclamation_failure</code> 记录最近一次失败的旧装配版本、组件和任务 ID。清理失败与任务失败各最多列出 32 项，超出部分计入 <code>omitted_failures</code> 和 <code>omitted_task_failures</code>。诊断只输出分类和标识，省略插件私有配置、任务名称和插件原始报错。历史失败可能和健康的新实例同时出现。</p>
 <p><strong>读懂负载。</strong> <code>load.initial_concurrency</code> 是激活时的起步值，<code>concurrency_limit</code> 是当前窗口，<code>concurrency_ceiling</code> 是提供方声明和宿主预算共同允许的上限，<code>peak_running</code> 是该池记录的历史峰值。四核进程的自适应上限设为 16 时，空闲窗口可以回到 4，峰值仍可为 16。自动模式没有固定上限时，<code>concurrency_ceiling</code> 为 <code>null</code>。内存余量和试探结果仍约束实际扩容。<code>load</code> 为 <code>null</code> 表示没有可采样的服务池。</p>
 <p><code>running</code> 包括已交给等待方、尚未开始执行的名额。<code>queued</code> 和 <code>queued_bytes</code> 统计接收端队列，<code>backpressured</code> 统计仍在发送方等待的请求，<code>waiting_for_quota</code> 统计等待上层额度的顶层调用。</p>
+<p>在 <code>explain</code> 的 <code>load</code> 中，把 <code>backpressured</code> 与 <code>waiting_for_quota</code> 相加可以和 <code>sender_capacity</code> 比较。把 <code>backpressured_bytes</code> 与 <code>waiting_for_quota_bytes</code> 相加可以和 <code>sender_bytes</code> 比较。上限显示 <code>null</code> 表示该维度未配置。<code>backpressure</code> 表示是否启用发送端等待策略，<code>sender_capacity</code> 为 0 时没有可用的发送等待名额。<code>rejected_senders</code> 计入 <code>rejected</code>，只统计这两个上限引起的拒绝。<code>peak_backpressured_bytes</code>、<code>peak_waiting_for_quota_bytes</code> 分别记录峰值，不能相加推断历史最高总量。</p>
+<p>计数跟随服务池。原地更换单个服务实现时，宿主可保留同一个池，峰值和累计拒绝数会延续。重新装配并创建新池时，新池从零统计。检查是否排空时看当前占用和等待量，判断一次操作新增的拒绝数时比较同一池的前后快照。</p>
+<p>若队列较小、等待字节持续上升，先看入口同时创建的请求数和下游处理速度。仅缩小 <code>queueBytes</code> 可能使更多请求转到发送方等待。见<a href="#channels--限制发送方积压">限制发送方积压</a>。这些字节按请求载荷计量，进程内存请另查 RSS。</p>
 <p><strong>核对超时。</strong> <code>timeout_ms</code> 是该服务池的配置值，上游调用可能更早到期。出现 <code>deadline_exceeded</code> 时，请同时核对调用方的时限、服务池的 <code>expired</code> 和 <code>cancelled</code> 增量以及当时的排队情况。<code>admitted</code> 统计名额分配，业务完成数以实际返回结果为准。计数范围见<a href="#channels--5-查看运行状态">查看运行状态</a>。</p>
 <p><strong>对照配置和实际运行。</strong> <code>policy.active</code> 和 <code>policy.active_execution</code> 给出宿主启动预算，<code>policy.requested</code> 反映读取到的文件配置。<code>profile_unavailable</code> 为真时，检查安装目录锁和配置文件，再重试查询。无法比较预算时 <code>policy.restart_required</code> 为 <code>null</code>。此时仍可以查看运行版本、已生效预算和负载。</p>
 <p><code>revision</code> 对应同一份注册表、装配目标和资源用量。调用数和任务数会随运行变化。<code>sampling</code> 标明服务池负载在释放注册表锁后逐池读取，镜像和文件分别采样。原地更新可以保留装配版本号，应同时核对 <code>current</code> 和 <code>images</code>。这些读数不能充当下一次发布的条件令牌。</p>
@@ -1953,6 +1959,9 @@ async unsafe fn open_host(directory: &amp;Path) -&gt; Result&lt;Host&gt; {
 </tr>
 </tbody>
 </table></div>
+<p><code>Host::call</code> 在业务成功后保留原值。若要同时检查回收情况，可改用 <code>host.call_with_receipt(key, method, input).await?</code>，返回 <code>(Value, CallReceipt)</code>。两种入口采用相同的业务时限和回收流程。已选插件中存在带 <code>owner</code> 的子插件时，宿主在调用结束后执行回收。</p>
+<p>若最后一个在途调用释放名额并触发旧实例的自动清理，宿主在业务返回的那次轮询中先核对业务时限，再用回收预算执行清理。同步清理超过 5 秒，可能让调用方等待更久并收到 <code>Pending</code>。业务本身逾期仍返回 <code>TimeoutStage::Call</code>。</p>
+<p><code>CallReceipt.retirement</code> 取值为 <code>UpdateStage</code>。跳过回收时为 <code>NotApplicable</code>，本轮收集正常时为 <code>Completed</code>。出现 <code>Failed</code>、<code>Pending</code> 或 <code>Unknown</code> 时，<code>cleanup_error</code> 保留收集器观察到的第一个错误，可按类型检查 <code>HostTimeout</code>。并发回收时，错误可能来自其他操作。<code>failed_revision</code> 记录本轮观察到的宿主作用域内首个回收失败的旧修订号，未取得修订号时为 <code>None</code>。可与 <code>host.explain(None)</code> 的 <code>last_reclamation_failure.revision</code> 对照，再核对隔离记录。不要因为回收异常重放已经成功的调用。</p>
 <p>调用和回收同时出错时，<code>CallCleanupError</code> 的 <code>call</code> 和 <code>cleanup</code> 保留两份原因。热更新先检查外层 <code>PublishedLoadError</code>，再从错误链读取 <code>HostTimeout</code> 的 <code>stage</code> 和 <code>budget</code>。远端结果未知或传输断开时先核对业务结果。同步执行的原生代码无法被计时器强制中止，需等实际退出才能释放执行资源。</p>
 <h3 id="handbook-host--内置-rust-插件">内置 Rust 插件</h3>
 <p>内置插件的注册与启动分为两个阶段。构建内核前，宿主通过 <code>register</code> 注册每个插件的声明 <code>Manifest</code> 和入口函数 <code>apply</code>。构建内核后，宿主通过 <code>prepare</code> 指定作用域和要启用的插件 ID，再调用 <code>commit</code> 使配置生效。未选用的插件不会随宿主启动。</p>
@@ -3945,7 +3954,7 @@ pub fn worker_exited(self)
 </tr>
 <tr>
 <td>queue_full</td>
-<td>选择立即返回的通道或独立执行环境耗尽等待预算</td>
+<td>发送等待达到上限，或选择立即返回的通道、独立执行环境耗尽等待预算</td>
 <td>降低提交速率，禁止无间隔重试</td>
 </tr>
 <tr>
@@ -10014,6 +10023,14 @@ pub fn apply(ctx: &amp;mut Ctx&lt;'_, Setup&gt;) -&gt; StartResult {
 <td>缓冲区内排队载荷的计费字节上限</td>
 </tr>
 <tr>
+<td><code>senderCapacity</code></td>
+<td>可选。缓冲区外等待发送和等待共享配额的请求数合计上限</td>
+</tr>
+<tr>
+<td><code>senderBytes</code></td>
+<td>可选。上述两类等待请求的计费载荷字节合计上限</td>
+</tr>
+<tr>
 <td><code>timeoutMs</code></td>
 <td>等待与执行共用的时限，不能延长上游截止时间</td>
 </tr>
@@ -10024,6 +10041,23 @@ pub fn apply(ctx: &amp;mut Ctx&lt;'_, Setup&gt;) -&gt; StartResult {
 </tbody>
 </table></div>
 <p><code>queueCapacity</code> 和 <code>queueBytes</code> 必须同时为正或同时为零。零表示接收端不缓存请求。此时受管异步调用仍能在发送方等待。完整配置见<a href="#manifest">插件清单与运行配置</a>。</p>
+<h4 id="channels--限制发送方积压">限制发送方积压</h4>
+<p>受管调用优先使用执行名额，不能立即执行时尝试使用缓冲区。缓冲区放不下本次请求时，才申请发送等待预算。顶层请求拿到名额后仍可能遇到作用域或内核总配额不足，此时先归还名额，再按同一预算申请等待共享配额。两类等待不会同时计费。每个提供方实例池有自己的预算，同一池内的服务别名和多个来源共用。</p>
+<p><code>senderCapacity</code> 和 <code>senderBytes</code> 可分别省略，省略的维度沿用原有等待行为。数量为 0 时不允许缓冲区外等待。字节为 0 时只允许计费为 0 的请求在缓冲区外等待，仍要检查数量。已经进入缓冲区和等待发送的请求继续按原有来源轮转和路由规则分配名额。某个来源可能先占满等待预算，其他来源没有预留份额。例如两个来源共享 1 个执行名额、1 个缓冲名额和 14 个发送等待名额。若请求大小相同且字节预算足够，可由入口分别限制每个来源同时提交 8 项，完成后再补齐。</p>
+<p>例如下游只能串行执行，宿主允许缓冲 1 项，另有 14 项可以在发送方等候。可在提供方的 <code>scheduling</code> 中设置以下预算。</p>
+<div class="snippet"><div class="code-head">JSON<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-json">{
+  "maxInFlight": 1,
+  "queueCapacity": 1,
+  "queueBytes": 65536,
+  "senderCapacity": 14,
+  "senderBytes": 524288,
+  "timeoutMs": 3500,
+  "replicas": { "min": 1, "max": 1 },
+  "scaling": "fixed"
+}
+</code></pre></div>
+<p>如果每项计费 32,774 字节，首项尚未完成时一次提交 2,048 项，最多可保留 16 项，其余调用返回 <code>queue_full</code>。要完成整批任务，可以在入口限制同时提交数，等前面的请求结束后再创建后续请求。立即循环重试会加重过载。更改这两个预算需要重启标准宿主，<code>plan</code> 和 <code>load</code> 会报告 <code>restart_required</code>。</p>
+<p>先升级宿主，再加入新字段。旧版宿主会拒绝不认识的字段，回滚前应先删除它们。发送预算不提高 <code>maxInFlight</code>，也不修改副本数量或截止时间。使用 <code>adaptiveAdmission</code> 时，较小的等待上限可能让新请求在窗口增长前就被拒绝，已拒绝的请求不会自动重放。应按下游可承受的并发量和调用方可接受的等待时间分别配置。</p>
 <h4 id="channels--在产品预算内自动调节">在产品预算内自动调节</h4>
 <p>只有 <code>scheduling</code> 时，服务使用固定额度。已知下游能承受的并发量，且调用可以独立等待时，可在提供方的宿主条目上增加 <code>adaptiveAdmission</code>。例如下面这个 <code>profile.json</code> 条目将并发上限设为 2,000。</p>
 <div class="snippet"><div class="code-head">JSON<button class="copy" hidden="" type="button">复制代码</button></div><pre><code class="language-json">{
@@ -10047,18 +10081,18 @@ pub fn apply(ctx: &amp;mut Ctx&lt;'_, Setup&gt;) -&gt; StartResult {
 <h3 id="channels--3-调用如何取得执行名额">3. 调用如何取得执行名额</h3>
 <ol>
 <li>底座确认调用权限和目标实例。存在空闲名额时立即执行。</li>
-<li>名额用尽时，在接收端的条数和字节预算内排队。缓冲区已满或没有缓冲区时，调用方保留参数并挂起原来的 Future。底座记录等待顺序和唤醒信息。</li>
+<li>名额用尽时，在接收端的条数和字节预算内排队。缓冲区放不下时，底座检查发送等待预算。还有额度时，调用方保留参数并挂起原来的 Future，底座记录等待顺序和唤醒信息。超限时返回 <code>queue_full</code>。</li>
 <li>释放名额时，底座按来源轮转，已排队和等待发送的请求共用同一套调度顺序。交付前再次检查服务、授权和截止时间。</li>
-<li>顶层调用若还需等待作用域或整个宿主的名额，会先归还服务名额。重新获准时只重复准入检查，业务方法只执行一次。</li>
+<li>顶层调用若还需等待作用域或整个宿主的名额，会先归还服务名额，再检查发送等待预算。重新获准时只重复准入检查，业务方法至多执行一次。</li>
 </ol>
 <p>进程内动态库之间的异步调用遵循相同规则。一个插件发起多次调用时，宿主可以同时推进多个请求。等待跨越插件边界时，发送耗时计入接收服务的调用时限。</p>
 <h3 id="channels--4-排队取消与重试">4. 排队、取消与重试</h3>
 <p>同一进程内使用单调时钟的绝对截止时刻。服务在进入本次准入流程时，把自身 <code>timeoutMs</code> 与上游剩余时间取较小值。受信任的进程内转交若携带发送时刻，服务从较早的发送时刻计时。没有适用时限时，不登记请求计时器。每次转交只会收紧已有时限，新的调用视图不会改变兄弟调用。</p>
 <p>例如，父调用还剩 40 毫秒，子服务允许 60 毫秒。等待名额和配额用了 25 毫秒，执行最多还剩 15 毫秒。完成时刻等于截止时刻也算过期。计时器只负责唤醒，执行器恢复时会重新检查时间。跨进程调用遵循<a href="#protocol">通信协议</a>的时间和结果确认约定。</p>
-<p><strong>受管异步调用遇到暂时满载时，继续等待原请求即可。</strong> 不需要捕获 <code>busy</code> 后循环重试。等待中的调用被取消或超时后，底座撤销等待并回收名额。已开始的调用需等处理器完成或确认停止后才能释放执行资源。若动态库在独立线程执行，调用方超时后仍可能看到服务占用名额。线程退出本次调用并销毁对应的 Future 后才会归还名额。</p>
+<p><strong>受管异步调用还有等待预算时，继续等待原请求即可。</strong> 不需要捕获 <code>busy</code> 后循环重试。等待中的调用被取消或超时后，底座撤销等待并回收名额。已开始的调用需等处理器完成或确认停止后才能释放执行资源。若动态库在独立线程执行，调用方超时后仍可能看到服务占用名额。线程退出本次调用并销毁对应的 Future 后才会归还名额。</p>
 <p>内置同步方法、<code>emit</code>、<code>bail</code> 和同步 <code>waterfall</code> 需立即返回，名额用尽时可返回 <code>busy</code>。动态库的跨插件服务代理始终使用 <code>.await</code>，即使服务端用 <code>fn</code> 实现该方法。宿主显式选择 <code>service_backpressure(false)</code> 时，异步服务也可返回 <code>busy</code> 或 <code>queue_full</code>。跨进程传输和有限任务池分别执行各自的容量规则。</p>
 <p>如果嵌套调用需要等自己释放名额，或底座检测到循环等待，调用会返回 <code>would_deadlock</code>。插件自建的锁和外部系统不在检测范围内。应为可能无限等待的操作设置截止时间。</p>
-<p><strong>资源边界</strong>　底座不会为每个等待请求新建线程或复制整份请求。每个等待中的调用仍需要参数、Future 和调度记录。入口应按下游处理速度读取请求，避免在上游无限创建任务。底座无法限制插件私自创建的线程或直接分配的内存。</p>
+<p><strong>资源边界</strong>　底座不会为每个等待请求新建线程或复制整份请求。每个等待中的调用仍需要参数、Future 和调度记录。入口应按下游处理速度读取请求，避免在上游无限创建任务。<code>queueBytes</code> 和 <code>senderBytes</code> 只计声明或由契约补足的载荷。原生调用未提供载荷大小时计费可以为零，建议同时设置数量上限。它们不包含 Future 捕获的对象、调度记录、运行中分配或其他插件的内存。进程常驻内存（RSS）需单独观测。底座无法限制插件私自创建的线程或直接分配的内存。</p>
 <h3 id="channels--5-查看运行状态">5. 查看运行状态</h3>
 <p><code>handle.load()</code> 返回服务通道的运行快照。</p>
 <div class="table-wrap" tabindex="0"><table>
@@ -10091,8 +10125,10 @@ pub fn apply(ctx: &amp;mut Ctx&lt;'_, Setup&gt;) -&gt; StartResult {
 </tr>
 </tbody>
 </table></div>
+<p><code>kernel.scope_snapshot(scope)</code> 的 <code>providers[id]</code> 在同一把池锁下采样 <code>load</code> 和附加字节计数。<code>backpressured_bytes</code> 与 <code>waiting_for_quota_bytes</code> 分别对应服务等待和共享配额等待。<code>peak_backpressured_bytes</code> 和 <code>peak_waiting_for_quota_bytes</code> 是各自的历史峰值，可能出现在不同时间。<code>rejected_senders</code> 是 <code>load.rejected</code> 中因发送等待预算不足被拒绝的次数。</p>
 <p><code>kernel.execution_resources()</code> 统计宿主有限任务池的资源使用，未启用时返回 <code>None</code>。任务池和服务通道观察的是不同阶段。需要一起取消或等待多个子任务时，可使用 <code>ctx.task_scope()</code>，普通请求无需创建任务组。</p>
 <h3 id="channels--6-js-与-rust-混合运行">6. JS 与 Rust 混合运行</h3>
+<p>当前 JS 独占委托授权只携带原有缓冲区和背压设置。开启背压并指定任一发送预算的通道无法独占委托，<code>delegate_local()</code> 返回 <code>unsupported</code>。宿主仍可通过内核通道调用。</p>
 <p>JS 插件继续使用原有的 <code>ctx</code> 方法。宿主通过 <code>routeLocalServices</code> 把指定服务纳入 AIOS 通道后，该作用域内的属性访问和 <code>ctx.get</code> 都使用受管代理，插件无需改写调用方式。未加入路由的原生调用保留 Cordis 的行为。</p>
 <p>跨进程或跨语言调用只传递契约约定的 JSON 数据。需要保留同一 JS 对象身份或直接抛出原生异常时，应留在同一个 JS 环境内，由宿主建立本地受管路由。调用方、代理和 provider 的作用域关系见<a href="#release-api">内置 Rust 插件接口</a>。</p>
 <p>可信宿主可通过 <code>delegate_local</code> 把某项本地服务的额度独占委托给 JS 运行环境。委托使用激活时的并发上限。受管宿主签发的 <code>backpressure: true</code> 让缓冲和等待发送的请求在 JS 侧共用一条 FIFO，Rust 侧不再单独排队。委托期间原通道不再接受新的调用；只有确认执行环境已经停止并收回计数后，才能恢复原通道。委托只适用于明确支持该模式的服务，具体接口见<a href="#release-api">可信宿主的专用通道</a>。</p>
@@ -10719,6 +10755,10 @@ node sdk/cordis/examples/burst.mjs "${CARGO_TARGET_DIR:-target}/debug/examples/c
 <tr>
 <td>queueCapacity、queueBytes</td>
 <td>接收端等待缓冲区的条数和载荷字节上限。两者同时为零时由调用方等待发送，否则必须同时为正</td>
+</tr>
+<tr>
+<td>senderCapacity、senderBytes</td>
+<td>独立可选的非负整数。缓冲区外等待发送和等待共享配额的合计条数、载荷字节上限。省略表示该维度没有额外限制，超限返回 queue_full</td>
 </tr>
 <tr>
 <td>timeoutMs</td>

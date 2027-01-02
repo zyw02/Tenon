@@ -16,7 +16,7 @@ use plugin_sdk::{
     host::{self, Kernel, PluginBatch, Target},
 };
 use profile::{GroupBinding, PluginSource, Profile, approved};
-use receipts::{Failures, Publication, UpdateReceipt, UpdateStage};
+use receipts::{CallReceipt, Failures, Publication, UpdateReceipt, UpdateStage};
 use serde_json::Value;
 #[cfg(any(feature = "bridge", test))]
 use std::time::Duration;
@@ -489,20 +489,32 @@ impl Host {
         self.contracts.services(&self.kernel, self.scope())
     }
 
-    /// Invoke a service as the trusted host, with the same timeout and
-    /// retirement checks as the operator console. Plugin code uses its ctx.
+    /// Invoke a service as the trusted host. A completed call keeps its value
+    /// even if later collection fails. Use [`Self::call_with_receipt`] to
+    /// inspect cleanup separately. Plugin code uses its own context.
     pub async fn call(&self, key: &str, method: &str, input: Value) -> Result<Value> {
-        let result = self
-            .timeouts
-            .call(|options| {
-                self.contracts
-                    .call_with(&self.kernel, self.scope(), key, method, input, options)
-            })
-            .await;
-        if self.active.values().any(|v| v.owner.is_some()) {
-            return timeouts::after_cleanup(result, self.collect().await);
+        Ok(self.call_with_receipt(key, method, input).await?.0)
+    }
+
+    /// As [`Self::call`], with collection evidence separate from the value.
+    /// If both fail, [`crate::CallCleanupError`] preserves both causes.
+    pub async fn call_with_receipt(
+        &self,
+        key: &str,
+        method: &str,
+        input: Value,
+    ) -> Result<(Value, CallReceipt)> {
+        let request = self.timeouts.call(|options| {
+            self.contracts
+                .call_with(&self.kernel, self.scope(), key, method, input, options)
+        });
+        let mut failures = Failures::default();
+        if !self.active.values().any(|v| v.owner.is_some()) {
+            return failures.finish_call(request.await, false);
         }
-        result
+        let (result, ready) = self.kernel.defer_return_cleanup(request).await;
+        self.collect_releasing(&mut failures, ready).await;
+        failures.finish_call(result, true)
     }
 
     // Shutdown and removal also cross the public async boundary. As with
@@ -543,6 +555,8 @@ impl Host {
         }
     }
 
+    // Exercise the same strict lifecycle check without a new publication.
+    #[cfg(test)]
     async fn collect(&self) -> Result<()> {
         let mut failures = Failures::default();
         self.collect_into(&mut failures).await;
@@ -550,9 +564,16 @@ impl Host {
     }
 
     async fn collect_into(&self, failures: &mut Failures) {
+        self.collect_releasing(failures, || ()).await;
+    }
+
+    async fn collect_releasing(&self, failures: &mut Failures, release: impl FnOnce()) {
         // A cancelled timer may still own the old image until the executor
         // polls it. Wait on the kernel notification, never spin or sleep.
         let work = async {
+            // A synchronous finalizer belongs to this budget, even when
+            // it became ready as the business future returned.
+            release();
             let snapshot = self.kernel.registry(self.scope());
             if let Some(view) = &snapshot {
                 self.kernel.wait_retired_work(view).await?;
@@ -568,9 +589,9 @@ impl Host {
                         || !issue.task_failures.is_empty()
                         || issue.omitted_task_failures != 0
                     {
-                        failures.retirement(
-                            UpdateStage::Failed,
-                            format!("retirement failed, inspect status: {issue:?}").into(),
+                        failures.reclamation(
+                            (issue.scope == self.scope()).then_some(issue.revision),
+                            issue,
                         );
                     }
                 }
@@ -617,9 +638,9 @@ impl Host {
                     != failure.revision
             });
         if let Some(failure) = failure {
-            failures.retirement(
-                UpdateStage::Failed,
-                format!("retirement failed, inspect status: {failure:?}").into(),
+            failures.reclamation(
+                (failure.scope == self.scope()).then_some(failure.revision),
+                &failure,
             );
         }
     }

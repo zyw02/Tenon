@@ -53,6 +53,8 @@
         "maxInFlight": { "$ref": "#/$defs/positive" },
         "queueCapacity": { "$ref": "#/$defs/capacity" },
         "queueBytes": { "$ref": "#/$defs/capacity" },
+        "senderCapacity": { "$ref": "#/$defs/capacity" },
+        "senderBytes": { "$ref": "#/$defs/capacity" },
         "timeoutMs": { "$ref": "#/$defs/positive" },
         "replicas": {
           "type": "object",
